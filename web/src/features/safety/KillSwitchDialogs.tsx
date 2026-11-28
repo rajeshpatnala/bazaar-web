@@ -17,11 +17,13 @@ export function EngageDialog({
   onConfirm,
   notCancelled,
   initialReason,
+  returnFocus,
 }: {
   onCancel: () => void;
   onConfirm: (reason: string) => void;
   notCancelled: string;
   initialReason: string;
+  returnFocus?: (() => HTMLElement | null) | undefined;
 }) {
   const [reason, setReason] = useState(initialReason);
   const id = useId();
@@ -35,7 +37,7 @@ export function EngageDialog({
     confirm();
   };
   return (
-    <Modal title="Engage the kill switch" onClose={onCancel} anchorTop>
+    <Modal title="Engage the kill switch" onClose={onCancel} anchorTop returnFocus={returnFocus}>
       <p>This is the emergency stop: new entries are blocked. {notCancelled} It never places an order.</p>
       <p>Once saved, it stays on after a restart. To turn it off, you type the release phrase.</p>
       <div className="dialog-actions">

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { formatIstClock } from "../../shared/lib/format-ist";
 import { Button } from "../../shared/ui/Button";
@@ -7,6 +7,7 @@ import { ErrorView } from "../../shared/ui/StateViews";
 import { Tag, type TagTone } from "../../shared/ui/Tag";
 import { EngageDialog, ReleaseDialog } from "./KillSwitchDialogs";
 import { useKillSwitchWrites } from "./queries";
+import { useKillHotkey } from "./useKillHotkey";
 import { useKillSwitchView, type State } from "./useKillSwitchView";
 
 const NOT_CANCELLED = "Orders already accepted are not cancelled and open positions are not closed.";
@@ -40,29 +41,44 @@ function failureText(e: unknown, action: "Engage" | "Release"): string {
 
 export function KillSwitchPanel() {
   const { engage, release } = useKillSwitchWrites();
-  // "release" keeps the reason that was on screen when the dialog opened.
-  const [dialog, setDialog] = useState<null | { kind: "engage" } | { kind: "release"; reason: string | null }>(null);
+  // Two states, so the engage confirm can open above the release dialog without closing it.
+  // How the confirm was opened: it decides where focus goes when it closes.
+  const [engaging, setEngaging] = useState<null | "button" | "hotkey">(null);
+  const section = useRef<HTMLElement>(null);
+  // A disabled button (an engage is being sent) cannot take focus; the panel itself then does.
+  const stopButton = () => section.current?.querySelector<HTMLElement>(".safety-stop:enabled") ?? section.current;
+  // Open when not null; it keeps the reason that was on screen when the dialog opened.
+  const [releasing, setReleasing] = useState<null | { reason: string | null }>(null);
   const { query, state, readAt } = useKillSwitchView(engage.isPending || release.isPending);
   const view = VIEW[state];
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;
-  const close = () => setDialog(null);
+  // Like the button, the hotkey waits while an engage is being sent. The confirm opens above any other dialog.
+  useKillHotkey(() => {
+    if (!engage.isPending) setEngaging((open) => open ?? "hotkey");
+  });
   // The reason last sent: offered again only while that engage shows as failed. Cancel forgets it.
   const [lastReason, setLastReason] = useState("");
 
   return (
-    <section className={`safety-panel safety-${state}`} aria-label="Kill switch">
+    <section ref={section} tabIndex={-1} className={`safety-panel safety-${state}`} aria-label="Kill switch">
       <div className="safety-row">
         <p className="safety-status" aria-live="polite">
           <strong>Kill switch</strong> <Tag tone={view.tone}>{view.tag}</Tag> {view.text}
         </p>
         <div className="safety-actions">
           {state === "engaged" && (
-            <Button variant="ghost" onClick={() => setDialog({ kind: "release", reason })}>
+            <Button variant="ghost" onClick={() => setReleasing({ reason })}>
               Release...
             </Button>
           )}
           {/* Offered in every state: engaging is the safe direction and safe to repeat. */}
-          <Button className="safety-stop" disabled={engage.isPending} onClick={() => setDialog({ kind: "engage" })}>
+          <Button
+            className="safety-stop"
+            disabled={engage.isPending}
+            aria-keyshortcuts="Control+Shift+K"
+            title="Shortcut: Ctrl+Shift+K (asks you to confirm)"
+            onClick={() => setEngaging("button")}
+          >
             Engage kill switch
           </Button>
         </div>
@@ -79,18 +95,20 @@ export function KillSwitchPanel() {
       {release.isError && <ErrorView message={failureText(release.error, "Release")} />}
       <Disclosure summary="Why is there a kill switch?">
         It is your emergency stop. Use it if prices, orders or the app look wrong. It blocks new entries. {NOT_CANCELLED} Once saved,
-        it stays on after a restart, and you turn it off by typing the release phrase.
+        it stays on after a restart, and you turn it off by typing the release phrase. Shortcut: Ctrl+Shift+K opens the
+        confirmation to engage; it never engages by itself.
       </Disclosure>
-      {dialog?.kind === "engage" && (
+      {engaging && (
         <EngageDialog
           notCancelled={NOT_CANCELLED}
           initialReason={engage.isError ? lastReason : ""}
+          returnFocus={engaging === "hotkey" ? stopButton : undefined}
           onCancel={() => {
             setLastReason("");
-            close();
+            setEngaging(null);
           }}
           onConfirm={(text) => {
-            close();
+            setEngaging(null);
             setLastReason(text);
             // A write still in flight keeps its place: the state stays unconfirmed until it settles.
             if (!release.isPending) release.reset();
@@ -98,13 +116,13 @@ export function KillSwitchPanel() {
           }}
         />
       )}
-      {dialog?.kind === "release" && (
+      {releasing && (
         <ReleaseDialog
-          reason={dialog.reason}
-          confirmable={state === "engaged" && reason === dialog.reason}
-          onCancel={close}
+          reason={releasing.reason}
+          confirmable={state === "engaged" && reason === releasing.reason}
+          onCancel={() => setReleasing(null)}
           onConfirm={(phrase) => {
-            close();
+            setReleasing(null);
             if (!engage.isPending) engage.reset();
             release.mutate({ phrase });
           }}
