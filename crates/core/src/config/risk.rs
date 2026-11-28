@@ -1798,4 +1798,33 @@ mod tests {
             assert!(err.contains("execution.io_timeout_secs"), "{v}: {err}");
         }
     }
+
+    #[test]
+    fn f10_execution_ceilings_are_inclusive() {
+        let ttl = with("approval_ttl_secs = 300", "approval_ttl_secs = 3600");
+        let cfg: RiskConfig = parse_str(&ttl).unwrap();
+        assert_eq!(cfg.execution.approval_ttl_secs, 3600);
+        let drift = with(
+            "\nmax_quote_drift_bps = 50\n",
+            "\nmax_quote_drift_bps = 500\n",
+        );
+        let cfg: RiskConfig = parse_str(&drift).unwrap();
+        assert_eq!(cfg.execution.max_quote_drift_bps, 500);
+    }
+
+    #[test]
+    fn f10_zero_derivative_and_commodity_slippage_are_refused_naming_the_key() {
+        assert_all_refused(&[
+            (
+                "equity_derivatives = 5",
+                "equity_derivatives = 0",
+                "execution.paper_slippage_bps.equity_derivatives",
+            ),
+            (
+                "commodity = 5",
+                "commodity = 0",
+                "execution.paper_slippage_bps.commodity",
+            ),
+        ]);
+    }
 }
