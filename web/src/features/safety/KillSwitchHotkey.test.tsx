@@ -132,9 +132,11 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     await userEvent.click(await within(await panel()).findByRole("button", { name: "Release..." }));
     const under = screen.getByRole("dialog");
     hotkey(screen.getByLabelText("Release phrase"));
+    const focused = within(engageDialog()!).getByRole("button", { name: "Cancel" });
+    expect(focused).toHaveFocus();
     fireEvent.click(within(under).getByRole("button", { name: "Cancel" }));
     expect(under).not.toBeInTheDocument();
-    expect(engageDialog()).toContainElement(document.activeElement as HTMLElement);
+    expect(focused).toHaveFocus(); // not moved at all
   });
 
   it.each([
