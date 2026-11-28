@@ -73,7 +73,8 @@ export function Modal({
       if (!wasTop) return; // a dialog closing underneath must not take focus from the one on top
       const below = stack[stack.length - 1];
       if (returnRef.current) {
-        (below ?? returnRef.current())?.focus();
+        // Both are always on screen (a dialog, or the pinned bar), so the page must not move.
+        (below ?? returnRef.current())?.focus({ preventScroll: true });
         return;
       }
       opener?.focus?.();

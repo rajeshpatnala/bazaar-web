@@ -21,7 +21,10 @@ export function AppShell() {
       <main className="shell-main">
         <SessionGate>
           <SafetyBar />
-          <Outlet />
+          {/* Wide content scrolls here, not on main: a scrolling main would stop the stop bar from pinning. */}
+          <div className="shell-page">
+            <Outlet />
+          </div>
         </SessionGate>
       </main>
       <Disclaimer />

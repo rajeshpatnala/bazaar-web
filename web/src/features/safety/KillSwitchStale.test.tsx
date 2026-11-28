@@ -10,6 +10,8 @@ const KS = "/api/v1/killswitch";
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
 const engageBtn = (p: HTMLElement) => within(p).getByRole("button", { name: "Engage kill switch" });
 const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+/** The pinned bar alone: what stays on screen when the rest has scrolled away. */
+const bar = (p: HTMLElement) => within(p.querySelector<HTMLElement>(".safety-bar")!);
 const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
 
 /** From here no request times out by itself. Returns the limits, so a test can fire them. */
@@ -45,11 +47,14 @@ describe("an old reading", () => {
     expect(within(p).queryByText("OFF")).toBeNull();
     expect(within(p).queryByText(/^read /)).toBeNull();
     expect(engageBtn(p)).toBeEnabled();
+    expect(bar(p).getByText("UNKNOWN")).toBeVisible();
+    expect(bar(p).queryByText(/^(OFF|ENGAGED)$|^read /)).toBeNull();
   };
 
   it("shows OFF only with its IST read time, and UNKNOWN once a hung read leaves it past the bound", async () => {
     const { p, limits } = await readThenHung();
-    const time = within(p).getByText(/^read 10:00:0\d IST$/);
+    expect(bar(p).getByText("OFF")).toBeVisible();
+    const time = bar(p).getByText(/^read 10:00:0\d IST$/);
     expect(time.closest("[aria-live]")).toBeNull(); // not announced on every poll
     await act(() => vi.advanceTimersByTimeAsync(13_000));
     expect(within(p).getByText("OFF")).toBeVisible();
