@@ -4,6 +4,9 @@
 * {
   box-sizing: border-box;
 }
+html {
+  scroll-padding-top: 7.5rem; /* a focused control scrolls clear of the pinned stop bar, also when it wraps */
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -43,8 +46,13 @@ body {
   width: 100%;
   max-width: 760px;
   margin: 0 auto;
-  overflow-x: auto;
   padding: 0 1.5rem 10rem; /* room for the fixed disclaimer, which wraps on narrow screens */
+}
+/* The negative margin and equal padding leave room for card shadows inside the scrolling box. */
+.shell-page {
+  overflow-x: auto;
+  margin: 0 -0.75rem;
+  padding: 0 0.75rem;
 }
 .shell-main h2 {
   font-weight: 400;

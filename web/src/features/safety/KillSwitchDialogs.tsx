@@ -23,7 +23,7 @@ export function EngageDialog({
   onConfirm: (reason: string) => void;
   notCancelled: string;
   initialReason: string;
-  returnFocus?: (() => HTMLElement | null) | undefined;
+  returnFocus: () => HTMLElement | null;
 }) {
   const [reason, setReason] = useState(initialReason);
   const id = useId();

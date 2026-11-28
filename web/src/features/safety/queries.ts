@@ -61,6 +61,7 @@ export const alarmsQuery = queryOptions({
 function useKillSwitchWrite<T>(send: (input: T) => Promise<unknown>) {
   const client = useQueryClient();
   return useMutation({
+    mutationKey: keys.killSwitch, // lets every view see a write in progress
     mutationFn: send,
     retry: false,
     networkMode: "always",

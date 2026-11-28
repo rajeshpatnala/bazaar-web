@@ -30,14 +30,20 @@
 /* Dialogs are drawn in the body, outside .shell-main, so the title size is set here. */
 .ui-modal h2 { margin-top: 0; font-size: 1.9rem; font-weight: 400; }
 @media (prefers-reduced-motion: no-preference) { .ui-btn { transition: background-color 0.15s; } }
-.safety-panel { border: 1px solid var(--hairline); border-radius: var(--radius); padding: 0.75rem 1.25rem; margin: 0.5rem 0 1rem; background: var(--card); font: 0.95rem var(--font-ui); overflow-wrap: anywhere; }
-.safety-engaged { background: var(--red-bg); border-color: var(--red); }
-.safety-checking, .safety-sending, .safety-unknown, .safety-unreadable { background: var(--amber-bg); border-color: var(--amber); }
+.safety-panel { display: contents; }
+.safety-bar, .safety-details { border: 1px solid var(--hairline); background: var(--card); font: 0.95rem var(--font-ui); overflow-wrap: anywhere; }
+/* Besides the disclaimer, the only pinned element (owner, 2026-11-28). Below the modal scrim (10). */
+.safety-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; margin-top: 0.5rem; padding: 0.4rem 0.75rem; border-radius: 12px; }
+.safety-bar-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; }
+.safety-bar p { margin: 0; }
+.safety-read-at { font-size: 0.8rem; }
+.safety-details { border-radius: var(--radius); margin: 0.25rem 0 1rem; padding: 0.75rem 1.25rem; }
+/* Two classes each, so the state colour beats the plain box above. */
+:is(.safety-bar, .safety-details).safety-engaged { background: var(--red-bg); border-color: var(--red); }
+:is(.safety-bar, .safety-details):is(.safety-checking, .safety-sending, .safety-unknown, .safety-unreadable) { background: var(--amber-bg); border-color: var(--amber); }
 .safety-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
 .safety-status { margin: 0; flex: 1 1 16rem; }
-.safety-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .ui-btn.safety-stop { background: var(--red); border-color: var(--red); color: var(--on-accent); }
-.safety-read-at { margin: 0.25rem 0 0; font-size: 0.8rem; }
 .safety-reason { margin: 0.5rem 0 0; }
 .safety-reason-label { display: block; margin-top: 1rem; }
 .safety-input { display: block; width: 100%; margin-top: 0.25rem; padding: 0.5rem 0.75rem; font: 1rem var(--font-ui); color: var(--ink); background: var(--card); border: 1px solid var(--muted); border-radius: 8px; }

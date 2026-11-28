@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +11,14 @@ import { server } from "../../mocks/server";
 import { renderApp } from "../../test/render";
 
 const KS = "/api/v1/killswitch";
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+/** The declarations of the first rule for a selector, in any order and layout. */
+function rule(file: string, selector: string): string[] {
+  const css = readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const body = new RegExp(`(?:^|\\n)${selector.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)![1]!;
+  return body.split(";").map((d) => d.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+const barOf = (p: HTMLElement) => p.querySelector<HTMLElement>(".safety-bar")!;
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
 const engageBtn = (p: HTMLElement) => within(p).getByRole("button", { name: "Engage kill switch" });
 const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
@@ -44,6 +54,7 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     const p = await panel();
     await shows(p, "OFF");
     expect(engageBtn(p)).toHaveAttribute("aria-keyshortcuts", "Control+Shift+K");
+    expect(barOf(p)).toBeInTheDocument(); // one owner of the hotkey, also with the pinned bar mounted
     hotkey();
     hotkey(); // pressing it again opens no second dialog and confirms nothing
     await settle();
@@ -191,7 +202,7 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     expect(sent.release).toBe(0);
   });
 
-  it.each(closings)("after %s with no dialog under it, focus goes to the panel", async (name, closeConfirm) => {
+  it.each(closings)("after %s with no dialog under it, focus goes to the bar", async (name, closeConfirm) => {
     countWrites();
     renderApp();
     const p = await panel();
@@ -201,8 +212,18 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     hotkey(elsewhere);
     await closeConfirm();
     expect(engageDialog()).toBeNull();
-    // While the engage is being sent the button is disabled and cannot take focus, so the panel has it.
-    expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : p).toHaveFocus();
+    // While the engage is being sent the button is disabled and cannot take focus, so the bar has it.
+    expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
+  });
+
+  it.each(closings)("follows the same focus rule when the bar's button opened it: %s", async (name, closeConfirm) => {
+    countWrites();
+    renderApp();
+    const p = await panel();
+    await shows(p, "OFF");
+    fireEvent.click(engageBtn(p)); // no focus on click, as in Safari: the opener is the body
+    await closeConfirm();
+    expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
   });
 
   it("opens from another page with no dialog open", async () => {
@@ -225,8 +246,9 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
   });
 
   it("keeps dialog titles at the page heading size, now that dialogs are outside the page", () => {
-    const rule = /\.ui-modal h2 \{([^}]*)\}/.exec(readFileSync("src/shared/ui/ui.css", "utf8"))![1];
-    expect(rule).toContain("font-size: 1.9rem; font-weight: 400;");
+    expect(rule("shared/ui/ui.css", ".ui-modal h2")).toEqual(
+      expect.arrayContaining(["font-size: 1.9rem", "font-weight: 400"]),
+    );
   });
 
   it("leaves focus in the top dialog when the dialog under it closes", async () => {
@@ -274,5 +296,29 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     hotkey();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(sent.engage).toBe(1);
+  });
+});
+
+describe("pinned stop bar", () => {
+  it("holds the status and the stop button and nothing else", async () => {
+    renderApp();
+    const p = await panel();
+    await shows(p, "OFF");
+    expect(barOf(p)).toHaveTextContent(/^Kill switch OFFread \d\d:\d\d:\d\d ISTEngage kill switch$/);
+    expect(within(barOf(p)).getAllByRole("button")).toEqual([engageBtn(p)]);
+    // A direct child of main once the section's own box is gone, and no scrolling box in between.
+    expect(p.parentElement).toHaveClass("shell-main");
+  });
+
+  // jsdom lays nothing out, so the rules that make it stick are pinned here; the real-browser look is in T2.
+  it("is the one sticky rule, with nothing that stops it sticking", () => {
+    const all = ["shared/ui/ui.css", "styles.css"].map((f) => readFileSync(resolve(SRC, f), "utf8")).join("");
+    expect(all.match(/position:\s*sticky/g)).toHaveLength(1);
+    expect(rule("shared/ui/ui.css", ".safety-bar")).toEqual(
+      expect.arrayContaining(["position: sticky", "top: 0", "z-index: 5"]),
+    );
+    expect(rule("shared/ui/ui.css", ".safety-panel")).toContain("display: contents");
+    expect(rule("styles.css", ".shell-main").join()).not.toContain("overflow");
+    expect(rule("styles.css", "html")).toContain("scroll-padding-top: 7.5rem");
   });
 });
