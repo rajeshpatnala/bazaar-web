@@ -7,6 +7,7 @@ import { ErrorView } from "../../shared/ui/StateViews";
 import { Tag, type TagTone } from "../../shared/ui/Tag";
 import { EngageDialog, ReleaseDialog } from "./KillSwitchDialogs";
 import { useKillSwitchWrites } from "./queries";
+import { useKillHotkey } from "./useKillHotkey";
 import { useKillSwitchView, type State } from "./useKillSwitchView";
 
 const NOT_CANCELLED = "Orders already accepted are not cancelled and open positions are not closed.";
@@ -40,12 +41,17 @@ function failureText(e: unknown, action: "Engage" | "Release"): string {
 
 export function KillSwitchPanel() {
   const { engage, release } = useKillSwitchWrites();
-  // "release" keeps the reason that was on screen when the dialog opened.
-  const [dialog, setDialog] = useState<null | { kind: "engage" } | { kind: "release"; reason: string | null }>(null);
+  // Two states, so the engage confirm can open above the release dialog without closing it.
+  const [engaging, setEngaging] = useState(false);
+  // Open when not null; it keeps the reason that was on screen when the dialog opened.
+  const [releasing, setReleasing] = useState<null | { reason: string | null }>(null);
   const { query, state, readAt } = useKillSwitchView(engage.isPending || release.isPending);
   const view = VIEW[state];
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;
-  const close = () => setDialog(null);
+  // Like the button, the hotkey waits while an engage is being sent. The confirm opens above any other dialog.
+  useKillHotkey(() => {
+    if (!engage.isPending) setEngaging(true);
+  });
   // The reason last sent: offered again only while that engage shows as failed. Cancel forgets it.
   const [lastReason, setLastReason] = useState("");
 
@@ -57,12 +63,18 @@ export function KillSwitchPanel() {
         </p>
         <div className="safety-actions">
           {state === "engaged" && (
-            <Button variant="ghost" onClick={() => setDialog({ kind: "release", reason })}>
+            <Button variant="ghost" onClick={() => setReleasing({ reason })}>
               Release...
             </Button>
           )}
           {/* Offered in every state: engaging is the safe direction and safe to repeat. */}
-          <Button className="safety-stop" disabled={engage.isPending} onClick={() => setDialog({ kind: "engage" })}>
+          <Button
+            className="safety-stop"
+            disabled={engage.isPending}
+            aria-keyshortcuts="Control+Shift+K"
+            title="Shortcut: Ctrl+Shift+K (asks you to confirm)"
+            onClick={() => setEngaging(true)}
+          >
             Engage kill switch
           </Button>
         </div>
@@ -79,18 +91,19 @@ export function KillSwitchPanel() {
       {release.isError && <ErrorView message={failureText(release.error, "Release")} />}
       <Disclosure summary="Why is there a kill switch?">
         It is your emergency stop. Use it if prices, orders or the app look wrong. It blocks new entries. {NOT_CANCELLED} Once saved,
-        it stays on after a restart, and you turn it off by typing the release phrase.
+        it stays on after a restart, and you turn it off by typing the release phrase. Shortcut: Ctrl+Shift+K opens the
+        confirmation to engage; it never engages by itself.
       </Disclosure>
-      {dialog?.kind === "engage" && (
+      {engaging && (
         <EngageDialog
           notCancelled={NOT_CANCELLED}
           initialReason={engage.isError ? lastReason : ""}
           onCancel={() => {
             setLastReason("");
-            close();
+            setEngaging(false);
           }}
           onConfirm={(text) => {
-            close();
+            setEngaging(false);
             setLastReason(text);
             // A write still in flight keeps its place: the state stays unconfirmed until it settles.
             if (!release.isPending) release.reset();
@@ -98,13 +111,13 @@ export function KillSwitchPanel() {
           }}
         />
       )}
-      {dialog?.kind === "release" && (
+      {releasing && (
         <ReleaseDialog
-          reason={dialog.reason}
-          confirmable={state === "engaged" && reason === dialog.reason}
-          onCancel={close}
+          reason={releasing.reason}
+          confirmable={state === "engaged" && reason === releasing.reason}
+          onCancel={() => setReleasing(null)}
           onConfirm={(phrase) => {
-            close();
+            setReleasing(null);
             if (!engage.isPending) engage.reset();
             release.mutate({ phrase });
           }}
