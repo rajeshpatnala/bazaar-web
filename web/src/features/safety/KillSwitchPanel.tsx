@@ -1,14 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "../../api/client";
+import { formatIstClock } from "../../shared/lib/format-ist";
 import { Button } from "../../shared/ui/Button";
 import { Disclosure } from "../../shared/ui/Disclosure";
 import { ErrorView } from "../../shared/ui/StateViews";
 import { Tag, type TagTone } from "../../shared/ui/Tag";
 import { EngageDialog, ReleaseDialog } from "./KillSwitchDialogs";
-import { killSwitchQuery, useKillSwitchWrites, type KillSwitch } from "./queries";
-
-type State = "checking" | "sending" | "unknown" | "unreadable" | "engaged" | "off";
+import { useKillSwitchWrites } from "./queries";
+import { useKillSwitchView, type State } from "./useKillSwitchView";
 
 const NOT_CANCELLED = "Orders already accepted are not cancelled and open positions are not closed.";
 
@@ -29,12 +28,6 @@ const VIEW: Record<State, { tag: string; tone: TagTone; text: string }> = {
   off: { tag: "OFF", tone: "neutral", text: "The kill switch is not blocking orders. Other safety checks still apply." },
 };
 
-/** "off" needs every flag to agree; any doubt reads as engaged or unknown. */
-function stateOf(d: KillSwitch): State {
-  if (!d.readable) return "unreadable";
-  return d.engaged || d.latched ? "engaged" : "off";
-}
-
 /** Only a problem+json refusal is definite. Silence, a timeout (408) or a server fault may follow a saved write. */
 function failureText(e: unknown, action: "Engage" | "Release"): string {
   if (e instanceof ApiError && e.status > 0 && e.status !== 408 && !["unknown", "internal"].includes(e.code)) {
@@ -46,16 +39,10 @@ function failureText(e: unknown, action: "Engage" | "Release"): string {
 }
 
 export function KillSwitchPanel() {
-  const query = useQuery(killSwitchQuery);
   const { engage, release } = useKillSwitchWrites();
   // "release" keeps the reason that was on screen when the dialog opened.
   const [dialog, setDialog] = useState<null | { kind: "engage" } | { kind: "release"; reason: string | null }>(null);
-  // A write in progress, then a failed read, win over cached data: old state is never shown as current.
-  let state: State = "checking";
-  if (engage.isPending || release.isPending) state = "sending";
-  // With no data, a retry goes back to pending; the error count keeps it "unknown" until a read works or the cache is reset.
-  else if (query.isError || (!query.data && query.errorUpdateCount > 0)) state = "unknown";
-  else if (query.data) state = stateOf(query.data);
+  const { query, state, readAt } = useKillSwitchView(engage.isPending || release.isPending);
   const view = VIEW[state];
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;
   const close = () => setDialog(null);
@@ -80,6 +67,8 @@ export function KillSwitchPanel() {
           </Button>
         </div>
       </div>
+      {/* Outside the live region: a new time on every poll is not announced. */}
+      {readAt > 0 && <p className="safety-read-at">read {formatIstClock(readAt)}</p>}
       {reason && (
         <p className="safety-reason">
           Reason: <bdi>{reason}</bdi>

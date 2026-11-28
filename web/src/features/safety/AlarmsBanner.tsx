@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { formatIstIso } from "../../shared/lib/format-ist";
-import { ALARMS_MAX_AGE_MS, alarmsQuery } from "./queries";
+import { alarmsQuery } from "./queries";
+import { MAX_READ_AGE_MS } from "./useKillSwitchView";
 import { useTooOld } from "./useTooOld";
 
 function since(iso: string): string {
@@ -16,7 +17,7 @@ export function AlarmsBanner() {
   const query = useQuery(alarmsQuery);
   const alarms = query.data ?? [];
   // A hung read changes nothing on screen by itself, so the last good read also expires by age.
-  const tooOld = useTooOld(query.dataUpdatedAt, ALARMS_MAX_AGE_MS);
+  const tooOld = useTooOld(query.dataUpdatedAt, MAX_READ_AGE_MS);
   // With no data, a retry goes back to pending; the error count keeps it "unknown" until a read works.
   const unknown = query.isError || tooOld || (!query.data && query.errorUpdateCount > 0);
   if (query.isPending && !unknown) {
