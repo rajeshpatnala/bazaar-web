@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { formatIstIso } from "../../shared/lib/format-ist";
-import { MAX_READ_AGE_MS, alarmsQuery } from "./queries";
+import { alarmsQuery } from "./queries";
+import { MAX_READ_AGE_MS } from "./useKillSwitchView";
 import { useTooOld } from "./useTooOld";
 
 function since(iso: string): string {

@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "../api/client";
 import { authMeQuery } from "../api/queries";
 import { killSwitchQuery } from "../features/safety/queries";
+import { MAX_READ_AGE_MS } from "../features/safety/useKillSwitchView";
+import { useTooOld } from "../features/safety/useTooOld";
 import { SessionEnded } from "./SessionEnded";
 
 /** Renders children only with a live session; the disclaimer lives outside the gate. */
@@ -15,6 +17,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   if (me.isSuccess && ended) setEnded(false);
   // Only watches the kill switch panel's poll (never fetches): a read newer than the failure shows the server answers.
   const poll = useQuery({ ...killSwitchQuery, enabled: false });
+  const pollTooOld = useTooOld(poll.dataUpdatedAt, MAX_READ_AGE_MS); // a hung poll stops being proof
   const [failedAt, setFailedAt] = useState(0); // when this run of failed probes began
   if (me.isError && !failedAt) setFailedAt(me.errorUpdatedAt);
   if (me.isSuccess && failedAt) setFailedAt(0);
@@ -26,7 +29,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   if (!me.data) return unreachable;
   return (
     <>
-      {me.isError && !(poll.isSuccess && poll.dataUpdatedAt > failedAt) && unreachable}
+      {me.isError && !(poll.isSuccess && !pollTooOld && poll.dataUpdatedAt > failedAt) && unreachable}
       {children}
     </>
   );
