@@ -3,7 +3,18 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])';
 
 /** Accessible dialog: labelled, Esc closes, Tab is trapped, focus returns to the opener. */
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({
+  title,
+  onClose,
+  anchorTop,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  /** Keeps the top edge still, so content added lower down does not move what is above it. */
+  anchorTop?: boolean;
+  children: ReactNode;
+}) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -46,7 +57,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   }, []);
 
   return (
-    <div className="ui-backdrop">
+    <div className={anchorTop ? "ui-backdrop ui-backdrop-top" : "ui-backdrop"}>
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="ui-modal">
         <h2 id={titleId}>{title}</h2>
         {children}

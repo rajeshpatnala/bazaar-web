@@ -59,6 +59,8 @@ export function KillSwitchPanel() {
   const view = VIEW[state];
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;
   const close = () => setDialog(null);
+  // The reason last sent: offered again only while that engage shows as failed. Cancel forgets it.
+  const [lastReason, setLastReason] = useState("");
 
   return (
     <section className={`safety-panel safety-${state}`} aria-label="Kill switch">
@@ -93,9 +95,14 @@ export function KillSwitchPanel() {
       {dialog?.kind === "engage" && (
         <EngageDialog
           notCancelled={NOT_CANCELLED}
-          onCancel={close}
+          initialReason={engage.isError ? lastReason : ""}
+          onCancel={() => {
+            setLastReason("");
+            close();
+          }}
           onConfirm={(text) => {
             close();
+            setLastReason(text);
             // A write still in flight keeps its place: the state stays unconfirmed until it settles.
             if (!release.isPending) release.reset();
             engage.mutate(text);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { delay, http, HttpResponse } from "msw";
 import { createMemoryRouter } from "react-router";
@@ -413,6 +413,107 @@ describe("engage reason", () => {
     const p = await panel();
     await openEngage(p, "old text");
     await clickInDialog("Cancel");
+    const d = await openEngage(p, "");
+    expect(within(d).getByLabelText("Reason (optional)")).toHaveValue("");
+  });
+
+  /** Records each engage body; `reply` answers them all. */
+  function countEngages(reply: () => Response = () => HttpResponse.json(killSwitchOn)) {
+    const sent: unknown[] = [];
+    server.use(
+      http.post(`${KS}/engage`, async ({ request }) => {
+        sent.push(await request.json());
+        return reply();
+      }),
+    );
+    return sent;
+  }
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
+
+  it.each([
+    ["the typed reason", "bad prices", "bad prices"],
+    ["a blank reason when it is 501 bytes", "a".repeat(501), ""],
+  ])("engages once on Enter in the box, with %s", async (_n, typed, reason) => {
+    const sent = countEngages();
+    renderApp();
+    const d = await openEngage(await panel(), typed);
+    await userEvent.type(within(d).getByLabelText("Reason (optional)"), "{Enter}");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await settle();
+    expect(sent).toEqual([{ reason }]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["an input method is composing", { isComposing: true }],
+    ["Safari ends a composition", { keyCode: 229 }],
+    ["the key is repeating", { repeat: true }],
+    ["another key is pressed", { key: "a" }],
+  ])("sends nothing from the box when %s", async (_n, init) => {
+    const sent = countEngages();
+    renderApp();
+    const d = await openEngage(await panel(), "bad prices");
+    fireEvent.keyDown(within(d).getByLabelText("Reason (optional)"), { key: "Enter", ...init });
+    await settle();
+    expect(sent).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeVisible();
+  });
+
+  it("turns spell check off and says the reason is recorded, so no secrets", async () => {
+    renderApp();
+    const d = await openEngage(await panel(), "");
+    const input = within(d).getByLabelText("Reason (optional)");
+    expect(input).toHaveAttribute("spellcheck", "false");
+    expect(input).toHaveAccessibleDescription(
+      /Enter in this box does the same.*recorded in logs and history, so do not type passwords, keys or tokens\./,
+    );
+  });
+
+  it("keeps the warning attached to the box and to Engage now while the reason is too long", async () => {
+    renderApp();
+    const d = await openEngage(await panel(), "a".repeat(501));
+    const input = within(d).getByLabelText("Reason (optional)");
+    const now = within(d).getByRole("button", { name: "Engage now" });
+    expect(input).toHaveAccessibleDescription(/will not be saved.*recorded in logs/);
+    expect(now).toHaveAccessibleDescription(/will not be saved/);
+    await userEvent.type(input, "{Backspace}");
+    expect(input).not.toHaveAccessibleDescription(/will not be saved/);
+    expect(now).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("is anchored at the top, so the warning cannot move the buttons", async () => {
+    renderApp();
+    const d = await openEngage(await panel(), "");
+    expect(d.parentElement).toHaveClass("ui-backdrop", "ui-backdrop-top");
+  });
+
+  it("offers the reason of a failed engage again, until Cancel", async () => {
+    const sent = countEngages(() => problem(500, "internal", "Something went wrong."));
+    renderApp();
+    const p = await panel();
+    await shows(p, "OFF");
+    await userEvent.click(within(await openEngage(p, "bad prices")).getByRole("button", { name: "Engage now" }));
+    await within(p).findByText(/result is unknown/);
+    await waitFor(() => expect(engageBtn(p)).toBeEnabled());
+    let d = await openEngage(p, "");
+    expect(within(d).getByLabelText("Reason (optional)")).toHaveValue("bad prices");
+    await userEvent.click(within(d).getByRole("button", { name: "Engage now" })); // nothing waits on the box
+    await waitFor(() => expect(sent).toEqual([{ reason: "bad prices" }, { reason: "bad prices" }]));
+    await within(p).findByText(/result is unknown/);
+    await waitFor(() => expect(engageBtn(p)).toBeEnabled());
+    await openEngage(p, "");
+    await clickInDialog("Cancel");
+    d = await openEngage(p, "");
+    expect(within(d).getByLabelText("Reason (optional)")).toHaveValue("");
+  });
+
+  it("does not offer the reason again after an engage that worked", async () => {
+    const sent = countEngages();
+    renderApp();
+    const p = await panel();
+    await userEvent.click(within(await openEngage(p, "bad prices")).getByRole("button", { name: "Engage now" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() => expect(engageBtn(p)).toBeEnabled());
     const d = await openEngage(p, "");
     expect(within(d).getByLabelText("Reason (optional)")).toHaveValue("");
   });
