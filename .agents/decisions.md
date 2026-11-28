@@ -27,3 +27,4 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-11-25 F10 CR-183-4 (tech lead): defer: BZ-512. An Idempotency-Key replays every outcome that finished the intent; a failed write after pending_approval must not answer "Nothing changed; retry". Both before BZ-509 connects the UI to approvals and before live-trading. A client treats 409 as neither placed nor not-sent and re-reads the order.
 - 2026-11-28 F13 kill switch (owner): reason optional, 500-byte cap; if too long, Engage now stays enabled and engages with a blank reason, with a warning shown beforehand that it will not be saved.
 - 2026-11-28 F13 kill switch (owner): Enter in the reason box engages, same as Engage now (a too-long reason still engages blank).
+- 2026-11-28 (owner): kill switch hotkey is Ctrl+Shift+K (opens the confirm only). A slim pinned top bar with the kill switch status and stop button is approved; no other pinned UI (row 44b).
