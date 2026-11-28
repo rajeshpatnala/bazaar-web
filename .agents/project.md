@@ -55,5 +55,5 @@ Branches: integration `develop`, release `main` (both exist). Feature PRs -> `de
 - No hardcoded lot/tick sizes, expiries, holidays, ban lists or charge rates; load from the instrument master and `config/*.toml`.
 - No look-ahead in backtests; `paper` is the default mode; every order path goes through DecisionGate plus approval.
 - Agents never touch real data stores, the live broker or `data/`; tests use fakes, mocks and temp dirs.
-- Owner rules in `.agents/owner-rules.md` apply everywhere (no sticky/scroll-jacking UI; each section fits the desktop viewport).
+- Owner rules in `.agents/owner-rules.md` apply everywhere (no sticky/scroll-jacking UI, except the slim kill switch bar the owner approved 2026-11-28; each section fits the desktop viewport).
 - UI: light premium look (owner chose preview B, `previews/B-light-premium.html`, 2026-11-20); React 19 + Vite.
