@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { delay, http, HttpResponse } from "msw";
 import { setCsrfToken } from "../../api/client";
+import { keys } from "../../api/keys";
 import { DISCLAIMER } from "../../shared/disclaimer";
 import { server } from "../../mocks/server";
 import { renderApp } from "../../test/render";
@@ -29,7 +30,9 @@ describe("alarms banner", () => {
       }),
     );
     renderApp();
-    await screen.findByText("Checking alarms...");
+    const checking = await screen.findByText("Checking alarms...");
+    expect(checking).toHaveAttribute("role", "status");
+    expect(checking).toHaveClass("safety-alarm-checking");
     answer();
     await waitFor(() => expect(screen.queryByText(/alarm/i)).toBeNull());
   });
@@ -111,6 +114,63 @@ describe("alarms banner", () => {
     await vi.advanceTimersByTimeAsync(5_100);
     await screen.findByText("Alarms unknown.");
     expect(screen.getByRole("alert")).not.toHaveTextContent("out of date");
+  });
+
+  describe("age limit, when no new read result arrives", () => {
+    /** The first read answers; every later one hangs, and its 10 s abort never fires. */
+    async function readOnceThenHang(list: object[]) {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+      let reads = 0;
+      server.use(http.get(URL, () => (++reads === 1 ? HttpResponse.json(list) : delay("infinite"))));
+      const { client } = renderApp({ route: "/nope" });
+      await waitFor(() => expect(client.getQueryData(keys.alarms)).toEqual(list));
+      return () => reads;
+    }
+
+    it("stops showing an empty list as all clear", async () => {
+      const reads = await readOnceThenHang([]);
+      await act(() => vi.advanceTimersByTimeAsync(13_000));
+      expect(reads()).toBe(2);
+      expect(screen.queryByText(/alarm/i)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(screen.getByRole("alert")).toHaveTextContent("Alarms unknown.");
+      expect(screen.getByRole("alert")).not.toHaveTextContent("out of date");
+    });
+
+    it("labels a non-empty list out of date", async () => {
+      await readOnceThenHang([alarm]);
+      await screen.findByText("1 alarm needs attention");
+      await act(() => vi.advanceTimersByTimeAsync(16_000));
+      expect(screen.getByRole("alert")).toHaveTextContent("Alarms unknown.");
+      expect(screen.getByRole("alert")).toHaveTextContent("may be out of date");
+      expect(screen.getByRole("alert")).toHaveTextContent("is blocked");
+    });
+
+    it.each([
+      ["jumps ahead (sleep or a throttled tab)", 600_000],
+      ["is set back", -600_000],
+    ])("says unknown within a second when the clock %s", async (_n, jump) => {
+      await readOnceThenHang([]);
+      vi.setSystemTime(Date.now() + jump);
+      await act(() => vi.advanceTimersByTimeAsync(1_100));
+      expect(screen.getByRole("alert")).toHaveTextContent("Alarms unknown.");
+    });
+  });
+
+  it("never ages out while reads keep working, and clears after a late good read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderApp({ route: "/nope" });
+    await screen.findByRole("region", { name: "Kill switch" });
+    for (let n = 0; n < 40; n += 1) {
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(screen.queryByText("Alarms unknown.")).toBeNull();
+    }
+    vi.setSystemTime(Date.now() + 600_000);
+    await act(() => vi.advanceTimersByTimeAsync(1_100));
+    await screen.findByText("Alarms unknown.");
+    await act(() => vi.advanceTimersByTimeAsync(5_100));
+    await waitFor(() => expect(screen.queryByText("Alarms unknown.")).toBeNull());
   });
 
   it("gives up a hung read after 10 s and says unknown", async () => {

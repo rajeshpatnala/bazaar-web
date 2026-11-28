@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { formatIstIso } from "../../shared/lib/format-ist";
-import { alarmsQuery } from "./queries";
+import { ALARMS_MAX_AGE_MS, alarmsQuery } from "./queries";
+import { useTooOld } from "./useTooOld";
 
 function since(iso: string): string {
   try {
@@ -14,9 +15,17 @@ function since(iso: string): string {
 export function AlarmsBanner() {
   const query = useQuery(alarmsQuery);
   const alarms = query.data ?? [];
+  // A hung read changes nothing on screen by itself, so the last good read also expires by age.
+  const tooOld = useTooOld(query.dataUpdatedAt, ALARMS_MAX_AGE_MS);
   // With no data, a retry goes back to pending; the error count keeps it "unknown" until a read works.
-  const unknown = query.isError || (!query.data && query.errorUpdateCount > 0);
-  if (query.isPending && !unknown) return <p className="safety-alarm-meta">Checking alarms...</p>;
+  const unknown = query.isError || tooOld || (!query.data && query.errorUpdateCount > 0);
+  if (query.isPending && !unknown) {
+    return (
+      <p role="status" className="safety-alarm-checking">
+        Checking alarms...
+      </p>
+    );
+  }
   if (!unknown && alarms.length === 0) return null;
   return (
     <div role="alert" className="safety-alarms">

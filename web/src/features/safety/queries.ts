@@ -47,6 +47,9 @@ export const killSwitchQuery = queryOptions({
   ...live,
 });
 
+/** One poll interval plus one read's time limit: past this age the last read no longer counts as current. */
+export const ALARMS_MAX_AGE_MS = POLL_MS + TIMEOUT_MS;
+
 export const alarmsQuery = queryOptions({
   queryKey: keys.alarms,
   queryFn: async ({ signal }) => {
