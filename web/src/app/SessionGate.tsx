@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "../api/client";
 import { authMeQuery } from "../api/queries";
+import { killSwitchQuery } from "../features/safety/queries";
 import { SessionEnded } from "./SessionEnded";
 
 /** Renders children only with a live session; the disclaimer lives outside the gate. */
@@ -12,14 +13,20 @@ export function SessionGate({ children }: { children: ReactNode }) {
   const unauthorised = me.error instanceof ApiError && me.error.status === 401;
   if (unauthorised && !ended) setEnded(true);
   if (me.isSuccess && ended) setEnded(false);
+  // Only watches the kill switch panel's poll (never fetches): a read newer than the failure shows the server answers.
+  const poll = useQuery({ ...killSwitchQuery, enabled: false });
+  const [failedAt, setFailedAt] = useState(0); // when this run of failed probes began
+  if (me.isError && !failedAt) setFailedAt(me.errorUpdatedAt);
+  if (me.isSuccess && failedAt) setFailedAt(0);
   if (unauthorised || (ended && !me.isSuccess)) return <SessionEnded />;
-  if (me.isPending) return <p>Checking session...</p>;
+  // A repeat of a probe that never worked is pending again; it keeps saying "cannot reach" meanwhile.
+  if (me.isPending && me.errorUpdateCount === 0) return <p>Checking session...</p>;
   const unreachable = <p role="alert">Cannot reach the Bazaar server. Is the app still running?</p>;
   // Gate on data, not on the latest error: a failed later probe must not remove the kill switch.
   if (!me.data) return unreachable;
   return (
     <>
-      {me.isError && unreachable}
+      {me.isError && !(poll.isSuccess && poll.dataUpdatedAt > failedAt) && unreachable}
       {children}
     </>
   );

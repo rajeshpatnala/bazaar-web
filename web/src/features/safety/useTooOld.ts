@@ -4,20 +4,35 @@ const RECHECK_MS = 1_000;
 
 /**
  * True once the read stamped `readAt` (epoch ms, 0 = never read) is `maxAgeMs` old, even if nothing else re-renders.
- * The clock is read again at least every second, because sleep and tab throttling delay long timers. A clock set back
- * makes the age unknowable, so that counts as too old as well.
+ * The age is the clock now minus that stamp, checked on first render, at least every second (sleep and tab throttling
+ * delay long timers) and when the tab is shown again. A clock set back makes the age unknowable, so that counts as too
+ * old as well, until a newer read arrives.
  */
 export function useTooOld(readAt: number, maxAgeMs: number): boolean {
-  const [oldStamp, setOldStamp] = useState(0);
+  // A cached read that is already old is never painted as current, not even for the first frame.
+  const [oldStamp, setOldStamp] = useState(() => (readAt && Date.now() - readAt >= maxAgeMs ? readAt : 0));
   useEffect(() => {
     if (!readAt) return;
+    let seen = Date.now();
+    let t: ReturnType<typeof setTimeout> | undefined;
     const check = () => {
-      const age = Date.now() - readAt;
-      if (age >= maxAgeMs || age < -RECHECK_MS) setOldStamp(readAt);
-      else t = setTimeout(check, Math.min(maxAgeMs - age, RECHECK_MS));
+      clearTimeout(t);
+      const now = Date.now();
+      const age = now - readAt;
+      // A step back smaller than the read's age leaves the age positive, so the clock is also compared with itself.
+      if (age >= maxAgeMs || age < -RECHECK_MS || now < seen - RECHECK_MS) {
+        setOldStamp(readAt);
+        return;
+      }
+      seen = now;
+      t = setTimeout(check, Math.min(maxAgeMs - age, RECHECK_MS));
     };
-    let t = setTimeout(check, 0);
-    return () => clearTimeout(t);
+    t = setTimeout(check, 0);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [readAt, maxAgeMs]);
   return readAt !== 0 && oldStamp === readAt;
 }
