@@ -444,7 +444,8 @@
         "web/src/**/*approval*",
         "web/src/**/*Order*",
         "web/src/**/*KillSwitch*",
-        "web/src/**/*kill-switch*"
+        "web/src/**/*kill-switch*",
+        "web/src/features/safety/**"
       ],
       "envelope_checklist": [
         {
