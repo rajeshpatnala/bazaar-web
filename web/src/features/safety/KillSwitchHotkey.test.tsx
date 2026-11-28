@@ -1,21 +1,21 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { delay, http, HttpResponse } from "msw";
 import { setCsrfToken } from "../../api/client";
-import { killSwitchOn } from "../../mocks/safety";
+import { killSwitchOff, killSwitchOn } from "../../mocks/safety";
 import { server } from "../../mocks/server";
 import { renderApp } from "../../test/render";
 
 const KS = "/api/v1/killswitch";
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const readCss = (file: string) => readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 /** The declarations of the first rule for a selector, in any order and layout. */
 function rule(file: string, selector: string): string[] {
-  const css = readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const body = new RegExp(`(?:^|\\n)${selector.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)![1]!;
+  const body = new RegExp(`(?:^|\\n)${selector.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(readCss(file))![1]!;
   return body.split(";").map((d) => d.replace(/\s+/g, " ").trim()).filter(Boolean);
 }
 const barOf = (p: HTMLElement) => p.querySelector<HTMLElement>(".safety-bar")!;
@@ -44,6 +44,7 @@ function countWrites() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   setCsrfToken(null);
 });
 
@@ -54,11 +55,11 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     const p = await panel();
     await shows(p, "OFF");
     expect(engageBtn(p)).toHaveAttribute("aria-keyshortcuts", "Control+Shift+K");
-    expect(barOf(p)).toBeInTheDocument(); // one owner of the hotkey, also with the pinned bar mounted
+    expect(screen.getAllByRole("region", { name: "Kill switch" })).toHaveLength(1);
     hotkey();
     hotkey(); // pressing it again opens no second dialog and confirms nothing
     await settle();
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1); // one owner of the hotkey, also with the pinned bar mounted
     expect(within(engageDialog()!).getByRole("button", { name: "Cancel" })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await settle();
@@ -226,6 +227,15 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
   });
 
+  it.each(closings.slice(0, 2))("%s puts focus on the pinned button without moving the page", async (_n, closeConfirm) => {
+    renderApp();
+    const p = await panel();
+    hotkey();
+    const focus = vi.spyOn(engageBtn(p), "focus");
+    await closeConfirm();
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  });
+
   it("opens from another page with no dialog open", async () => {
     renderApp({ route: "/ideas" });
     await screen.findAllByRole("button", { name: "Review paper order" });
@@ -312,13 +322,94 @@ describe("pinned stop bar", () => {
 
   // jsdom lays nothing out, so the rules that make it stick are pinned here; the real-browser look is in T2.
   it("is the one sticky rule, with nothing that stops it sticking", () => {
-    const all = ["shared/ui/ui.css", "styles.css"].map((f) => readFileSync(resolve(SRC, f), "utf8")).join("");
+    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".css"));
+    const all = files.map(readCss).join("\n");
     expect(all.match(/position:\s*sticky/g)).toHaveLength(1);
     expect(rule("shared/ui/ui.css", ".safety-bar")).toEqual(
       expect.arrayContaining(["position: sticky", "top: 0", "z-index: 5"]),
     );
     expect(rule("shared/ui/ui.css", ".safety-panel")).toContain("display: contents");
-    expect(rule("styles.css", ".shell-main").join()).not.toContain("overflow");
-    expect(rule("styles.css", "html")).toContain("scroll-padding-top: 7.5rem");
+    // No rule, also inside @media, may make an element around the bar clip or scroll.
+    const around = /^(html|body|main|:root|\*)(?![\w-])|\.shell(-main)?(?![\w-])/;
+    const scrollers = [...all.matchAll(/([^{};]+)\{([^{}]*)\}/g)]
+      .filter(([, list]) => list!.split(",").some((one) => around.test(one.trim().split(/[\s>+~]+/).pop()!)))
+      .flatMap(([, , body]) => body!.match(/(?<![\w-])overflow(-[xy])?\s*:[^;]*/g) ?? [])
+      .filter((declaration) => !/:\s*(visible|clip)(\s+(visible|clip))?\s*$/.test(declaration));
+    expect(scrollers).toEqual([]);
+    expect(rule("styles.css", "html")).toEqual(
+      expect.arrayContaining(["scroll-padding-top: 7.5rem", "scroll-padding-bottom: 6rem"]),
+    );
+  });
+});
+
+// CR-212-1: the failure text scrolls with the page, while the bar the owner pressed stays on screen.
+describe("a failure seen from the pinned bar", () => {
+  const refused = (status: number) => HttpResponse.json({ status, code: "refused" }, { status });
+  /** The box around the failure, once it has appeared in the kill switch panel. */
+  const failureIn = async (p: HTMLElement) => (await within(p).findByRole("alert")).parentElement!;
+  const engageNow = () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Engage now" }));
+
+  it("has focus, and scrolls into view, before the bar can show OFF again", async () => {
+    let failed = false;
+    let answer = () => {};
+    const held = new Promise<void>((done) => (answer = done));
+    server.use(
+      http.get(KS, async () => {
+        if (failed) await held;
+        return HttpResponse.json(killSwitchOff);
+      }),
+      http.post(`${KS}/engage`, () => {
+        failed = true;
+        return refused(500);
+      }),
+    );
+    renderApp();
+    const p = await panel();
+    await shows(p, "OFF");
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    fireEvent.click(engageBtn(p));
+    await engageNow();
+    const failure = await failureIn(p);
+    expect(failure).toHaveFocus();
+    expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(failure)]).toEqual([]); // no preventScroll
+    expect(within(barOf(p)).queryByText("OFF")).toBeNull();
+    answer();
+    await waitFor(() => expect(within(barOf(p)).getByText("OFF")).toBeVisible());
+    expect(failure).toHaveFocus();
+  });
+
+  it("has focus when a release fails", async () => {
+    server.use(http.get(KS, () => HttpResponse.json(killSwitchOn)), http.post(`${KS}/release`, () => refused(500)));
+    renderApp();
+    const p = await panel();
+    await userEvent.click(await within(p).findByRole("button", { name: "Release..." }));
+    await userEvent.type(screen.getByLabelText("Release phrase"), "a phrase");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm release" }));
+    expect(await failureIn(p)).toHaveFocus();
+  });
+
+  it("has focus when the session-ended text appears", async () => {
+    server.use(http.get(KS, () => refused(401)));
+    renderApp();
+    const text = await within(await panel()).findByText(/^Your session has ended/);
+    expect(text.parentElement).toHaveFocus();
+  });
+
+  it("leaves focus in an open dialog, and still announces itself", async () => {
+    let fail = () => {};
+    const held = new Promise<void>((done) => (fail = done));
+    server.use(http.post(`${KS}/engage`, () => held.then(() => refused(500))));
+    renderApp({ route: "/ideas" });
+    const open = (await screen.findAllByRole("button", { name: "Review paper order" }))[0]!;
+    const p = await panel();
+    hotkey();
+    await engageNow();
+    await userEvent.click(open);
+    const review = await screen.findByRole("dialog", { name: "Review paper order" });
+    fail();
+    const failure = await failureIn(p); // role="alert"
+    await settle();
+    expect(failure).not.toHaveFocus();
+    expect(review).toContainElement(document.activeElement as HTMLElement);
   });
 });

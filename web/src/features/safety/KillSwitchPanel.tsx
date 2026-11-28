@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../../api/client";
 import { formatIstClock } from "../../shared/lib/format-ist";
 import { Button } from "../../shared/ui/Button";
@@ -29,6 +29,19 @@ function failureText(e: unknown, action: "Engage" | "Release"): string {
   return action === "Engage"
     ? "Engage: no clear answer from the server, so the result is unknown. Engage again unless the state above shows ENGAGED."
     : "Release: no clear answer from the server, so the result is unknown. Check the state above.";
+}
+
+/** Takes focus as it appears, so the page scrolls to it from the pinned bar. An open dialog keeps focus. */
+function Failure({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!document.querySelector('[role="dialog"]')) box.current!.focus();
+  }, []);
+  return (
+    <div ref={box} tabIndex={-1}>
+      {children}
+    </div>
+  );
 }
 
 export function KillSwitchPanel() {
@@ -88,9 +101,11 @@ export function KillSwitchPanel() {
             Reason: <bdi>{reason}</bdi>
           </p>
         )}
-        {query.error instanceof ApiError && query.error.status === 401 && <p>Your session has ended. Open Bazaar again from its login link.</p>}
-        {engage.isError && <ErrorView message={failureText(engage.error, "Engage")} />}
-        {release.isError && <ErrorView message={failureText(release.error, "Release")} />}
+        {query.error instanceof ApiError && query.error.status === 401 && (
+          <Failure><p>Your session has ended. Open Bazaar again from its login link.</p></Failure>
+        )}
+        {engage.isError && <Failure><ErrorView message={failureText(engage.error, "Engage")} /></Failure>}
+        {release.isError && <Failure><ErrorView message={failureText(release.error, "Release")} /></Failure>}
         <Disclosure summary="Why is there a kill switch?">
           It is your emergency stop. Use it if prices, orders or the app look wrong. It blocks new entries. {NOT_CANCELLED} Once saved,
           it stays on after a restart, and you turn it off by typing the release phrase. Shortcut: Ctrl+Shift+K opens the

@@ -6,6 +6,7 @@
 }
 html {
   scroll-padding-top: 7.5rem; /* a focused control scrolls clear of the pinned stop bar, also when it wraps */
+  scroll-padding-bottom: 6rem; /* and of the fixed disclaimer, which wraps on narrow screens */
 }
 body {
   margin: 0;
