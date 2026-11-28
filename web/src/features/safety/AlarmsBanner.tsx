@@ -14,11 +14,13 @@ function since(iso: string): string {
 export function AlarmsBanner() {
   const query = useQuery(alarmsQuery);
   const alarms = query.data ?? [];
-  if (query.isPending) return <p className="safety-alarm-meta">Checking alarms...</p>;
-  if (!query.isError && alarms.length === 0) return null;
+  // With no data, a retry goes back to pending; the error count keeps it "unknown" until a read works.
+  const unknown = query.isError || (!query.data && query.errorUpdateCount > 0);
+  if (query.isPending && !unknown) return <p className="safety-alarm-meta">Checking alarms...</p>;
+  if (!unknown && alarms.length === 0) return null;
   return (
     <div role="alert" className="safety-alarms">
-      {query.isError && (
+      {unknown && (
         <p>
           <strong>Alarms unknown.</strong> The alarm list cannot be read, so do not assume all is well.
           {alarms.length > 0 && " Below is the last list that was read; it may be out of date."}
