@@ -22,6 +22,15 @@ const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).ge
 
 const clickInDialog = async (name: string) =>
   userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
+async function openEngage(p: HTMLElement, reason: string) {
+  await userEvent.click(engageBtn(p));
+  const d = await screen.findByRole("dialog");
+  if (reason) {
+    await userEvent.click(within(d).getByLabelText("Reason (optional)"));
+    await userEvent.paste(reason);
+  }
+  return d;
+}
 async function engage(p: HTMLElement) {
   await userEvent.click(engageBtn(p));
   await clickInDialog("Engage now");
@@ -326,5 +335,85 @@ describe("engage", () => {
     await within(p).findByText(/Cannot confirm the state/);
     expect(within(p).queryByText("OFF")).toBeNull();
     expect(engageBtn(p)).toBeEnabled();
+  });
+});
+
+describe("engage reason", () => {
+  /** Opens the dialog, enters the reason, clicks "Engage now" once and returns what was POSTed. */
+  async function sentFor(reason: string) {
+    const sent: unknown[] = [];
+    server.use(
+      http.post(`${KS}/engage`, async ({ request }) => {
+        sent.push(await request.json());
+        return HttpResponse.json(killSwitchOn);
+      }),
+    );
+    renderApp();
+    const d = await openEngage(await panel(), reason);
+    const warned = within(d).queryByRole("alert")?.textContent ?? null;
+    const now = within(d).getByRole("button", { name: "Engage now" });
+    expect(now).toBeEnabled();
+    await userEvent.click(now);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    return { body: sent[0], warned };
+  }
+
+  // "é" is 2 bytes, "₹" (the rupee sign) 3 and "\u{1f6d1}" 4, so characters and bytes differ.
+  it.each([
+    ["empty text", ""],
+    ["plain text", "bad prices"],
+    ["500 one-byte characters", "a".repeat(500)],
+    ["250 two-byte characters", "é".repeat(250)],
+    ["rupee signs making 500 bytes", "₹".repeat(166) + "ab"],
+    ["125 four-byte characters", "\u{1f6d1}".repeat(125)],
+  ])("sends %s as typed, with no warning", async (_n, reason) => {
+    expect(await sentFor(reason)).toEqual({ body: { reason }, warned: null });
+  });
+
+  it.each([
+    ["501 one-byte characters", "a".repeat(501)],
+    ["251 two-byte characters", "é".repeat(251)],
+    ["501 bytes in 251 characters", "é".repeat(250) + "a"],
+    ["rupee signs making 501 bytes", "₹".repeat(167)],
+    ["four-byte characters making 501 bytes", "\u{1f6d1}".repeat(125) + "a"],
+  ])("warns beforehand about %s and engages with a blank reason", async (_n, reason) => {
+    const { body, warned } = await sentFor(reason);
+    expect(body).toEqual({ reason: "" });
+    expect(warned).toContain("over 500 bytes, so it will not be saved: Engage now engages with a blank reason.");
+  });
+
+  it("keeps the too-long text uncut, and drops the warning once it is short enough", async () => {
+    renderApp();
+    const d = await openEngage(await panel(), "a".repeat(501));
+    const input = within(d).getByLabelText("Reason (optional)");
+    expect(input).toHaveValue("a".repeat(501));
+    await userEvent.type(input, "{Backspace}");
+    expect(within(d).queryByRole("alert")).toBeNull();
+  });
+
+  it("replaces a lone half of a character pair, which the server could not read", async () => {
+    expect((await sentFor("stop \ud800")).body).toEqual({ reason: "stop �" });
+  });
+
+  it("adds no step: first focus and one Tab to Engage now are as before, with the box after the buttons", async () => {
+    renderApp();
+    const d = await openEngage(await panel(), "");
+    expect(within(d).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.tab();
+    const now = within(d).getByRole("button", { name: "Engage now" });
+    expect(now).toHaveFocus();
+    const input = within(d).getByLabelText("Reason (optional)");
+    expect(now.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input).not.toBeRequired();
+  });
+
+  it("starts empty again after Cancel", async () => {
+    renderApp();
+    const p = await panel();
+    await openEngage(p, "old text");
+    await clickInDialog("Cancel");
+    const d = await openEngage(p, "");
+    expect(within(d).getByLabelText("Reason (optional)")).toHaveValue("");
   });
 });
