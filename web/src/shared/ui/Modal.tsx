@@ -11,19 +11,27 @@ export function Modal({
   title,
   onClose,
   anchorTop,
+  returnFocus,
   children,
 }: {
   title: string;
   onClose: () => void;
   /** Keeps the top edge still, so content added lower down does not move what is above it. */
   anchorTop?: boolean;
+  /**
+   * When set, closing never gives focus back to the opener, which may be an action button such as Approve: the next Enter
+   * would press it. Focus goes to the dialog underneath (the box itself), or with none open to the element returned here.
+   */
+  returnFocus?: (() => HTMLElement | null) | undefined;
   children: ReactNode;
 }) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
+  const returnRef = useRef(returnFocus);
   useEffect(() => {
     closeRef.current = onClose;
+    returnRef.current = returnFocus;
   });
 
   useEffect(() => {
@@ -47,7 +55,8 @@ export function Modal({
       const first = items[0]!;
       const last = items[items.length - 1]!;
       const active = document.activeElement;
-      if (e.shiftKey && (active === first || !node.contains(active))) {
+      // From the box itself, Shift+Tab would otherwise leave the dialog.
+      if (e.shiftKey && (active === first || active === node || !node.contains(active))) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && (active === last || !node.contains(active))) {
@@ -59,11 +68,16 @@ export function Modal({
     return () => {
       document.removeEventListener("keydown", onKeyDown);
       const wasTop = stack[stack.length - 1] === node;
-      stack.splice(stack.indexOf(node), 1);
+      const at = stack.indexOf(node);
+      if (at >= 0) stack.splice(at, 1); // -1 would remove another dialog's entry
       if (!wasTop) return; // a dialog closing underneath must not take focus from the one on top
+      const below = stack[stack.length - 1];
+      if (returnRef.current) {
+        (below ?? returnRef.current())?.focus();
+        return;
+      }
       opener?.focus?.();
       // The opener may be gone or disabled by now; focus then stays in the dialog that is left.
-      const below = stack[stack.length - 1];
       if (below && !below.contains(document.activeElement)) below.focus();
     };
   }, []);

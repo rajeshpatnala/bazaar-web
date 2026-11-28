@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -88,7 +89,7 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     expect(approvals).toBe(1);
   });
 
-  it("works while typing the release phrase, releases nothing and gives the box back on Cancel", async () => {
+  it("works while typing the release phrase, releases nothing and keeps the phrase on Cancel", async () => {
     const sent = countWrites();
     server.use(http.get(KS, () => HttpResponse.json(killSwitchOn)));
     renderApp();
@@ -100,7 +101,8 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     expect(engageDialog()).not.toBeNull();
     expect(box).toHaveValue("a phrase");
     await userEvent.click(within(engageDialog()!).getByRole("button", { name: "Cancel" }));
-    expect(box).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Release the kill switch" })).toHaveFocus();
+    expect(box).toHaveValue("a phrase");
     expect(sent).toEqual({ engage: 0, release: 0 });
   });
 
@@ -124,6 +126,107 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     await shows(await panel(), "UNKNOWN");
     hotkey();
     expect(engageDialog()).not.toBeNull();
+  });
+
+  const closings: [string, () => unknown][] = [
+    ["Cancel", () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Cancel" }))],
+    ["Escape", () => userEvent.keyboard("{Escape}")],
+    ["Engage now", () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Engage now" }))],
+    ["Enter in the reason box", () => userEvent.type(within(engageDialog()!).getByLabelText("Reason (optional)"), "{Enter}")],
+  ];
+  /** Tabs until the button has focus, as a keyboard user would. */
+  async function tabTo(button: HTMLElement) {
+    for (let i = 0; i < 20 && document.activeElement !== button; i += 1) await userEvent.tab();
+    expect(button).toHaveFocus();
+  }
+  /** Two presses, then a held key. */
+  async function pressEnterAgain() {
+    await userEvent.keyboard("{Enter}{Enter}");
+    await userEvent.keyboard("{Enter>5/}");
+    await settle();
+  }
+
+  it.each(closings)("after %s over the order review, Enter cannot approve", async (_n, closeConfirm) => {
+    countWrites();
+    let approvals = 0;
+    server.use(
+      http.post("/api/v1/approvals/:id/approve", () => {
+        approvals += 1;
+        return delay("infinite");
+      }),
+    );
+    renderApp({ route: "/ideas" });
+    await userEvent.click((await screen.findAllByRole("button", { name: "Review paper order" }))[0]!);
+    const review = await screen.findByRole("dialog", { name: "Review paper order" });
+    const approve = await within(review).findByRole("button", { name: "Approve paper order" });
+    await waitFor(() => expect(approve).toBeEnabled());
+    await tabTo(approve);
+    hotkey(approve);
+    await closeConfirm();
+    expect(engageDialog()).toBeNull();
+    expect(review).toHaveFocus();
+    await pressEnterAgain();
+    expect(approve).toBeEnabled(); // still pressable, so only the focus kept it safe
+    expect(approve).not.toHaveFocus();
+    expect(approvals).toBe(0);
+    await userEvent.tab({ shift: true }); // from the box itself, still trapped
+    expect(review).toContainElement(document.activeElement as HTMLElement);
+    expect(review).not.toHaveFocus();
+  });
+
+  it.each(closings)("after %s over the release dialog, Enter cannot release", async (_n, closeConfirm) => {
+    const sent = countWrites();
+    server.use(http.get(KS, () => HttpResponse.json(killSwitchOn)));
+    renderApp();
+    await userEvent.click(await within(await panel()).findByRole("button", { name: "Release..." }));
+    const under = screen.getByRole("dialog");
+    await userEvent.type(screen.getByLabelText("Release phrase"), "a phrase");
+    const confirm = screen.getByRole("button", { name: "Confirm release" });
+    await tabTo(confirm);
+    hotkey(confirm);
+    await closeConfirm();
+    expect(under).toHaveFocus();
+    await pressEnterAgain();
+    expect(confirm).not.toHaveFocus();
+    expect(sent.release).toBe(0);
+  });
+
+  it.each(closings)("after %s with no dialog under it, focus goes to the panel", async (name, closeConfirm) => {
+    countWrites();
+    renderApp();
+    const p = await panel();
+    await shows(p, "OFF");
+    const elsewhere = screen.getByRole("link", { name: "Ideas" });
+    elsewhere.focus();
+    hotkey(elsewhere);
+    await closeConfirm();
+    expect(engageDialog()).toBeNull();
+    // While the engage is being sent the button is disabled and cannot take focus, so the panel has it.
+    expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : p).toHaveFocus();
+  });
+
+  it("opens from another page with no dialog open", async () => {
+    renderApp({ route: "/ideas" });
+    await screen.findAllByRole("button", { name: "Review paper order" });
+    await panel();
+    hotkey();
+    expect(engageDialog()).not.toBeNull();
+  });
+
+  it("does nothing once the session has ended: nothing opens, is swallowed or is sent", async () => {
+    const sent = countWrites();
+    server.use(http.get("/api/v1/auth/me", () => new HttpResponse(null, { status: 401 })));
+    renderApp();
+    await screen.findByRole("heading", { name: "Session ended" });
+    expect(hotkey()).toBe(true);
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent).toEqual({ engage: 0, release: 0 });
+  });
+
+  it("keeps dialog titles at the page heading size, now that dialogs are outside the page", () => {
+    const rule = /\.ui-modal h2 \{([^}]*)\}/.exec(readFileSync("src/shared/ui/ui.css", "utf8"))![1];
+    expect(rule).toContain("font-size: 1.9rem; font-weight: 400;");
   });
 
   it("leaves focus in the top dialog when the dialog under it closes", async () => {

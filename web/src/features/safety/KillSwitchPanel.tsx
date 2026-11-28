@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { formatIstClock } from "../../shared/lib/format-ist";
 import { Button } from "../../shared/ui/Button";
@@ -42,7 +42,11 @@ function failureText(e: unknown, action: "Engage" | "Release"): string {
 export function KillSwitchPanel() {
   const { engage, release } = useKillSwitchWrites();
   // Two states, so the engage confirm can open above the release dialog without closing it.
-  const [engaging, setEngaging] = useState(false);
+  // How the confirm was opened: it decides where focus goes when it closes.
+  const [engaging, setEngaging] = useState<null | "button" | "hotkey">(null);
+  const section = useRef<HTMLElement>(null);
+  // A disabled button (an engage is being sent) cannot take focus; the panel itself then does.
+  const stopButton = () => section.current?.querySelector<HTMLElement>(".safety-stop:enabled") ?? section.current;
   // Open when not null; it keeps the reason that was on screen when the dialog opened.
   const [releasing, setReleasing] = useState<null | { reason: string | null }>(null);
   const { query, state, readAt } = useKillSwitchView(engage.isPending || release.isPending);
@@ -50,13 +54,13 @@ export function KillSwitchPanel() {
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;
   // Like the button, the hotkey waits while an engage is being sent. The confirm opens above any other dialog.
   useKillHotkey(() => {
-    if (!engage.isPending) setEngaging(true);
+    if (!engage.isPending) setEngaging((open) => open ?? "hotkey");
   });
   // The reason last sent: offered again only while that engage shows as failed. Cancel forgets it.
   const [lastReason, setLastReason] = useState("");
 
   return (
-    <section className={`safety-panel safety-${state}`} aria-label="Kill switch">
+    <section ref={section} tabIndex={-1} className={`safety-panel safety-${state}`} aria-label="Kill switch">
       <div className="safety-row">
         <p className="safety-status" aria-live="polite">
           <strong>Kill switch</strong> <Tag tone={view.tone}>{view.tag}</Tag> {view.text}
@@ -73,7 +77,7 @@ export function KillSwitchPanel() {
             disabled={engage.isPending}
             aria-keyshortcuts="Control+Shift+K"
             title="Shortcut: Ctrl+Shift+K (asks you to confirm)"
-            onClick={() => setEngaging(true)}
+            onClick={() => setEngaging("button")}
           >
             Engage kill switch
           </Button>
@@ -98,12 +102,13 @@ export function KillSwitchPanel() {
         <EngageDialog
           notCancelled={NOT_CANCELLED}
           initialReason={engage.isError ? lastReason : ""}
+          returnFocus={engaging === "hotkey" ? stopButton : undefined}
           onCancel={() => {
             setLastReason("");
-            setEngaging(false);
+            setEngaging(null);
           }}
           onConfirm={(text) => {
-            setEngaging(false);
+            setEngaging(null);
             setLastReason(text);
             // A write still in flight keeps its place: the state stays unconfirmed until it settles.
             if (!release.isPending) release.reset();
