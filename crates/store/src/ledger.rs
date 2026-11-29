@@ -23,6 +23,8 @@ const SINCE_PAGE: i64 = 1_000;
 
 const INSERT: &str =
     "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) VALUES (?, ?, ?, ?, ?)";
+const INSERT_OPENED: &str = "INSERT INTO paper_session_events \
+    (session, event, ts_ist, actor, audit_seq) VALUES (?, 'opened', ?, ?, ?)";
 
 fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     if e.kind.is_empty() || e.epoch == 0 {
@@ -157,11 +159,12 @@ impl SqliteStore {
         Ok(LedgerSince { lines, tail })
     }
 
-    /// Audited reset: the opening line of epoch `opening.epoch` and the audit row in ONE
-    /// transaction. `opening.epoch` must be the current max + 1, else `Conflict` (a racing
-    /// second reset loses). The ledger tail must still be `expected_tail` inside this
-    /// transaction, else `Conflict` (a line landed after the caller's decision). On any error
-    /// nothing is stored. Old entries stay.
+    /// Audited reset: the opening line of epoch `opening.epoch`, the audit row and the
+    /// session's `opened` event (linked to that row, timed by the line) in ONE transaction.
+    /// `opening.epoch` must be the current max + 1, else `Conflict` (a racing second reset
+    /// loses). The ledger tail must still be `expected_tail` inside this transaction, else
+    /// `Conflict` (a line landed after the caller's decision). On any error nothing is stored.
+    /// Old entries stay.
     pub async fn ledger_new_epoch(
         &self,
         opening: &LedgerEntry,
@@ -188,7 +191,15 @@ impl SqliteStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| map_err(&e))?;
-        append_in_tx(&mut tx, audit, chain).await?;
+        let seq = append_in_tx(&mut tx, audit, chain).await?;
+        sqlx::query(INSERT_OPENED)
+            .bind(i64::from(opening.epoch))
+            .bind(&opening.ts_ist_rfc3339)
+            .bind(&audit.actor)
+            .bind(i64::try_from(seq).map_err(|_| RepoError::Other)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
         tx.commit().await.map_err(|e| map_err(&e))?;
         self.anchor_after_commit().await;
         Ok(opening.epoch)

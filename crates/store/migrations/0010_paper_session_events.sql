@@ -6,7 +6,7 @@ CREATE TABLE paper_session_events (
     event     TEXT    NOT NULL CHECK (event IN ('opened', 'resumed')),
     ts_ist    TEXT    NOT NULL CHECK (length(ts_ist) <= 64),
     actor     TEXT    NOT NULL CHECK (length(actor) <= 500),
-    audit_seq INTEGER UNIQUE
+    audit_seq INTEGER UNIQUE CHECK (audit_seq >= 1) -- NULL passes: the backfill
 ) STRICT;
 -- Backfill: one `opened` event per epoch, ascending, timed by its opening line (never the
 -- clock). Only these rows have no audit link. An epoch without an opening line gives a NULL
