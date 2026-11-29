@@ -139,6 +139,12 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - `session_figures(lines, today, active, mark)` reads the whole ledger in id order and gives each session's day and week (since the IST Monday): sale results in the window, open losses of the pools held now, equity at the window start (opening plus earlier cash, plus share cost held then, unsold buy charges not added back). `shared_figures(sessions, starting_cash)` adds P&L over all sessions; base = smallest of starting cash and the equity of the active session and every session with lines in the window. Opening lines are never P&L.
 - Refused (`PnlError`, never zero): every replay fault; a session whose first line is not its one opening line; a line dated before the one ahead of it in its session; no lines for the active session; shares held in another session; a missing mark (`mark` returns `None` when missing or stale; the age bound is the caller's, slice 4); a mark not positive, over 4 fraction digits or above 1e11 (`Pool::open_loss`); a sum above 1e15 (`MAX_SUM`, checked at every addition, across sessions too); a base of 0 or less.
 
+## BZ-F10-S10 slice 2a (paper session events, migration 0010)
+- `paper_session_events` (append-only; `session` = `paper_ledger.epoch`, epoch n is P#n). 0010 backfills one `opened` event per epoch in ascending order, timed by its opening line, actor `migration_0010`, no audit link; an epoch without an opening line fails the migration and the store does not open. `paper_ledger` is only read.
+- After the backfill an event needs a unique `audit_seq`; reusing an id or link is refused too, because `INSERT OR REPLACE` skips delete triggers. Whether the link points at a matching audit row is checked at read time in slice 8.
+- `ledger_new_epoch` writes the opening line, the audit row and the `opened` event in one transaction. Reads still use `MAX(epoch)` (slice 2b moves them to the latest event).
+- Forward only: a build without 0010 refuses to open an upgraded database.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
