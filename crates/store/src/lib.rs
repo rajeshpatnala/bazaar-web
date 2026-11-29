@@ -15,6 +15,8 @@ mod ledger;
 mod orders;
 mod parquet;
 mod port_impls;
+#[cfg(test)]
+mod session_events_tests;
 mod sqlite;
 
 pub use anchor::{AdoptReport, AnchorFault, AnchorStatus};

@@ -48,7 +48,19 @@ const GET_INSTRUMENT: &str = "SELECT instrument_token, exchange_token, tradingsy
     FROM instruments WHERE exchange = ? AND tradingsymbol = ?";
 
 fn migrator() -> Migrator {
-    Migrator::with_migrations(vec![
+    Migrator::with_migrations(migrations())
+}
+
+/// The schema as an older build left it: only the migrations up to `version`.
+#[cfg(test)]
+pub(crate) fn migrator_through(version: i64) -> Migrator {
+    let mut list = migrations();
+    list.retain(|m| m.version <= version);
+    Migrator::with_migrations(list)
+}
+
+fn migrations() -> Vec<Migration> {
+    vec![
         Migration::new(
             1,
             Cow::Borrowed("instruments"),
@@ -112,7 +124,14 @@ fn migrator() -> Migrator {
             SqlStr::from_static(include_str!("../migrations/0009_paper_ledger.sql")),
             false,
         ),
-    ])
+        Migration::new(
+            10,
+            Cow::Borrowed("paper_session_events"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0010_paper_session_events.sql")),
+            false,
+        ),
+    ]
 }
 
 pub(crate) fn map_err(e: &sqlx::Error) -> RepoError {
