@@ -4,6 +4,7 @@
  */
 import { http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
+import type { ApprovalResult } from "../features/orders/types";
 import { accountHandlers } from "../mocks/account";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
 import { ideasHandlers } from "../mocks/ideas";
@@ -28,6 +29,10 @@ export const demoHandlers: RequestHandler[] = [
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString() }),
   ),
   ...ideasHandlers,
+  // Ahead of the mock one, which claims a recorded order. The demo records nothing, in any state.
+  http.post("/api/v1/approvals/:id/approve", () =>
+    HttpResponse.json<ApprovalResult>({ status: "rejected", message: "Demo only: nothing was sent or recorded." }),
+  ),
   ...ordersHandlers,
   ...accountHandlers,
   ...safetyHandlers,
