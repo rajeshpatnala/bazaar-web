@@ -29,6 +29,8 @@ STACK = {
                         "block_severities": ["blocker", "critical", "high", "major"]}],
     "live_path_review": "risk",
 }
+# an installed project (not the kit source or a freshly built kit): the installer keeps a copy of itself here
+INSTALLED = (REPO / ".claude" / "kit" / "installer").is_dir() and (REPO / ".agents" / "team.md").exists()
 FINDINGS_HEAD = "| id | severity | file:line | issue | why it matters | suggested fix | status | tech-lead decision |\n|---|---|---|---|---|---|---|---|\n"
 
 
@@ -516,6 +518,16 @@ class ReportTests(Base):
         rc, out = self.r.kit("deferred", "F1")
         self.assertIn("MISSING CR-9-1", out)
         self.assertIn("carried CR-9-2", out)
+
+    def test_work_without_a_feature_record_carries_deferrals_in_its_report(self):
+        b = "feat/F1-y"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.review(b, "code-review.md", "APPROVE", [row("CR-9-3", "nit", dec="defer: next kit upgrade")])
+        rc, out = self.r.kit("deferred", "F1")
+        self.assertIn("MISSING CR-9-3", out)
+        self.r.write(".agents/reports/F1-upgrade-notes.md", "| 1 | CR-9-3 | next upgrade |\n")
+        rc, out = self.r.kit("deferred", "F1")
+        self.assertIn("carried CR-9-3", out)
 
     def test_efficiency_leaves_envelope_out_of_cold_starts_and_counts_rounds(self):
         led = self.r.dir / ".agents" / "budget.csv"
@@ -1136,8 +1148,11 @@ class BuildGuardTests(Base):
             self.skipTest("no stack file here (kit source): the built rust-backend kit is checked by the factory self-test")
         gate = json.loads(real.read_text())["gate"]
         steps = [s for s in gate["steps"] if s["cmd"].startswith(("cargo nextest", "cargo test"))]
+        rust = any(s["cmd"].startswith("cargo ") for s in gate["steps"]) or (REPO / "Cargo.toml").exists()
+        if not steps and rust:
+            self.fail("a Rust project's gate has no cargo test step: Rust tests would never run")
         if not steps:
-            self.skipTest("no cargo test step in this kit")
+            self.skipTest("not a Rust kit")
         st = json.loads((self.r.dir / ".agents/stack.json").read_text())
         st["gate"] = gate
         (self.r.dir / ".agents/stack.json").write_text(json.dumps(st))
@@ -1349,7 +1364,10 @@ class ExportAndInstallSecretTests(Base):
             self.skipTest("no CLAUDE.md here")
         lines = f.read_text().splitlines()
         pairs = [lines.count("<!-- agent-kit:start -->"), lines.count("<!-- agent-kit:end -->")]
-        self.assertIn(pairs, ([1, 1], [0, 0]), "one kit section, or none in a freshly built kit (the installer adds it)")
+        if INSTALLED:
+            self.assertEqual(pairs, [1, 1], "an installed project has exactly one kit section in CLAUDE.md")
+        else:
+            self.assertIn(pairs, ([1, 1], [0, 0]), "one kit section, or none in a freshly built kit (the installer adds it)")
 
     def test_installer_backs_up_settings_and_lists_what_it_adds(self):
         mod = load_module("kit_installer_m", self.installer())
@@ -1815,8 +1833,9 @@ class ContextTests(Base):
         (fake / "cargo").write_text('#!/bin/sh\nfor a in "$@"; do printf "[%s]\\n" "$a"; done\n')
         (fake / "cargo").chmod(0o755)
         sent = ["backtest", "--note", "two words; touch pwned", "$(touch pwned)", "`touch pwned`"]
+        env = {k: v for k, v in os.environ.items() if k != "KIT_ROOT"}  # the recipe runs the kit from this repo
         r = subprocess.run(["just", "cli-fixture", *sent], cwd=self.r.dir, capture_output=True, text=True,
-                           env=dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))
+                           env=dict(env, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         got = r.stdout.splitlines()
         self.assertEqual(got[-len(sent):], [f"[{a}]" for a in sent])
@@ -2278,6 +2297,7 @@ class WorktreeTests(Base):
         self.assertEqual(kept[0].read_text(), "old note\n")
 
     def test_clean_removes_merged_worktree_with_only_notes_and_keeps_real_work(self):
+        self.r.set("worktree_idle_hours", "0")  # this test is about what is saved, not about recent use
         b1, b2 = "feat/F1-done", "feat/F1-busy"
         self.r.branch(b1, {"src/a.rs": "x\n"})
         self.r.git("merge", "-q", "--no-edit", b1)
@@ -2540,6 +2560,356 @@ class SpeedTests(Base):
         self.assertEqual(rc, 1, out)
         self.assertIn("REFUSED", out)
         self.assertFalse((self.r.dir / "tests/acc_test.rs").exists())
+
+
+class ReviewFixTests(Base):
+    """Fixes for the PR 214 review: cleanup never takes a worktree in use and fails closed; notes travel only when an
+    agent changed them; test switches only work in test repos; builds queue; only the manager records answers;
+    review packs never print secrets; only build output is copied into worktrees; round-2 security keeps its reviewer."""
+
+    def add_worktree(self, name, branch, new=False):
+        wt = self.r.dir / ".claude" / "worktrees" / name
+        if new:
+            self.r.git("worktree", "add", "-q", "-b", branch, str(wt), "develop")
+        else:
+            self.r.git("worktree", "add", "-q", str(wt), branch)
+        return wt
+
+    def hook(self, name, payload):
+        shutil.copytree(KIT.parent / "hooks", self.r.dir / ".claude" / "hooks", dirs_exist_ok=True)
+        return subprocess.run([str(self.r.dir / ".claude/hooks" / name)], input=json.dumps(payload), capture_output=True,
+                              text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir)))
+
+    # --- 1 and 2: cleanup
+    def test_auto_clean_keeps_a_fresh_worktree_with_no_commits(self):
+        wt = self.add_worktree("agent-new", "feat/F1-new", new=True)  # just launched: nothing committed, nothing written
+        rc, out = self.r.kit("worktree-clean", "--auto")
+        self.assertTrue(wt.exists(), out)
+        self.r.git("worktree", "lock", str(wt))
+        self.r.set("worktree_idle_hours", "0")
+        rc, out = self.r.kit("worktree-clean")
+        self.assertTrue(wt.exists(), out)
+        self.assertIn("locked", out)
+        self.r.git("worktree", "unlock", str(wt))
+        rc, out = self.r.kit("worktree-clean")
+        self.assertFalse(wt.exists(), out)  # unused, unlocked and nothing beyond the integration branch: removed
+
+    def test_worktree_clean_keeps_a_tree_when_git_status_fails(self):
+        self.r.set("worktree_idle_hours", "0")
+        wt = self.add_worktree("agent-broken", "feat/F1-broken", new=True)
+        gitdir = pathlib.Path(subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=wt, capture_output=True,
+                                             text=True).stdout.strip())
+        (gitdir / "index").write_bytes(b"not an index")
+        rc, out = self.r.kit("worktree-clean")
+        self.assertTrue(wt.exists(), out)
+        self.assertIn("git could not read it", out)
+        rc, out = self.r.kit("handover", "feat/F1-broken")
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(wt.exists(), out)
+
+    def test_a_kit_command_inside_a_worktree_marks_it_in_use(self):
+        self.r.set("worktree_idle_hours", "1")
+        old = "2001-01-01T00:00:00"
+        subprocess.run(["git", "commit", "-q", "--amend", "--no-edit", "--date", old], cwd=self.r.dir, check=True,
+                       env=dict(os.environ, GIT_COMMITTER_DATE=old))  # the trees' last commit is long ago
+        trees = [self.add_worktree(n, f"feat/F1-{n}", new=True) for n in ("idle", "busy")]
+        for wt in trees:
+            gitdir = pathlib.Path(subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=wt, capture_output=True,
+                                                 text=True).stdout.strip())
+            for p in [wt, *wt.iterdir(), *gitdir.iterdir()]:
+                os.utime(p, (1_000_000_000, 1_000_000_000))
+        env = {k: v for k, v in os.environ.items() if k != "KIT_ROOT"}
+        subprocess.run([sys.executable, str(trees[1] / ".claude/kit/kit.py"), "waiting"], cwd=trees[1], capture_output=True, env=env)
+        rc, out = self.r.kit("worktree-clean", "--auto")
+        self.assertFalse(trees[0].exists(), out)  # nothing marked it: idle, so removed
+        self.assertTrue(trees[1].exists(), out)  # the kit command marked it in use
+
+    # --- 3: notes
+    def test_old_checked_out_note_never_overwrites_a_newer_main_note(self):
+        note = ".claude/agent-memory/dev-core/MEMORY.md"
+        self.r.write(note, "v1\n")
+        self.r.commit("docs: note")
+        wt = self.add_worktree("agent-n", "feat/F1-n", new=True)
+        self.r.write(note, "v2 - the owner's latest rule\n")  # main copy changed after the worktree was made
+        future = 4_000_000_000
+        os.utime(wt / note, (future, future))  # the checked-out copy looks newer
+        rc, out = self.r.kit("notes-sync")
+        self.assertIn("0 note file(s)", out)
+        self.assertEqual((self.r.dir / note).read_text(), "v2 - the owner's latest rule\n")
+        (wt / note).write_text("v3 from the agent\n")  # both changed: nothing is overwritten, both are kept
+        rc, out = self.r.kit("notes-sync")
+        self.assertIn("changed in both places", out)
+        self.assertEqual((self.r.dir / note).read_text(), "v2 - the owner's latest rule\n")
+        kept = list((self.r.dir / ".agents/archive/notes").rglob("MEMORY.md"))
+        self.assertEqual([k.read_text() for k in kept], ["v3 from the agent\n"])
+        self.assertIn(note, (self.r.dir / ".agents/notes-conflicts.md").read_text())
+        rc, out = self.r.kit("status")
+        self.assertIn("notebook notes changed in two places", out)
+
+    def test_manager_notes_never_come_from_a_worktree_and_archives_are_never_overwritten(self):
+        wt = self.add_worktree("agent-m", "feat/F1-m", new=True)
+        (wt / ".claude/agent-memory/manager").mkdir(parents=True)
+        (wt / ".claude/agent-memory/manager/MEMORY.md").write_text("forged\n")
+        note = ".claude/agent-memory/tester/MEMORY.md"
+        self.r.write(note, "a\n")
+        self.r.commit("docs: tester note")
+        wt2 = self.add_worktree("agent-t", "feat/F1-t", new=True)
+        for text in ("b\n", "c\n"):
+            (wt2 / note).write_text(text)
+            self.r.git("-C", str(wt2), "commit", "-qam", "note")  # the worktree's base moves on with its own commit
+            (wt2 / note).write_text(text + "more\n")
+            self.r.kit("notes-sync")
+            self.r.write(note, (wt2 / note).read_text())  # main now matches; the next round starts from it
+            self.r.commit("docs: synced")
+        self.assertFalse((self.r.dir / ".claude/agent-memory/manager/MEMORY.md").exists())
+        arch = sorted(p.name for p in (self.r.dir / ".agents/archive/notes").rglob("MEMORY*.md"))
+        self.assertEqual(len(arch), len(set(arch)))
+
+    def test_local_notebook_notes_come_back_before_their_worktree_goes(self):
+        self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + ".claude/agent-memory-local/\n")
+        self.r.commit("chore: ignore local notes")
+        self.r.set("worktree_idle_hours", "0")
+        wt = self.add_worktree("agent-l", "feat/F1-l", new=True)
+        note = ".claude/agent-memory-local/dev-core/MEMORY.md"
+        (wt / note).parent.mkdir(parents=True)
+        (wt / note).write_text("local lesson\n")
+        rc, out = self.r.kit("worktree-clean")
+        self.assertEqual((self.r.dir / note).read_text(), "local lesson\n", out)
+        self.assertFalse(wt.exists(), out)  # the note was safe in main, so the tree could go
+
+    def test_a_conflict_is_kept_once_however_often_notes_sync_runs(self):
+        note = ".claude/agent-memory/dev-core/MEMORY.md"
+        self.r.write(note, "v1\n")
+        self.r.commit("docs: note")
+        wt = self.add_worktree("agent-c2", "feat/F1-c2", new=True)
+        self.r.write(note, "main edit\n")
+        (wt / note).write_text("worktree edit\n")
+        for _ in range(3):
+            self.r.kit("notes-sync")
+        kept = list((self.r.dir / ".agents/archive/notes").rglob("MEMORY*.md"))
+        self.assertEqual(len(kept), 1, kept)
+        lines = [l for l in (self.r.dir / ".agents/notes-conflicts.md").read_text().splitlines() if l.startswith("- ")]
+        self.assertEqual(len(lines), 1, lines)
+
+    # --- 4: round 2 security
+    def test_round_two_security_keeps_its_reviewer_on_a_sensitive_pr_and_one_calls_obey_the_switch(self):
+        self.r.set("review_rounds", "fixes-only")
+        fake = self.r.dir.parent / f"{self.r.dir.name}-env.json"
+        os.environ["KIT_FAKE_HEADLESS"] = str(fake)
+        self.addCleanup(os.environ.pop, "KIT_FAKE_HEADLESS", None)
+        self.addCleanup(lambda: [f.unlink(missing_ok=True) for f in (fake, pathlib.Path(str(fake) + ".last-message"))])
+        b = "feat/F1-ci"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", ".github/workflows/ci.yml": "on: push\n"})
+        self.r.review(b, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major", "src/lib.rs:1", "wrong", dec="fix now (auto)")])
+        self.r.review(b, "security.md", "BLOCK", [row("SEC-1-1", "high", "src/lib.rs:1", "unsafe", dec="fix now (auto)")])
+        self.r.git("switch", "-q", b)
+        self.r.write("src/lib.rs", "pub fn a() -> i32 { 3 }\n")
+        self.r.commit("fix: CR-1-1 SEC-1-1")
+        self.r.git("switch", "-q", "develop")
+        fake.write_text(json.dumps({"need_full_review": False, "reviews": [
+            {"name": "code", "verdict": "APPROVE", "previous": [{"id": "CR-1-1", "status": "fixed"}], "findings": []}]}))
+        rc, out = self.r.kit("envelope", "--branch", b, "--feature", "F1")
+        self.assertIn("security-reviewer", out)  # still to re-check by the full reviewer
+        msg = pathlib.Path(str(fake) + ".last-message").read_text()
+        self.assertNotIn("SEC-1-1", msg)  # the one call never re-checked the security finding
+        self.r.set("envelope_reviews", "no")
+        pathlib.Path(str(fake) + ".last-message").unlink()
+        rc, out = self.r.kit("envelope", "--branch", b, "--feature", "F1")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("envelope_reviews is off", out)
+        self.assertFalse(pathlib.Path(str(fake) + ".last-message").exists())  # no one-call re-check at all
+
+    # --- 6: test switches
+    def test_fake_answers_are_ignored_outside_the_kits_test_repos(self):
+        proj = pathlib.Path(tempfile.mkdtemp(prefix="proj-"))
+        self.addCleanup(shutil.rmtree, proj, True)
+        shutil.rmtree(proj)
+        shutil.move(str(self.r.dir), str(proj))
+        self.r.dir = proj
+        self.r.set("pre_pr_check", "required")
+        self.r.set("envelope_command", "/nonexistent/claude")  # never reach a real claude from a test
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        fake = proj.parent / f"{proj.name}-answer.json"
+        fake.write_text(json.dumps({"criteria": [{"id": "AC-1", "status": "met"}], "problems": []}))
+        self.addCleanup(fake.unlink, True)
+        self.r.branch("feat/F1-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 9 }\n"})
+        r = subprocess.run([sys.executable, str(proj / ".claude/kit/kit.py"), "pre-pr", "--branch", "feat/F1-s1-x"], cwd=proj,
+                           capture_output=True, text=True,
+                           env=dict(os.environ, KIT_ROOT=str(proj), KIT_FAKE_HEADLESS=str(fake), PATH="/usr/bin:/bin"))
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ignored outside the kit's own tests", r.stderr)
+        self.assertFalse(list((proj / ".agents/reviews").rglob("pre-pr.json")))
+
+    # --- 5 and 7: build queue and owner answers
+    def test_direct_builds_are_sent_to_the_queue_and_kit_builds_pass(self):
+        if not (KIT.parent / "hooks" / "queue-guard.sh").exists():
+            self.skipTest("hook not in this copy")
+        for cmd in ("cargo test -p core", "cd web && pnpm test:ci", "bash -c 'cargo clippy --workspace'", "npx vitest run",
+                    "cargo +nightly build", "cargo --manifest-path crates/core/Cargo.toml test", "cargo --color never test",
+                    'bash -lc "cargo test"', 'bash -c -- "cargo test"', "env -C crates/core cargo test", 'env -S "cargo test"',
+                    "rustup run stable cargo test", "cargo-nextest nextest run", "node web/node_modules/.bin/vitest run",
+                    '"$(which cargo)" test', "find . -name Cargo.toml -exec cargo test --manifest-path {} ;"):
+            r = self.hook("queue-guard.sh", {"tool_input": {"command": cmd}})
+            self.assertEqual(r.returncode, 2, cmd)
+            self.assertIn("just cargo", r.stderr)
+        for cmd in ("just cargo test -p core", "just slot pnpm -C web test:ci", "cargo fmt --all", "pnpm install",
+                    "git commit -m 'cargo test now passes'", "just gate"):
+            r = self.hook("queue-guard.sh", {"tool_input": {"command": cmd}})
+            self.assertEqual(r.returncode, 0, (cmd, r.stderr))
+        self.r.set("heavy_builds_at_once", "0")
+        r = self.hook("queue-guard.sh", {"tool_input": {"command": "cargo test"}})
+        self.assertEqual(r.returncode, 0, r.stderr)  # no build limit: nothing to queue
+
+    def test_slot_runs_only_builds_and_tests_in_a_build_slot(self):
+        rc, out = self.r.kit("slot", "--", "git", "push", "--force", "origin", "main")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("only builds and tests", out)
+        rc, out = self.r.kit("slot", "--", "cargo", "--config", "x=1", "build")
+        self.assertEqual(rc, 2, out)
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        rc, out = self.r.kit("slot", "--", "node", "-e", "console.log('built-it')")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("built-it", out)
+        rc, out = self.r.kit("slot", "--", "node", "-e", "process.exit(3)")
+        self.assertEqual(rc, 3, out)
+
+    def test_guards_check_the_command_inside_a_slot(self):
+        for cmd, mode in (("just slot git push --force origin main", "branch"),
+                          ("just slot python3 .claude/kit/kit.py answered Q1 yes", "queue")):
+            r = subprocess.run([sys.executable, str(KIT / "git_guard.py"), mode], capture_output=True, text=True,
+                               input=json.dumps({"agent_type": "dev-core", "tool_input": {"command": cmd}}),
+                               env=dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir)))
+            self.assertEqual(r.returncode, 2, (cmd, r.stderr))
+
+    def test_only_the_manager_records_the_owners_answer(self):
+        if not (KIT.parent / "hooks" / "queue-guard.sh").exists():
+            self.skipTest("hook not in this copy")
+        for who in ("dev-core", "tester", "tech-lead"):
+            for cmd in ('just answered Q1 "yes"', "python3 .claude/kit/kit.py answered Q1 yes", "just ask-owner --holds F1 -"):
+                r = self.hook("queue-guard.sh", {"agent_type": who, "tool_input": {"command": cmd}})
+                self.assertEqual(r.returncode, 2, (who, cmd))
+        for who in ("", "manager"):
+            r = self.hook("queue-guard.sh", {"agent_type": who, "tool_input": {"command": 'just answered Q1 "yes"'}})
+            self.assertEqual(r.returncode, 0, r.stderr)
+        edit = {"tool_name": "Edit", "tool_input": {"file_path": str(self.r.dir / ".agents/owner-questions.md")}}
+        self.assertEqual(self.hook("queue-guard.sh", dict(edit, agent_type="dev-core")).returncode, 2)
+        self.assertEqual(self.hook("queue-guard.sh", dict(edit, agent_type="manager")).returncode, 0)
+        r = self.hook("queue-guard.sh", {"agent_type": "dev-core", "tool_input": {
+            "command": "python3 -c 'import kit; kit.answered_cmd([\"Q1\", \"yes\"])'"}})
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    # --- 8: review pack
+    def test_review_pack_never_prints_secret_or_untracked_pack_files(self):
+        st = json.loads((self.r.dir / ".agents/stack.json").read_text())
+        st["domain_reviews"][0]["pack_files"] = [".env", "config/local.toml", "config/risk.toml"]
+        self.r.write(".agents/stack.json", json.dumps(st))
+        self.r.write("config/risk.toml", "max_loss = 2\n")
+        self.r.commit("chore: pack files")
+        self.r.branch("feat/F1-pk", {"risk/limits.rs": "pub const MAX: i32 = 5;\n"})
+        self.r.write(".env", "KITE_SECRET=HIDDEN-VALUE\n")  # in the working copy only, never committed
+        self.r.write("config/local.toml", "token = HIDDEN-VALUE\n")
+        rc, out = self.r.kit("review-pack", "--branch", "feat/F1-pk", "--feature", "F1", "--for", "risk")
+        self.assertNotIn("HIDDEN-VALUE", out)
+        self.assertIn("max_loss = 2", out)
+        self.assertIn(".env: not printed", out)
+
+    # --- 9: build copy
+    def test_only_build_output_folders_are_copied_into_worktrees(self):
+        st = dict(STACK, gate={"steps": [{"name": "build", "cmd": "true", "heavy": True}]})
+        self.r.write(".agents/stack.json", json.dumps(st))
+        self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + "/data\n/target\n")
+        self.r.set("worktree_build_copy", "data, target")
+        self.r.write("data/live.duckdb", "owner data\n")
+        self.r.write("target/marker", "built\n")
+        wt = self.add_worktree("agent-c", "feat/F1-c", new=True)
+        env = {k: v for k, v in os.environ.items() if k != "KIT_ROOT"}
+        r = subprocess.run([sys.executable, str(wt / ".claude/kit/kit.py"), "gate"], cwd=wt, capture_output=True, text=True,
+                           env=dict(env, KIT_TEST_PLAIN_COPY="1"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((wt / "data").exists())
+        self.assertTrue((wt / "target/marker").exists())
+        self.assertIn("not a build-output folder", r.stderr)
+
+
+class ShippedDefaultsTests(Base):
+    """The rules as they ship, all switched on together (the other tests switch most of them off and check one at a
+    time): a slice goes from plan to a passing merge-check, and a minor point goes to the backlog."""
+
+    def setUp(self):
+        super().setUp()
+        src = REPO / ".agents" / "team.md"
+        if not src.exists():
+            src = REPO / ".agents" / "team.md.tmpl"
+        text = src.read_text().replace("{{INTEGRATION_BRANCH}}", "develop").replace("{{RELEASE_BRANCH}}", "main")
+        self.r.write(".agents/team.md", text)  # no test overrides at all
+        self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + ".agents/owner-questions.md\n.agents/decisions.md\n")
+        self.r.commit("chore: shipped team settings")
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.fake = self.r.dir.parent / f"{self.r.dir.name}-answer.json"
+        os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
+
+    def tearDown(self):
+        os.environ.pop("KIT_FAKE_HEADLESS", None)
+        for f in (self.fake, pathlib.Path(str(self.fake) + ".last-message")):
+            f.unlink(missing_ok=True)
+        super().tearDown()
+
+    def setting(self, name):
+        m = re.search(rf"^\|\s*{name}\s*\|\s*`?([^|`]+?)`?\s*\|", (self.r.dir / ".agents/team.md").read_text(), re.M)
+        return m.group(1).strip() if m else ""
+
+    def test_a_slice_reaches_a_passing_merge_check_with_every_rule_on(self):
+        rc, out = self.r.kit("slice-checklist", "F1", "--slice", "1", "--write")
+        self.assertEqual(rc, 0, out)
+        p = self.r.dir / ".agents/plans/F1.md"
+        p.write_text(re.sub(r"^\| (\S+) \| (.*) \|  \|$", lambda m: f"| {m.group(1)} | {m.group(2)} | "
+                            + ("AC-1" if m.group(1) in ("C1", "PT") else "n/a: no UI or money path here") + " |",
+                            p.read_text(), flags=re.M))
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)
+        b = "feat/F1-s1-save"
+        if self.setting("parallel_tests") in ("on", "yes"):
+            self.assertIn("tests alongside", out)
+            self.r.branch("test/F1-s1-acceptance", {"tests/save_test.rs": "#[test] fn ac1() {}\n"})
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.git("switch", "-q", b)
+        rc, out = self.r.kit("take-tests")
+        self.assertEqual(rc, 0, out)
+        self.fake.write_text(json.dumps({"criteria": [{"id": "AC-1", "status": "met"}, {"id": "AC-2", "status": "met"}],
+                                         "problems": []}))
+        rc, out = self.r.kit("pre-pr")
+        if self.setting("pre_pr_check") == "required":
+            self.assertEqual(rc, 0, out)
+        self.r.git("switch", "-q", "develop")
+        head = self.r.git("rev-parse", b)
+        self.r.review(b, "code-review.md", "APPROVE", [row("CR-1-1", "minor", "src/lib.rs:1", "name could be clearer")])
+        rc, out = self.r.kit("triage", "F1", "--ref", "feat-F1-s1-save")
+        code = (self.r.dir / ".agents/reviews/F1/feat-F1-s1-save/code-review.md").read_text()
+        if self.setting("minor_policy") == "backlog":
+            self.assertIn("backlog", code.lower())
+        rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "low")
+        self.r.approve(b)
+        self.r.gate_pass(b)
+        rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
+        if self.setting("minor_policy") == "backlog":  # one-slice plan: this is the last slice, so the backlog must close
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("backlog closed before the feature's last slice", out)
+            self.r.kit("backlog", "F1", "--set", "CR-1-1", "won't fix: naming agreed with the owner")
+            rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
+        self.assertEqual(rc, 0, out)
+        for line in ("code review approved", "pre-PR check passed", "approved to merge", "quality gate passed"):
+            self.assertIn(line, out)
+        self.assertEqual(self.r.git("rev-parse", b), head)
+
+    def test_held_work_and_early_start_together(self):
+        rc, out = self.r.kit("ask-owner", "--holds", "F1-s2", "-", stdin=GOOD_Q)
+        self.assertEqual(rc, 0, out)
+        b = "feat/F1-s2-x"
+        self.r.branch(b, {"src/b.rs": "b\n"})
+        rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
+        self.assertIn("owner has answered", out)
+        self.assertNotEqual(rc, 0, out)
 
 
 if __name__ == "__main__":

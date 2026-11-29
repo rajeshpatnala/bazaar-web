@@ -5,6 +5,9 @@
     git_guard.py dev [--for NAME]  developers/testers/cicd: additionally no merging, promoting or branch setup
     git_guard.py manager [--for manager]  keeps raw diffs, lockfiles and generated files out of the manager's
                                    conversation (it is re-sent on every step); summaries come from kit commands
+    git_guard.py queue             everyone: builds and tests wait for a build slot (team.md heavy_builds_at_once):
+                                   a direct cargo/pnpm build is sent to `just cargo` / `just slot`; only the
+                                   manager's main session records the owner's answers (`just answered`, `ask-owner`)
 
 The command is parsed (quotes, `&&`, `;`, `|`, `cd`, `bash -c`, `git -C`), so words inside strings, grep patterns,
 commit messages or PR bodies never trigger the guard - only commands that would actually run.
@@ -77,25 +80,61 @@ def simple_commands(cmd: str, depth: int = 0) -> list:
         if not argv:
             continue
         name = os.path.basename(argv[0])
-        if depth < 3 and name in SHELLS and "-c" in argv[1:] and argv.index("-c") + 1 < len(argv):
-            expanded += simple_commands(argv[argv.index("-c") + 1], depth + 1)
+        flag = next((i for i, a in enumerate(argv[1:], 1) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a)), None)
+        script = flag + 1 if flag is not None else None
+        if script is not None and script < len(argv) and argv[script] == "--":
+            script += 1
+        if depth < 3 and name in SHELLS and script is not None and script < len(argv):  # bash -c / -lc / -ec, with or without --
+            expanded += simple_commands(argv[script], depth + 1)
         elif depth < 3 and name == "eval":
             expanded += simple_commands(" ".join(argv[1:]), depth + 1)
+        elif depth < 3 and name == "find" and any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in argv):
+            i = next(i for i, a in enumerate(argv) if a in ("-exec", "-execdir", "-ok", "-okdir"))
+            inner = [a for a in argv[i + 1:] if a not in ("{}", ";", "+", "\\;")]
+            expanded.append(argv)
+            if inner:
+                expanded += simple_commands(shlex.join(inner), depth + 1)
         else:
             expanded.append(argv)
     return expanded
 
 
+class Slotted(list):
+    """A command that runs inside `just slot` / `kit.py slot --` (a build slot): every guard still checks it; only the
+    build queue lets it through."""
+
+
+def slot_inner(argv: list):
+    """The command `just slot X` / `python3 .claude/kit/kit.py slot -- X` runs, or None."""
+    name = os.path.basename(argv[0]) if argv else ""
+    if name == "just" and recipe_of(argv) == "slot":
+        rest = argv[argv.index("slot") + 1:]
+    elif (name.startswith("python") or argv[0].endswith("kit.py")) and recipe_of(argv) == "slot":
+        rest = argv[next(i for i, x in enumerate(argv) if x.endswith("kit.py")) + 2:]
+    else:
+        return None
+    return rest[1:] if rest[:1] == ["--"] else rest
+
+
 def strip_wrappers(argv: list) -> list:
     i = 0
+    inner = slot_inner(argv)
+    if inner:
+        return Slotted(strip_wrappers(inner))
     while i < len(argv):
         a = argv[i]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a):  # FOO=bar cmd
             i += 1
+        elif os.path.basename(a) == "rustup" and i + 2 < len(argv) and argv[i + 1] == "run":
+            i += 3  # rustup run <toolchain> <cmd>
         elif os.path.basename(a) in WRAPPERS:
+            env = os.path.basename(a) == "env"
             i += 1
             while i < len(argv) and argv[i].startswith("-"):
-                i += 2 if argv[i] in ("-u", "-n", "-s", "-k", "-I") else 1
+                if env and argv[i] in ("-S", "--split-string") and i + 1 < len(argv):
+                    argv = argv[:i] + tokens(argv[i + 1]) + argv[i + 2:]  # env -S "cargo test": the string is the command
+                    continue
+                i += 2 if argv[i] in ("-u", "-n", "-s", "-k", "-I", "-C", "-P", "--chdir", "--unset") else 1
             if os.path.basename(a) == "timeout" and i < len(argv) and re.match(r"^\d", argv[i]):
                 i += 1
         else:
@@ -278,6 +317,70 @@ def check_manager(argv: list):
         raise Blocked(f"reading a lock/generated file in the manager - {MANAGER_HINT}")
 
 
+HEAVY_CARGO = {"build", "b", "test", "t", "nextest", "clippy", "check", "c", "run", "r", "bench", "doc", "llvm-cov",
+               "mutants", "insta", "install", "rustc", "fix", "miri"}
+HEAVY_JS_WORDS = {"test", "test:ci", "typecheck", "build", "e2e", "tsc", "vitest", "playwright", "jest"}
+JS_RUNNERS = {"pnpm", "npm", "yarn", "bun", "npx", "pnpx"}
+HEAVY_TOOLS = {"tsc", "vitest", "playwright", "jest", "rustc"}
+OWNER_ONLY = {"answered", "ask-owner"}
+OWNER_FILES = (".agents/owner-questions.md",)  # what `answered` writes; only the manager edits it
+CARGO_OPTS_WITH_ARG = {"--manifest-path", "--config", "--color", "-C", "-Z", "--target-dir", "--explain"}
+HEAVY_NAMES = r"cargo|cargo-[\w-]+|rustc|pnpm|npm|yarn|bun|npx|pnpx|tsc|vitest|playwright|jest"
+QUEUE_HINT = ("every build and test waits its turn for a build slot (team.md heavy_builds_at_once), so parallel agents "
+              "never build at the same time. Run it as `just cargo <args>` (cargo) or `just slot <command>` (anything else), "
+              "or use `just gate` / `just test`")
+
+
+def recipe_of(argv: list) -> str:
+    name = os.path.basename(argv[0])
+    if name == "just":
+        i = 1
+        while i < len(argv) and argv[i].startswith("-"):
+            i += 2 if argv[i].split("=")[0] in JUST_OPTS_WITH_ARG and "=" not in argv[i] else 1
+        return argv[i] if i < len(argv) else ""
+    if name.startswith("python") or name == "kit.py" or argv[0].endswith("kit.py"):
+        idx = next((i for i, x in enumerate(argv) if x.endswith("kit.py")), None)
+        return argv[idx + 1] if idx is not None and idx + 1 < len(argv) else ""
+    return ""
+
+
+def check_queue(argv: list, caller: str):
+    name = os.path.basename(argv[0])
+    if not argv:
+        return
+    if recipe_of(argv) in OWNER_ONLY and caller and caller != "manager":
+        raise Blocked("only the manager's main session records or asks the owner's questions (the owner's answer must "
+                      "come from the owner); tell the manager instead")
+    if name.startswith("python") and any(re.match(r"^-[A-Za-z]*c$", a) for a in argv[1:]) and re.search(
+            r"answered|ask_owner|owner-questions", " ".join(argv[1:])) and caller and caller != "manager":
+        raise Blocked("only the manager's main session records the owner's answers; tell the manager instead")
+    if isinstance(argv, Slotted):
+        return  # already queued in a build slot
+    if name.startswith("cargo-") and name != "cargo-fmt":  # cargo-nextest, cargo-llvm-cov ... called directly
+        raise Blocked(f"`{name}` outside the build queue - {QUEUE_HINT}")
+    if name == "cargo":
+        i, sub = 1, ""
+        while i < len(argv):
+            a = argv[i]
+            if a.startswith("+"):
+                i += 1
+            elif a.startswith("-"):
+                i += 2 if a in CARGO_OPTS_WITH_ARG else 1  # --manifest-path x test: x is not the subcommand
+            else:
+                sub = a
+                break
+        if sub in HEAVY_CARGO:
+            raise Blocked(f"`cargo {sub}` outside the build queue - {QUEUE_HINT}")
+    elif name == "node" and any(re.sub(r"\.[cm]?js$", "", os.path.basename(a)) in HEAVY_TOOLS for a in argv[1:3]):
+        raise Blocked(f"`{' '.join(argv[:3])}` outside the build queue - {QUEUE_HINT}")
+    elif name in JS_RUNNERS:
+        words = {a.split("/")[-1] for a in argv[1:] if not a.startswith("-")}
+        if words & HEAVY_JS_WORDS or any(w.startswith("test:") for w in words):
+            raise Blocked(f"`{name} {' '.join(argv[1:4])}` outside the build queue - {QUEUE_HINT}")
+    elif name in HEAVY_TOOLS:
+        raise Blocked(f"`{name}` outside the build queue - {QUEUE_HINT}")
+
+
 def kit_module(root: pathlib.Path):
     import importlib.util
     os.environ.setdefault("KIT_ROOT", str(root))
@@ -304,6 +407,42 @@ def main(argv: list) -> int:
             return 2
         return 0
     cmd = (data.get("tool_input") or {}).get("command") or ""
+    if mode == "queue" and data.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        path = str((data.get("tool_input") or {}).get("file_path") or (data.get("tool_input") or {}).get("notebook_path") or "")
+        if caller and caller != "manager" and path.replace("\\", "/").endswith(OWNER_FILES):
+            print("Blocked by build queue guard: only the manager records the owner's questions and answers; tell the "
+                  "manager instead.", file=sys.stderr)
+            return 2
+        return 0
+    if mode == "queue":
+        if re.search(rf"(\$\(|`)\s*((which|command\s+-v|type\s+-p)\s+)?({HEAVY_NAMES})\b", cmd):
+            limit_file = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()) / ".agents" / "team.md"
+            try:
+                off = re.search(r"^\|\s*heavy_builds_at_once\s*\|\s*`?0`?\s*\|", limit_file.read_text(errors="replace"), re.M)
+            except OSError:
+                off = None
+            if not off:  # a build hidden in $(...) or backticks can't be read safely: fail closed
+                print(f"Blocked by build queue guard: a build or test inside $(...) or backticks - {QUEUE_HINT}.", file=sys.stderr)
+                return 2
+        if not re.search(r"\b(cargo|pnpm|npm|yarn|bun|npx|pnpx|tsc|vitest|playwright|jest|rustc|answered\w*|ask-owner|ask_owner|owner-questions|bash|sh|zsh|eval)\b", cmd):
+            return 0
+        root = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd())
+        limit = "1"
+        try:
+            t = (root / ".agents" / "team.md").read_text(errors="replace")
+            m = re.search(r"^\|\s*heavy_builds_at_once\s*\|\s*`?([^|`]+?)`?\s*\|", t, re.M)
+            limit = m.group(1).strip() if m else "1"
+        except OSError:
+            pass
+        try:
+            for c in simple_commands(cmd):
+                if limit == "0" and recipe_of(c) not in OWNER_ONLY:
+                    continue  # no build limit set: only the owner-answer rule applies
+                check_queue(c, caller)
+        except Blocked as e:
+            print(f"Blocked by build queue guard: {e}.", file=sys.stderr)
+            return 2
+        return 0
     if mode == "manager":
         try:
             for c in simple_commands(cmd):
