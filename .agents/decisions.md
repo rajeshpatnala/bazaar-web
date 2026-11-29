@@ -29,3 +29,4 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-11-28 F13 kill switch (owner): Enter in the reason box engages, same as Engage now (a too-long reason still engages blank).
 - 2026-11-28 (owner): kill switch hotkey is Ctrl+Shift+K (opens the confirm only). A slim pinned top bar with the kill switch status and stop button is approved; no other pinned UI (row 44b).
 - 2026-11-29 PR 214 kit upgrade 3 (owner): asked "Do you accept both risks (lost or outdated notes, and a weaker second security check) until the next upgrade, so this can be merged?" (option 1 also stated it brings in the cleanup problem); owner answered "Yes lets merge". Covers SEC-214-1 and SEC-214-2 until the next kit upgrade. No settings or owner-rule change.
+- 2026-11-30 owner answered Q1: Reviews found safety gaps in the tool upgrade; how should we handle them before saving it? -> lets merge 215, we ll upgrade the kit again, to fix the loopholes
