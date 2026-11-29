@@ -319,12 +319,12 @@ ui-shot route="/" width="1440" out="web/.shots/shot.png":
 
 # build the UI and a release server binary
 build:
-    pnpm -C web build
-    cargo build --release -p bazaar-server
+    python3 .claude/kit/kit.py slot -- pnpm -C web build
+    python3 .claude/kit/kit.py slot -- cargo build --release -p bazaar-server
 
 # regenerate UI types from the server's OpenAPI document
 openapi:
-    cargo run -q -p bazaar-server -- openapi > web/openapi.json
+    python3 .claude/kit/kit.py slot -- cargo run -q -p bazaar-server -- openapi > web/openapi.json
     pnpm -C web gen:api
 
 # HUMAN-ONLY: store a secret in the macOS Keychain (prompts without echo), e.g. just set-secret kite_api_secret
@@ -345,7 +345,7 @@ backtest strategy from to:
 
 # look-ahead suite (tests named lookahead_*); fails if none ran
 lookahead:
-    cargo nextest run --workspace -E 'test(/lookahead_/)' --no-tests=fail
+    python3 .claude/kit/kit.py slot -- cargo nextest run --workspace -E 'test(/lookahead_/)' --no-tests=fail
 
 # agent-safe CLI run on fixtures and a temp data dir, e.g. just cli-fixture backtest --strategy ema-cross --from 2024-01-01 --to 2024-03-31
 cli-fixture *args:
@@ -353,20 +353,20 @@ cli-fixture *args:
     set -euo pipefail
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    cargo run -q -p bazaar-cli -- --config-dir fixtures/config --data-dir "$tmp" "$@"
+    python3 .claude/kit/kit.py slot -- cargo run -q -p bazaar-cli -- --config-dir fixtures/config --data-dir "$tmp" "$@"
 
 # golden backtest regression against committed baselines
 golden:
     @test -f crates/backtest/tests/golden.rs || { echo "golden: no golden suite yet (crates/backtest/tests/golden.rs arrives with F9 slice 7b3) - nothing to run"; exit 0; }
-    cargo test -q -p bazaar-backtest --test golden
+    python3 .claude/kit/kit.py slot -- cargo test -q -p bazaar-backtest --test golden
 
 # benchmarks (indicators, scanner, backtest loop)
 bench:
-    cargo bench --workspace
+    python3 .claude/kit/kit.py slot -- cargo bench --workspace
 
 # coverage report (HTML)
 cov:
-    cargo llvm-cov nextest --workspace --html
+    python3 .claude/kit/kit.py slot -- cargo llvm-cov nextest --workspace --html
 
 # which CI jobs a change needs (same script CI uses): web / rust / full and the `-p` crate list vs a base
 ci-scope base="origin/develop":
@@ -419,6 +419,10 @@ test-brief *args:
 # developer: bring the tester's tests for this slice into your branch
 take-tests:
     @python3 .claude/kit/kit.py take-tests
+
+# run one build or test command in a build slot (heavy_builds_at_once), e.g. just slot pnpm -C web test:ci
+slot *args:
+    @python3 .claude/kit/kit.py slot -- "$@"
 
 # a feature's backlog of minor points; --set <item> "priority ..." (tech lead), --done <item> --pr <n>
 backlog *args:

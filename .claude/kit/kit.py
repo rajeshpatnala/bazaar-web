@@ -101,6 +101,8 @@
   kit.py test-brief <F> --slice <n>   the tester's brief for writing the slice's tests alongside the developer
                               (team.md parallel_tests)
   kit.py take-tests           developer: merge the tester's tests for this slice into your branch (tests only)
+  kit.py slot -- <command>    run one build/test command in a build slot (heavy_builds_at_once); a hook sends direct
+                              cargo/pnpm builds here or to `just cargo`
 """
 import datetime as dt
 import json
@@ -1087,7 +1089,7 @@ def review_plan(argv: list, show: bool = True) -> tuple:
 ENVELOPE_EXCLUDE = ["**/migrations/**", "**/*.sql", ".github/**", "**/Dockerfile", "Dockerfile", "**/*.lock", ".env.example",
                     "**/auth/**", "**/*secret*", "**/*crypt*", ".claude/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md",
                     "**/package.json", "**/Cargo.toml", "**/pyproject.toml", "**/requirements*.txt", "**/go.mod", "**/pom.xml",
-                    "**/build.gradle*"] + POLICY_FILES  # new dependencies and rule changes get the full reviewers
+                    "**/build.gradle*", "justfile", "**/justfile", "Justfile"] + POLICY_FILES  # new dependencies and rule changes get the full reviewers
 ID_PREFIX = {"code": "CR", "security": "SEC", "tests": "TS"}
 SEVERITIES = {"security": "critical | high | medium | low | info"}
 VERDICTS = {"security": ("PASS", "BLOCK")}
@@ -1311,6 +1313,18 @@ def recheck_plan(feature: str, ref: str, req: list, base: str, headref: str, sta
         return False, [], own, "recheck_one_call is off" if by_call else "only safety reviews are due"
     if team_setting("review_rounds", "full").lower() != "fixes-only":
         return False, [], own, "review_rounds is full"
+    if team_setting("envelope_reviews", "yes").lower() != "yes":
+        return False, [], own, "envelope_reviews is off: every re-check is a reviewer agent"
+    # security keeps its full reviewer in round 2 when round 1 needed one: the whole PR touches a file that always
+    # gets full reviewers, or the PR is over the envelope size (a fix elsewhere can still close a security finding)
+    if "security" in by_call:
+        whole = [p for _, _, p in stats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
+        limit = int(team_setting("envelope_max_lines", "400").replace(",", "") or 400)
+        if whole or size_split(stats)[0] > limit:
+            by_call = [r for r in by_call if r != "security"]
+            own = own + ["security"]
+            if not by_call:
+                return False, [], own, "the PR needed the full security reviewer in round one"
     d = review_dir(feature, ref)
     since, missing = last_reviewed_commit(d, [review_file(r) for r in by_call])
     if not since or missing:
@@ -1450,11 +1464,32 @@ def envelope(argv: list) -> int:
     return rc
 
 
+def in_kit_test_repo() -> bool:
+    """True only inside the throwaway repos the kit's own tests build (a temp folder named kit-test-*). The test
+    switches (KIT_FAKE_HEADLESS, KIT_TEST_PLAIN_COPY) do nothing anywhere else, so they can't fake a review or a
+    pre-PR pass in a real project."""
+    import tempfile
+    try:
+        root = main_root().resolve()
+        tmp = pathlib.Path(tempfile.gettempdir()).resolve()
+    except OSError:
+        return False
+    return root.name.startswith("kit-test-") and tmp in root.parents
+
+
+def fake_headless() -> str:
+    fake = os.environ.get("KIT_FAKE_HEADLESS", "")
+    if fake and not in_kit_test_repo():
+        print("kit: KIT_FAKE_HEADLESS is a test switch and is ignored outside the kit's own tests", file=sys.stderr)
+        return ""
+    return fake
+
+
 def run_headless(claude_bin: str, message: str, system: str, schema: dict, effort: str = "medium", model: str = "",
                  timeout: int = 900) -> tuple:
     """One tool-free `claude -p` call with a JSON-schema answer. Returns (CompletedProcess or None, parsed JSON)."""
     import tempfile
-    fake = os.environ.get("KIT_FAKE_HEADLESS", "")  # tests only: a JSON file standing in for the call's answer
+    fake = fake_headless()  # tests only: a JSON file standing in for the call's answer
     if fake:
         try:
             pathlib.Path(fake + ".last-message").write_text(message)
@@ -1596,7 +1631,7 @@ def pre_pr_cmd(argv: list) -> int:
     if "--dry-run" in argv:
         print(message)
         return 0
-    claude_bin = find_claude() if not os.environ.get("KIT_FAKE_HEADLESS") else "fake"
+    claude_bin = find_claude() if not fake_headless() else "fake"
     if not claude_bin:
         print("pre-pr: can't run here - `claude` not found (`just envelope-check` explains). Nothing was recorded; "
               "merge-check will ask for it.")
@@ -2788,51 +2823,118 @@ def agent_worktrees() -> list:
             cur["head"] = line[5:]
         elif line.startswith("branch refs/heads/"):
             cur["branch"] = line[18:]
+        elif line == "locked" or line.startswith("locked "):
+            cur["locked"] = True
         elif not line and cur.get("path", "").startswith(base):
             out.append((cur["path"], cur.get("branch", ""), cur.get("head", "")))
+            if cur.get("locked"):
+                LOCKED_WORKTREES.add(cur["path"])
             cur = {}
     return out
+
+
+LOCKED_WORKTREES = set()  # filled by agent_worktrees(): `git worktree lock`ed trees are never removed
+
+
+def touch_worktree_use() -> None:
+    """Every kit command run inside a worktree marks it as in use (cleanup reads the mark's time)."""
+    try:
+        if ROOT.resolve() == main_root().resolve():
+            return
+        gd = git("rev-parse", "--absolute-git-dir").strip()
+        if gd:
+            (pathlib.Path(gd) / "kit-in-use").write_text(dt.datetime.now().isoformat(timespec="seconds") + "\n")
+    except OSError:
+        pass
 
 
 NOTES_DIRS = (".claude/agent-memory", ".claude/agent-memory-local")
 
 
+NOTES_MAIN_ONLY = ("manager",)  # the manager works in the main checkout: its notebook never comes from a worktree
+NOTES_CONFLICTS = "notes-conflicts.md"
+
+
+def _archive_path(base: pathlib.Path) -> pathlib.Path:
+    """base, or base with -2, -3 ... so an archived copy is never overwritten."""
+    if not base.exists():
+        return base
+    i = 2
+    while (base.with_name(f"{base.stem}-{i}{base.suffix}")).exists():
+        i += 1
+    return base.with_name(f"{base.stem}-{i}{base.suffix}")
+
+
 def notes_sync(paths=None, quiet: bool = False) -> list:
-    """Copy agent notebook notes written inside worktrees back to the main checkout. Claude Code keeps a worktree
-    agent's notebook inside that worktree, so its notes were never seen again (and were lost with the worktree).
-    A note is copied when the main checkout lacks it or has an older, different copy; that older copy is kept in
-    .agents/archive/notes/<date>/ first, so nothing is overwritten. Returns the copied paths."""
-    main, copied = main_root(), []
+    """Copy agent notebook notes that an agent changed inside its worktree back to the main checkout. Claude Code
+    keeps a worktree agent's notebook inside that worktree, so its notes were never seen again.
+    Only notes the worktree changed (new, or edited since the worktree's commit) are considered - a note that is
+    just the checked-out copy never travels, however new its file time looks. A changed note is copied when the main
+    checkout lacks it or still has the version the worktree started from; if the main copy changed too, nothing is
+    overwritten: both versions are kept and the clash is listed in .agents/notes-conflicts.md (`just status`).
+    The manager's notebook only lives in the main checkout. Returns the copied paths."""
+    main, copied, clashes = main_root(), [], []
     stamp = dt.datetime.now().strftime("%Y-%m-%d")
     for wt in (paths if paths is not None else [p for p, _, _ in agent_worktrees()]):
         wt = pathlib.Path(wt)
         if wt.resolve() == main.resolve():
             continue
-        for d in NOTES_DIRS:
-            src = wt / d
-            if not src.is_dir() or src.is_symlink():
+        st = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", *NOTES_DIRS],
+                            cwd=wt, capture_output=True, text=True,  # --ignored: agent-memory-local is usually gitignored
+                            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))  # a check must not refresh the index (its time = last use)
+        if st.returncode != 0:
+            if not quiet:
+                print(f"notes-sync: git could not read {wt.name}; its notes were left where they are", file=sys.stderr)
+            continue
+        changed = [x[3:] for x in st.stdout.split("\0") if len(x) > 3 and x[:2] != " D" and x[0] != "D"]
+        for relpath_ in changed:
+            d = next((n for n in NOTES_DIRS if relpath_.startswith(n + "/")), None)
+            if not d:
                 continue
-            for f in sorted(src.rglob("*")):
-                if not f.is_file() or f.is_symlink():
-                    continue
-                rel = f.relative_to(src)
-                dst = main / d / rel
-                try:
-                    new = f.read_bytes()
-                    if dst.exists():
-                        if dst.read_bytes() == new or dst.stat().st_mtime > f.stat().st_mtime:
-                            continue
-                        keep = main / ".agents" / "archive" / "notes" / stamp / pathlib.Path(d).name / rel
+            rel = pathlib.PurePosixPath(relpath_[len(d) + 1:])
+            if rel.parts and rel.parts[0] in NOTES_MAIN_ONLY:
+                continue
+            f, dst = wt / relpath_, main / relpath_
+            if not f.is_file() or f.is_symlink():
+                continue
+            try:
+                new = f.read_bytes()
+                old = subprocess.run(["git", "show", f"HEAD:{relpath_}"], cwd=wt, capture_output=True)
+                base = old.stdout if old.returncode == 0 else None  # None: the note is new in this worktree
+                if dst.exists():
+                    cur = dst.read_bytes()
+                    if cur == new:
+                        continue
+                    if base is None or cur != base:  # the main copy changed too (or both are new): keep both
+                        kept = main / ".agents" / "archive" / "notes"
+                        pat = f"*/conflicts/{wt.name}/{d.split('/')[-1]}/{rel.parent}/{rel.stem}*{rel.suffix}".replace("/./", "/")
+                        if any(k.is_file() and k.read_bytes() == new for k in kept.glob(pat)):
+                            continue  # this version is already kept and listed: don't copy it again on every run
+                        keep = _archive_path(main / ".agents" / "archive" / "notes" / stamp / "conflicts" / wt.name / d.split("/")[-1] / str(rel))
                         keep.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(dst, keep)
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(f, dst)
-                    copied.append(f"{d}/{rel}")
-                except OSError as e:
-                    if not quiet:
-                        print(f"notes-sync: could not copy {f} ({e})", file=sys.stderr)
+                        keep.write_bytes(new)
+                        clashes.append(f"- {stamp} {relpath_}: changed in {wt.name} and in the main checkout; the main copy "
+                                       f"was kept, the worktree's is in {relpath(keep)}")
+                        continue
+                    keep = _archive_path(main / ".agents" / "archive" / "notes" / stamp / pathlib.Path(d).name / str(rel))
+                    keep.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dst, keep)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst)
+                copied.append(relpath_)
+            except OSError as e:
+                if not quiet:
+                    print(f"notes-sync: could not copy {f} ({e})", file=sys.stderr)
+    if clashes:
+        cf = shared(NOTES_CONFLICTS)
+        cf.parent.mkdir(parents=True, exist_ok=True)
+        body = cf.read_text(errors="replace") if cf.exists() else "# Notebook notes changed in two places (merge by hand, then delete the line)\n\n"
+        new_lines = [c for c in clashes if c not in body]
+        if new_lines:
+            cf.write_text(body.rstrip("\n") + "\n" + "\n".join(new_lines) + "\n")
     if not quiet:
-        print(f"notes-sync: {len(copied)} note file(s) brought back to the main checkout" + (": " + ", ".join(copied[:8]) if copied else ""))
+        print(f"notes-sync: {len(copied)} note file(s) brought back to the main checkout" + (": " + ", ".join(copied[:8]) if copied else "")
+              + (f"; {len(clashes)} changed in both places, kept side by side (.agents/{NOTES_CONFLICTS})" if clashes else ""))
     return copied
 
 
@@ -2841,23 +2943,56 @@ def notes_sync_cmd(argv: list) -> int:
     return 0
 
 
-def _unsaved(path: str) -> list:
-    """Uncommitted paths in a worktree that are NOT already safe in the main checkout. Notebook notes (after
-    notes-sync) and review files (after collect-reviews) count as saved when the main checkout has the same bytes."""
-    main, out = main_root(), []
-    for line in git_in(path, "status", "--porcelain", "--untracked-files=all").splitlines():
-        rel = line[3:].strip().strip('"')
-        if " -> " in rel:
-            rel = rel.split(" -> ", 1)[1]
-        src, dst = pathlib.Path(path) / rel, main / rel
-        safe_kind = rel.startswith(tuple(d + "/" for d in NOTES_DIRS)) or rel.startswith(".agents/reviews/")
-        try:
-            same = safe_kind and src.is_file() and dst.is_file() and src.read_bytes() == dst.read_bytes()
-        except OSError:
-            same = False
-        if not same:
-            out.append(rel)
+def _status_entries(path: str, *extra: str):
+    """[(code, path)] from `git status -z` in a worktree (renames give their new path), or None when git fails."""
+    r = subprocess.run(["git", "status", "--porcelain", "-z", "--untracked-files=all", *extra], cwd=path,
+                       capture_output=True, text=True, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))  # don't touch its index
+    if r.returncode != 0:
+        return None
+    fields, out, i = r.stdout.split("\0"), [], 0
+    while i < len(fields):
+        x = fields[i]
+        i += 1
+        if len(x) < 4:
+            continue
+        out.append((x[:2], x[3:]))
+        if x[0] in "RC":
+            i += 1  # the rename's old path follows as its own field
     return out
+
+
+def _saved_copy(path: str, rel: str) -> bool:
+    """True when this uncommitted note or review file already has the same bytes in the main checkout."""
+    if not (rel.startswith(tuple(d + "/" for d in NOTES_DIRS)) or rel.startswith(".agents/reviews/")):
+        return False
+    src, dst = pathlib.Path(path) / rel, main_root() / rel
+    try:
+        return src.is_file() and not src.is_symlink() and dst.is_file() and src.read_bytes() == dst.read_bytes()
+    except OSError:
+        return False
+
+
+def _worktree_files(path: str):
+    """(unsaved, saved) uncommitted entries of a worktree, or None when git can't tell. Ignored notebook notes
+    (agent-memory-local is usually gitignored) count too: `git worktree remove` deletes ignored files silently."""
+    st = _status_entries(path)
+    ign = _status_entries(path, "--ignored", "--", *NOTES_DIRS)
+    if st is None or ign is None:
+        return None
+    entries = {rel: code for code, rel in st}
+    entries.update({rel: code for code, rel in ign if code == "!!"})
+    unsaved, saved = [], []
+    for rel, code in entries.items():
+        (saved if _saved_copy(path, rel) else unsaved).append((code, rel))
+    return unsaved, saved
+
+
+def _unsaved(path: str):
+    """Uncommitted paths in a worktree that are NOT already safe in the main checkout, or None when git can't tell
+    (a failed status means "keep it", never "clean"). Notebook notes (after notes-sync) and review files (after
+    collect-reviews) count as saved when the main checkout has the same bytes."""
+    got = _worktree_files(path)
+    return None if got is None else [rel for _, rel in got[0]]
 
 
 def _idle_hours(path: str) -> float:
@@ -2868,12 +3003,39 @@ def _idle_hours(path: str) -> float:
     if ct.isdigit():
         stamps.append(int(ct))
     gitdir = git_in(path, "rev-parse", "--absolute-git-dir").strip()
-    for p in ([pathlib.Path(gitdir) / "index"] if gitdir else []) + list(pathlib.Path(path).iterdir()):
+    marks = [pathlib.Path(gitdir) / "index", pathlib.Path(gitdir) / "kit-in-use", pathlib.Path(gitdir) / "HEAD"] if gitdir else []
+    for p in marks + list(pathlib.Path(path).iterdir()):
         try:
             stamps.append(p.stat().st_mtime)
         except OSError:
             pass
     return (time.time() - max(stamps)) / 3600 if stamps else 0.0
+
+
+def remove_worktree(path: str) -> tuple:
+    """(ok, why): remove a worktree whose only uncommitted files are notes and reviews already copied to the main
+    checkout. Only the files checked as saved are touched, each re-checked against the main copy just before; anything
+    else that appears meanwhile stops the removal. git then removes the tree WITHOUT --force."""
+    got = _worktree_files(path)
+    if got is None:
+        return False, "git status failed"
+    unsaved, saved = got
+    if unsaved:
+        return False, "unsaved work appeared"
+    checked = {rel for _, rel in saved}
+    for code, rel in saved:
+        if not _saved_copy(path, rel):
+            return False, f"{rel} changed during cleanup"
+        f = pathlib.Path(path) / rel
+        if code in ("??", "!!"):
+            f.unlink()  # a saved note or review: the main checkout has the same bytes
+        else:
+            subprocess.run(["git", "checkout", "--", rel], cwd=path, capture_output=True)  # tracked note, saved in main
+    again = _worktree_files(path)
+    if again is None or again[0] or {rel for _, rel in again[1]} - checked:
+        return False, "files changed during cleanup"
+    r = subprocess.run(["git", "worktree", "remove", path], cwd=main_root(), capture_output=True, text=True)
+    return r.returncode == 0, r.stderr.strip()[:80]
 
 
 def worktree_clean(argv: list) -> int:
@@ -2907,9 +3069,20 @@ def worktree_clean(argv: list) -> int:
         if pathlib.Path(path).resolve() == pathlib.Path.cwd().resolve():
             kept.append(f"{name}: you are working in it")
             continue
+        if path in LOCKED_WORKTREES:
+            kept.append(f"{name}: locked (git worktree lock)")
+            continue
         unsaved = _unsaved(path)
+        if unsaved is None:
+            kept.append(f"{name}: git could not read it, so it is kept")
+            continue
         if unsaved:
             kept.append(f"{name}: has unsaved work ({', '.join(unsaved[:3])}{' ...' if len(unsaved) > 3 else ''})")
+            continue
+        idle = _idle_hours(path)
+        min_idle = float(re.sub(r"[^\d.]", "", team_setting("worktree_idle_hours", "2")) or 2)
+        if idle < min_idle and not (old_h is not None and not auto and idle >= old_h):
+            kept.append(f"{name}: used in the last {min_idle:g}h (an agent may still be working in it)")
             continue
         ahead = git("rev-list", "--count", f"{target}..{head}").strip() if head else "?"
         on_branch = bool(branch) or bool(git("branch", "--contains", head, "--format=%(refname:short)").strip()) if head else False
@@ -2925,8 +3098,8 @@ def worktree_clean(argv: list) -> int:
         if dry:
             removed.append(f"{name} ({why})")
             continue
-        r = subprocess.run(["git", "worktree", "remove", "--force", path], cwd=main_root(), capture_output=True, text=True)
-        (removed.append(f"{name} ({why})") if r.returncode == 0 else kept.append(f"{name}: git refused ({r.stderr.strip()[:60]})"))
+        ok_, err = remove_worktree(path)
+        (removed.append(f"{name} ({why})") if ok_ else kept.append(f"{name}: not removed ({err})"))
     if not dry:
         subprocess.run(["git", "worktree", "prune"], cwd=main_root(), capture_output=True)
     verb = "would remove" if dry else "removed"
@@ -2956,13 +3129,13 @@ def handover(argv: list) -> int:
         collect_reviews(quiet=True)
         notes_sync([path], quiet=True)
         unsaved = _unsaved(path)
-        if unsaved:
-            print(f"handover {want}: {os.path.basename(path)} still has unsaved work ({', '.join(unsaved[:3])}). "
-                  "Its agent commits (checkpoint) first; nothing was removed.")
+        if unsaved is None or unsaved:
+            print(f"handover {want}: {os.path.basename(path)} " + ("could not be read by git" if unsaved is None else
+                  f"still has unsaved work ({', '.join(unsaved[:3])})") + ". Its agent commits (checkpoint) first; nothing was removed.")
             return 1
-        r = subprocess.run(["git", "worktree", "remove", "--force", path], cwd=main_root(), capture_output=True, text=True)
-        if r.returncode:
-            print(f"handover {want}: git refused ({r.stderr.strip()[:80]})")
+        ok_, err = remove_worktree(path)
+        if not ok_:
+            print(f"handover {want}: not removed ({err})")
             return 1
         print(f"handover {want}: freed (removed {os.path.basename(path)}; its commits stay on {want}). "
               "Launch the next agent on that branch.")
@@ -3429,6 +3602,9 @@ def status_cmd(argv: list) -> int:
         actions = [l.strip()[6:] for l in board_section(btext, "Owner actions").splitlines() if l.strip().startswith("- [ ]")]
         if actions:
             print(f"owner actions pending ({len(actions)}): " + "; ".join(a[:90] for a in actions[:5]))
+    nc = shared(NOTES_CONFLICTS)
+    if nc.exists() and [l for l in nc.read_text(errors="replace").splitlines() if l.startswith("- ")]:
+        print(f"notebook notes changed in two places: see .agents/{NOTES_CONFLICTS} (merge by hand, then delete the line)")
     open_q = [q for q in owner_questions() if q["open"]]
     if open_q:
         print(f"waiting on the owner ({len(open_q)}; remind them, carry on with the rest): " + "; ".join(
@@ -5699,6 +5875,16 @@ def protect_branches(argv: list) -> int:
 PACK_FILE_CAP = 12000
 
 
+SECRET_GLOBS = ["**/.env", "**/.env.*", ".env", ".env.*", "**/*.key", "**/*.pem", "**/*.p12", "**/*.p8", "**/*.pfx",
+                "**/*.jks", "**/*.keystore", "**/secrets/**", "secrets/**", "**/id_rsa*", "**/id_ecdsa*", "**/id_ed25519*",
+                "**/.envrc", ".envrc", "**/*secret*", "**/*credential*", "**/*token*"]
+
+
+def looks_secret(rel: str) -> bool:
+    """Names the secret guard treats as secret material (.env.example is fine: it holds key names only)."""
+    return not rel.endswith(".env.example") and matches(rel, SECRET_GLOBS)
+
+
 def print_reviewer_pack(who: str, headref: str = "") -> None:
     """For one domain reviewer (`review-pack --for risk`): the handbook sections and files it reads on every run
     (stack.json domain_reviews -> pack_docs, pack_files), printed once here instead of looked up step by step."""
@@ -5717,15 +5903,19 @@ def print_reviewer_pack(who: str, headref: str = "") -> None:
             pass
         print(f"\n## Your checklist: {topic}\n" + buf.getvalue().strip())
     for rel in dr.get("pack_files", []):
-        f = ROOT / rel
-        body = git_checked("show", f"{headref}:{rel}") if headref and not rel.startswith(("/", "..")) else None
-        if body is None and f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(ROOT.resolve()):
-            body = f.read_text(errors="replace")
+        if rel.startswith(("/", "..")) or ".." in pathlib.PurePosixPath(rel).parts or looks_secret(rel):
+            print(f"\n## {rel}: not printed (secret-looking or outside the repo; stack.json pack_files)")
+            continue
+        body = git_checked("show", f"{headref}:{rel}") if headref else None
+        if body is None and git_checked("ls-files", "--error-unmatch", "--", rel) is not None:
+            f = ROOT / rel  # tracked, not on that commit: the checkout's copy
+            if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(ROOT.resolve()):
+                body = f.read_text(errors="replace")
         if body is not None:
             print(f"\n## {rel} ({len(body.splitlines())} lines" + (", cut" if len(body) > PACK_FILE_CAP else "") + ")\n```\n"
                   + body[:PACK_FILE_CAP] + "\n```")
         else:
-            print(f"\n## {rel}: not found in this checkout")
+            print(f"\n## {rel}: not found among the files the project tracks")
 
 
 def review_pack(argv: list) -> int:
@@ -5991,12 +6181,15 @@ def deferred_open(feature: str) -> list:
 
 
 def deferred_uncarried(feature: str, ref: str = "") -> list:
-    """Deferred ids the feature record doesn't mention (so they'd be forgotten)."""
+    """Deferred ids the feature record doesn't mention (so they'd be forgotten). Work that has no feature record (the
+    kit's own PRs, reviewed under `kit`) carries its deferrals in a report named after it instead:
+    `.agents/reports/<name>-*.md`, e.g. `.agents/reports/kit-upgrade-notes-2026-11-29.md`."""
     ref = ref or base_ref()
-    names = [n for n in git("ls-tree", "-r", "--name-only", ref, "--", FEATURE_DIR).split()
-             if pathlib.Path(n).name.upper().startswith(feature.upper() + "-")]
+    reports = ".agents/reports"
+    names = [n for n in git("ls-tree", "-r", "--name-only", ref, "--", FEATURE_DIR, reports).split()
+             if pathlib.Path(n).name.upper().startswith(feature.upper() + "-") and n.endswith(".md")]
     record = "\n".join(git("show", f"{ref}:{n}") for n in names)
-    local = [p for p in (ROOT / FEATURE_DIR).glob(f"{feature}-*.md")] if (ROOT / FEATURE_DIR).exists() else []
+    local = [p for d in (FEATURE_DIR, reports) if (ROOT / d).exists() for p in (ROOT / d).glob(f"{feature}-*.md")]
     record += "\n".join(p.read_text(errors="replace") for p in local)
     return [x for x in deferred_open(feature) if x[0] not in record]
 
@@ -6542,6 +6735,9 @@ def owner_hold_checks(feature: str, head: str) -> list:
 
 # --- 2: worktrees start from a copy of the main checkout's build folders
 
+BUILD_COPY_ALLOWED = ("target", "node_modules", "dist")  # build output only: never data/, secrets or anything else
+
+
 def seed_build_dirs() -> list:
     """Inside a worktree: give each build folder named in team.md worktree_build_copy (e.g. target) a copy-on-write
     copy of the main checkout's, so the first build here reuses what is already compiled instead of starting cold.
@@ -6559,14 +6755,16 @@ def seed_build_dirs() -> list:
         return []
     done = []
     for name in [x.strip().strip("/") for x in val.split(",") if x.strip()]:
-        if not re.fullmatch(r"[\w.-]+", name) or name in (".", ".."):
+        if name not in BUILD_COPY_ALLOWED:
+            print(f"kit: worktree_build_copy: {name!r} is not a build-output folder ({', '.join(BUILD_COPY_ALLOWED)}); "
+                  "not copied", file=sys.stderr)
             continue
         src, dst = main / name, ROOT / name
         if not src.is_dir() or dst.exists():
             continue
         tmp = ROOT / f".{name}.kit-copy"
         shutil.rmtree(tmp, ignore_errors=True)
-        if os.environ.get("KIT_TEST_PLAIN_COPY"):  # tests only: the test machine has no copy-on-write disk
+        if os.environ.get("KIT_TEST_PLAIN_COPY") and in_kit_test_repo():  # tests only: no copy-on-write disk there
             cmd = ["cp", "-Rp", str(src), str(tmp)]
         elif sys.platform == "darwin":
             cmd = ["cp", "-c", "-Rp", str(src), str(tmp)]
@@ -6850,11 +7048,44 @@ def tester_tests_problems(feature: str, n: str, base: str, head: str) -> tuple:
     return "", [f for f in changed_files(tip, head) if f in theirs]
 
 
+SLOT_TOOLS = {"cargo", "pnpm", "npm", "npx", "pnpx", "yarn", "bun", "node", "tsc", "vitest", "playwright", "jest", "rustc"}
+
+
+def slot_cmd(argv: list) -> int:
+    """Run one build or test command in a build slot (team.md heavy_builds_at_once), with the kit's build settings.
+    Every heavy build goes through the kit: the gate, `just cargo`, and the project recipes that build use this."""
+    args = argv[1:] if argv[:1] == ["--"] else argv
+    if not args:
+        sys.exit("usage: kit.py slot -- <command ...>   e.g. kit.py slot -- pnpm -C web test:ci")
+    tool = os.path.basename(args[0])
+    if tool not in SLOT_TOOLS and not tool.startswith("cargo-"):
+        print(f"slot: only builds and tests run in a build slot ({', '.join(sorted(SLOT_TOOLS))}); "
+              f"run {tool!r} directly instead", file=sys.stderr)
+        return 2
+    if tool == "cargo":
+        for a in args[1:args.index("--") if "--" in args else len(args)]:
+            if a.startswith(("--config", "-Z")):
+                print(f"slot: --config and -Z are not allowed before -- (got {a!r})", file=sys.stderr)
+                return 2
+    import contextlib
+    slot = BuildSlot("slot " + os.path.basename(args[0]))
+    with contextlib.redirect_stdout(sys.stderr):  # the command's own output may be redirected to a file
+        slot.__enter__()
+    try:
+        seed_build_dirs()
+        try:
+            return subprocess.run(args, env=build_env()).returncode
+        except OSError as e:
+            sys.exit(f"kit: slot could not run {args[0]}: {e}")
+    finally:
+        slot.__exit__(None, None, None)
+
+
 def _new_cmds() -> dict:
     """Commands added in the 2026-11-29 upgrade (one table instead of more `if cmd ==` lines)."""
     return {"ask-check": ask_check, "backlog": backlog_cmd, "pre-pr": pre_pr_cmd, "slice-checklist": slice_checklist_cmd, "slice-ready": slice_ready_cmd, "checklist-learn": checklist_learn,
             "ask-owner": ask_owner, "answered": answered_cmd, "waiting": waiting_cmd, "catch-up": catch_up,
-            "test-brief": test_brief, "take-tests": take_tests}
+            "test-brief": test_brief, "take-tests": take_tests, "slot": slot_cmd}
 
 
 def main(argv: list) -> int:
@@ -6862,7 +7093,8 @@ def main(argv: list) -> int:
         print(__doc__)
         return 0
     cmd, rest = argv[0], argv[1:]
-    if "--help" in rest or "-h" in rest:
+    touch_worktree_use()
+    if ("--help" in rest or "-h" in rest) and cmd != "slot":  # slot hands --help to the command it runs
         print(command_help(cmd))  # help never runs the command
         return 0
     if cmd in STRICT_FLAGS:

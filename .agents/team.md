@@ -129,6 +129,7 @@ then there is no fixed cap on developers - the budget is the governor.
 | owner_remind_hours | 12 |
 | worktree_build_copy | target |
 | early_start | yes |
+| worktree_idle_hours | 2 |
 - `heavy_builds_at_once`: compiling commands (cargo build/clippy/test, or a step marked `"heavy"`) that may run at the
   same time across the checkout and every worktree; the rest wait for a free slot. `1` keeps parallel agents from
   running the machine out of memory; `0` = no limit.

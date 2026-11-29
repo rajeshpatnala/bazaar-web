@@ -90,7 +90,10 @@ then the tester checks that area only. `just promote` waits until every feature 
 Slices never run T2; never re-run a tier that already passed on unchanged code.
 Builds: the gate skips a step when the branch changed nothing it reads, or when it already passed on exactly these
 inputs (any worktree); `--fresh` forces it. Compiling steps take one of team.md `heavy_builds_at_once` slots, so
-parallel developers queue instead of running out of memory. Reviewers never build: they read the diff, and the head
+parallel developers queue instead of running out of memory. Agents compile only through the kit (`just gate`,
+`just cargo ...`, or `just slot <command>` for anything else); a hook stops a direct cargo/pnpm build or test and
+names the queued way. Only the manager records an owner's answer (`just answered`); the hook refuses it from any
+other agent. Reviewers never build: they read the diff, and the head
 commit's gate and CI results speak for it. Stack specifics: `references/preview-and-verify.md`.
 
 ## 5. Dispatch (the only format)

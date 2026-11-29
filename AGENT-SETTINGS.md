@@ -180,7 +180,8 @@ Check what a PR will get: `just review-plan <pr>`.
 |---|---|---|---|
 | `owner_wait` | `hold-dependent` | `hold-dependent`, `off` | A question for you holds only the work it names (`just ask-owner --holds`); the rest carries on. Held work can't start or merge until `just answered`. The manager reminds you of open questions; it never answers one for you |
 | `owner_remind_hours` | 12 | number | How long after a question was last mentioned to you the manager mentions it again, when you next write |
-| `worktree_build_copy` | `target` | folder names, comma-separated, or `-` | Build folders a new worktree gets as an instant, space-free copy of the main checkout's before its first build (APFS on a Mac, reflink on Linux; elsewhere nothing happens) |
+| `worktree_build_copy` | `target` | folder names, comma-separated, or `-` | Build folders a new worktree gets as an instant, space-free copy of the main checkout's before its first build (APFS on a Mac, reflink on Linux; elsewhere nothing happens). Only `target`, `node_modules` or `dist` |
+| `worktree_idle_hours` | 2 | number | Automatic worktree cleanup only removes a worktree unused for this many hours; locked ones and ones git can't read are always kept |
 | `early_start` | `yes` | `yes`, `no` | A slice may start while the slice it builds on is in review, once that one passed its pre-PR check; it opens its PR only after that slice merged and `just catch-up` moved it on top |
 | `parallel_tests` | `on` | `on`, `off` | A tester writes the slice's acceptance tests from its criteria while the developer builds it; the developer takes them (`just take-tests`) and must pass them; about one extra tester run per slice |
 

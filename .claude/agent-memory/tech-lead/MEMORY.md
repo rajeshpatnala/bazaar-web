@@ -1,1 +1,2 @@
 - [Findings table pipes](feedback_findings_table_pipes.md) — an unescaped `|` in a findings cell breaks the row (counts as open); use words or `\|`
+- [Verdict gate](feedback_verdict_gate.md) — merge-check needs APPROVE/PASS verdicts; deferring all findings does not clear REQUEST CHANGES/BLOCK

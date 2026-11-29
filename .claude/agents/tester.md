@@ -43,7 +43,9 @@ Your brief is `just test-brief <F> --slice <n>`. The developer starts the same s
 or wait for their code. Create the branch the brief names in your worktree, write one acceptance test per criterion
 and per failure path it lists (test files only, nothing else: the developer's `just take-tests` refuses a branch that
 changes anything but tests), and commit there. Never push and never run the full gate: the tests may fail or not
-compile until the developer's code exists. Use the names the criteria give; any name you had to assume goes under
+compile until the developer's code exists. To
+compile or run one test, go through the build queue (`just cargo ...` or `just slot <command>`); a hook stops a
+direct `cargo test`/`pnpm test` while a build limit is set. Use the names the criteria give; any name you had to assume goes under
 "Names assumed" in your return, so the developer and tech lead can see it. Return:
 
 ```
