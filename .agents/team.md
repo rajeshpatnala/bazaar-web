@@ -114,7 +114,7 @@ then there is no fixed cap on developers - the budget is the governor.
 
 | reuse_roles | tech-lead, architect, market-strategist |
 | reuse_window_minutes | 90 |
-| reuse_max_context | 120,000 |
+| reuse_max_context | 300000 |
 | efficiency_review | yes |
 | reuse_max_steps | 60 |
 | min_slice_lines | 150 |
