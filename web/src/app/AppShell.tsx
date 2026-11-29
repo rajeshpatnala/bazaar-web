@@ -30,15 +30,11 @@ export function AppShell() {
           </div>
         </SessionGate>
       </main>
-      {demo ? (
-        // One pinned block, so the banner stays on screen beside the disclaimer.
-        <div className="demo-foot">
-          <DemoBanner />
-          <Disclaimer />
-        </div>
-      ) : (
+      {/* In demo, one pinned block keeps the banner on screen beside the disclaimer. The disclaimer has no condition. */}
+      <div className={demo ? "demo-foot" : undefined}>
+        {demo && <DemoBanner />}
         <Disclaimer />
-      )}
+      </div>
     </div>
   );
 }

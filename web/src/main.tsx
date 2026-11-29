@@ -2,7 +2,6 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import { startMode } from "./demo/enabled";
-import { DISCLAIMER } from "./shared/disclaimer";
 import "./styles.css";
 
 async function start() {
@@ -16,7 +15,7 @@ async function start() {
       await startDemoWorker();
     } catch {
       // No app without the demo worker: nothing would answer or stop its calls.
-      root.textContent = `Demo mode failed to start. The app was not opened. ${DISCLAIMER}`;
+      root.textContent = "Demo mode failed to start. The app was not opened.";
       return;
     }
   } else if (import.meta.env.DEV && mode === "mock") {

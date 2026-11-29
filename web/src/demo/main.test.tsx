@@ -1,6 +1,5 @@
 import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DISCLAIMER } from "../shared/disclaimer";
 
 const demoStart = vi.fn<(options?: unknown) => Promise<unknown>>();
 const mockStart = vi.fn<() => Promise<unknown>>();
@@ -59,7 +58,7 @@ describe("entry point", () => {
     await waitFor(() => expect(root()).toHaveTextContent("Demo mode failed to start."));
     await pause();
     expect(root()).not.toHaveTextContent("the app");
-    expect(root()).toHaveTextContent(DISCLAIMER);
+    expect(root().textContent).toBe("Demo mode failed to start. The app was not opened.");
     expect(mockStart).not.toHaveBeenCalled();
   });
 
