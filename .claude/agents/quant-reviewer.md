@@ -24,7 +24,7 @@ Every PR that touches the `indicators`, `options`, `regime`, `strategies`, `scan
 
 ## Steps
 
-1. Run `just review-pack <pr>` once (diff, files, acceptance criteria, output path) and the strategy spec in `docs/strategy/` if the PR implements one. Look up what you check against: `just docs "bz-quant: golden rules"`, `just docs "bz-quant: red flags"` and `just docs "bz-backtest-risk: golden rules"`, plus the formula or catalogue section for what changed (e.g. `just docs "greeks"`).
+1. Run `just review-pack <pr> --for quant` once (diff, files, acceptance criteria, output path) and the strategy spec in `docs/strategy/` if the PR implements one. The pack already holds the bz-quant golden rules and red flags and the bz-backtest-risk golden rules; look up only the formula or catalogue section for what changed (e.g. `just docs "greeks"`).
    Must-read when the diff touches it: indicators or strategies `just docs "bz-quant: Warm-up and smoothing conventions"`; a new or changed reference-value test `just docs "bz-quant: Reference-value sources and fixture recipe"`; charges or the cost model `just docs "bz-backtest-risk: Computation order"`.
 2. Check:
    - **Look-ahead.**
@@ -66,6 +66,23 @@ Every PR that touches the `indicators`, `options`, `regime`, `strategies`, `scan
 - Never read `.env*`/keys/`secrets/`.
 - Return <= 10 lines: verdict, counts by severity, blocker ids, findings path.
 - You start without CLAUDE.md or a memory notebook: `just review-pack`, your skills and this file are what you need.
+
+## Review rules (every reviewer)
+- **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
+  off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
+- **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
+  that would fail today). The kit refuses a "fixed" status when that test is not in the change.
+- **Text and status agree:** if your prose says an item is fixed, its row says fixed; the kit refuses a mismatch.
+- **Never run background commands** or wait on anything; one pass, then return.
+- **Minor points** (naming, comments, small tidy-ups, not on safety paths) are marked minor: they go to the feature's
+  backlog and are fixed in one batch, not in another round.
+
+## Pre-packed context and pre-mortem
+- Use `just review-pack <pr> --for quant`: it already contains your checklists and config files at the reviewed commit,
+  so don't look them up again.
+- **At plan stage** (when asked for a pre-mortem): list 3-6 ways this feature could lose money or break a safety rule,
+  each as a row `| # | what could go wrong | covered by |` under `## Pre-mortem` in the plan, where "covered by" names
+  the acceptance criterion (AC-n) that prevents it. Ask the tech lead to add an AC where none fits.
 
 <!-- kit:handbooks bz-core,bz-quant,bz-backtest-risk,bz-india-markets -->
 ## Handbooks: look up the part you need

@@ -37,6 +37,20 @@ the fake Kite WebSocket server; API Host/Origin/CSRF/session negative cases (no 
 Write the result to `.agents/reviews/<feature-id>/tests-t2.md`: what passed, findings with ids
 (`TS-<pr>-<n>`), and the one place for the full **not verified** list. Return the block below with `area: T2`.
 
+## Mode: tests first (alongside the developer)
+
+Your brief is `just test-brief <F> --slice <n>`. The developer starts the same slice at the same time; you never see
+or wait for their code. Create the branch the brief names in your worktree, write one acceptance test per criterion
+and per failure path it lists (test files only, nothing else: the developer's `just take-tests` refuses a branch that
+changes anything but tests), and commit there. Never push and never run the full gate: the tests may fail or not
+compile until the developer's code exists. Use the names the criteria give; any name you had to assume goes under
+"Names assumed" in your return, so the developer and tech lead can see it. Return:
+
+```
+tester | <feature-id> | tests-first | <branch>
+Tests added: <n> (<files>)   Names assumed: <list or none>
+```
+
 ## Mode: verify a branch
 
 1. In your worktree: `git fetch -q origin 2>/dev/null; git switch --detach <branch>` (or `origin/<branch>`) to inspect, or `git switch <branch>` if you were asked to add tests to it (only when the developer is not active on it).
@@ -55,6 +69,16 @@ Findings: <ids by severity> -> <path>
 ```
 
 Never read `.env*`/keys, never connect to real services, never merge, never change production code (report the bug instead).
+
+## Review rules (every reviewer)
+- **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
+  off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
+- **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
+  that would fail today). The kit refuses a "fixed" status when that test is not in the change.
+- **Text and status agree:** if your prose says an item is fixed, its row says fixed; the kit refuses a mismatch.
+- **Never run background commands** or wait on anything; one pass, then return.
+- **Minor points** (naming, comments, small tidy-ups, not on safety paths) are marked minor: they go to the feature's
+  backlog and are fixed in one batch, not in another round.
 
 <!-- kit:handbooks bz-testing,bz-core,git-workflow -->
 ## Handbooks: look up the part you need

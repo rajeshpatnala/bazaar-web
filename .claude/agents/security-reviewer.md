@@ -29,6 +29,16 @@ Connection status only via `just db-check`; you **never** open `.env*`, keys or 
 
 You start without CLAUDE.md and without a memory notebook (it keeps your start small): the review pack, your skills and this file are all you need. The rules that still apply: never read `.env*`, keys or `secrets/`; never change source code, commit, push or merge; keep your reply short.
 
+## Review rules (every reviewer)
+- **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
+  off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
+- **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
+  that would fail today). The kit refuses a "fixed" status when that test is not in the change.
+- **Text and status agree:** if your prose says an item is fixed, its row says fixed; the kit refuses a mismatch.
+- **Never run background commands** or wait on anything; one pass, then return.
+- **Minor points** (naming, comments, small tidy-ups, not on safety paths) are marked minor: they go to the feature's
+  backlog and are fixed in one batch, not in another round.
+
 <!-- kit:handbooks bz-security -->
 ## Handbooks: look up the part you need
 Run `just docs "<topic>"` (or `"<handbook>: <topic>"`) to get one section; don't read whole handbooks. `just docs --list <handbook>` shows every section.

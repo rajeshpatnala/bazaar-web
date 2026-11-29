@@ -32,7 +32,10 @@ rounds and the next step in your area: keep what you know instead of re-reading 
    checklists for anything it does not cover); write the tests for the slice's `reject if`
    lines and failure modes first.
 2. `just new-branch <type>/<feature-id>-<slug>` (stay on it when continued). In `in-place` mode never stash, reset or
-   discard changes you didn't make.
+   discard changes you didn't make. **Early start** (your brief has `--after <branch>`): create the branch with that
+   flag; you build on a slice that is still in review. Once it has merged (the manager tells you), run `just catch-up`:
+   re-check any file it lists, resolve a conflict keeping the merged slice's fixes, and tell the manager if a shared
+   formula or interface changed under you. `just pre-pr` refuses until you have caught up.
 3. Ambiguous or conflicting with the rules? **Stop and return a question.** Don't guess contracts, data meaning or security.
 4. Implement within scope with **unit tests for every new behaviour and error path** (fakes only). A stop hook blocks you if
    production code changed without tests (`No-Tests: <reason>` trailer only for genuinely untestable changes).
@@ -50,18 +53,39 @@ rounds and the next step in your area: keep what you know instead of re-reading 
    Commit each time T0 passes (`checkpoint_commits`), so any step can be reverted on its own.
 6b. Self-review the diff against those checklists and the failure modes; fill the handoff's failure-mode table; any gap
    is fixed or named.
-7. Push once and open the PR against the integration branch: `gh pr create --base "$(just base)"` (no `gh`: leave it
-   committed locally). Return the handoff below; details belong in the PR.
+6c. **Tester's tests** (team.md `parallel_tests = on`): a tester writes this slice's acceptance tests while you build.
+   Run `just take-tests` once you have code to test, and always before `just pre-pr` (which refuses while they are
+   missing). Make them pass without weakening them; a test you think is wrong stays, and you say which and why in the
+   handoff (the tech lead decides). The pre-PR check is shown every tester test you changed.
+7. Run `just pre-pr` (one check of your change against the acceptance criteria and your slice checklist; it also prints
+   the size figure reviewers use and refuses a change over the cap). FIX FIRST: fix and run it again. Minor notes: fix
+   or leave. PASS: push once and open the PR against the integration branch: `gh pr create --base "$(just base)"`, with
+   the line `just pre-pr` printed in the description (no `gh`: leave it committed locally). Return the handoff below;
+   details belong in the PR.
 
-**Fix rounds:** your prompt is the output of `just fix-list`. Fix only those finding ids, plus the tests that prove
+**Fix rounds:** your prompt is the output of `just fix-list`. Where it shows the tech lead's decision, do that, not
+the reviewer's suggestion; a "Verify by" test is written first (it must fail before the fix). Fix only those finding ids, plus the tests that prove
 each fix; anything else you had to touch goes under "Other changes" with the reason. Label commits with the finding
-ids, don't rebase unless there is a conflict, `just dev-gate`, push once, list each id `fixed` or `disputed: <reason>`,
-and add deferred ones to the feature record's *Deferred* list in the same push. Your final reply is your hand-back:
+ids, don't rebase unless there is a conflict, `just dev-gate`, run `just pre-pr` again, push once, list each id `fixed` or `disputed: <reason>`,
+and add deferred ones (not backlog points) to the feature record's *Deferred* list in the same push. Your final reply is your hand-back:
 never also send the manager a message.
 
 **Never:** read `.env*` (except `.env.example`), keys or `secrets/`; connect to real stores (only `just db-check`); merge or
 push to the integration/release branch; add dependencies or silence warnings without saying so; edit outside your slice
 silently.
+
+## Where to look (if your task touches X, read this one section first)
+| your task touches | read |
+|---|---|
+| money or prices | `just docs "bz-core: Money and price newtypes"` |
+| dates, IST, market sessions | `just docs "bz-core: IST and sessions"` |
+| a config file | `just docs "bz-core: Config file shape"` |
+| errors | `just docs "bz-core: Error model"` |
+| async, tasks, locks | `just docs "bz-core: Async and concurrency"` |
+| secrets or the keychain | `just docs "bz-core: Secrets"` |
+| tests (any change) | `just docs "bz-testing: Golden rules"` |
+| a test that guards something | `just docs "bz-testing: Red flags in tests"` |
+| a feature or bug record | `just docs "records and bugs"` |
 
 ## Handoff (<= 15 lines)
 

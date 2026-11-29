@@ -9,7 +9,8 @@ Size: M | L   Estimate: <tokens>   Status: draft | approved | in progress | done
 <!-- one paragraph -->
 
 ## Acceptance criteria
-- Given ..., when ..., then ...
+- AC-1: Given ..., when ..., then ...
+<!-- every criterion gets an id AC-n; slice checklists and the pre-mortem point at them -->
 <!-- plan review: add every case from `just docs "plan checklist"` that applies, as its own criterion here (e.g. "Given
      the network is offline, when an approval is pending, then Approve stays disabled"). These criteria are the
      developer's requirements and what the final reviewers check. -->
@@ -37,6 +38,15 @@ Size: M | L   Estimate: <tokens>   Status: draft | approved | in progress | done
      reject if (tech lead): 3-5 concrete reasons a reviewer would reject this slice (1-2 under ~100 lines), from
      known-pitfalls, the checklists and earlier findings in these files; the developer writes those tests first.
      Carry new major findings from a slice's review into the next slice's brief. -->
+
+## Pre-mortem (live-path slices: written by risk-guardian / quant-reviewer at plan time)
+| # | what could go wrong | covered by |
+|---|---|---|
+| 1 | | AC-n |
+
+## Slice checklists
+<!-- `just slice-checklist <id> --slice <n> --write` adds `## Slice <n> checklist` here; answer every line with an
+     AC id or `n/a: <reason>` before the developer starts (`just slice-ready` checks it). -->
 
 ## Policy decisions (answered before any slice is dispatched)
 | question | answer | decided by (risk-guardian / market-strategist / owner) |

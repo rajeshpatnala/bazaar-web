@@ -32,7 +32,7 @@ KIT_OWNED = (".claude/agents/", ".claude/skills/", ".claude/hooks/", ".claude/ru
              ".agents/templates/", "AGENT-KIT.md")
 # Team state: created once, never overwritten.
 KEEP_IF_EXISTS = {".agents/team.md", ".agents/stack.json", ".agents/project.md", ".agents/owner-rules.md", ".agents/decisions.md", ".agents/board.md",
-                  ".agents/codemap.md", ".env.example", "version.txt", ".release-please-manifest.json", "CHANGELOG.md"}
+                  ".agents/codemap.md", ".agents/known-pitfalls.md", ".env.example", "version.txt", ".release-please-manifest.json", "CHANGELOG.md"}
 
 report = {"added": [], "updated": [], "merged": [], "kept": [], "side": [], "settings": []}
 
@@ -631,7 +631,7 @@ def main() -> int:
             merge_settings(dst, src, backup)
         elif r == ".agents/stack.json":
             pass  # merged above (merge_stack_json)
-        elif r in KEEP_IF_EXISTS or r.startswith((".agents/plans/", ".agents/reviews/", ".agents/reports/", ".agents/bugs/", "docs/features/README", "docs/bugs/README")):
+        elif r in KEEP_IF_EXISTS or r.startswith((".agents/plans/", ".agents/checklists/", ".agents/reviews/", ".agents/reports/", ".agents/bugs/", "docs/features/README", "docs/bugs/README")):
             report["kept"].append(r)
         elif r.startswith(KIT_OWNED):
             b = backup / r

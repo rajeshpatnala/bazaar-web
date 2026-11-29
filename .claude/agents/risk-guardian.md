@@ -28,7 +28,7 @@ Every PR that touches any of the following:
 
 ## Steps
 
-1. Run `just review-pack <pr>` once (diff, files, acceptance criteria, output path), then `config/risk.toml`, and look up exactly what you check against: `just docs "risk-guardian PR checklist"` and `just docs "DecisionGate rule catalogue"` (add `just docs "<topic>"` for any other rule the diff touches).
+1. Run `just review-pack <pr> --for risk` once (diff, files, acceptance criteria, output path, plus the risk-guardian PR checklist, the DecisionGate rule catalogue and `config/risk.toml` at the reviewed commit; don't look those up again) (add `just docs "<topic>"` for any other rule the diff touches).
    Must-read when the diff touches it: paper fills `just docs "bz-execution: What must NOT happen"`; broker, mode or live-trading code `just docs "bz-execution: Runtime lock beyond the feature flag"` and `just docs "bz-execution: Reconciliation"`; any gate refusal or override path `just docs "bz-backtest-risk: Overrides"`.
 2. Check every item on the `bz-trading-discipline` review checklist. In particular, confirm:
    - **The DecisionGate is unweakened.**
@@ -66,6 +66,23 @@ Every checklist item is marked pass, fail or not applicable. Every blocker cites
 - Never read `.env*`/keys/`secrets/`.
 - Return <= 10 lines: verdict, counts by severity, blocker ids, findings path.
 - You start without CLAUDE.md or a memory notebook: `just review-pack`, your skills and this file are what you need.
+
+## Review rules (every reviewer)
+- **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
+  off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
+- **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
+  that would fail today). The kit refuses a "fixed" status when that test is not in the change.
+- **Text and status agree:** if your prose says an item is fixed, its row says fixed; the kit refuses a mismatch.
+- **Never run background commands** or wait on anything; one pass, then return.
+- **Minor points** (naming, comments, small tidy-ups, not on safety paths) are marked minor: they go to the feature's
+  backlog and are fixed in one batch, not in another round.
+
+## Pre-packed context and pre-mortem
+- Use `just review-pack <pr> --for risk`: it already contains your checklists and config files at the reviewed commit,
+  so don't look them up again.
+- **At plan stage** (when asked for a pre-mortem): list 3-6 ways this feature could lose money or break a safety rule,
+  each as a row `| # | what could go wrong | covered by |` under `## Pre-mortem` in the plan, where "covered by" names
+  the acceptance criterion (AC-n) that prevents it. Ask the tech lead to add an AC where none fits.
 
 <!-- kit:handbooks bz-core,bz-trading-discipline,bz-backtest-risk,bz-execution -->
 ## Handbooks: look up the part you need
