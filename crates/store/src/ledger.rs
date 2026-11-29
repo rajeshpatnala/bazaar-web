@@ -56,6 +56,58 @@ async fn ledger_tail(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<u64
     u64::try_from(id).map_err(|_| RepoError::Corrupt)
 }
 
+/// A session event as `(session, event, audit_seq, audit kind, audit payload)`; the last two
+/// are `None` when no audit row has that `seq`.
+type SessionEvent = (i64, String, Option<i64>, Option<String>, Option<String>);
+
+/// True only when `payload` is a JSON object whose `epoch` is the integer `session`.
+fn names_session(payload: &str, session: i64) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .is_ok_and(|v| v.get("epoch").and_then(serde_json::Value::as_i64) == Some(session))
+}
+
+/// Checks the session events against the ledger and the audit log on the caller's
+/// transaction. Every ledger read and write goes through it. Each epoch with lines needs an
+/// opening line and exactly one `opened` event, and no event may name another session. Each
+/// event with an `audit_seq` must link the `paper_reset` row naming its session; only a NULL
+/// link (the 0010 backfill) is exempt. Nothing writes `resumed` yet, so any is refused (slice
+/// 8 adds it and must require an earlier `opened`). Any mismatch is `Corrupt`.
+async fn ledger_session_events(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<(), RepoError> {
+    let epochs: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT epoch, MAX(kind = ?) FROM paper_ledger GROUP BY epoch ORDER BY epoch",
+    )
+    .bind(LEDGER_OPENING_KIND)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| map_err(&e))?;
+    let events: Vec<SessionEvent> = sqlx::query_as(
+        "SELECT e.session, e.event, e.audit_seq, a.kind, a.payload \
+         FROM paper_session_events e LEFT JOIN audit_log a ON a.seq = e.audit_seq \
+         ORDER BY e.session, e.id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| map_err(&e))?;
+    // With every event an `opened`, equal lists mean exactly one per epoch.
+    let one_each = events.iter().map(|e| e.0).eq(epochs.iter().map(|e| e.0));
+    let all_opened = epochs.iter().all(|&(_, has_opening)| has_opening);
+    let each_ok = events.iter().all(|(session, event, link, kind, payload)| {
+        event == "opened"
+            && (link.is_none()
+                || (kind.as_deref() == Some(PAPER_RESET_AUDIT_KIND)
+                    && payload
+                        .as_deref()
+                        .is_some_and(|p| names_session(p, *session))))
+    });
+    if one_each && all_opened && each_ok {
+        Ok(())
+    } else {
+        Err(RepoError::Corrupt)
+    }
+}
+
 fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
     let g = |e: sqlx::Error| map_err(&e);
     let epoch: i64 = r.try_get("epoch").map_err(g)?;
@@ -95,6 +147,7 @@ impl SqliteStore {
             return Err(RepoError::Other);
         }
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        ledger_session_events(&mut tx).await?;
         // Appends go to the current epoch only; only `ledger_new_epoch` raises it. An empty table
         // reads as 0, which `check` never lets an entry carry. A stale or jumped epoch is a
         // `Conflict` and nothing is stored.
@@ -113,13 +166,16 @@ impl SqliteStore {
 
     /// Entries of the highest epoch, in insertion order.
     pub async fn ledger_current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
+        let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        ledger_session_events(&mut tx).await?;
         let rows = sqlx::query(
             "SELECT epoch, kind, amount, ref_id, ts_ist FROM paper_ledger \
              WHERE epoch = (SELECT MAX(epoch) FROM paper_ledger) ORDER BY id",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| map_err(&e))?;
+        tx.commit().await.map_err(|e| map_err(&e))?;
         rows.iter().map(decode).collect()
     }
 
@@ -128,6 +184,7 @@ impl SqliteStore {
     /// can be dropped; every row is decoded, so a corrupt one of any date fails the read.
     pub async fn ledger_lines_since(&self, day: NaiveDate) -> Result<LedgerSince, RepoError> {
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        ledger_session_events(&mut tx).await?;
         let tail = ledger_tail(&mut tx).await?;
         let mut lines = Vec::new();
         let mut from = i64::MIN;
@@ -177,6 +234,7 @@ impl SqliteStore {
             return Err(RepoError::Other);
         }
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        ledger_session_events(&mut tx).await?;
         if ledger_tail(&mut tx).await? != expected_tail {
             return Err(RepoError::Conflict);
         }
@@ -200,6 +258,8 @@ impl SqliteStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| map_err(&e))?;
+        // Again with the new rows: nothing is stored that the next read would refuse.
+        ledger_session_events(&mut tx).await?;
         tx.commit().await.map_err(|e| map_err(&e))?;
         self.anchor_after_commit().await;
         Ok(opening.epoch)
@@ -209,7 +269,7 @@ impl SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::{test_chain, test_draft};
+    use crate::audit::{test_chain, test_draft, test_reset_draft};
 
     fn entry(epoch: u32, kind: &str, amt: &str, r: Option<u128>) -> LedgerEntry {
         LedgerEntry {
@@ -231,11 +291,43 @@ mod tests {
         s.ledger_new_epoch(
             &entry(1, "opening", "5", None),
             0,
-            &test_draft("paper_reset"),
+            &test_reset_draft(1),
             test_chain,
         )
         .await
         .unwrap();
+        s
+    }
+
+    /// For raw-row fixtures: the linked `opened` event the session check needs for `epoch`.
+    async fn attest(s: &SqliteStore, epoch: i64) {
+        let mut draft = test_draft("paper_reset");
+        draft.payload = format!("{{\"epoch\":{epoch}}}");
+        let mut tx = s.pool.begin().await.unwrap();
+        let seq = append_in_tx(&mut tx, &draft, test_chain).await.unwrap();
+        sqlx::query(INSERT_OPENED)
+            .bind(epoch)
+            .bind("t")
+            .bind("tester")
+            .bind(i64::try_from(seq).unwrap())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// A store holding one hand-written opening line for `epoch`, with its event.
+    async fn forged(epoch: i64) -> SqliteStore {
+        let s = store().await;
+        sqlx::query(
+            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
+             VALUES (?, 'opening', '5', 't')",
+        )
+        .bind(epoch)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+        attest(&s, epoch).await;
         s
     }
 
@@ -294,7 +386,7 @@ mod tests {
         s.ledger_new_epoch(
             &entry(2, "opening", "9", None),
             1,
-            &test_draft("paper_reset"),
+            &test_reset_draft(2),
             test_chain,
         )
         .await
@@ -342,7 +434,10 @@ mod tests {
                 s.ledger_new_epoch(
                     &entry(2, line, "100000", None),
                     1,
-                    &test_draft(audit),
+                    &AuditDraft {
+                        kind: audit.into(),
+                        ..test_reset_draft(2)
+                    },
                     test_chain
                 )
                 .await,
@@ -368,7 +463,7 @@ mod tests {
                 s.ledger_new_epoch(
                     &entry(2, "opening", "9", None),
                     1,
-                    &test_draft("paper_reset"),
+                    &test_reset_draft(2),
                     test_chain
                 )
                 .await,
@@ -410,20 +505,20 @@ mod tests {
 
     #[tokio::test]
     async fn corrupt_stored_values_fail_closed() {
-        let bad_amount = store().await;
+        // Each store passes the session check, so only decoding the row can refuse it.
+        let bad_amount = opened().await;
         raw(&bad_amount, 1, "not-a-number", None).await;
         assert_eq!(
             bad_amount.ledger_current_epoch().await,
             Err(RepoError::Corrupt)
         );
-        let bad_ref = store().await;
+        let bad_ref = opened().await;
         raw(&bad_ref, 1, "1", Some("xyz")).await;
         assert_eq!(
             bad_ref.ledger_current_epoch().await,
             Err(RepoError::Corrupt)
         );
-        let big_epoch = store().await;
-        raw(&big_epoch, 4_294_967_296, "1", None).await;
+        let big_epoch = forged(4_294_967_296).await;
         assert_eq!(
             big_epoch.ledger_current_epoch().await,
             Err(RepoError::Corrupt)
@@ -437,7 +532,7 @@ mod tests {
     #[tokio::test]
     async fn new_epoch_failures_store_nothing() {
         let s = opened().await;
-        let (d, c) = (test_draft("paper_reset"), test_chain);
+        let (d, c) = (test_reset_draft(2), test_chain);
         // Invalid line, stale epoch and a jumped epoch: refused, no ledger line, no audit row.
         assert_eq!(
             s.ledger_new_epoch(&entry(2, "", "9", None), 1, &d, c).await,
@@ -462,20 +557,19 @@ mod tests {
         assert_eq!((cur.len(), cur[0].epoch), (1, 1));
         assert_eq!(audit_count(&s).await, 1);
         // The epoch counter at u32::MAX cannot advance (no wrap).
-        let o = store().await;
-        raw(&o, i64::from(u32::MAX), "1", None).await;
+        let o = forged(i64::from(u32::MAX)).await;
         assert_eq!(
             o.ledger_new_epoch(&entry(u32::MAX, "opening", "1", None), 1, &d, c)
                 .await,
             Err(RepoError::Conflict)
         );
-        assert_eq!(audit_count(&o).await, 0);
+        assert_eq!((line_count(&o).await, audit_count(&o).await), (1, 1));
     }
 
     #[tokio::test]
     async fn racing_resets_one_wins_and_writes_one_audit_row() {
         let s = store().await;
-        let draft = test_draft("paper_reset");
+        let draft = test_reset_draft(1);
         let o = entry(1, "opening", "9", None);
         let (first, second) = tokio::join!(
             s.ledger_new_epoch(&o, 0, &draft, test_chain),
@@ -523,7 +617,7 @@ mod tests {
             .ledger_new_epoch(
                 &entry(2, "opening", "9", None),
                 1,
-                &test_draft("paper_reset"),
+                &test_reset_draft(2),
                 test_chain,
             )
             .await
@@ -589,7 +683,7 @@ mod tests {
         s.ledger_append(&entry(1, "charge", "-1", None))
             .await
             .unwrap();
-        let (next, d) = (entry(2, "opening", "9", None), test_draft("paper_reset"));
+        let (next, d) = (entry(2, "opening", "9", None), test_reset_draft(2));
         // Moved by an append; `Initial` (0) on a non-empty ledger; a tail ahead of the ledger.
         for stale in [judged, 0, 3] {
             assert_eq!(
@@ -608,17 +702,20 @@ mod tests {
         let s = store().await;
         sqlx::query(
             "INSERT INTO paper_ledger (id, epoch, kind, amount, ts_ist) \
-             VALUES (-1, 1, 'k', '1', 't')",
+             VALUES (-1, 1, 'opening', '1', 't')",
         )
         .execute(&s.pool)
         .await
         .unwrap();
-        let (next, d) = (entry(2, "opening", "9", None), test_draft("paper_reset"));
+        attest(&s, 1).await;
+        // The session check passes, so only the tail can refuse.
+        assert_eq!(s.ledger_current_epoch().await.map(|l| l.len()), Ok(1));
+        let (next, d) = (entry(2, "opening", "9", None), test_reset_draft(2));
         assert_eq!(
             s.ledger_new_epoch(&next, 0, &d, test_chain).await,
             Err(RepoError::Corrupt)
         );
-        assert_eq!((line_count(&s).await, audit_count(&s).await), (1, 0));
+        assert_eq!((line_count(&s).await, audit_count(&s).await), (1, 1));
         assert_eq!(s.ledger_lines_since(day()).await, Err(RepoError::Corrupt));
     }
 
@@ -634,7 +731,7 @@ mod tests {
         s.ledger_new_epoch(
             &entry(2, "opening", "9", None),
             2,
-            &test_draft("paper_reset"),
+            &test_reset_draft(2),
             test_chain,
         )
         .await
@@ -675,24 +772,25 @@ mod tests {
             "garbage",
             "",
         ];
-        let s = store().await;
+        // The real opening line of epoch 1 is dated before the day, so it is dropped too.
+        let s = opened().await;
         for ts in dropped.iter().chain(&kept) {
             raw_ts(&s, ts).await;
         }
         let got = s.ledger_lines_since(day()).await.unwrap();
         let ts: Vec<_> = got.lines.iter().map(|l| &l.ts_ist_rfc3339).collect();
         assert_eq!(ts, kept);
-        assert_eq!(got.tail, (dropped.len() + kept.len()) as u64);
+        assert_eq!(got.tail, (dropped.len() + kept.len()) as u64 + 1);
     }
 
     #[tokio::test]
     async fn lines_since_over_the_cap_is_too_large_never_truncated() {
-        let s = store().await;
+        let s = opened().await;
         // Rows before the day do not count towards the cap; the read spans many pages.
         bulk(&s, 1_500, "2020-01-01T09:15:00+05:30").await;
         bulk(&s, MAX_SINCE, "2026-11-25T09:15:00+05:30").await;
         let got = s.ledger_lines_since(day()).await.unwrap();
-        assert_eq!((got.lines.len(), got.tail), (MAX_SINCE, 11_500));
+        assert_eq!((got.lines.len(), got.tail), (MAX_SINCE, 11_501));
         raw_ts(&s, "2026-11-25T09:16:00+05:30").await;
         assert_eq!(s.ledger_lines_since(day()).await, Err(RepoError::TooLarge));
     }
@@ -700,7 +798,7 @@ mod tests {
     #[tokio::test]
     async fn lines_since_read_errors_are_errors_never_an_empty_list() {
         // A corrupt row fails the read even when its date would have dropped it.
-        let s = store().await;
+        let s = opened().await;
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
              VALUES (1, 'k', 'x', '2020-01-01T09:15:00+05:30')",

@@ -7,7 +7,7 @@ use crate::anchor::{
     read_file, write_atomic,
 };
 use crate::approvals::ApprovalDecision;
-use crate::audit::{test_chain, test_draft};
+use crate::audit::{test_chain, test_draft, test_reset_draft};
 use crate::orders::OrderTransition;
 use crate::sqlite::SqliteStore;
 
@@ -482,7 +482,7 @@ async fn all_seven_commit_sites_keep_the_commit_and_set_lag_when_the_anchor_cann
         ref_id: None,
         ts_ist_rfc3339: "2026-11-25T09:15:00+05:30".into(),
     };
-    site!(s.ledger_new_epoch(&opening, 0, &test_draft("paper_reset"), test_chain));
+    site!(s.ledger_new_epoch(&opening, 0, &test_reset_draft(1), test_chain));
 }
 
 /// A new commit site that appends an audit row but forgets the hook fails here.
@@ -545,7 +545,7 @@ async fn a_moved_ledger_tail_leaves_the_anchor_unmoved() {
         ref_id: None,
         ts_ist_rfc3339: "2026-11-25T09:15:00+05:30".into(),
     };
-    let draft = test_draft("paper_reset");
+    let draft = test_reset_draft(1);
     s.ledger_new_epoch(&line, 0, &draft, test_chain)
         .await
         .unwrap();
