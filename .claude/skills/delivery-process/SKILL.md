@@ -41,9 +41,17 @@ checklists: `references/plan-checklist.md`.
 ```
 1 Intake    lane + size + estimate; `just budget-task <id>`
 2 Plan      S: manager brief. M/L: tech lead, ONE plan file (L adds slices) incl. feature record draft.
-            Architect only for new services/stores, cross-cutting or irreversible choices
+            Architect only for new services/stores, cross-cutting or irreversible choices. Criteria have ids
+            (AC-n); live-path slices get a pre-mortem from risk/quant, written as criteria
 3 Approve   plan summary + `just budget-check` to the user (if plan approval = yes)
-4 Build     M: one developer, continued. L: one developer per independent slice. T0+T1 per step (§4)
+4 Build     Tech lead fills the slice checklist (`just slice-checklist <id> --slice <n> --write`), manager runs
+            `just slice-ready` before launching (sent back if a line is unanswered). M: one developer, continued.
+            L: one developer per independent slice. A slice that depends on one still in review may start early
+            once that one passed its pre-PR check (`early_start`; `new-branch --after`, then `just catch-up` after
+            the merge). With `parallel_tests`, a tester writes the slice's tests alongside (`just test-brief`;
+            the developer runs `just take-tests`). T0+T1 per step (§4). Before the PR the developer runs
+            `just pre-pr` (one call against the criteria); FIX FIRST -> fix, then rerun; the PASS line goes in the
+            PR description and merge-check requires it
 5 Review    `just next` says what each open PR needs. Small PR -> `just envelope <pr>` first: every required
             review in one tool-free call, findings written to the usual files (re-reviews too). Exit 4 (can't
             run here) -> one `combined-reviewer` with the prompt it prints. Exit 3 or a big PR -> launch
@@ -71,6 +79,8 @@ Slicing (L): independently mergeable, owns distinct files, `min_slice_lines`-`ma
 (`est. lines` column; `just plan` flags misses); slice 0 = shared contracts and formulas every later slice uses. New
 code stays unused until the slice that connects it; that slice is marked `live path: yes` and gets the safety review.
 Ask the owner for every input the plan needs (data, calendars, rates, decisions) at plan time, in one batch.
+A question that comes up later holds only the work it is about (`just ask-owner --holds <work>`); everything else
+carries on, and the owner is reminded of open questions until `just answered`.
 Assign by dominant skill: `dev-data`, `dev-quant`, `dev-backtest`, `dev-execution`, `dev-api`, `dev-ui`, `dev-core`, `cicd`, or an agent added later.
 
 ## 4. Verification tiers
@@ -126,13 +136,15 @@ Feature questions: `just feature F<n>` first. Full procedure: `references/record
 | Finding | Default |
 |---|---|
 | blocker, critical, high, major, medium; failing acceptance test; missing unit tests | fix now (blocks merge) |
-| minor, nit, low, info | fix now if cheap (security/safety findings: fix now) |
+| minor, nit, low, info (not security/safety, not on a safety reviewer's paths), `minor_policy = backlog` | **defer: backlog**: fixed in one batch PR before the feature's last slice; the tech lead sets priorities every `backlog_review_days` |
+| minor, nit, low, info with `minor_policy = fix`, or any security/safety finding | fix now if cheap (security/safety: fix now) |
 | a minor/nit the reviewer itself says belongs in a later slice | defer: that slice |
 | a minor/nit first raised after round 1, outside the fix (`defer_minor_after_round`) | defer: next slice |
 | disputed, conflicting fixes for one spot, no clear fix, unknown severity | **needs the tech lead** |
 | a blocking finding, or a security/safety finding of any severity, that mentions a later slice | fix now; only the tech lead defers it, by name |
 | `question` severity, or a finding that asks for a decision (design, wording, policy, limits) | **never auto-decided**: tech lead, or the owner for product calls |
-Every deferral names a target and goes into the feature record's Deferred list: `just deferred <F>` shows the open ones,
+Backlog items stay in the review files (`just backlog <F>`); merge-check blocks while they are unprioritised past
+`backlog_review_days` or open at the last slice, and `just promote` refuses while any is open. Every other deferral names a target and goes into the feature record's Deferred list: `just deferred <F>` shows the open ones,
 and `just promote` refuses while one isn't carried. An open "fix now" finding of any severity blocks the merge until
 its reviewer marks it fixed (minor/nit from code or domain reviewers: the tech lead may `just verify-fixes`).
 Security findings at `security_block_severities` (default critical, high, medium) block while open.

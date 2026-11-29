@@ -32,6 +32,21 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def _main_checkout(here: pathlib.Path) -> pathlib.Path:
+    """The main checkout when this copy runs inside a git worktree, so every agent books to one ledger."""
+    import subprocess
+    try:
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=here,
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return here
+    main = pathlib.Path(common).parent if common else here
+    return main if (main / ".agents").is_dir() else here
+
+
+ROOT = _main_checkout(ROOT)
 LEDGER = ROOT / ".agents" / "budget.csv"
 TEAM = ROOT / ".agents" / "team.md"
 FIELDS = ["date", "time", "task", "agent", "tokens", "note", "source", "processed", "start", "session", "start_cached", "cost_eq"]

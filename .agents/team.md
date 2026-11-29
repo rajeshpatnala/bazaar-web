@@ -124,6 +124,11 @@ then there is no fixed cap on developers - the budget is the governor.
 | rustc_wrapper | auto |
 | read_whole_kb | 24 |
 | owner_rules_skip | build-runner |
+| build_debug | lines |
+| owner_wait | hold-dependent |
+| owner_remind_hours | 12 |
+| worktree_build_copy | target |
+| early_start | yes |
 - `heavy_builds_at_once`: compiling commands (cargo build/clippy/test, or a step marked `"heavy"`) that may run at the
   same time across the checkout and every worktree; the rest wait for a free slot. `1` keeps parallel agents from
   running the machine out of memory; `0` = no limit.
@@ -167,6 +172,13 @@ Code review runs on every PR. Security review and testing scale with risk so sma
 | unreviewed_fix_max_lines | 20 |
 | security_block_severities | critical, high, medium |
 | require_reviewed_commit | yes |
+| pre_pr_check | required |
+| slice_checklist | required |
+| minor_policy | backlog |
+| backlog_review_days | 3 |
+| recheck_one_call | yes |
+| recheck_max_lines | 150 |
+| parallel_tests | on |
 `security_review`: `always` or `sensitive-or-large` (auth, config, SQL/migrations, dependency/lock files, CI, Dockerfile, or >= large_pr_lines).
 `tester_review`: `feature` = the full test matrix runs **once per feature** (T2 after the last slice); a PR gets its own
 tester run only when it touches a risk area (money maths, auth, migrations, destructive operations: `tester_risk_globs`
@@ -195,6 +207,8 @@ Set `usd_per_million_tokens` to your blended rate to see dollar estimates.
 | usd_per_million_tokens | - |
 | manager_clear_at | 150,000 |
 | budget_measure | tokens |
+| manager_restart | after-merge |
+| model_price_weights | opus 1.67, sonnet 1, haiku 0.33 |
 
 ## Branches
 

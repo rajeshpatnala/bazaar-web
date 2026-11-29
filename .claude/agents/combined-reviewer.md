@@ -31,3 +31,13 @@ look at a few lines around a changed line when the diff context isn't enough.
 
 Never read `.env*`, keys or `secrets/`; never change source code, commit, push or merge. Reply with the line
 the `--save` command printed (verdicts and open counts), nothing more.
+
+## Review rules (every reviewer)
+- **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
+  off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
+- **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
+  that would fail today). The kit refuses a "fixed" status when that test is not in the change.
+- **Text and status agree:** if your prose says an item is fixed, its row says fixed; the kit refuses a mismatch.
+- **Never run background commands** or wait on anything; one pass, then return.
+- **Minor points** (naming, comments, small tidy-ups, not on safety paths) are marked minor: they go to the feature's
+  backlog and are fixed in one batch, not in another round.

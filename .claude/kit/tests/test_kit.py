@@ -37,7 +37,13 @@ def team_md() -> str:
     if not src.exists():  # running inside the kit factory: use the template
         src = REPO / ".agents" / "team.md.tmpl"
     text = src.read_text()
-    return text.replace("{{INTEGRATION_BRANCH}}", "develop").replace("{{RELEASE_BRANCH}}", "main")
+    text = text.replace("{{INTEGRATION_BRANCH}}", "develop").replace("{{RELEASE_BRANCH}}", "main")
+    # most tests check one rule at a time: the pre-PR check and the minor backlog are switched on by their own tests
+    text = re.sub(r"^\|\s*pre_pr_check\s*\|[^|]*\|", "| pre_pr_check | off |", text, flags=re.M)
+    # the 2026-11-29b speed-ups that change the flow are switched on by their own tests
+    text = re.sub(r"^\|\s*early_start\s*\|[^|]*\|", "| early_start | no |", text, flags=re.M)
+    text = re.sub(r"^\|\s*parallel_tests\s*\|[^|]*\|", "| parallel_tests | off |", text, flags=re.M)
+    return re.sub(r"^\|\s*minor_policy\s*\|[^|]*\|", "| minor_policy | fix |", text, flags=re.M)
 
 
 class KitRepo:
@@ -1126,9 +1132,12 @@ class BuildGuardTests(Base):
         real = REPO / ".agents" / "stack.json"
         if not real.exists():
             real = KIT / "stack.kit.json"
+        if not real.exists():
+            self.skipTest("no stack file here (kit source): the built rust-backend kit is checked by the factory self-test")
         gate = json.loads(real.read_text())["gate"]
         steps = [s for s in gate["steps"] if s["cmd"].startswith(("cargo nextest", "cargo test"))]
-        self.assertTrue(steps, "no cargo test step")
+        if not steps:
+            self.skipTest("no cargo test step in this kit")
         st = json.loads((self.r.dir / ".agents/stack.json").read_text())
         st["gate"] = gate
         (self.r.dir / ".agents/stack.json").write_text(json.dumps(st))
@@ -1339,7 +1348,8 @@ class ExportAndInstallSecretTests(Base):
         if not f.exists():
             self.skipTest("no CLAUDE.md here")
         lines = f.read_text().splitlines()
-        self.assertEqual([lines.count("<!-- agent-kit:start -->"), lines.count("<!-- agent-kit:end -->")], [1, 1])
+        pairs = [lines.count("<!-- agent-kit:start -->"), lines.count("<!-- agent-kit:end -->")]
+        self.assertIn(pairs, ([1, 1], [0, 0]), "one kit section, or none in a freshly built kit (the installer adds it)")
 
     def test_installer_backs_up_settings_and_lists_what_it_adds(self):
         mod = load_module("kit_installer_m", self.installer())
@@ -1440,13 +1450,13 @@ class DevBriefTests(Base):
         w = " ".join(self.k.plan_warnings("# F\n## Steps\n| step | what | est. lines |\n|---|---|---|\n| 1 | a | 200 |\n"))
         self.assertNotIn("reject if", w)
 
-    def test_fix_list_ends_with_the_pattern_line(self):
+    def test_fix_list_has_the_pattern_line(self):
         b = "feat/F1-g"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
         self.r.review(b, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major", dec="fix now (auto)")])
         rc, out = self.r.kit("fix-list", "--branch", b, "--feature", "F1")
-        self.assertTrue(out.rstrip().endswith("search your whole diff for the same pattern and fix every occurrence; "
-                                              "list where in the handoff."), out)
+        self.assertIn("search your whole diff for the same pattern and fix every occurrence; list where in the handoff.", out)
+        self.assertTrue(out.rstrip().endswith("refuses a change over the cap."), out)
 
     def checklist(self, text):
         self.plan()
@@ -1756,16 +1766,27 @@ class ContextTests(Base):
         self.assertIn("light", out)
         self.assertIn("manager records only", out)
 
+    @staticmethod
+    def justfile_text():
+        """The project's justfile, or in the kit source the template with its pack insert lines left out."""
+        f = REPO / "justfile"
+        if f.exists():
+            return f.read_text()
+        return "".join(l for l in (REPO / "justfile.tmpl").read_text().splitlines(True) if not l.startswith("@" "@>"))
+
     def justfile_repo(self):
-        shutil.copy2(REPO / "justfile", self.r.dir / "justfile")
+        (self.r.dir / "justfile").write_text(self.justfile_text())
 
     def just(self, *args):
         return subprocess.run(["just", *args], cwd=self.r.dir, capture_output=True, text=True,
                               env=dict(os.environ, KIT_ROOT=str(self.r.dir)))
 
     def test_recipes_with_free_text_arguments_never_paste_them_into_the_shell(self):
-        text = (REPO / "justfile").read_text()
-        for name in ("codemap", "section", "new-branch", "promote", "feature", "cli-fixture"):
+        text = self.justfile_text()
+        names = ["codemap", "section", "new-branch", "promote", "feature"]
+        if re.search(r"(?m)^cli-fixture\b", text):  # a project recipe (bazaar-web), not in every kit
+            names.append("cli-fixture")
+        for name in names:
             m = re.search(rf"(?m)^{name}(?: [^:\n]*)?:.*\n((?:[ \t]+.*\n)+)", text)
             self.assertTrue(m, f"no recipe {name}")
             self.assertNotIn("{{", m.group(1), name)
@@ -1786,6 +1807,8 @@ class ContextTests(Base):
 
     @unittest.skipUnless(shutil.which("just"), "just is not installed")
     def test_cli_fixture_passes_each_argument_through_as_plain_text(self):
+        if not re.search(r"(?m)^cli-fixture\b", self.justfile_text()):
+            self.skipTest("no cli-fixture recipe in this project")
         self.justfile_repo()
         fake = pathlib.Path(tempfile.mkdtemp(prefix="kit-fake-cargo-"))
         self.addCleanup(shutil.rmtree, fake, True)
@@ -1842,6 +1865,681 @@ class ContextTests(Base):
         start = lambda agent: self.hook("agent-context.sh", {"hook_event_name": "SubagentStart", "agent_type": agent}).stdout
         self.assertIn("Paper mode", start("tech-lead"))
         self.assertNotIn("Paper mode", start("build-runner"))
+
+
+PLAN_AC = ("# F1: thing\n\n## Goal\ng\n\n## Acceptance criteria\n- AC-1: Given a timeout, when saving, then nothing is half written\n"
+           "- AC-2: Given offline, when approving, then Approve stays disabled\n\n## Slices\n"
+           "| slice | developer type | scope (modules/files owned) | est. lines | live path | reject if |\n"
+           "|---|---|---|---|---|---|\n| 1 | dev-core | `crates/core` | 200 | no | x |\n")
+
+
+class SliceChecklistTests(Base):
+    """The tech lead answers a checklist per slice; the manager's check (and the launch hook) refuse a slice with a
+    blank, vague or missing line, including blockers the kit found that the tech lead didn't list."""
+
+    def setUp(self):
+        super().setUp()
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+
+    def answer_all(self, answers: dict = None):
+        rc, out = self.r.kit("slice-checklist", "F1", "--slice", "1", "--write")
+        self.assertEqual(rc, 0, out)
+        p = self.r.dir / ".agents/plans/F1.md"
+        lines = []
+        for l in p.read_text().splitlines():
+            m = re.match(r"^\| (\S+) \| (.*) \|  \|$", l)
+            if m:
+                a = (answers or {}).get(m.group(1), "AC-1" if m.group(1) in ("C1", "C3") else "n/a: no UI or money path here")
+                l = f"| {m.group(1)} | {m.group(2)} | {a} |"
+            lines.append(l)
+        p.write_text("\n".join(lines) + "\n")
+
+    def test_no_checklist_is_not_ready(self):
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("slice-checklist F1 --slice 1 --write", out)
+
+    def test_all_answered_is_ready_and_brief_shows_answers(self):
+        self.answer_all()
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.r.kit("plan", "F1", "--slice", "1")
+        self.assertIn("## Slice checklist", out)
+        self.assertIn("C1:", out)
+
+    def test_blank_unknown_ac_and_bare_na_are_refused(self):
+        self.answer_all({"C2": "AC-9", "C4": "n/a", "C5": "looks fine"})
+        p = self.r.dir / ".agents/plans/F1.md"
+        p.write_text(re.sub(r"^\| C6 \| (.*) \| .* \|$", r"| C6 | \1 |  |", p.read_text(), flags=re.M))
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 1, out)
+        for bit in ("C2: AC-9 not found", "C4: 'n/a' needs a reason", "C5: answer", "C6: no answer"):
+            self.assertIn(bit, out)
+
+    def test_new_blocker_in_the_feature_makes_the_tech_lead_add_it(self):
+        self.answer_all()
+        self.r.write(".agents/reviews/F1/pr-1/code-review.md", "Verdict: REQUEST CHANGES\n\n" + FINDINGS_HEAD
+                     + "| " + " | ".join(row("CR-1-1", "blocker", "crates/core/a.rs:1", "order sent twice")) + " |\n")
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("B-CR-1-1", out)
+        self.answer_all()  # rewriting keeps earlier answers and adds the new line
+        txt = (self.r.dir / ".agents/plans/F1.md").read_text()
+        self.assertIn("| C1 |", txt)
+        self.assertEqual(txt.count("## Slice 1 checklist"), 1)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)
+
+    def test_learned_line_reaches_the_next_checklist_and_area_top_ten(self):
+        self.r.write(".agents/checklists/dev-ui.md", "# Top 10: dev-ui\n" + "".join(f"{i}. item {i}\n" for i in range(1, 11)))
+        rc, out = self.r.kit("checklist-learn", "Approve re-checks the session at click time", "--from", "CR-9-1", "--area", "dev-ui")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.r.kit("slice-checklist", "F1", "--slice", "1")
+        self.assertIn("| L1 | Approve re-checks the session at click time [CR-9-1] |", out)
+        top = (self.r.dir / ".agents/checklists/dev-ui.md").read_text().splitlines()
+        self.assertTrue(top[1].startswith("1. Approve re-checks"), top)
+        self.assertEqual(len([l for l in top if re.match(r"^\d+\. ", l)]), 10)
+        self.assertIn("item 10", (self.r.dir / ".agents/archive/checklists/dev-ui.md").read_text())
+
+    def test_launch_hook_stops_a_developer_on_an_unready_slice(self):
+        hook = KIT.parent / "hooks" / "slice-ready.sh"
+        if not hook.exists():
+            self.skipTest("hook not in this copy")
+        shutil.copytree(KIT.parent / "hooks", self.r.dir / ".claude" / "hooks", dirs_exist_ok=True)
+        inp = json.dumps({"tool_input": {"subagent_type": "dev-core", "prompt": "Brief: `just plan F1 --slice 1`"}})
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir))
+        r = subprocess.run([str(self.r.dir / ".claude/hooks/slice-ready.sh")], input=inp, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("NOT READY", r.stderr)
+        self.answer_all()
+        r = subprocess.run([str(self.r.dir / ".claude/hooks/slice-ready.sh")], input=inp, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class PrePrTests(Base):
+    """The developer's one-call check before the PR: FIX FIRST blocks, PASS is recorded, merge-check requires it."""
+
+    def setUp(self):
+        super().setUp()
+        self.r.set("pre_pr_check", "required")
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.fake = self.r.dir.parent / f"{self.r.dir.name}-answer.json"
+        os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
+        self.b = "feat/F1-s1-save"
+        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+
+    def tearDown(self):
+        os.environ.pop("KIT_FAKE_HEADLESS", None)
+        for f in (self.fake, pathlib.Path(str(self.fake) + ".last-message")):
+            f.unlink(missing_ok=True)
+        super().tearDown()
+
+    def answer(self, criteria, problems=()):
+        self.fake.write_text(json.dumps({"criteria": criteria, "problems": list(problems)}))
+
+    def mc_line(self):
+        rc, out = self.r.kit("merge-check", "--branch", self.b, "--feature", "F1")
+        return next((l for l in out.splitlines() if "pre-PR check passed" in l), out)
+
+    def test_missing_check_fails_merge(self):
+        self.assertIn("FAIL", self.mc_line())
+
+    def test_fix_first_then_pass(self):
+        self.answer([{"id": "AC-1", "status": "not met", "note": "no timeout test"}])
+        rc, out = self.r.kit("pre-pr", "--branch", self.b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIX FIRST", out)
+        self.assertIn("FAIL", self.mc_line())
+        msg = pathlib.Path(str(self.fake) + ".last-message").read_text()
+        self.assertIn("AC-1: Given a timeout", msg)  # the criteria go into the call
+        self.answer([{"id": "AC-1", "status": "met"}], [{"severity": "minor", "issue": "name could be clearer"}])
+        rc, out = self.r.kit("pre-pr", "--branch", self.b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Pre-PR check: PASS at", out)
+        self.assertIn("counted lines", out)
+        self.assertTrue(self.mc_line().strip().startswith("ok"), self.mc_line())
+
+    def test_blocking_problem_is_fix_first_and_old_pass_must_be_in_history(self):
+        self.answer([{"id": "AC-1", "status": "met"}], [{"severity": "major", "issue": "guard missing"}])
+        rc, out = self.r.kit("pre-pr", "--branch", self.b)
+        self.assertEqual(rc, 1, out)
+        rec = self.r.dir / ".agents/reviews/F1/feat-F1-s1-save/pre-pr.json"
+        data = json.loads(rec.read_text())
+        data.update(verdict="PASS", commit="0" * 40)
+        rec.write_text(json.dumps(data))
+        self.assertIn("FAIL", self.mc_line())
+
+    def test_over_the_cap_is_refused_without_a_call(self):
+        self.r.set("max_slice_changed_lines", "5")
+        self.r.git("switch", "-q", self.b)
+        self.r.write("src/big.rs", "".join(f"pub fn f{i}() {{}}\n" for i in range(20)))
+        self.r.commit("feat: big")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.r.kit("pre-pr", "--branch", self.b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("nothing was sent", out)
+        self.assertFalse(pathlib.Path(str(self.fake) + ".last-message").exists())
+
+
+class BacklogTests(Base):
+    """Minor points go to a backlog, never safety ones; the tech lead prioritises; nothing grows silently."""
+
+    def setUp(self):
+        super().setUp()
+        self.r.set("minor_policy", "backlog")
+        self.b = "feat/F1-s1-x"
+        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+
+    def test_triage_sends_minor_to_backlog_but_not_risk_paths_or_security(self):
+        self.r.review(self.b, "code-review.md", "APPROVE", [row("CR-1-1", "minor", "src/lib.rs:1", "rename var"),
+                                                            row("CR-1-2", "minor", "risk/limits.rs:3", "limit wording")])
+        self.r.review(self.b, "security.md", "PASS", [row("SEC-1-1", "low", "src/lib.rs:1", "log line")])
+        rc, out = self.r.kit("triage", "F1", "--ref", "feat-F1-s1-x")
+        d = self.r.dir / ".agents/reviews/F1/feat-F1-s1-x"
+        code, sec = (d / "code-review.md").read_text(), (d / "security.md").read_text()
+        self.assertRegex(code, r"CR-1-1 .*defer: backlog")
+        self.assertNotRegex(code, r"CR-1-2 .*defer: backlog")
+        self.assertNotIn("defer: backlog", sec)
+        rc, out = self.r.kit("backlog", "F1")
+        self.assertIn("CR-1-1", out)
+        self.assertNotIn("CR-1-2", out)
+        rc, out = self.r.kit("deferred", "F1")
+        self.assertNotIn("MISSING CR-1-1", out)  # backlog points don't have to be copied into the feature record
+
+    def write_backlog(self, since="2026-01-01", prio=""):
+        dec = f"defer: backlog (minor, {since}; team.md minor_policy = backlog)" + (f"; priority {prio}" if prio else "")
+        self.r.review(self.b, "code-review.md", "APPROVE", [row("CR-1-1", "minor", dec=dec)])
+
+    def mc(self, branch=None):
+        rc, out = self.r.kit("merge-check", "--branch", branch or self.b, "--feature", "F1")
+        return out
+
+    def test_unprioritised_old_points_block_until_the_tech_lead_sets_a_priority(self):
+        self.write_backlog()
+        self.assertRegex(self.mc(), r"FAIL backlog prioritised")
+        rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "low")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.mc(), r"ok\s+backlog prioritised")
+        rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "soon")
+        self.assertNotEqual(rc, 0)
+
+    def test_last_slice_needs_the_backlog_closed(self):
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.write_backlog(since=str(__import__("datetime").date.today()))
+        self.assertRegex(self.mc(), r"FAIL backlog closed before the feature's last slice")
+        rc, out = self.r.kit("fix-list", "--backlog", "F1")
+        self.assertIn("CR-1-1", out)
+        rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "won't fix: cosmetic, agreed")
+        self.assertEqual(rc, 0, out)
+        self.assertNotRegex(self.mc(), r"FAIL backlog closed")
+
+
+class FixBriefTests(Base):
+    def test_tech_lead_decision_overrides_and_verify_by_is_shown(self):
+        b = "feat/F1-fb"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.review(b, "code-review.md", "REQUEST CHANGES", [
+            row("CR-1-1", "major", fix="restore focus to the opener. Verify by: `approve_not_sent_on_double_enter`",
+                dec="fix now: focus the lower dialog's container, never the opener")])
+        rc, out = self.r.kit("fix-list", "--branch", b, "--feature", "F1")
+        self.assertIn("Do this (tech lead's decision, it overrides the suggestion): focus the lower dialog", out)
+        self.assertIn("Verify by: `approve_not_sent_on_double_enter`", out)
+
+
+class RecheckTests(Base):
+    """Second round: code/security re-check by one call on the fix; the risk reviewer re-checks its own paths;
+    a 'verify by' finding stays open without its test."""
+
+    def setUp(self):
+        super().setUp()
+        self.r.set("review_rounds", "fixes-only")
+        self.fake = self.r.dir.parent / f"{self.r.dir.name}-env.json"
+        os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
+        self.b = "feat/F1-rc"
+        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "risk/limits.rs": "pub const MAX: i32 = 5;\n"})
+        self.r.review(self.b, "code-review.md", "REQUEST CHANGES", [
+            row("CR-1-1", "major", "src/lib.rs:1", "wrong value", fix="return 3. Verify by: `returns_three`", dec="fix now (auto)")])
+        self.r.review(self.b, "risk.md", "APPROVE", [])
+        self.r.git("switch", "-q", self.b)
+        self.r.write("src/lib.rs", "pub fn a() -> i32 { 3 }\n")
+        self.r.commit("fix: CR-1-1")
+        self.r.git("switch", "-q", "develop")
+
+    def tearDown(self):
+        os.environ.pop("KIT_FAKE_HEADLESS", None)
+        for f in (self.fake, pathlib.Path(str(self.fake) + ".last-message")):
+            f.unlink(missing_ok=True)
+        super().tearDown()
+
+    def run_recheck(self):
+        self.fake.write_text(json.dumps({"need_full_review": False, "reviews": [
+            {"name": "code", "verdict": "APPROVE", "previous": [{"id": "CR-1-1", "status": "fixed"}], "findings": []}]}))
+        return self.r.kit("envelope", "--branch", self.b, "--feature", "F1")
+
+    def test_one_call_recheck_covers_code_and_leaves_risk_to_its_reviewer(self):
+        rc, out = self.run_recheck()
+        self.assertIn("Still to re-check: risk-guardian", out)
+        msg = pathlib.Path(str(self.fake) + ".last-message").read_text()
+        self.assertIn("Fix diff", msg)
+        self.assertIn("test in the change: NO", msg)
+        self.assertNotIn("'risk'", msg)
+
+    def test_verify_by_missing_keeps_the_finding_open(self):
+        rc, out = self.run_recheck()
+        code = (self.r.dir / ".agents/reviews/F1/feat-F1-rc/code-review.md").read_text()
+        self.assertIn("not fixed (its verify-by test is not in the change)", code)
+        self.assertIn("Verdict: REQUEST CHANGES", code)
+
+    def test_verify_by_present_lets_it_close(self):
+        self.r.git("switch", "-q", self.b)
+        self.r.write("tests/a_test.rs", "#[test] fn returns_three() { assert_eq!(3, 3); }\n")
+        self.r.commit("test: CR-1-1")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.run_recheck()
+        code = (self.r.dir / ".agents/reviews/F1/feat-F1-rc/code-review.md").read_text()
+        self.assertRegex(code, r"CR-1-1 .*\| fixed \|")
+
+    def test_big_fix_goes_back_to_reviewer_agents(self):
+        self.r.set("recheck_max_lines", "0")
+        rc, out = self.run_recheck()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("not eligible", out)
+
+
+class SaveReviewWarningTests(Base):
+    def test_text_saying_fixed_while_row_is_open_is_refused(self):
+        b = "feat/F1-sw"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.kit("review-pack", "--branch", b, "--feature", "F1")
+        sha = self.r.git("rev-parse", b)
+        path = ".agents/reviews/F1/feat-F1-sw/code-review.md"
+        self.r.write(path, f"# r\n\nVerdict: REQUEST CHANGES\nCommit: {sha}\n\n" + FINDINGS_HEAD
+                     + "| " + " | ".join(row("CR-1-1", "major")) + " |\n\nNotes: CR-1-1 is fixed by the new guard.\n")
+        rc, out = self.r.kit("save-review", path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the text says CR-1-1 is fixed", out)
+
+
+class ReviewerPackTests(Base):
+    def test_risk_pack_carries_its_files(self):
+        st = json.loads((self.r.dir / ".agents/stack.json").read_text())
+        st["domain_reviews"][0]["pack_files"] = ["risk/limits.rs"]
+        st["domain_reviews"][0]["pack_docs"] = ["nothing like this"]
+        (self.r.dir / ".agents/stack.json").write_text(json.dumps(st))
+        self.r.commit("chore: pack")
+        b = "feat/F1-rp"
+        self.r.branch(b, {"risk/limits.rs": "pub const MAX: i32 = 5;\n"})
+        rc, out = self.r.kit("review-pack", "--branch", b, "--feature", "F1", "--for", "risk")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("## risk/limits.rs (1 lines)", out)
+        self.assertIn("## Your checklist: nothing like this", out)
+        rc, out = self.r.kit("review-pack", "--branch", b, "--feature", "F1")
+        self.assertNotIn("## risk/limits.rs (", out)
+
+
+class OwnerQuestionTests(Base):
+    def test_clear_question_passes_and_jargon_is_refused(self):
+        good = ("Question: Keep the four agents on the stronger model?\n1. Keep them - better reviews, higher cost\n"
+                "2. Move back - cheaper, may miss more\nRecommended: 1 - they find the costly problems\n")
+        rc, out = self.r.kit("ask-check", "-", stdin=good)
+        self.assertEqual(rc, 0, out)
+        bad = "Question: triage RISK-2-1 in .agents/reviews/F1/x.md? Or carry-forward?\n1. yes\n"
+        rc, out = self.r.kit("ask-check", "-", stdin=bad)
+        self.assertEqual(rc, 1, out)
+        for bit in ("2 or 3 options", "file paths", "finding ids", "triage", "Recommended"):
+            self.assertIn(bit, out)
+        rc, out = self.r.kit("ask-check", good.replace("the four agents", "feat/F3-s2"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("branch names", out)
+        rc, out = self.r.kit("ask-check", good)
+        self.assertEqual(rc, 0, out)
+
+
+class PremortemTests(Base):
+    def test_live_slice_needs_a_premortem_covered_by_criteria(self):
+        plan = PLAN_AC.replace("| 1 | dev-core | `crates/core` | 200 | no | x |", "| 1 | dev-core | `crates/core` | 200 | yes | x |")
+        self.r.write(".agents/plans/F1.md", plan)
+        rc, out = self.r.kit("plan", "F1")
+        self.assertIn("Pre-mortem", out)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertIn("Pre-mortem", out)
+        plan += "\n## Pre-mortem\n| # | what could go wrong | covered by |\n|---|---|---|\n| 1 | order sent twice on retry | AC-7 |\n"
+        self.r.write(".agents/plans/F1.md", plan)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertIn("AC-7 not in Acceptance criteria", out)
+        self.r.write(".agents/plans/F1.md", plan.replace("| AC-7 |", "| AC-1 |"))
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertNotIn("Pre-mortem", out)
+        self.assertNotIn("pre-mortem line", out)
+
+
+class DocsPointerTests(unittest.TestCase):
+    """Every `just docs "<section>"` an agent file names must still find that section: a renamed handbook heading
+    would otherwise send agents searching (fail closed: the test breaks, not the agent)."""
+
+    def test_named_sections_resolve(self):
+        agents, skills = REPO / ".claude" / "agents", REPO / ".claude" / "skills"
+        if not agents.is_dir() or not any(skills.glob("*/SKILL.md")):
+            self.skipTest("no agents or handbooks in this copy (kit factory)")
+        topics = set()
+        for f in agents.glob("*.md"):
+            topics |= {t for t in re.findall(r'just docs "([^"<>{}]+)"', f.read_text()) if not t.startswith("--")}
+        bad = []
+        for t in sorted(topics):
+            r = subprocess.run([sys.executable, str(KIT / "kit.py"), "docs", t], cwd=REPO, capture_output=True, text=True,
+                               env=dict(os.environ, KIT_ROOT=str(REPO)))
+            first = (r.stdout.splitlines() or [""])[0].lower()
+            want = t.split(":", 1)[-1].strip().lower()
+            if r.returncode != 0 or "nothing matches" in first or (":" in t and want not in first):
+                bad.append(f"{t} -> {first[:80]}")
+        self.assertEqual(bad, [], "agent files name sections that no longer resolve")
+
+
+class WorktreeTests(Base):
+    """Commands run inside a developer's worktree use the main checkout's shared state; notes come back; idle
+    worktrees are cleaned without losing anything."""
+
+    def add_worktree(self, name: str, branch: str) -> pathlib.Path:
+        wt = self.r.dir / ".claude" / "worktrees" / name
+        self.r.git("worktree", "add", "-q", str(wt), branch)
+        return wt
+
+    def kit_in(self, where: pathlib.Path, *args) -> tuple:
+        env = {k: v for k, v in os.environ.items() if k != "KIT_ROOT"}
+        r = subprocess.run([sys.executable, str(where / ".claude" / "kit" / "kit.py"), *args], cwd=where,
+                           capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_fix_list_inside_a_worktree_reads_the_main_reviews(self):
+        b = "feat/F1-wt"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.review(b, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major", dec="fix now (auto)")])
+        wt = self.add_worktree("agent-a1", b)
+        rc, out = self.kit_in(wt, "fix-list", "--branch", b, "--feature", "F1")
+        self.assertIn("CR-1-1", out)
+        self.assertNotIn("nothing to fix", out)
+
+    def test_notes_written_in_a_worktree_come_back_and_old_copy_is_kept(self):
+        self.r.write(".claude/agent-memory/dev-core/MEMORY.md", "old note\n")
+        self.r.commit("docs: notes")
+        b = "feat/F1-n"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 3 }\n"})
+        wt = self.add_worktree("agent-n1", b)
+        (wt / ".claude/agent-memory/dev-core/MEMORY.md").write_text("new note\n")
+        (wt / ".claude/agent-memory/tech-lead").mkdir(parents=True)
+        (wt / ".claude/agent-memory/tech-lead/pipes.md").write_text("escape pipes\n")
+        os.utime(self.r.dir / ".claude/agent-memory/dev-core/MEMORY.md", (1, 1))
+        rc, out = self.r.kit("notes-sync")
+        self.assertIn("2 note file(s)", out)
+        self.assertEqual((self.r.dir / ".claude/agent-memory/dev-core/MEMORY.md").read_text(), "new note\n")
+        self.assertTrue((self.r.dir / ".claude/agent-memory/tech-lead/pipes.md").exists())
+        kept = list((self.r.dir / ".agents/archive/notes").rglob("MEMORY.md"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].read_text(), "old note\n")
+
+    def test_clean_removes_merged_worktree_with_only_notes_and_keeps_real_work(self):
+        b1, b2 = "feat/F1-done", "feat/F1-busy"
+        self.r.branch(b1, {"src/a.rs": "x\n"})
+        self.r.git("merge", "-q", "--no-edit", b1)
+        self.r.branch(b2, {"src/b.rs": "y\n"})
+        wt1, wt2 = self.add_worktree("agent-done", b1), self.add_worktree("agent-busy", b2)
+        (wt1 / ".claude/agent-memory/dev-ui").mkdir(parents=True)
+        (wt1 / ".claude/agent-memory/dev-ui/MEMORY.md").write_text("learned\n")
+        (wt2 / "src/b.rs").write_text("unsaved edit\n")
+        rc, out = self.r.kit("worktree-clean")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(wt1.exists(), out)
+        self.assertTrue(wt2.exists(), out)
+        self.assertIn("unsaved work", out)
+        self.assertEqual((self.r.dir / ".claude/agent-memory/dev-ui/MEMORY.md").read_text(), "learned\n")
+        self.assertIn(b1, self.r.git("branch"))  # branches are never deleted
+
+    def test_old_removes_idle_worktree_whose_commits_are_on_a_branch(self):
+        b = "feat/F1-idle"
+        self.r.branch(b, {"src/c.rs": "z\n"})
+        wt = self.add_worktree("agent-idle", b)
+        rc, out = self.r.kit("worktree-clean", "--auto")
+        self.assertTrue(wt.exists(), out)  # not merged: automatic cleanup leaves it
+        rc, out = self.r.kit("worktree-clean", "--old", "0")
+        self.assertFalse(wt.exists(), out)
+        self.assertIn(b, self.r.git("branch"))
+
+    def test_handover_frees_a_branch_held_by_an_idle_worktree(self):
+        b = "feat/F1-h"
+        self.r.branch(b, {"src/d.rs": "w\n"})
+        wt = self.add_worktree("agent-h", b)
+        rc, out = self.r.kit("handover", b)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(wt.exists())
+
+
+PLAN_TWO = ("# F1: thing\n\n## Goal\ng\n\n## Acceptance criteria\n- AC-1: Given a timeout, when saving, then nothing is half written\n\n"
+            "## Slices\n| slice | developer type | scope (modules/files owned) | depends on | est. lines | live path |\n"
+            "|---|---|---|---|---|---|\n| 1 | dev-core | `src/a.rs` | - | 200 | no |\n| 2 | dev-core | `src/b.rs` | 1 | 200 | no |\n")
+GOOD_Q = ("Question: Should the daily loss limit be two or three percent?\n1. Two percent - safer, fewer trades\n"
+          "2. Three percent - more trades, bigger bad days\nRecommended: 1 - it matches your earlier choice\n")
+
+
+class SpeedTests(Base):
+    """2026-11-29b: owner questions hold only their work; worktrees start from a build copy; a slice may start
+    while the one it builds on is in review; the tester writes tests alongside the developer."""
+
+    def setUp(self):
+        super().setUp()
+        # the manager's records stay in the main checkout (records-pr commits them), never on a feature branch
+        self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + ".agents/owner-questions.md\n.agents/decisions.md\n"
+                     ".agents/early-start.log\n.agents/owner-input/\n")
+        self.r.set("slice_checklist", "off")
+        self.r.write(".agents/plans/F1.md", PLAN_TWO)
+
+    def kit_in(self, where, *args, env_extra=None):
+        env = {k: v for k, v in os.environ.items() if k != "KIT_ROOT"}
+        env.update(env_extra or {})
+        r = subprocess.run([sys.executable, str(where / ".claude" / "kit" / "kit.py"), *args], cwd=where,
+                           capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout + r.stderr
+
+    # --- 1 waiting on the owner
+    def test_question_holds_only_its_work_until_answered(self):
+        rc, out = self.r.kit("ask-owner", "--holds", "F1-s2", "-", stdin="Question: triage it?\n1. yes\n")
+        self.assertEqual(rc, 1, out)
+        self.assertFalse((self.r.dir / ".agents/owner-questions.md").exists())
+        rc, out = self.r.kit("ask-owner", "--holds", "F1-s2", "-", stdin=GOOD_Q)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Q1 saved", out)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HELD", out)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)  # not held: carries on
+        self.r.branch("feat/F1-s2-b", {"src/b.rs": "b\n"})
+        rc, out = self.r.kit("merge-check", "--branch", "feat/F1-s2-b", "--feature", "F1")
+        self.assertIn("FAIL owner has answered what it waits on", out)
+        self.assertIn("wait for the owner's answer", out)
+        rc, out = self.r.kit("status")
+        self.assertIn("waiting on the owner (1", out)
+        rc, out = self.r.kit("answered", "Q1", "two percent")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Free to go on now: F1-S2", out)
+        self.assertIn("Q1: Should the daily loss limit", (self.r.dir / ".agents/decisions.md").read_text())
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertNotIn("HELD", out)
+        rc, out = self.r.kit("merge-check", "--branch", "feat/F1-s2-b", "--feature", "F1")
+        self.assertNotIn("owner has answered", out)
+
+    def test_whole_feature_hold_and_switch_off(self):
+        self.r.kit("ask-owner", "--holds", "F1", "-", stdin=GOOD_Q)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertIn("HELD", out)
+        self.r.set("owner_wait", "off")
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "1")
+        self.assertNotIn("HELD", out)
+
+    def test_reminder_comes_once_per_window(self):
+        self.r.kit("ask-owner", "--holds", "F1-s2", "-", stdin=GOOD_Q)
+        rc, out = self.r.kit("waiting", "--due", "--hook")
+        self.assertEqual(out.strip(), "")  # just asked: no reminder yet
+        f = self.r.dir / ".agents/owner-questions.md"
+        f.write_text(re.sub(r"reminded [0-9T:-]+", "reminded 2020-01-01T09:00", f.read_text()))
+        rc, out = self.r.kit("waiting", "--due", "--hook")
+        data = json.loads(out)
+        self.assertIn("Should the daily loss limit", data["hookSpecificOutput"]["additionalContext"])
+        rc, out = self.r.kit("waiting", "--due", "--hook")
+        self.assertEqual(out.strip(), "")  # reminded just now
+        rc, out = self.r.kit("waiting")
+        self.assertIn("Q1", out)
+
+    def test_session_start_lists_open_questions_for_the_manager(self):
+        hook = KIT.parent / "hooks" / "agent-context.sh"
+        if not hook.exists():
+            self.skipTest("hook not in this copy")
+        shutil.copytree(KIT.parent / "hooks", self.r.dir / ".claude" / "hooks", dirs_exist_ok=True)
+        self.r.kit("ask-owner", "--holds", "F1-s2", "-", stdin=GOOD_Q)
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir))
+        r = subprocess.run([str(self.r.dir / ".claude/hooks/agent-context.sh")], input=json.dumps({"hook_event_name": "SessionStart"}),
+                           capture_output=True, text=True, env=env)
+        self.assertIn("Should the daily loss limit", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+        r = subprocess.run([str(self.r.dir / ".claude/hooks/agent-context.sh")],
+                           input=json.dumps({"hook_event_name": "SubagentStart", "agent_type": "dev-core"}),
+                           capture_output=True, text=True, env=env)
+        self.assertNotIn("daily loss limit", r.stdout)  # developers don't get the owner's open questions
+
+    # --- 2 build copy for new worktrees
+    def test_new_worktree_gets_a_copy_of_the_main_build_folder(self):
+        st = dict(STACK, gate={"steps": [{"name": "build", "cmd": "test -f target/marker", "heavy": True}]})
+        self.r.write(".agents/stack.json", json.dumps(st))
+        self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + "/target\n")
+        self.r.set("worktree_build_copy", "target")
+        self.r.write("target/marker", "built\n")
+        self.r.git("branch", "feat/F1-wt")
+        wt = self.r.dir / ".claude" / "worktrees" / "agent-b"
+        self.r.git("worktree", "add", "-q", str(wt), "feat/F1-wt")
+        rc, out = self.kit_in(wt, "gate", env_extra={"KIT_TEST_PLAIN_COPY": "1"})
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((wt / "target" / "marker").exists())
+        self.assertFalse((wt / ".target.kit-copy").exists())
+        wt2 = self.r.dir / ".claude" / "worktrees" / "agent-c"
+        self.r.git("worktree", "add", "-q", "-b", "feat/F1-wt2", str(wt2), "develop")
+        (wt2 / ".agents" / "team.md").write_text(re.sub(r"^\| worktree_build_copy \|[^|]*\|", "| worktree_build_copy | - |",
+                                                        (wt2 / ".agents" / "team.md").read_text(), flags=re.M))
+        rc, out = self.kit_in(wt2, "gate", env_extra={"KIT_TEST_PLAIN_COPY": "1"})
+        self.assertEqual(rc, 1, out)  # switched off: no copy, starts cold
+
+    # --- 3 early start
+    def pre_pr_pass(self, b):
+        d = self.r.dir / ".agents/reviews/F1" / b.replace("/", "-")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "pre-pr.json").write_text(json.dumps({"verdict": "PASS", "commit": self.r.git("rev-parse", b)}))
+
+    def test_early_start_waits_for_pre_pr_then_catches_up_after_merge(self):
+        self.r.set("early_start", "no")
+        s1 = "feat/F1-s1-a"
+        self.r.branch(s1, {"src/a.rs": "a1\n"})
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("early_start is no", out)
+        self.r.set("early_start", "yes")
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("hasn't passed its pre-PR check", out)
+        self.pre_pr_pass(s1)
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"--after {s1}", out)
+        rc, out = self.r.kit("new-branch", "feat/F1-s2-b", "--after", s1)
+        self.assertEqual(rc, 0, out)
+        self.r.write("src/b.rs", "b\n")
+        self.r.commit("feat: b")
+        rc, out = self.r.kit("pre-pr")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("started early", out)
+        rc, out = self.r.kit("merge-check", "--branch", "feat/F1-s2-b", "--feature", "F1")
+        self.assertIn("FAIL started-early slice caught up", out)
+        rc, out = self.r.kit("catch-up")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("not merged yet", out)
+        # slice 1 gets a review fix, then merges as one squashed commit
+        self.r.git("switch", "-q", s1)
+        self.r.write("src/a.rs", "a2\n")
+        self.r.commit("fix: review")
+        self.r.git("switch", "-q", "develop")
+        self.r.git("merge", "--squash", s1)
+        self.r.commit("feat: slice 1")
+        self.r.git("switch", "-q", "feat/F1-s2-b")
+        rc, out = self.r.kit("catch-up")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("only its own commits", out)
+        self.assertEqual(self.r.git("diff", "--name-only", "develop...feat/F1-s2-b"), "src/b.rs")
+        self.assertEqual(self.r.git("merge-base", "develop", "HEAD"), self.r.git("rev-parse", "develop"))
+        rc, out = self.r.kit("merge-check", "--branch", "feat/F1-s2-b", "--feature", "F1")
+        self.assertNotIn("started-early", out)
+        self.assertIn("clean", (self.r.dir / ".agents/early-start.log").read_text())
+
+    def test_a_merged_attempt_counts_and_held_launch_is_explained(self):
+        self.r.branch("feat/F1-s1-old", {"src/a.rs": "first try\n"})
+        self.r.branch("feat/F1-s1-a", {"src/a.rs": "a1\n"})
+        self.r.git("merge", "--squash", "feat/F1-s1-a")
+        self.r.commit("feat: slice 1")
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertEqual(rc, 0, out)  # slice 1 merged; the abandoned first try doesn't hold slice 2 back
+        hook = KIT.parent / "hooks" / "slice-ready.sh"
+        if not hook.exists():
+            self.skipTest("hook not in this copy")
+        shutil.copytree(KIT.parent / "hooks", self.r.dir / ".claude" / "hooks", dirs_exist_ok=True)
+        self.r.kit("ask-owner", "--holds", "F1-s2", "-", stdin=GOOD_Q)
+        inp = json.dumps({"tool_input": {"subagent_type": "dev-core", "prompt": "Brief: `just plan F1 --slice 2`"}})
+        r = subprocess.run([str(self.r.dir / ".claude/hooks/slice-ready.sh")], input=inp, capture_output=True, text=True,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir)))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("waits for the owner's answer", r.stderr)
+
+    def test_two_reworked_catch_ups_pause_early_starts_for_the_feature(self):
+        self.r.set("early_start", "yes")
+        s1 = "feat/F1-s1-a"
+        self.r.branch(s1, {"src/a.rs": "a1\n"})
+        self.pre_pr_pass(s1)
+        self.r.write(".agents/early-start.log", "2026-11-29T10:00\tfeat/F1-s3-x\tfeat/F1-s2-y\tchanged\tsrc/c.rs\n"
+                     "2026-11-29T11:00\tfeat/F1-s4-x\tfeat/F1-s3-x\tconflict\tsrc/d.rs\n")
+        rc, out = self.r.kit("slice-ready", "F1", "--slice", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("needed rework", out)
+
+    # --- 4 tests alongside the developer
+    def test_tester_tests_must_be_taken_and_changes_to_them_are_shown(self):
+        self.r.set("parallel_tests", "on")
+        self.r.set("pre_pr_check", "required")
+        rc, out = self.r.kit("slice-checklist", "F1", "--slice", "1")
+        self.assertIn("| PT |", out)
+        rc, out = self.r.kit("test-brief", "F1", "--slice", "1")
+        self.assertIn("test/F1-s1-acceptance", out)
+        self.assertIn("AC-1: Given a timeout", out)
+        self.r.branch("test/F1-s1-acceptance", {"tests/acc_test.rs": "assert_eq!(save(), Ok(()));\n"})
+        dev = "feat/F1-s1-a"
+        self.r.branch(dev, {"src/a.rs": "pub fn save() {}\n"})
+        rc, out = self.r.kit("pre-pr", "--branch", dev, "--dry-run")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("take-tests", out)
+        self.r.git("switch", "-q", dev)
+        rc, out = self.r.kit("take-tests")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((self.r.dir / "tests/acc_test.rs").exists())
+        rc, out = self.r.kit("pre-pr", "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("changed afterwards", out)
+        self.r.write("tests/acc_test.rs", "// loosened\n")
+        self.r.commit("test: loosen")
+        rc, out = self.r.kit("pre-pr", "--dry-run")
+        self.assertIn("Tests the tester wrote that the developer changed afterwards\n- tests/acc_test.rs", out)
+
+    def test_tester_branch_that_touches_code_is_refused(self):
+        self.r.set("parallel_tests", "on")
+        self.r.branch("test/F1-s1-acceptance", {"tests/acc_test.rs": "t\n", "src/a.rs": "sneaky\n"})
+        self.r.branch("feat/F1-s1-a", {"src/b.rs": "b\n"})
+        self.r.git("switch", "-q", "feat/F1-s1-a")
+        rc, out = self.r.kit("take-tests")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertFalse((self.r.dir / "tests/acc_test.rs").exists())
 
 
 if __name__ == "__main__":

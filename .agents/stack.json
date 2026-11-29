@@ -243,7 +243,8 @@
         "optional": true,
         "paths": [
           "web/**"
-        ]
+        ],
+        "heavy": true
       },
       {
         "name": "ui-lint",
@@ -261,7 +262,8 @@
         "optional": true,
         "paths": [
           "web/**"
-        ]
+        ],
+        "heavy": true
       }
     ],
     "check_steps": [
@@ -458,7 +460,14 @@
         }
       ],
       "envelope": false,
-      "safety": true
+      "safety": true,
+      "pack_docs": [
+        "risk-guardian PR checklist",
+        "DecisionGate rule catalogue"
+      ],
+      "pack_files": [
+        "config/risk.toml"
+      ]
     },
     {
       "name": "quant",
@@ -493,6 +502,11 @@
           "skill": "bz-backtest-risk",
           "sections": "golden rules"
         }
+      ],
+      "pack_docs": [
+        "bz-quant: golden rules",
+        "bz-quant: red flags",
+        "bz-backtest-risk: golden rules"
       ]
     }
   ],

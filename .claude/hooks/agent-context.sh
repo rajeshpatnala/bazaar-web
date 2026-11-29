@@ -2,6 +2,7 @@
 # SessionStart and SubagentStart: give every agent (and the manager) the owner's standing rules from
 # .agents/owner-rules.md and the current work mode, so they never depend on the manager retyping them.
 # Agents listed in team.md owner_rules_skip (default build-runner, cicd) get no owner rules.
+# At SessionStart the manager also gets the open questions waiting on the owner (.agents/owner-questions.md), to remind them.
 # Prints nothing when there is nothing to add. Never blocks.
 input=$(cat)
 root="${CLAUDE_PROJECT_DIR:-$(pwd)}"
@@ -32,6 +33,12 @@ if team_text:
     if m and m.group(1) == "in-place":
         parts.append("Work mode: in-place - no worktrees; one developer at a time in the main checkout. "
                      "Commit checkpoints on your feature branch; reviews use `just review-pack --diff <base>..HEAD`.")
+qf = root / ".agents" / "owner-questions.md"
+if event == "SessionStart" and qf.exists() and not re.search(r"^\|\s*owner_wait\s*\|\s*`?off", team_text, re.M):
+    open_q = [l.strip()[6:] for l in qf.read_text(errors="replace").splitlines() if l.strip().startswith("- [ ] Q")]
+    if open_q:
+        parts.append("Questions still waiting on the owner (only the work each one holds waits; carry on with the rest, and "
+                     "remind the owner of them in plain words in your first reply):\n" + "\n".join("- " + q[:220] for q in open_q[:8]))
 if parts:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n\n".join(parts)}}))
 PY

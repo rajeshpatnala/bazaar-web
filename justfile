@@ -65,7 +65,8 @@ base:
     @python3 .claude/kit/kit.py base
 
 # create a work branch from the latest integration branch, e.g. just new-branch feat/F12-orders
-new-branch name:
+# (--after <branch>: start on a slice that is still in review; team.md early_start)
+new-branch name *args:
     @python3 .claude/kit/kit.py new-branch "$@"
 
 # may this PR merge? target branch, Conventional title, CI checks, reviewer verdicts (the only source for "it's green")
@@ -378,3 +379,59 @@ ci-scope-selftest:
 # one cargo command under the kit's build slot and job cap, e.g. just cargo nextest run -p bazaar-core my_test
 cargo *args:
     @python3 .claude/kit/kit.py cargo "$@"
+
+# developer, before opening the PR: one call checks the change against the slice's acceptance criteria (PASS or FIX FIRST)
+pre-pr *args:
+    @python3 .claude/kit/kit.py pre-pr "$@"
+
+# tech lead: add (--write) or show the slice's checklist; every line gets an AC id or "n/a: reason"
+slice-checklist *args:
+    @python3 .claude/kit/kit.py slice-checklist "$@"
+
+# manager, before launching a developer: is every checklist line answered? (lists what is missing)
+slice-ready *args:
+    @python3 .claude/kit/kit.py slice-ready "$@"
+
+# tech lead: add a line the checklist missed (--area <area> keeps that area's top 10)
+checklist-learn *args:
+    @python3 .claude/kit/kit.py checklist-learn "$@"
+
+# manager: put one question on the owner's list; only the work it holds waits, the rest carries on
+ask-owner *args:
+    @python3 .claude/kit/kit.py ask-owner "$@"
+
+# the owner answered a question: close it and free the work it held, e.g. just answered Q3 "2% per day"
+answered *args:
+    @python3 .claude/kit/kit.py answered "$@"
+
+# open questions for the owner and what each one holds
+waiting *args:
+    @python3 .claude/kit/kit.py waiting "$@"
+
+# developer of a slice started early: once the slice it builds on has merged, move onto the integration branch
+catch-up:
+    @python3 .claude/kit/kit.py catch-up
+
+# the tester's brief for writing a slice's tests alongside the developer
+test-brief *args:
+    @python3 .claude/kit/kit.py test-brief "$@"
+
+# developer: bring the tester's tests for this slice into your branch
+take-tests:
+    @python3 .claude/kit/kit.py take-tests
+
+# a feature's backlog of minor points; --set <item> "priority ..." (tech lead), --done <item> --pr <n>
+backlog *args:
+    @python3 .claude/kit/kit.py backlog "$@"
+
+# check a question for the owner: plain words, one decision, 2-3 options with consequences, a recommendation
+ask-check *args:
+    @python3 .claude/kit/kit.py ask-check "$@"
+
+# copy agent notebooks written inside worktrees back to the main checkout (runs by itself when an agent stops)
+notes-sync *args:
+    @python3 .claude/kit/kit.py notes-sync "$@"
+
+# before another agent continues a worktree: save its notes and reviews, print what the next agent needs
+handover *args:
+    @python3 .claude/kit/kit.py handover "$@"

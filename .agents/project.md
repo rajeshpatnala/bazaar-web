@@ -1,14 +1,14 @@
 # Project profile
 
 The manager fills this in with the user at the start (keep it under 60 lines). Every agent reads it.
-Filled 2026-11-18 with the owner; updated 2026-11-21 (live mode, UI direction), 2026-11-27 (reviewed: scope and targets kept; position tracking, DuckDB). Stack and layering: `bz-repo-structure`, `bz-architecture`.
+Filled 2026-11-18 with the owner; updated 2026-11-21 (live mode, UI direction), 2026-11-27 (reviewed: scope and targets kept; position tracking, DuckDB), 2026-11-29 (priority). Stack and layering: `bz-repo-structure`, `bz-architecture`.
 
 ## Purpose
 Bazaar is a personal, single-user trading assistant for Indian equities and F&O, running on the owner's Mac.
 Scope: NSE/BSE cash equity now (intraday and swing trading); F&O is a later phase (design must not block it).
+Priority (owner, 2026-11-29): a usable paper-trading app comes first; live trading is later, planned separately.
 It scans the market, produces rule-based recommendations with plain-English "Why?" panels, backtests strategies
-(Indian cost model), runs a paper account by default (paper and live are both supported, switched in the UI; live is selected server-side),
-and routes any order through the DecisionGate and an explicit
+(Indian cost model), runs a paper account by default (paper and live are both supported, switched in the UI; live is selected server-side), and routes any order through the DecisionGate and an explicit
 user approval. There is no "place order" endpoint. Required, not yet in the build (owner, 2026-11-23): track each open position daily, watching price behaviour and events,
 and give rule-based hold / sell / reduce / add suggestions over the trade's life (every order still gated and approved). Not investment advice; the disclaimer stays visible.
 

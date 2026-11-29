@@ -127,6 +127,16 @@
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/read-narrow.sh"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/slice-ready.sh",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -145,6 +155,15 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/budget-meter.sh",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py notes-sync --quiet || true",
             "timeout": 30
           }
         ]
@@ -206,6 +225,26 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/doctor.py --quiet || true",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py worktree-clean --auto || true",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py waiting --due --hook 2>/dev/null || true",
+            "timeout": 15
           }
         ]
       }

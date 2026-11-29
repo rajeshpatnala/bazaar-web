@@ -136,6 +136,7 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | `min_slice_lines` | 150 | `just plan` flags slices estimated below this (each PR pays its own reviews); `0` turns the flag off |
 | `efficiency_review` | `yes` | After a feature's last merge the manager runs `just efficiency` and adds a few observations (no agent) |
 | `heavy_builds_at_once` | 1 | Compiling commands that may run at once across the checkout and all worktrees; others wait for a slot (`0` = no limit). Keeps parallel agents from running out of memory |
+| `build_debug` | `full` | `lines`: kit-run Rust builds keep only file-and-line debug data (about half the memory, same speed; failing tests still show file and line). `full`: cargo's default |
 | `build_jobs` | `-` | Cap on cargo's parallel jobs and test threads for kit-run builds (`-` = one per CPU). Lower = less memory per build |
 | `build_wait_minutes` | 30 | How long a gate waits for a build slot before it stops |
 | `rustc_wrapper` | `auto` | `auto`: use sccache when it is installed; `sccache`: always; `none`: never. Any other wrapper comes only from your own `RUSTC_WRAPPER` environment variable |
@@ -164,19 +165,36 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | `unreviewed_fix_max_lines` | 20 | number | How many lines of a small fix may merge without a re-review (carry-forward). Only for fix-now minor/nit findings from the code/test reviewers, at the lines they cite. Never on `.claude/**`, policy files (team.md, owner-rules, templates), risk-guardian / quant / security-sensitive paths, or a file with a security or safety finding in the PR. `0` = off: every fix gets a re-review |
 | `security_block_severities` | `critical, high, medium` | severities, comma-separated | Security findings at these severities block a merge while open |
 | `require_reviewed_commit` | `yes` | `yes`, `no` | Every review file and approval names the commit it covered; merge-check refuses when the branch has its own changes after it (re-review), or its history was rewritten (full re-review) |
+| `pre_pr_check` | `required` | `required`, `off` | The developer runs `just pre-pr` before opening a PR: one tool-free call checks the change against the acceptance criteria and the slice checklist. FIX FIRST = fix and run again. Merge-check requires a PASS on the branch for feat/fix PRs. It never counts as a review |
+| `slice_checklist` | `required` | `required`, `off` | The tech lead answers a checklist per slice (`just slice-checklist`): every line is an acceptance criterion or `n/a: reason`. A developer is launched only when `just slice-ready` passes |
+| `minor_policy` | `backlog` | `backlog`, `fix` | `backlog`: minor, low and nit points go to the feature's backlog instead of a fix round (never security, safety, live or money paths, questions or blocking points). The tech lead sets priorities (`just backlog`); one batch PR fixes them before the feature's last slice |
+| `backlog_review_days` | 3 | number | Merge-check refuses a feature's PRs while a backlog point has waited this many days without a priority |
+| `recheck_one_call` | `yes` | `yes`, `no` | Second-round checks by the code and security reviewers run as one tool-free call on the fix only (when it is small); the safety reviewer re-checks its own paths itself |
+| `recheck_max_lines` | 150 | number | Largest fix (counted lines) that the one-call re-check takes; bigger fixes go back to reviewer agents |
 | `light_review_docs` | `yes` | `yes`, `no` | Docs-only PRs (never agent, CI or settings files) need no reviewer launch; the tech lead reads the diff |
 
 Check what a PR will get: `just review-plan <pr>`.
 
+### Speed
+| Setting | Default | Values | What it does |
+|---|---|---|---|
+| `owner_wait` | `hold-dependent` | `hold-dependent`, `off` | A question for you holds only the work it names (`just ask-owner --holds`); the rest carries on. Held work can't start or merge until `just answered`. The manager reminds you of open questions; it never answers one for you |
+| `owner_remind_hours` | 12 | number | How long after a question was last mentioned to you the manager mentions it again, when you next write |
+| `worktree_build_copy` | `target` | folder names, comma-separated, or `-` | Build folders a new worktree gets as an instant, space-free copy of the main checkout's before its first build (APFS on a Mac, reflink on Linux; elsewhere nothing happens) |
+| `early_start` | `yes` | `yes`, `no` | A slice may start while the slice it builds on is in review, once that one passed its pre-PR check; it opens its PR only after that slice merged and `just catch-up` moved it on top |
+| `parallel_tests` | `on` | `on`, `off` | A tester writes the slice's acceptance tests from its criteria while the developer builds it; the developer takes them (`just take-tests`) and must pass them; about one extra tester run per slice |
+
 ### Budget
 | Setting | Default | What it does |
 |---|---|---|
-| `per_task_tokens` | 3,000,000 | Budget for one task across all agents (`unlimited` to remove) |
-| `per_day_tokens` | 15,000,000 | Budget for one day |
+| `per_task_tokens` | 9,000,000 | Budget for one task across all agents (`unlimited` to remove) |
+| `per_day_tokens` | 45,000,000 | Budget for one day |
 | `warn_percent` | 80 | When the manager warns you a budget is nearly used |
 | `usd_per_million_tokens` | `-` | Your blended price, to show dollar estimates |
-| `manager_clear_at` | 150,000 | Manager conversation size at which you are told to run `just milestone` and `/clear` |
-| `budget_measure` | `tokens` | `tokens`: caps count each run's final context (well below the real cost). `cost-eq`: caps count what runs really cost, the manager included - raise `per_day_tokens` about 3x when you switch |
+| `manager_clear_at` | 90,000 | Manager conversation size at which you are told to run `just milestone` and `/clear` |
+| `budget_measure` | `cost-eq` | `tokens`: caps count each run's final context (well below the real cost). `cost-eq`: caps count what runs really cost, the manager included - raise `per_day_tokens` about 3x when you switch |
+| `manager_restart` | `after-merge` | `after-merge`: after each merged PR the manager writes the board's Resume note and starts fresh from the board. `off`: only at `manager_clear_at` |
+| `model_price_weights` | `opus 1.67, sonnet 1, haiku 0.33` | Price of a token on each model relative to the others, for `just efficiency`'s price-weighted view |
 
 See usage any time: `just budget` (today) or `just budget <task>`; `just budget-report <task>` breaks it down per agent.
 Every run also shows its **cold start** (what the agent loaded before doing any work) separately from its work; `just budget-starts` lists the typical start per agent type. A large start is the reason to continue agents rather than relaunch them, and to keep preloaded skills small.

@@ -38,6 +38,7 @@ Plans follow the size the manager gave (`delivery-process` §2a). **One plan fil
   (roughly > 150 production lines each); smaller ones go in order to one developer, continued.
 - For each slice, fill failure modes, checklists and 3-5 `reject if` lines (1-2 under ~100 lines) from known-pitfalls, the
   checklists and `just plan`'s earlier findings.
+- Give every acceptance criterion an id (`- AC-1: Given ... When ... Then ...`); slice checklists point at them.
 - **Plan review before you return it:** go through the three plan-checklist sections (`just docs "delivery-process: Failure paths"`, `just docs "delivery-process: Controls that must be disabled"`, `just docs "delivery-process: Safety rules"`) and write each case that applies as an
   acceptance criterion (Given/When/Then) of the feature or the slice it belongs to (a "controls that must be disabled"
   case always does: approve, release, confirm). Don't hand the developer a checklist for it: the criteria are the
@@ -52,6 +53,39 @@ Plans follow the size the manager gave (`delivery-process` §2a). **One plan fil
   from `.agents/templates/feature-record.md`; the first PR commits it. Bug fixes (`fix/B<n>-...`): failing regression
   test first (§7).
 - Return to the manager: <= 15 lines: size, agents to launch with counts (for `just budget-check`), order, estimate.
+
+## Slice checklist (every slice, before a developer starts)
+
+Run `just slice-checklist <id> --slice <n> --write`: it adds `## Slice <n> checklist` to the plan with the standard
+lines (disabled controls, known pitfalls for the touched files, earlier blockers on this feature, and lines learned
+from past misses). Answer **every** line with the acceptance criterion that covers it (`AC-3`) or `n/a: <reason>`.
+Give every acceptance criterion an id: `- AC-1: Given ... When ... Then ...`. The manager runs `just slice-ready`
+before launching the developer and sends the slice back if any line is unanswered, so you and the manager always work
+from the same list.
+- **Learn from misses:** when a reviewer finds something the checklist should have caught, add it:
+  `just checklist-learn "<one line>" --area <area>`. Each area keeps its top 10; older lines move to the archive.
+- **Tests alongside** (`parallel_tests = on`): the `PT` line asks you to write the names the tester's tests will call
+  (functions, endpoints, screen labels) into an acceptance criterion, so tests and code written at the same time meet.
+- **Early start** (`early_start = yes`): write each slice's `depends on` column (slice numbers, or `-`). A slice may
+  start while the one it depends on is in review. When that slice's fix changes a shared formula or interface and the
+  later slice's `just catch-up` reports it, you decide: adjust, or pause the later slice. Keep slice 0 (shared
+  contracts) small and stable so later slices rarely need that.
+- **Live-path slices** need a `## Pre-mortem` in the plan (ask risk-guardian or quant-reviewer for it at plan time):
+  each row names the AC that covers it.
+
+## Backlog of minor points
+
+Minor points (naming, comments, small tidy-ups; never security, safety or live-trading paths) are not fixed in
+another round: triage marks them `defer: backlog`. Every `backlog_review_days` set a priority on each open item with
+`just backlog <id> --set <item> "priority high|normal|low|won't fix: <reason>"`. Before the feature's last slice the
+developer fixes the open items in one batch PR (`just fix-list --backlog <id>`); merge-check blocks the last slice
+while items are open. In fix decisions, write exactly what to do: the developer follows your decision over the
+reviewer's suggestion.
+
+## Questions for the owner
+
+Same shape as the manager's: one question at a time, plain language, 2-3 options each with what happens if chosen,
+your recommendation first, no paths or code names. Check it with `just ask-check "<text>"`.
 
 ## When a sub-agent has a question
 

@@ -13,5 +13,8 @@ Round: 1
      status: open | fixed | not fixed | disputed (also: accepted risk | deferred | verified). An empty or unknown
      status counts as open, and save-review refuses it.
      A `|` inside a cell is written `\|`; save-review refuses a row whose cells don't match the header
-     decision (tech lead): fix now | defer: <slice or feature, e.g. slice 4> | reject: <reason>
+     decision (tech lead): fix now | defer: <slice or feature, e.g. slice 4> | defer: backlog | reject: <reason>
+     (minor/nit points off safety paths go to `defer: backlog` and are fixed in one batch before the last slice)
+     Behaviour blocker/major: end the suggested fix with Verify by: `test_name` (the test that fails today);
+     a "fixed" status is refused while that test is not in the change. Prose and status must agree.
      Every finding goes in the table (bullets are not counted). Round 2+: update statuses in place. -->
