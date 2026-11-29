@@ -67,7 +67,7 @@ it("demo_money_is_string: the walker rejects a number, other precision and unlis
   expect(moneyFaults({ price: 12.5 })).toEqual(["$.price"]);
 });
 
-// A blocked idea and an unknown overview figure are not here: the provisional types cannot hold them yet.
+// The blocked idea and the unknown overview figure come with slice 35.
 it("demo_dataset_covers_every_state: ideas", async () => {
   const body = await ideas();
   const by = Object.fromEntries(body.ideas.map((i) => [i.symbol, i]));
@@ -102,12 +102,13 @@ it("demo_dataset_covers_every_state: overview, approvals and one alarm", async (
   expect((await get<S["StatusDto"]>("/api/v1/status")).alarms).toEqual(alarms);
 });
 
-it("the review figures are those of the idea clicked, within the order limits, and stale data does not pass", async () => {
+it("demo_preview_matches_idea: its figures, within the order limits, and stale data does not pass", async () => {
   for (const idea of (await ideas()).ideas) {
     const p = await preview(idea.id);
-    const { symbol, quantity, entry, stop, max_loss, total } = p.order;
-    expect({ symbol, quantity, entry, stop, max_loss }).toEqual({
+    const { symbol, side, quantity, entry, stop, max_loss, total } = p.order;
+    expect({ symbol, side, quantity, entry, stop, max_loss }).toEqual({
       symbol: idea.symbol,
+      side: idea.side,
       quantity: idea.quantity,
       entry: idea.entry,
       stop: idea.stop,

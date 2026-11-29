@@ -50,26 +50,27 @@ const refuse = (status: 400 | 403 | 422, code: string, detail: string, errors: S
 });
 const ok = (): KillAnswer => ({ status: 200, body: demoKillSwitch() });
 
+const badSyntax = () => refuse(400, "bad_request", "The request could not be parsed.");
+const invalid = (errors: S["FieldError"][] = []) =>
+  refuse(422, "validation_error", "One or more fields are invalid.", errors);
+
 /** The one text field of a body that holds nothing else, or the refusal. Never echoes what was sent. */
 function field(raw: string, name: "reason" | "phrase"): string | KillAnswer {
   let body: unknown;
   try {
     body = JSON.parse(raw);
   } catch {
-    body = null;
+    return badSyntax();
   }
   const value =
     typeof body === "object" && body !== null && Object.keys(body).join() === name
       ? (body as Record<string, unknown>)[name]
       : undefined;
-  // A lone half of a character pair is not readable by the server either.
-  if (typeof value !== "string" || /\p{Cs}/u.test(value)) {
-    return refuse(400, "bad_request", "The request could not be parsed.");
-  }
+  if (typeof value !== "string") return invalid();
+  // A lone half of a character pair is a syntax error to the server's parser.
+  if (/\p{Cs}/u.test(value)) return badSyntax();
   if (new TextEncoder().encode(value).length > MAX_BYTES) {
-    return refuse(422, "validation_error", "One or more fields are invalid.", [
-      { field: name, message: `Too long (${MAX_BYTES} bytes at most).` },
-    ]);
+    return invalid([{ field: "text", message: `Too long (${MAX_BYTES} bytes at most).` }]);
   }
   return value;
 }
@@ -77,7 +78,8 @@ function field(raw: string, name: "reason" | "phrase"): string | KillAnswer {
 export function demoEngage(raw: string): KillAnswer {
   const reason = field(raw, "reason");
   if (typeof reason !== "string") return reason;
-  engagedFor = trimmed(reason) || "unspecified";
+  // Engaging again writes nothing: the first reason is kept, as in `KillSwitch::engage`.
+  engagedFor ??= trimmed(reason) || "unspecified";
   return ok();
 }
 
