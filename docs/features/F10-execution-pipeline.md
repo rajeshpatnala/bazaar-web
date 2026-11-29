@@ -141,9 +141,16 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 
 ## BZ-F10-S10 slice 2a (paper session events, migration 0010)
 - `paper_session_events` (append-only; `session` = `paper_ledger.epoch`, epoch n is P#n). 0010 backfills one `opened` event per epoch in ascending order, timed by its opening line, actor `migration_0010`, no audit link; an epoch without an opening line fails the migration and the store does not open. `paper_ledger` is only read.
-- After the backfill an event needs a unique `audit_seq` of at least 1; reusing an id or link is refused too, because `INSERT OR REPLACE` skips delete triggers. Whether the link points at a matching audit row is checked at read time in slice 8.
+- After the backfill an event needs a unique `audit_seq` of at least 1; reusing an id or link is refused too, because `INSERT OR REPLACE` skips delete triggers. Whether the link points at a matching audit row is checked at read time (slice 2b).
 - Part 1 (#217) added 0010 and its tests, run by tests only. Part 2 closes what it left: the app applies 0010; `ledger_new_epoch` writes the opening line, the audit row and the linked `opened` event in one transaction (AC-16, AC-44); a failed 0010 refuses the store open (AC-14); `CHECK (audit_seq >= 1)` and the column-rule tests. Reads still use `MAX(epoch)` (slice 2b moves them to the latest event).
 - Forward only: a build without 0010 refuses to open an upgraded database.
+
+## BZ-F10-S10 slice 2b (session event checks, read side)
+- `ledger_session_events` (store `ledger.rs`) runs on the caller's transaction in both ledger reads, the append check (an empty batch too) and `ledger_new_epoch`. Each epoch with lines needs an opening line and exactly one `opened` event; no event may name another session; any `resumed` is refused until slice 8, which must require an earlier `opened`. Any mismatch is `Corrupt`: nothing is written, repaired or defaulted. The active session is still `MAX(epoch)` (slice 2b2).
+- A linked event needs the audit row with that `seq`: kind `paper_reset`, JSON payload whose `epoch` is the integer session. Only a NULL `audit_seq` (the 0010 backfill) is exempt; the actor text decides nothing. `bazaar-store` now uses `serde_json` to parse the payload.
+- `ledger_new_epoch` runs the check again before the commit, so a reset whose audit payload does not name the new epoch stores nothing.
+- Startup is refused at the first ledger read (the server's open-lot check), not inside `SqliteStore::open`.
+- The check covers the event/ledger link only. It does not verify the audit chain; that stays with the anchored open.
 
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
@@ -157,9 +164,8 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - BZ-F10-S10 slice 2c (SEC-201-2): replay refuses only a blank symbol; it has no length limit and keeps surrounding spaces and control characters, so `INFY` and `INFY ` are separate pools. When the symbol is stored, validate it on write with the existing symbol rule (`safe_symbol`, decided 2026-11-30), with a test.
 - ROADMAP Part A slice 19 (portfolio snapshot a, with 20), HARD CONDITION (plan F10-slice10 AC-41, P7): cooloff, losing streak, entries per day, override count and re-entry lock are counted across all paper sessions; two losses in P#1, then P#2, still apply them, with the test `cooloff_survives_session_switch`. Not testable in S10 (the gate snapshot is not built).
 - BZ-F10-S10 slice 3 (P17, 2026-11-30): session line cap. At 9,000 lines new buy orders are refused by name and an alarm shows; fills of orders already sent are booked; past 10,000 lines partial exit orders are refused; square-off and full exits are never refused for line count; reads have only a memory bound far above any legitimate exit. Slice 3 is re-split before dispatch.
-- BZ-F10-S10 slice 8 (P18, AC-42): session events read-time audit-link check (the link and trigger arrive in slice 2a, AC-44).
+- BZ-F10-S10 slice 8 (P18, AC-42): extend the session events read-time check (`opened`: done in slice 2b) to the switch audit kind and accept `resumed` only after an earlier `opened`.
 - BZ-F10-S10 slice 2e (RG-217-1, SEC-217-1, CR-217-2): append-only tables accept INSERT OR REPLACE; AC-45, before the first production fill
-- BZ-F10-S10 slice 2b, 8 (RG-217-2, RG-217-3): audit-link read check AC-42, exemption by NULL audit_seq only
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
   - Ledger lines carry symbol, qty and product, so positions restore and open P&L is marked (RISK-136-4 follow-up, RISK-142-4).
   - `LedgerPnl` sums cash flow, so a lot bought an earlier day and sold today counts its full proceeds as today's profit and can hide losses from the breaker. Fix with a failing test first (buy day 1, sell lower day 2 shows a loss); same for the guard sums before `OpenLots` is relaxed.

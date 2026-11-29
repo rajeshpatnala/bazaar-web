@@ -56,8 +56,7 @@ async fn ledger_tail(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<u64
     u64::try_from(id).map_err(|_| RepoError::Corrupt)
 }
 
-/// A session event as `(session, event, audit_seq, audit kind, audit payload)`; the last two
-/// are `None` when no audit row has that `seq`.
+/// `(session, event, audit_seq, audit kind, audit payload)`; no audit row: the last two `None`.
 type SessionEvent = (i64, String, Option<i64>, Option<String>, Option<String>);
 
 /// True only when `payload` is a JSON object whose `epoch` is the integer `session`.
@@ -66,12 +65,11 @@ fn names_session(payload: &str, session: i64) -> bool {
         .is_ok_and(|v| v.get("epoch").and_then(serde_json::Value::as_i64) == Some(session))
 }
 
-/// Checks the session events against the ledger and the audit log on the caller's
-/// transaction. Every ledger read and write goes through it. Each epoch with lines needs an
-/// opening line and exactly one `opened` event, and no event may name another session. Each
-/// event with an `audit_seq` must link the `paper_reset` row naming its session; only a NULL
-/// link (the 0010 backfill) is exempt. Nothing writes `resumed` yet, so any is refused (slice
-/// 8 adds it and must require an earlier `opened`). Any mismatch is `Corrupt`.
+/// Checks session events against the ledger and audit log on the caller's transaction, for
+/// every ledger read and write. Each epoch with lines needs an opening line and exactly one
+/// `opened` event; no event may name another session. An event's `audit_seq` must link the
+/// `paper_reset` row naming its session; only NULL (the 0010 backfill) is exempt. Any
+/// `resumed` is refused until slice 8, which must require an earlier `opened`. Else `Corrupt`.
 async fn ledger_session_events(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<(), RepoError> {
@@ -101,11 +99,9 @@ async fn ledger_session_events(
                         .as_deref()
                         .is_some_and(|p| names_session(p, *session))))
     });
-    if one_each && all_opened && each_ok {
-        Ok(())
-    } else {
-        Err(RepoError::Corrupt)
-    }
+    (one_each && all_opened && each_ok)
+        .then_some(())
+        .ok_or(RepoError::Corrupt)
 }
 
 fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
