@@ -131,7 +131,7 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | `checkpoint_commits` | `yes` | Developers commit on their feature branch each time the gate passes, so "undo that step" is a `git revert`, not another agent run |
 | `reuse_roles` | `tech-lead, architect` (+ the kit's consulting agents) | agent names, comma-separated | Agents the manager continues instead of relaunching; a hook blocks the first fresh launch within `reuse_window_minutes` (90) and names the warm agent |
 | `reuse_window_minutes` | 90 | How long after a run an agent still counts as warm for the reuse hook |
-| `reuse_max_context` | 120,000 | Past this size a warm agent is restarted with a short handoff instead of continued (`just warm`) |
+| `reuse_max_context` | 300,000 | Past this size a warm agent is restarted with a short handoff instead of continued (`just warm`) |
 | `reuse_max_steps` | 60 | Past this many steps a developer's next slice goes to a fresh developer with the slice brief (`just warm`, `just next`): long runs cost more per step |
 | `min_slice_lines` | 150 | `just plan` flags slices estimated below this (each PR pays its own reviews); `0` turns the flag off |
 | `efficiency_review` | `yes` | After a feature's last merge the manager runs `just efficiency` and adds a few observations (no agent) |

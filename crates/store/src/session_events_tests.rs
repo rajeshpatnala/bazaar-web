@@ -1,0 +1,319 @@
+//! Paper session events (migration 0010): the upgrade from 0009 and the append-only and
+//! audit-link rules.
+
+use std::path::Path;
+
+use sqlx::SqlitePool;
+use sqlx::migrate::MigrateError;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+use crate::sqlite::migrator_through;
+
+type Event = (i64, i64, String, String, String, Option<i64>);
+type Line = (
+    i64,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+);
+
+async fn raw_pool(path: &Path) -> SqlitePool {
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap()
+}
+
+/// A file database as the 0009 build left it, holding `rows`
+/// `(epoch, kind, amount, ref_id, ts_ist)`.
+async fn file_at_0009(path: &Path, rows: &[Line]) -> SqlitePool {
+    let pool = raw_pool(path).await;
+    migrator_through(9).run(&pool).await.unwrap();
+    for &(epoch, kind, amount, ref_id, ts) in rows {
+        sqlx::query(
+            "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(epoch)
+        .bind(kind)
+        .bind(amount)
+        .bind(ref_id)
+        .bind(ts)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool
+}
+
+/// Run 0010 on the database at `path`.
+async fn upgrade(path: &Path) -> Result<SqlitePool, MigrateError> {
+    let pool = raw_pool(path).await;
+    match migrator_through(10).run(&pool).await {
+        Ok(()) => Ok(pool),
+        Err(e) => {
+            pool.close().await;
+            Err(e)
+        }
+    }
+}
+
+/// An empty database at 0010; the directory must outlive the pool.
+async fn empty_at_0010() -> (tempfile::TempDir, SqlitePool) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = upgrade(&dir.path().join("new.db")).await.unwrap();
+    (dir, pool)
+}
+
+async fn strings(pool: &SqlitePool, sql: &'static str) -> Vec<String> {
+    sqlx::query_scalar(sql).fetch_all(pool).await.unwrap()
+}
+
+/// Every column of every ledger row, as stored type and bytes.
+async fn ledger_bytes(pool: &SqlitePool) -> Vec<String> {
+    strings(
+        pool,
+        "SELECT typeof(id) || hex(id) || '|' || typeof(epoch) || hex(epoch) || '|' || \
+         typeof(kind) || hex(kind) || '|' || typeof(amount) || hex(amount) || '|' || \
+         typeof(ref_id) || hex(ref_id) || '|' || typeof(ts_ist) || hex(ts_ist) \
+         FROM paper_ledger ORDER BY id",
+    )
+    .await
+}
+
+/// The ledger's schema objects; a rebuilt table gets a new root page.
+async fn ledger_schema(pool: &SqlitePool) -> Vec<String> {
+    strings(
+        pool,
+        "SELECT type || ' ' || name || ' ' || rootpage || ' ' || COALESCE(sql, '') \
+         FROM sqlite_master WHERE tbl_name = 'paper_ledger' ORDER BY name",
+    )
+    .await
+}
+
+async fn ledger_sequence(pool: &SqlitePool) -> Vec<String> {
+    strings(
+        pool,
+        "SELECT name || ' ' || seq FROM sqlite_sequence WHERE name = 'paper_ledger'",
+    )
+    .await
+}
+
+/// Everything a failed migration must leave alone: schema, applied versions, sequence, rows.
+async fn snapshot(pool: &SqlitePool) -> [Vec<String>; 4] {
+    [
+        strings(
+            pool,
+            "SELECT type || ' ' || name || ' ' || rootpage || ' ' || COALESCE(sql, '') \
+             FROM sqlite_master ORDER BY name",
+        )
+        .await,
+        strings(
+            pool,
+            "SELECT version || ' ' || success FROM _sqlx_migrations ORDER BY version",
+        )
+        .await,
+        ledger_sequence(pool).await,
+        ledger_bytes(pool).await,
+    ]
+}
+
+async fn events(pool: &SqlitePool) -> Vec<Event> {
+    sqlx::query_as(
+        "SELECT id, session, event, ts_ist, actor, audit_seq FROM paper_session_events \
+         ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn refused(pool: &SqlitePool, sql: &'static str, why: &str) {
+    let err = sqlx::query(sql).execute(pool).await.expect_err(sql);
+    assert!(err.to_string().contains(why), "{sql}: {err}");
+}
+
+fn migrated(id: i64, ts: &str) -> Event {
+    let (event, actor) = ("opened".to_owned(), "migration_0010".to_owned());
+    (id, id, event, ts.to_owned(), actor, None)
+}
+
+const MAX_REF: &str = "340282366920938463463374607431768211455";
+const TWO_EPOCHS: [Line; 7] = [
+    (1, "opening", "100000", None, "2026-03-02T09:00:00+05:30"),
+    (
+        1,
+        "charge",
+        "-12.340",
+        Some(MAX_REF),
+        "2026-03-02T09:20:00+05:30",
+    ),
+    (1, "buy", "-5000.00", Some("7"), "2026-03-02T09:20:01+05:30"),
+    (
+        1,
+        "sell",
+        "4800.50",
+        Some("8"),
+        "2026-03-03T10:00:00.25+05:30",
+    ),
+    (2, "opening", "100000.00", None, "2026-03-04T09:00:00+05:30"),
+    (2, "charge", "-1", Some("9"), "2026-03-04T09:30:00+05:30"),
+    (2, "buy", "-10", Some("9"), "2026-03-04T09:30:01+05:30"),
+];
+
+#[tokio::test]
+async fn migration_0010_upgrades_two_epoch_file_without_touching_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let old = file_at_0009(&path, &TWO_EPOCHS).await;
+    // A sequence ahead of the last id: a rebuild or a renumbering would reset it.
+    sqlx::query("UPDATE sqlite_sequence SET seq = 40 WHERE name = 'paper_ledger'")
+        .execute(&old)
+        .await
+        .unwrap();
+    let rows = ledger_bytes(&old).await;
+    let table = ledger_schema(&old).await;
+    assert_eq!((rows.len(), table.len()), (7, 3), "table and two triggers");
+    old.close().await;
+
+    let new = upgrade(&path).await.unwrap();
+
+    assert_eq!(ledger_bytes(&new).await, rows);
+    assert_eq!(ledger_schema(&new).await, table);
+    assert_eq!(ledger_sequence(&new).await, ["paper_ledger 40"]);
+    let backfill = [
+        migrated(1, "2026-03-02T09:00:00+05:30"),
+        migrated(2, "2026-03-04T09:00:00+05:30"),
+    ];
+    assert_eq!(events(&new).await, backfill);
+    for sql in [
+        "UPDATE paper_ledger SET amount = '0'",
+        "DELETE FROM paper_ledger",
+        "UPDATE paper_session_events SET session = 1",
+        "DELETE FROM paper_session_events",
+    ] {
+        refused(&new, sql, "is append-only").await;
+    }
+    assert_eq!(ledger_bytes(&new).await, rows);
+    // A second run neither re-runs nor repeats the backfill.
+    new.close().await;
+    let again = upgrade(&path).await.unwrap();
+    assert_eq!(events(&again).await, backfill);
+}
+
+#[tokio::test]
+async fn migration_0010_on_an_empty_or_one_epoch_ledger() {
+    for (rows, want) in [
+        (&TWO_EPOCHS[..0], vec![]),
+        (&TWO_EPOCHS[..4], vec![migrated(1, TWO_EPOCHS[0].4)]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        file_at_0009(&path, rows).await.close().await;
+        let new = upgrade(&path).await.unwrap();
+        assert_eq!(events(&new).await, want);
+    }
+}
+
+/// A failed 0010 leaves the 0009 schema, rows and migration list.
+async fn assert_0010_fails_cleanly(path: &Path, pool: SqlitePool) {
+    let before = snapshot(&pool).await;
+    assert_eq!(before[1].len(), 9);
+    pool.close().await;
+    assert!(upgrade(path).await.is_err());
+    assert_eq!(snapshot(&raw_pool(path).await).await, before);
+}
+
+#[tokio::test]
+async fn migration_0010_failure_leaves_0009_schema() {
+    for blocker in [
+        // Fails the first statement.
+        "CREATE TABLE paper_session_events (x INTEGER)",
+        // Fails the last statement, after the table, the backfill and three triggers.
+        "CREATE TRIGGER paper_session_events_audit_link BEFORE INSERT ON paper_ledger \
+         BEGIN SELECT 1; END",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let old = file_at_0009(&path, &TWO_EPOCHS).await;
+        sqlx::query(blocker).execute(&old).await.unwrap();
+        assert_0010_fails_cleanly(&path, old).await;
+    }
+}
+
+/// The backfill never invents a time: an epoch with no opening line fails the migration.
+#[tokio::test]
+async fn migration_0010_refuses_an_epoch_without_an_opening_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let mut rows = TWO_EPOCHS.to_vec();
+    rows.remove(4);
+    let old = file_at_0009(&path, &rows).await;
+    assert_0010_fails_cleanly(&path, old).await;
+}
+
+#[tokio::test]
+async fn session_event_requires_audit_link() {
+    let (_dir, pool) = empty_at_0010().await;
+    for sql in [
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor) \
+         VALUES (1, 'opened', 't', 'a')",
+        // The backfill's own shape is refused once the migration is done.
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+         VALUES (1, 'opened', 't', 'migration_0010', NULL)",
+    ] {
+        refused(&pool, sql, "needs an audit link").await;
+    }
+    assert_eq!(events(&pool).await, []);
+}
+
+#[tokio::test]
+async fn session_events_cannot_be_replaced_and_audit_seq_is_unique() {
+    let (_dir, pool) = empty_at_0010().await;
+    let ok = "INSERT INTO paper_session_events (id, session, event, ts_ist, actor, audit_seq) \
+              VALUES (1, 1, 'opened', 't', 'a', 5)";
+    sqlx::query(ok).execute(&pool).await.unwrap();
+    let kept = events(&pool).await;
+    for sql in [
+        // The same id with a fresh audit link, then a fresh id with the same audit link.
+        "INSERT OR REPLACE INTO paper_session_events \
+         (id, session, event, ts_ist, actor, audit_seq) VALUES (1, 2, 'resumed', 'u', 'b', 6)",
+        "INSERT OR REPLACE INTO paper_session_events \
+         (id, session, event, ts_ist, actor, audit_seq) VALUES (2, 2, 'resumed', 'u', 'b', 5)",
+    ] {
+        refused(&pool, sql, "is append-only").await;
+    }
+    assert_eq!(events(&pool).await, kept);
+    // The column itself is unique, with or without that trigger.
+    sqlx::query("DROP TRIGGER paper_session_events_no_replace")
+        .execute(&pool)
+        .await
+        .unwrap();
+    refused(
+        &pool,
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+         VALUES (2, 'resumed', 'u', 'b', 5)",
+        "UNIQUE constraint failed: paper_session_events.audit_seq",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn session_event_columns_are_checked() {
+    let (_dir, pool) = empty_at_0010().await;
+    for sql in [
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+         VALUES (0, 'opened', 't', 'a', 1)",
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+         VALUES (1, 'closed', 't', 'a', 1)",
+        "INSERT INTO paper_session_events (id, session, event, ts_ist, actor, audit_seq) \
+         VALUES (0, 1, 'opened', 't', 'a', 1)",
+    ] {
+        refused(&pool, sql, "CHECK constraint failed").await;
+    }
+}
