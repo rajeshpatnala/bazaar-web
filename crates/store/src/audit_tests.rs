@@ -144,7 +144,6 @@ async fn migrations_8_and_9_apply_on_an_existing_v7_database() {
     for sql in [
         "DROP TRIGGER audit_log_continuity",
         "DROP TABLE paper_ledger",
-        "DROP TABLE paper_session_events",
         "DELETE FROM _sqlx_migrations WHERE version >= 8",
     ] {
         sqlx::query(sql).execute(&s.pool).await.unwrap();
