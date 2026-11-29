@@ -1,1 +1,2 @@
 - [Shared Cargo dir is unsafe](shared_cargo_dir_stale.md) — worktrees sharing target/build dir got stale code and a false test pass
+- [Kit upgrade PR from main checkout](kit_upgrade_pr_from_main_checkout.md) — guards refuse git there and compound commands; compare and copy plainly
