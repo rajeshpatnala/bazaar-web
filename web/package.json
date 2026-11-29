@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "VITE_MOCK_API=1 vite --port 5173 --strictPort",
+    "dev:demo": "VITE_DEMO=1 vite --mode demo",
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",

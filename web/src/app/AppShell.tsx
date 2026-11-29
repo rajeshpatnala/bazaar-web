@@ -1,4 +1,6 @@
 import { NavLink, Outlet } from "react-router";
+import { DemoBanner } from "../demo/DemoBanner";
+import { demoEnabled } from "../demo/enabled";
 import { SafetyBar } from "../features/safety/SafetyBar";
 import { Disclaimer } from "../shared/ui/Disclaimer";
 import { ModeBadge } from "./ModeBadge";
@@ -6,6 +8,7 @@ import { SessionGate } from "./SessionGate";
 
 /** The disclaimer is a sibling of the outlet, outside every route and boundary. */
 export function AppShell() {
+  const demo = demoEnabled(import.meta.env);
   return (
     <div className="shell">
       <header className="shell-header">
@@ -27,7 +30,11 @@ export function AppShell() {
           </div>
         </SessionGate>
       </main>
-      <Disclaimer />
+      {/* In demo, one pinned block keeps the banner on screen beside the disclaimer. The disclaimer has no condition. */}
+      <div className={demo ? "demo-foot" : undefined}>
+        {demo && <DemoBanner />}
+        <Disclaimer />
+      </div>
     </div>
   );
 }

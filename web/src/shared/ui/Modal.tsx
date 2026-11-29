@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { demoEnabled } from "../../demo/enabled";
+import { Tag } from "./Tag";
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])';
 
@@ -87,6 +89,7 @@ export function Modal({
   return createPortal(
     <div className={anchorTop ? "ui-backdrop ui-backdrop-top" : "ui-backdrop"}>
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="ui-modal">
+        {demoEnabled(import.meta.env) && <Tag tone="warn">DEMO</Tag>}
         <h2 id={titleId}>{title}</h2>
         {children}
       </div>
