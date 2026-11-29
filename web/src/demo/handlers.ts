@@ -14,7 +14,10 @@ type S = components["schemas"];
 
 const notInDemo = () =>
   HttpResponse.json<S["Problem"]>(
-    { ...problemFixture(501, "not_in_demo"), detail: "This is not part of the demo. Nothing was sent to the app's server." },
+    {
+      ...problemFixture(501, "not_in_demo"),
+      detail: "This is not part of the demo. Nothing was sent to the app's server.",
+    },
     { status: 501, headers: { "Content-Type": "application/problem+json" } },
   );
 

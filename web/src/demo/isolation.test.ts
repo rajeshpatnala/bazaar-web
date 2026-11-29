@@ -13,6 +13,8 @@ it("demo_unknown_route_never_passes_through: asset-looking server paths", async 
 it("no feature code reads the demo state", () => {
   const readers = readdirSync("src", { recursive: true, encoding: "utf8" })
     .filter((f) => /\.tsx?$/.test(f) && !/^demo\/|\.test\./.test(f))
-    .filter((f) => /VITE_DEMO|\/demo\/|demoEnabled|startMode/.test(readFileSync(`src/${f}`, "utf8")));
+    .filter((f) =>
+      /VITE_DEMO|\/demo\/|demoEnabled|startMode/.test(readFileSync(`src/${f}`, "utf8")),
+    );
   expect(readers.sort()).toEqual(["app/AppShell.tsx", "main.tsx", "shared/ui/Modal.tsx"]);
 });

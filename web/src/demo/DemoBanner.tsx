@@ -2,7 +2,8 @@
 export function DemoBanner() {
   return (
     <p role="note" className="demo-banner">
-      DEMO DATA: invented figures. Not market data and not paper results. Nothing here reaches the app&apos;s server.
+      DEMO DATA: invented figures. Not market data and not paper results. Nothing here reaches the
+      app&apos;s server.
     </p>
   );
 }
