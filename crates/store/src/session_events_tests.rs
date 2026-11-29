@@ -1,13 +1,15 @@
-//! Paper session events (migration 0010): the upgrade from 0009 and the append-only and
-//! audit-link rules.
+//! Paper session events (migration 0010): the upgrade from 0009, the append-only and
+//! audit-link rules, and the event written by first open.
 
 use std::path::Path;
 
+use bazaar_core::ports::{LedgerEntry, RepoError};
+use rust_decimal::Decimal;
 use sqlx::SqlitePool;
-use sqlx::migrate::MigrateError;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-use crate::sqlite::migrator_through;
+use crate::audit::{MAX_ACTOR, append_in_tx, test_chain, test_draft};
+use crate::sqlite::{SqliteStore, migrator_through};
 
 type Event = (i64, i64, String, String, String, Option<i64>);
 type Line = (
@@ -49,25 +51,6 @@ async fn file_at_0009(path: &Path, rows: &[Line]) -> SqlitePool {
         .unwrap();
     }
     pool
-}
-
-/// Run 0010 on the database at `path`.
-async fn upgrade(path: &Path) -> Result<SqlitePool, MigrateError> {
-    let pool = raw_pool(path).await;
-    match migrator_through(10).run(&pool).await {
-        Ok(()) => Ok(pool),
-        Err(e) => {
-            pool.close().await;
-            Err(e)
-        }
-    }
-}
-
-/// An empty database at 0010; the directory must outlive the pool.
-async fn empty_at_0010() -> (tempfile::TempDir, SqlitePool) {
-    let dir = tempfile::tempdir().unwrap();
-    let pool = upgrade(&dir.path().join("new.db")).await.unwrap();
-    (dir, pool)
 }
 
 async fn strings(pool: &SqlitePool, sql: &'static str) -> Vec<String> {
@@ -181,29 +164,40 @@ async fn migration_0010_upgrades_two_epoch_file_without_touching_rows() {
     assert_eq!((rows.len(), table.len()), (7, 3), "table and two triggers");
     old.close().await;
 
-    let new = upgrade(&path).await.unwrap();
+    let s = SqliteStore::open(&path).await.unwrap();
 
-    assert_eq!(ledger_bytes(&new).await, rows);
-    assert_eq!(ledger_schema(&new).await, table);
-    assert_eq!(ledger_sequence(&new).await, ["paper_ledger 40"]);
+    assert_eq!(ledger_bytes(&s.pool).await, rows);
+    assert_eq!(ledger_schema(&s.pool).await, table);
+    assert_eq!(ledger_sequence(&s.pool).await, ["paper_ledger 40"]);
     let backfill = [
         migrated(1, "2026-03-02T09:00:00+05:30"),
         migrated(2, "2026-03-04T09:00:00+05:30"),
     ];
-    assert_eq!(events(&new).await, backfill);
+    assert_eq!(events(&s.pool).await, backfill);
     for sql in [
         "UPDATE paper_ledger SET amount = '0'",
         "DELETE FROM paper_ledger",
         "UPDATE paper_session_events SET session = 1",
         "DELETE FROM paper_session_events",
     ] {
-        refused(&new, sql, "is append-only").await;
+        refused(&s.pool, sql, "is append-only").await;
     }
-    assert_eq!(ledger_bytes(&new).await, rows);
-    // A second run neither re-runs nor repeats the backfill.
-    new.close().await;
-    let again = upgrade(&path).await.unwrap();
-    assert_eq!(events(&again).await, backfill);
+    assert_eq!(ledger_bytes(&s.pool).await, rows);
+    // A linked event takes the id after the backfill.
+    sqlx::query(
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+         VALUES (2, 'resumed', 't', 'a', 1)",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let mut all = backfill.to_vec();
+    all.push((3, 2, "resumed".into(), "t".into(), "a".into(), Some(1)));
+    assert_eq!(events(&s.pool).await, all);
+    // A second open neither re-runs nor repeats the backfill.
+    s.pool.close().await;
+    let again = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(events(&again.pool).await, all);
 }
 
 #[tokio::test]
@@ -215,34 +209,59 @@ async fn migration_0010_on_an_empty_or_one_epoch_ledger() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.db");
         file_at_0009(&path, rows).await.close().await;
-        let new = upgrade(&path).await.unwrap();
-        assert_eq!(events(&new).await, want);
+        let s = SqliteStore::open(&path).await.unwrap();
+        assert_eq!(events(&s.pool).await, want);
     }
 }
 
-/// A failed 0010 leaves the 0009 schema, rows and migration list.
-async fn assert_0010_fails_cleanly(path: &Path, pool: SqlitePool) {
-    let before = snapshot(&pool).await;
+/// A failed 0010 reports `why` and leaves the 0009 schema, rows and migration list.
+async fn assert_0010_fails_cleanly(pool: &SqlitePool, why: &str) {
+    let before = snapshot(pool).await;
     assert_eq!(before[1].len(), 9);
-    pool.close().await;
-    assert!(upgrade(path).await.is_err());
-    assert_eq!(snapshot(&raw_pool(path).await).await, before);
+    let err = migrator_through(10).run(pool).await.expect_err(why);
+    assert!(err.to_string().contains(why), "{why}: {err}");
+    assert_eq!(snapshot(pool).await, before);
 }
+
+/// Objects that make 0010 fail part way, each with the error it must give.
+const BLOCKERS: [(&str, &str); 2] = [
+    // Fails the first statement.
+    (
+        "CREATE TABLE paper_session_events (x INTEGER)",
+        "table paper_session_events already exists",
+    ),
+    // Fails the last statement, after the table, the backfill and three triggers.
+    (
+        "CREATE TRIGGER paper_session_events_audit_link BEFORE INSERT ON paper_ledger \
+         BEGIN SELECT 1; END",
+        "trigger paper_session_events_audit_link already exists",
+    ),
+];
 
 #[tokio::test]
 async fn migration_0010_failure_leaves_0009_schema() {
-    for blocker in [
-        // Fails the first statement.
-        "CREATE TABLE paper_session_events (x INTEGER)",
-        // Fails the last statement, after the table, the backfill and three triggers.
-        "CREATE TRIGGER paper_session_events_audit_link BEFORE INSERT ON paper_ledger \
-         BEGIN SELECT 1; END",
-    ] {
+    for (blocker, why) in BLOCKERS {
+        let dir = tempfile::tempdir().unwrap();
+        let old = file_at_0009(&dir.path().join("old.db"), &TWO_EPOCHS).await;
+        sqlx::query(blocker).execute(&old).await.unwrap();
+        assert_0010_fails_cleanly(&old, why).await;
+    }
+}
+
+#[tokio::test]
+async fn store_open_refused_after_failed_0010() {
+    for (blocker, _) in BLOCKERS {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.db");
         let old = file_at_0009(&path, &TWO_EPOCHS).await;
         sqlx::query(blocker).execute(&old).await.unwrap();
-        assert_0010_fails_cleanly(&path, old).await;
+        let before = snapshot(&old).await;
+        old.close().await;
+        assert_eq!(
+            SqliteStore::open(&path).await.err(),
+            Some(RepoError::Schema)
+        );
+        assert_eq!(snapshot(&raw_pool(&path).await).await, before);
     }
 }
 
@@ -250,16 +269,19 @@ async fn migration_0010_failure_leaves_0009_schema() {
 #[tokio::test]
 async fn migration_0010_refuses_an_epoch_without_an_opening_line() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.db");
     let mut rows = TWO_EPOCHS.to_vec();
     rows.remove(4);
-    let old = file_at_0009(&path, &rows).await;
-    assert_0010_fails_cleanly(&path, old).await;
+    let old = file_at_0009(&dir.path().join("old.db"), &rows).await;
+    assert_0010_fails_cleanly(
+        &old,
+        "NOT NULL constraint failed: paper_session_events.ts_ist",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn session_event_requires_audit_link() {
-    let (_dir, pool) = empty_at_0010().await;
+    let s = SqliteStore::open_in_memory().await.unwrap();
     for sql in [
         "INSERT INTO paper_session_events (session, event, ts_ist, actor) \
          VALUES (1, 'opened', 't', 'a')",
@@ -267,18 +289,18 @@ async fn session_event_requires_audit_link() {
         "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
          VALUES (1, 'opened', 't', 'migration_0010', NULL)",
     ] {
-        refused(&pool, sql, "needs an audit link").await;
+        refused(&s.pool, sql, "needs an audit link").await;
     }
-    assert_eq!(events(&pool).await, []);
+    assert_eq!(events(&s.pool).await, []);
 }
 
 #[tokio::test]
 async fn session_events_cannot_be_replaced_and_audit_seq_is_unique() {
-    let (_dir, pool) = empty_at_0010().await;
+    let s = SqliteStore::open_in_memory().await.unwrap();
     let ok = "INSERT INTO paper_session_events (id, session, event, ts_ist, actor, audit_seq) \
               VALUES (1, 1, 'opened', 't', 'a', 5)";
-    sqlx::query(ok).execute(&pool).await.unwrap();
-    let kept = events(&pool).await;
+    sqlx::query(ok).execute(&s.pool).await.unwrap();
+    let kept = events(&s.pool).await;
     for sql in [
         // The same id with a fresh audit link, then a fresh id with the same audit link.
         "INSERT OR REPLACE INTO paper_session_events \
@@ -286,16 +308,16 @@ async fn session_events_cannot_be_replaced_and_audit_seq_is_unique() {
         "INSERT OR REPLACE INTO paper_session_events \
          (id, session, event, ts_ist, actor, audit_seq) VALUES (2, 2, 'resumed', 'u', 'b', 5)",
     ] {
-        refused(&pool, sql, "is append-only").await;
+        refused(&s.pool, sql, "is append-only").await;
     }
-    assert_eq!(events(&pool).await, kept);
+    assert_eq!(events(&s.pool).await, kept);
     // The column itself is unique, with or without that trigger.
     sqlx::query("DROP TRIGGER paper_session_events_no_replace")
-        .execute(&pool)
+        .execute(&s.pool)
         .await
         .unwrap();
     refused(
-        &pool,
+        &s.pool,
         "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
          VALUES (2, 'resumed', 'u', 'b', 5)",
         "UNIQUE constraint failed: paper_session_events.audit_seq",
@@ -305,15 +327,172 @@ async fn session_events_cannot_be_replaced_and_audit_seq_is_unique() {
 
 #[tokio::test]
 async fn session_event_columns_are_checked() {
-    let (_dir, pool) = empty_at_0010().await;
-    for sql in [
-        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
-         VALUES (0, 'opened', 't', 'a', 1)",
-        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
-         VALUES (1, 'closed', 't', 'a', 1)",
-        "INSERT INTO paper_session_events (id, session, event, ts_ist, actor, audit_seq) \
-         VALUES (0, 1, 'opened', 't', 'a', 1)",
+    let s = SqliteStore::open_in_memory().await.unwrap();
+    // (id, session, event, ts_ist, actor, audit_seq); `%.Nc` is N characters.
+    for (sql, why) in [
+        (
+            "INSERT INTO paper_session_events VALUES (0, 1, 'opened', 't', 'a', 1)",
+            "CHECK constraint failed: id >= 1",
+        ),
+        (
+            "INSERT INTO paper_session_events VALUES (1, 0, 'opened', 't', 'a', 1)",
+            "CHECK constraint failed: session >= 1",
+        ),
+        (
+            "INSERT INTO paper_session_events VALUES (1, 'one', 'opened', 't', 'a', 1)",
+            "cannot store TEXT value in INTEGER column paper_session_events.session",
+        ),
+        (
+            "INSERT INTO paper_session_events VALUES (1, 1.5, 'opened', 't', 'a', 1)",
+            "cannot store REAL value in INTEGER column paper_session_events.session",
+        ),
+        (
+            "INSERT INTO paper_session_events VALUES (1, 1, 'closed', 't', 'a', 1)",
+            "CHECK constraint failed: event IN ('opened', 'resumed')",
+        ),
+        (
+            "INSERT INTO paper_session_events \
+             VALUES (1, 1, 'opened', printf('%.65c', 't'), 'a', 1)",
+            "CHECK constraint failed: length(ts_ist) <= 64",
+        ),
+        (
+            "INSERT INTO paper_session_events \
+             VALUES (1, 1, 'opened', 't', printf('%.501c', 'a'), 1)",
+            "CHECK constraint failed: length(actor) <= 500",
+        ),
+        (
+            "INSERT INTO paper_session_events VALUES (1, 1, 'opened', 't', 'a', 0)",
+            "CHECK constraint failed: audit_seq >= 1",
+        ),
+        (
+            "INSERT INTO paper_session_events VALUES (1, 1, 'opened', 't', 'a', -7)",
+            "CHECK constraint failed: audit_seq >= 1",
+        ),
     ] {
-        refused(&pool, sql, "CHECK constraint failed").await;
+        refused(&s.pool, sql, why).await;
     }
+    assert_eq!(events(&s.pool).await, []);
+    sqlx::query(
+        "INSERT INTO paper_session_events \
+         VALUES (1, 1, 'opened', printf('%.64c', 't'), printf('%.500c', 'a'), 1)",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let want = (
+        1,
+        1,
+        "opened".to_owned(),
+        "t".repeat(64),
+        "a".repeat(500),
+        Some(1),
+    );
+    assert_eq!(events(&s.pool).await, [want]);
+}
+
+/// The line time and the audit time differ here, to show which one the event takes.
+fn opening(epoch: u32) -> LedgerEntry {
+    LedgerEntry {
+        epoch,
+        kind: "opening".into(),
+        amount: Decimal::ONE_HUNDRED,
+        ref_id: None,
+        ts_ist_rfc3339: "2026-03-02T09:00:00+05:30".into(),
+    }
+}
+
+/// Rows in (ledger, audit log, session events).
+async fn counts(s: &SqliteStore) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM paper_ledger), (SELECT COUNT(*) FROM audit_log), \
+         (SELECT COUNT(*) FROM paper_session_events)",
+    )
+    .fetch_one(&s.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn first_open_writes_line_event_audit_atomically() {
+    for boom in [
+        "CREATE TRIGGER boom BEFORE INSERT ON paper_ledger BEGIN SELECT RAISE(ABORT, 'x'); END",
+        "CREATE TRIGGER boom BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'x'); END",
+        "CREATE TRIGGER boom BEFORE INSERT ON paper_session_events \
+         BEGIN SELECT RAISE(ABORT, 'x'); END",
+    ] {
+        let s = SqliteStore::open_in_memory().await.unwrap();
+        sqlx::query(boom).execute(&s.pool).await.unwrap();
+        let draft = test_draft("paper_reset");
+        assert_eq!(
+            s.ledger_new_epoch(&opening(1), 0, &draft, test_chain).await,
+            Err(RepoError::Other),
+            "{boom}"
+        );
+        assert_eq!(counts(&s).await, (0, 0, 0), "{boom}");
+        sqlx::query("DROP TRIGGER boom")
+            .execute(&s.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            s.ledger_new_epoch(&opening(1), 0, &draft, test_chain).await,
+            Ok(1)
+        );
+        assert_eq!(counts(&s).await, (1, 1, 1), "{boom}");
+    }
+}
+
+#[tokio::test]
+async fn first_open_event_links_its_audit_row() {
+    let s = SqliteStore::open_in_memory().await.unwrap();
+    // Earlier audit rows, so the link differs from the event id and the session number.
+    for _ in 0..3 {
+        let mut tx = s.pool.begin().await.unwrap();
+        append_in_tx(&mut tx, &test_draft("k"), test_chain)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    // The longest actor the audit log accepts must not fail on the event.
+    let mut draft = test_draft("paper_reset");
+    draft.actor = "a".repeat(MAX_ACTOR);
+    s.ledger_new_epoch(&opening(1), 0, &draft, test_chain)
+        .await
+        .unwrap();
+    let line_ts = opening(1).ts_ist_rfc3339;
+    assert_ne!(line_ts, draft.ts_ist_rfc3339);
+    let actor = draft.actor.clone();
+    let want = (1, 1, "opened".to_owned(), line_ts, actor, Some(4));
+    assert_eq!(events(&s.pool).await, [want]);
+    let audit = s.audit_read_all().await.unwrap();
+    assert_eq!((audit[3].seq, &audit[3].draft), (4, &draft));
+
+    // A later new epoch writes its own event; a refused one writes none.
+    draft.actor = "tester".into();
+    assert_eq!(
+        s.ledger_new_epoch(&opening(2), 0, &draft, test_chain).await,
+        Err(RepoError::Conflict)
+    );
+    assert_eq!(counts(&s).await, (1, 4, 1));
+    s.ledger_new_epoch(&opening(2), 1, &draft, test_chain)
+        .await
+        .unwrap();
+    let all = events(&s.pool).await;
+    assert_eq!((all.len(), all[1].1, all[1].5), (2, 2, Some(5)));
+}
+
+#[tokio::test]
+async fn fresh_db_restarts_after_first_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.db");
+    let s = SqliteStore::open_anchored(&path, test_chain).await.unwrap();
+    s.ledger_new_epoch(&opening(1), 0, &test_draft("paper_reset"), test_chain)
+        .await
+        .unwrap();
+    let stored = events(&s.pool).await;
+    s.pool.close().await;
+    drop(s);
+    let s = SqliteStore::open_anchored(&path, test_chain).await.unwrap();
+    assert_eq!(s.ledger_current_epoch().await.unwrap(), [opening(1)]);
+    assert_eq!(events(&s.pool).await, stored);
+    assert_eq!(counts(&s).await, (1, 1, 1));
 }
