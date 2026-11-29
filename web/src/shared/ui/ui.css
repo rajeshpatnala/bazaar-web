@@ -55,5 +55,6 @@
 .demo-banner { margin: 0; padding: 0.4rem 1rem; text-align: center; font: 600 0.85rem var(--font-ui); color: var(--ink); background: var(--amber-bg); border-top: 2px solid var(--amber); overflow-wrap: anywhere; }
 :root:has(.demo-foot) { scroll-padding-bottom: 9rem; }
 body:has(.demo-foot) .ui-backdrop { padding-bottom: 9rem; }
+body:has(.demo-foot) .ui-backdrop > .ui-modal { max-height: 100%; }
 body:has(.demo-foot) .shell-main { padding-bottom: 13rem; }
 .safety-alarm-checking { border: 1px solid var(--amber); border-radius: var(--radius); padding: 0.5rem 1.25rem; margin: 0.5rem 0 1rem; background: var(--amber-bg); font: 0.95rem var(--font-ui); }
