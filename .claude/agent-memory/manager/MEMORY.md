@@ -2,13 +2,13 @@
 - [Keep merged branches](feedback_keep_merged_branches.md) — owner: never delete branches after merge; kit ship now honours delete_merged_branches: no (fixed, verified 2026-11-20)
 - [Paper and live both supported](project_paper_and_live_both.md) — owner wants both modes always, switched in UI; paper default, live chosen server-side
 - [UI direction B](project_ui_direction_b.md) — owner chose light premium preview B for F13 (2026-11-20)
-- [Manager decides](feedback_manager_decides.md) — owner offline: take recommended options, keep going; queue owner-only items
+- [Manager decides routine choices only](feedback_manager_decides.md) — routine team choices yourself; owner questions wait for his own words and hold only their work (narrowed 2026-11-29)
 - [DuckDB: system lib](project_keep_duckdb.md) — keep DuckDB but link system lib (BZ-106); Dockerfile later
 - [Trade lifecycle expectation](project_trade_lifecycle_expectation.md) — owner wants daily position tracking and hold/sell/add decisions, not one-shot ideas (2026-11-23)
 - [Review economy](feedback_review_economy.md) — security reviewer only when sensitive; verify-fixes for minors; risk-guardian always on its paths
 - [First-pass quality](feedback_first_pass_quality.md) — checklist-first, failure modes in plans, self-review gate, 400-line stop; baseline 72% round-2
 - [T2 only when complete](feedback_t2_only_when_complete.md) — never offer/launch T2 while slices remain; check plan + record first (owner, 2026-11-25)
-- [Limit parallel builds](feedback_limit_parallel_builds.md) — owner's Mac ran out of memory with 3 Rust devs; run one building developer at a time (2026-11-26)
+- [Limit parallel builds](feedback_limit_parallel_builds.md) — the build queue runs one heavy build at a time; the one-building-agent rule was retired by the owner (2026-11-29), agents may work in parallel
 - [Single roadmap](feedback_single_roadmap.md) — only .agents/plans/ROADMAP.md; manager keeps it current (2026-11-26)
 - [No recommendation notes](feedback_no_recommendation_notes.md) — don't load .agents recommendation notes into memory/context (2026-11-27)
 - [Kit edits stay on develop](project_kit_edits_stay_on_develop.md) — owner dropped syncing kit source (2026-11-28); warn before any kit install

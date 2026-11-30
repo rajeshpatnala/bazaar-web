@@ -1,0 +1,170 @@
+[
+ {
+  "id": "2026-11-30-loopholes",
+  "date": "2026-11-30",
+  "weight": "merge",
+  "summary": "Loophole fixes (git-level lock on protected branches, command guards, owner-answer proof, review gates), the one-builder rule removed, and automatic upgrade merging",
+  "changes": [
+   {
+    "file": ".claude/agent-memory/manager/feedback_limit_parallel_builds.md",
+    "weight": "override",
+    "what": "The manager's note now says: no cap on agents; only heavy builds queue, one at a time (owner, 2026-11-29)."
+   },
+   {
+    "file": ".claude/agent-memory/manager/feedback_manager_decides.md",
+    "weight": "override",
+    "what": "The one-builder example is gone from the manager's note (owner removed that rule)."
+   },
+   {
+    "file": ".claude/agent-memory/manager/MEMORY.md",
+    "weight": "override",
+    "what": "Index line for the parallel-builds note updated to the new no-cap rule."
+   },
+   {
+    "file": ".agents/owner-rules.md",
+    "weight": "override",
+    "what": "Removes the 2026-11-26 one-building-agent rule and adds the no-cap rule (your decision, 2026-11-29)."
+   },
+   {
+    "file": ".agents/plans/ROADMAP.md",
+    "weight": "override",
+    "what": "The 'one building agent at a time' remark marked retired."
+   },
+   {
+    "file": ".agents/reports/kit-upgrade-notes-2026-11-28.md",
+    "weight": "override",
+    "what": "The 'two building agents, not approved' proposal replaced by your decision."
+   },
+   {
+    "file": ".agents/reports/kit-upgrade-notes-2026-11-29.md",
+    "weight": "override",
+    "what": "Row 3 (one-builder rule vs parallel tests) marked retired."
+   },
+   {
+    "file": ".claude/agents/manager.md",
+    "weight": "override",
+    "what": "Owner answers need your quoted words (set --owner-said, answered --quote); after an upgrade the manager reads the kit-merge report and asks you each clash one at a time."
+   },
+   {
+    "file": ".claude/agents/code-reviewer.md",
+    "weight": "override",
+    "what": "Reviewers' write guard now also checks their shell commands (they only write their own review file)."
+   },
+   {
+    "file": ".claude/agents/security-reviewer.md",
+    "weight": "override",
+    "what": "Same reviewer write guard on shell commands."
+   },
+   {
+    "file": ".claude/agents/combined-reviewer.md",
+    "weight": "override",
+    "what": "Same reviewer write guard on shell commands."
+   },
+   {
+    "file": ".claude/agents/quant-reviewer.md",
+    "weight": "override",
+    "what": "Same reviewer write guard on shell commands."
+   },
+   {
+    "file": ".claude/agents/risk-guardian.md",
+    "weight": "override",
+    "what": "Same reviewer write guard on shell commands."
+   },
+   {
+    "file": ".claude/agents/architect.md",
+    "weight": "override",
+    "what": "Same write guard on shell commands."
+   },
+   {
+    "file": ".claude/agents/market-strategist.md",
+    "weight": "override",
+    "what": "Same write guard on shell commands."
+   },
+   {
+    "file": ".claude/skills/delivery-process/SKILL.md",
+    "weight": "override",
+    "what": "New owner rules are added by editing the file (Claude Code asks you); plans without slices are held until you OK them (just owner-ok)."
+   },
+   {
+    "file": "AGENT-KIT.md",
+    "weight": "merge",
+    "what": "Hooks table lists the new locks; upgrade table explains the automatic merge."
+   },
+   {
+    "file": "AGENT-SETTINGS.md",
+    "weight": "merge",
+    "what": "New settings: push_hook, protect_rule_files, max_review_rounds, kit_auto_merge."
+   },
+   {
+    "file": ".agents/team.md",
+    "weight": "merge",
+    "what": "New 'Safety locks' section and the kit_auto_merge row (your values stay)."
+   },
+   {
+    "file": ".claude/settings.json",
+    "weight": "override",
+    "what": "Safety hooks added: launch guard, git lock install at start, owner-words capture; pushes with --no-verify, raw gh pr merge and token printing denied; edits of rule files ask you."
+   },
+   {
+    "file": "justfile",
+    "weight": "merge",
+    "what": "New recipes: owner-ok, git-hooks, kit-merge."
+   }
+  ],
+  "actions": [
+   {
+    "type": "owner_rule_remove",
+    "match": "Never run more than one Rust build at a time",
+    "match_re": "only one building agent (at once|at a time)|more than one rust build at a time",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   },
+   {
+    "type": "owner_rule_add",
+    "text": "- No cap on how many agents work at once (developers, testers alongside, early starts): only heavy builds and tests wait in the kit's build queue, one at a time (team.md heavy_builds_at_once). Never hold an agent back to protect memory (owner, 2026-11-29).",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/plans/ROADMAP.md",
+    "match": "1. Done 2026-11-28: upgraded kit installed (PR 199, 39eb178). O10 can now be applied. One building agent at a time.\n",
+    "text": "1. Done 2026-11-28: upgraded kit installed (PR 199, 39eb178). O10 can now be applied. (The one-building-agent rule was retired 2026-11-29: agents work in parallel and the build queue runs one heavy build at a time.)\n",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/handoff-2026-11-27b.md",
+    "match": "- Next dev work (not started, held for the agent-file review): `.agents/plans/next-dispatch-2026-11-27.md`. One building agent at a time.\n",
+    "text": "- Next dev work (not started, held for the agent-file review): `.agents/plans/next-dispatch-2026-11-27.md`. (The one-building-agent rule was retired 2026-11-29; the build queue now limits builds.)\n",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/reports/kit-upgrade-notes-2026-11-28.md",
+    "match": "## One-build-at-a-time rule (not changed; owner decides during the upgrade)\n- The installed build slot (`heavy_builds_at_once = 1`) already queues cargo run through `just`.\n- Gaps: pnpm UI steps take no slot; bare `cargo`, `just run` and `just ui-dev` bypass it.\n- Proposed rule, NOT approved: \"Up to two agents that build may work at once, on files that don't overlap. Only one\n  heavy Rust build runs at a time, using the kit's queue. Agents run Rust builds only through `just` commands that use\n  the queue, never `cargo` directly. If the Mac runs short of memory, go back to one agent.\"\n",
+    "text": "## One-build-at-a-time rule\n- DECIDED 2026-11-29 (owner): the \"one building agent at a time\" owner rule is removed. Agents may work in parallel; the kit's build queue (`heavy_builds_at_once = 1`) alone keeps only one heavy build running at a time. If the Mac runs short of memory again, ask the owner.\n\n",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/reports/kit-upgrade-notes-2026-11-29.md",
+    "match": "| 3 | CR-214-3 | Upgrade turns on `parallel_tests = on` and `early_start = yes`; both can start a second building agent, against the owner rule (2026-11-26) of one building agent at a time. | OWNER QUESTION at the upgrade: keep both with the one-builder rule enforced by the kit, or set them off. Not changed here (settings are the owner's). | The owner rule wins: the manager never launches a tests-alongside tester or an early-start developer while another building agent runs. |\n",
+    "text": "| 3 | CR-214-3 | Upgrade turns on `parallel_tests = on` and `early_start = yes`; both can start a second building agent, against the owner rule (2026-11-26) of one building agent at a time. | OWNER QUESTION at the upgrade: keep both with the one-builder rule enforced by the kit, or set them off. Not changed here (settings are the owner's). | RETIRED 2026-11-29: the owner removed the one-building-agent rule. A tests-alongside tester and an early-start developer may run beside other agents; their builds wait in the build queue. |\n",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/archive/recommendations-2026-11-21-pm.md",
+    "match": "- Limit: at most 2 builders at once (Mac RAM). Do not create new agents when the owner says wait; resume existing ones only.\n",
+    "text": "- (Retired 2026-11-29 by the owner: no cap on agents; only heavy builds queue, one at a time.) Do not create new agents when the owner says wait; resume existing ones only.\n",
+    "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   }
+  ]
+ }
+]

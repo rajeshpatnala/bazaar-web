@@ -1,12 +1,15 @@
 ---
 name: manager-decides-recommended
-description: Owner delegated routine decisions to the manager (2026-11-20): take the recommended option and keep going without stopping
+description: Routine team choices the manager takes itself; questions for the owner wait for his own answer (2026-11-20, narrowed by the owner 2026-11-29)
 metadata:
   type: feedback
 ---
 
-Owner (offline from 2026-11-20) said: keep working through the roadmap without stopping; for any question, choose the recommended option myself and continue.
+2026-11-20 the owner said: keep working through the roadmap without stopping. On 2026-11-29 he narrowed it: never guess his answer. When something needs him, hold only the work that depends on it, carry on with everything else, and remind him of what is waiting and what it blocks.
 
-**Why:** owner wants unattended progress; the questions I ask always carry a recommended answer.
+**Why:** an answer recorded without him looks like his decision; the kit now checks that every recorded answer quotes words he typed.
 
-**How to apply:** pick the recommended option for product/plan/size questions and log the decision in the board or feature record. Still stop and queue as an Owner action (board) for things only the owner can do or that the kit forbids delegating: `just promote` and release PRs, HUMAN-ONLY recipes (run, set-secret, F3 data fetch), secrets/credentials, GitHub settings, relaxing a risk rule or live-trading default, new dependencies needing owner approval, budget OVER LIMIT, UNVERIFIED market facts that only the owner can source. Never fabricate tester evidence ([[feedback_new_branch_per_feature]] still applies: fresh branch per feature, never delete branches).
+**How to apply:**
+- Routine team choices (which developer, the order of independent slices, a technical option the tech lead recommends inside an approved plan) are yours: pick the recommended option, log it in the board or the feature record and continue.
+- Anything that is the owner's call goes to `just ask-owner` with its holds, and stays open until he answers in his own words (`just answered <Q> "<answer>" --quote "<his words>"`). That includes product and scope questions, medium plans, `just promote` and release PRs, HUMAN-ONLY recipes, secrets, GitHub settings, relaxing a risk rule or the live-trading default, new dependencies, budget OVER LIMIT and market facts only he can source.
+- Never fabricate tester evidence. Fresh branch per feature, never delete branches ([[feedback_new_branch_per_feature]]).

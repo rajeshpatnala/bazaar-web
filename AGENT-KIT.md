@@ -130,9 +130,12 @@ Under the hood it's `.claude/kit/new_agent.py` (install / `--update` / `--retire
 |---|---|
 | `guard-secrets.sh` (all agents) | Blocks reading/grepping/editing `.env*` (except `.env.example`), key files, `secrets/`, and environment dumps. |
 | Permission deny rules | Second layer for the same secret paths, plus `printenv` and force push. |
-| `write-scope.sh` | Manager, tech lead, architect and reviewers can only write to `.agents/` (and `docs/` for leads). |
+| `write-scope.sh` | Manager, tech lead, architect and reviewers can only write to `.agents/` (and `docs/` for leads) and their own notes; reviewers' shell commands are held to the same folders. |
 | `dev-git-guard.sh` | Developers, testers and cicd can't merge, promote, or change branch setup. |
-| `branch-guard.sh` (all agents) | Never deletes, renames, force-moves, force-pushes or resets the integration/release branch, and never deletes the repo. No pushes or commits on those branches; every `gh pr merge` must pass `merge-check`; PRs into the release branch only via `just promote` (user-approved). |
+| `branch-guard.sh` (all agents) | Never deletes, renames, force-moves, force-pushes or resets the integration/release branch, and never deletes the repo. No pushes or commits on those branches, in any spelling (patterns, aliases, `--all`, variables, `gh api`, `curl`); no raw `gh pr merge` (merges go through `just ship`, which pins the checked commit); PRs into the release branch only via `just promote` (user-approved). |
+| git hooks (`kit.py git-hooks`, installed at session start) | Inside git itself: an agent's git can't move, delete or push the integration/release branch or push tags, however the command was written. Your own terminal is never affected. Switch: team.md `push_hook`. |
+| `queue-guard.sh` (all) | Builds wait for a build slot; each kit command runs only for its role (owner answers, settings and hiring: manager; approve and verify-fixes: tech lead; review files: their own reviewer); HUMAN-ONLY commands are yours; agents can't change the live rule files (the manager's edits to team.md, stack.json, owner rules and agents ask you first). |
+| `guard-secrets.sh` (all) | No reading of `.env*`, keys, home credential files, the keychain, `gh auth token`, environment dumps or secret variables, in any letter case or glob. |
 | `dev-gate.sh` | A developer can't finish while `just gate` fails or tests are missing (one retry; then it must report FAIL). |
 | `after-git-sync.sh` + SessionStart | Keep the code map current. |
 | `agent-context.sh` (SessionStart, SubagentStart) | Gives every agent the owner rules and the work mode at start. |
@@ -202,7 +205,8 @@ Run the new kit's installer against your repo (once per repo that uses this kit)
 | `.agents/stack.json` | Merged: new kit keys (review routing, never-break rules, developer paths) are added; values you changed stay |
 | `project.md`, `decisions.md`, board, plans, reviews, bug drafts, agents you hired, your code | Never touched |
 | Your own `Dockerfile`, CI workflows and similar | Kept; the kit's version is saved beside them as `*.kit` to compare |
-| `.agents/owner-rules.md` | Never touched |
+| Other instruction files you edited (`.md`: agent memory, docs) | Merged three ways (yours, the kit's previous version kept in `.claude/kit/base/`, the kit's new one): your edits stay and the kit's changes come in. Where both changed the same lines the upgrade log (`.claude/kit/UPGRADES.json`) decides: *override* (a decision you approved or a safety fix) puts the kit's lines in and the report shows what it replaced; *merge* keeps yours and asks you; *optional* keeps yours and lists the suggestion. Report: `.agents/reports/kit-merge-<time>.md`; questions: `just kit-merge`. Backups first. `team.md` `kit_auto_merge = no` brings back the old `*.kit` copies |
+| `.agents/owner-rules.md` | Your lines stay. Only decisions you made that the upgrade log records (e.g. "remove the one-builder rule") are applied, once, with a backup, and listed in the report |
 | Setting descriptions in `team.md` | The kit's own description paragraphs are refreshed to the new wording; your values and your notes stay |
 
 **Safety checks before anything changes:** the installer stops if the repo uses a *different* kit (wrong folder) or a *newer* build than the one you are installing, and asks first (`--force` skips the question). After installing it warns in capitals if any kit recipe is missing from your `justfile`.

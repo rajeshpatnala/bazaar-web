@@ -237,11 +237,11 @@ budget-add task agent tokens *note:
     @python3 .claude/kit/budget.py add "$@"
 
 budget task="":
-    @python3 .claude/kit/budget.py status {{task}}
+    @python3 .claude/kit/budget.py status ${1:+"$1"}
 
 # set the task that measured agent runs are booked against (the manager does this when work starts)
 budget-task task:
-    @python3 .claude/kit/budget.py task {{task}}
+    @python3 .claude/kit/budget.py task "$1"
 
 # typical cold-start size per agent type (what every fresh launch pays before working)
 budget-starts:
@@ -249,10 +249,10 @@ budget-starts:
 
 # per-agent breakdown of a task's measured usage (for reports and retrospectives)
 budget-report task="":
-    @python3 .claude/kit/budget.py report {{task}}
+    @python3 .claude/kit/budget.py report ${1:+"$1"}
 
 budget-check task +plan:
-    @python3 .claude/kit/budget.py check {{task}} {{plan}}
+    @python3 .claude/kit/budget.py check "$@"
 
 # apply .agents/team.md (model / effort / max turns) to .claude/agents/*.md
 agents-sync:
@@ -268,7 +268,7 @@ agents-check:
 
 # scaffold a new agent without an interview (the manager normally hires conversationally - see agent-hiring skill)
 new-agent name kind description skills="":
-    @python3 .claude/kit/new_agent.py {{name}} --kind {{kind}} --description "{{description}}" --skills "{{skills}}"
+    @python3 .claude/kit/new_agent.py "$1" --kind "$2" --description "$3" --skills "${4:-}"
 
 # offline changelog (git-cliff); release-please does this automatically on GitHub
 changelog:
@@ -304,18 +304,21 @@ app-dev:
     pnpm -C web dev:mock
 
 # one screenshot of a route for T1 evidence (agents may run it): starts its own dev server on a spare port, waits,
-# saves {{out}}, stops the server. e.g. just ui-shot /settings 360
+# saves the picture to `out`, stops the server. e.g. just ui-shot /settings 360
 ui-shot route="/" width="1440" out="web/.shots/shot.png":
     #!/usr/bin/env bash
     set -euo pipefail
+    route="$1"; width="$2"; out="$3"
+    case "$width" in *[!0-9]*|"") echo "ui-shot: width must be a number" >&2; exit 2 ;; esac
+    case "$route" in /*) ;; *) echo "ui-shot: route must start with /" >&2; exit 2 ;; esac
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-    mkdir -p "$(dirname "{{out}}")"
-    VITE_MOCK_API=1 pnpm -C web exec vite --port "$port" --strictPort --host 127.0.0.1 >"$(dirname "{{out}}")/ui-shot.log" 2>&1 &
+    mkdir -p "$(dirname "$out")"
+    VITE_MOCK_API=1 pnpm -C web exec vite --port "$port" --strictPort --host 127.0.0.1 >"$(dirname "$out")/ui-shot.log" 2>&1 &
     server=$!
     trap 'kill $server 2>/dev/null || true' EXIT
     for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$port/" >/dev/null && break; sleep 1; done
-    pnpm -C web exec playwright screenshot --viewport-size="{{width}},900" --wait-for-timeout=1500 "http://127.0.0.1:$port{{route}}" "{{out}}"
-    echo "saved {{out}} ({{width}} wide) - open it with Read and say what you saw"
+    pnpm -C web exec playwright screenshot --viewport-size="$width,900" --wait-for-timeout=1500 "http://127.0.0.1:$port$route" "$out"
+    echo "saved $out ($width wide) - open it with Read and say what you saw"
 
 # build the UI and a release server binary
 build:
@@ -329,11 +332,11 @@ openapi:
 
 # HUMAN-ONLY: store a secret in the macOS Keychain (prompts without echo), e.g. just set-secret kite_api_secret
 set-secret name:
-    cargo run -q -p bazaar-cli -- set-secret {{name}}
+    cargo run -q -p bazaar-cli -- set-secret "$1"
 
 # HUMAN-ONLY: import an official bhavcopy for a trading date (YYYY-MM-DD) into data/
 import-bhavcopy date:
-    cargo run -q -p bazaar-cli -- import-bhavcopy --date {{date}}
+    cargo run -q -p bazaar-cli -- import-bhavcopy --date "$1"
 
 # HUMAN-ONLY: refresh the instrument master (lot/tick sizes, expiries) from the live broker API
 refresh-instruments:
@@ -341,7 +344,7 @@ refresh-instruments:
 
 # HUMAN-ONLY: headless backtest on your data/, e.g. just backtest ema-cross 2022-01-01 2025-12-31
 backtest strategy from to:
-    cargo run -q --release -p bazaar-cli -- backtest --strategy {{strategy}} --from {{from}} --to {{to}}
+    cargo run -q --release -p bazaar-cli -- backtest --strategy "$1" --from "$2" --to "$3"
 
 # look-ahead suite (tests named lookahead_*); fails if none ran
 lookahead:
@@ -370,7 +373,7 @@ cov:
 
 # which CI jobs a change needs (same script CI uses): web / rust / full and the `-p` crate list vs a base
 ci-scope base="origin/develop":
-    @python3 scripts/ci-scope.py {{base}}
+    @python3 scripts/ci-scope.py "$1"
 
 # self-check: a crash in the scope script, or an unknown path, must give a full run (fail safe)
 ci-scope-selftest:
@@ -400,9 +403,22 @@ checklist-learn *args:
 ask-owner *args:
     @python3 .claude/kit/kit.py ask-owner "$@"
 
-# the owner answered a question: close it and free the work it held, e.g. just answered Q3 "2% per day"
+# the owner answered a question: close it and free the work it held, quoting the owner's own words,
+# e.g. just answered Q3 "2% per day" --quote "make it 2 percent a day"
 answered *args:
     @python3 .claude/kit/kit.py answered "$@"
+
+# manager: record the owner's own OK (plan, pr, branch, dependency, budget), quoting their words
+owner-ok *args:
+    @python3 .claude/kit/kit.py owner-ok "$@"
+
+# after a kit upgrade: the questions where your edit and the kit's change clash (take|keep <file> <n>, log)
+kit-merge *args:
+    @python3 .claude/kit/kit_merge.py "$@"
+
+# the git hooks that lock the integration and release branches for agent shells (--install puts them in place)
+git-hooks *args:
+    @python3 .claude/kit/kit.py git-hooks "$@"
 
 # open questions for the owner and what each one holds
 waiting *args:

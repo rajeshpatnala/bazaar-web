@@ -125,13 +125,13 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | Setting | Default | What it does |
 |---|---|---|
 | `work_mode` | `worktrees` | `worktrees`: developers run in parallel, each in its own git worktree. `in-place`: one developer at a time in your checkout, for repos where worktrees fail. `just preflight` recommends one; switch with `just work-mode in-place` |
-| `max_review_rounds` | 3 | Fix-and-recheck rounds before the manager asks you |
+| `max_review_rounds` | 3 | Fix-and-recheck rounds before the manager asks you; merge-check refuses a PR past it until you OK it (`just owner-ok pr <n> --quote "<your words>"`); `-` = no limit |
 | `max_slice_changed_lines` | 400 | Largest piece of work one developer gets |
 | `small_max_files` | 3 | Work touching at most this many files in one area is size S: no plan, one developer, gate only |
 | `checkpoint_commits` | `yes` | Developers commit on their feature branch each time the gate passes, so "undo that step" is a `git revert`, not another agent run |
 | `reuse_roles` | `tech-lead, architect` (+ the kit's consulting agents) | agent names, comma-separated | Agents the manager continues instead of relaunching; a hook blocks the first fresh launch within `reuse_window_minutes` (90) and names the warm agent |
 | `reuse_window_minutes` | 90 | How long after a run an agent still counts as warm for the reuse hook |
-| `reuse_max_context` | 300,000 | Past this size a warm agent is restarted with a short handoff instead of continued (`just warm`) |
+| `reuse_max_context` | 120,000 | Past this size a warm agent is restarted with a short handoff instead of continued (`just warm`) |
 | `reuse_max_steps` | 60 | Past this many steps a developer's next slice goes to a fresh developer with the slice brief (`just warm`, `just next`): long runs cost more per step |
 | `min_slice_lines` | 150 | `just plan` flags slices estimated below this (each PR pays its own reviews); `0` turns the flag off |
 | `efficiency_review` | `yes` | After a feature's last merge the manager runs `just efficiency` and adds a few observations (no agent) |
@@ -141,7 +141,7 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | `build_wait_minutes` | 30 | How long a gate waits for a build slot before it stops |
 | `rustc_wrapper` | `auto` | `auto`: use sccache when it is installed; `sccache`: always; `none`: never. Any other wrapper comes only from your own `RUSTC_WRAPPER` environment variable |
 | `read_whole_kb` | 24 | A markdown file bigger than this (KB) can't be read whole: agents use `just codemap find`, `just plan --slice`, `just section` or Read with offset/limit (`0` = off) |
-| `owner_rules_skip` | `build-runner, cicd` | Agents that don't get the owner rules at start, because they never decide how the app behaves (`-` = everyone gets them) |
+| `owner_rules_skip` | `build-runner` | Agents that don't get the owner rules at start, because they never decide how the app behaves (`-` = everyone gets them) |
 | `preview_first` | `yes` | Look-and-feel work gets a cheap preview you pick from before anything is built (frontend kits: clickable demo pages) |
 
 ### Review policy
@@ -210,6 +210,22 @@ current task (`just budget-task F12`), and the manager's own session is measured
 | `require_ci_checks` | `yes` | Whether GitHub CI must pass before a merge |
 | `delete_merged_branches` | `no` | `yes` deletes a work branch after `just ship` merges it; the integration and release branches never |
 | `records_extra_globs` | `-` | More paths `just records-pr` may commit without review (comma-separated globs, e.g. `docs/strategy/**`): notes only, never code or settings |
+| `kit_auto_merge` | `yes` | On an upgrade, instruction files (.md) you edited are merged with the kit's new version instead of getting a .md.kit copy. Lines only you changed stay; where you and the kit changed the same lines, the kit's upgrade log decides: decisions you approved and safety fixes replace your lines (the report shows what, backups kept), normal improvements keep yours and become a question for you, suggestions are listed to take or leave. Report: `.agents/reports/kit-merge-<time>.md`; `just kit-merge` lists the questions. `no` = the old .kit copies |
+
+### Safety locks (2026-11-30)
+Each lock closes a way around the other rules. An agent can change one only with `just set <name> <value> --owner-said "<your words>"`, quoting a message you typed; you can edit them by hand any time.
+
+| Setting | Default | Allowed | What it does |
+|---|---|---|---|
+| `owner_answer_proof` | `quote` | `quote`, `off` | `just answered` and agent-run `just set` must quote words from a message you actually typed (kept by a hook, checked against Claude Code's own record); a question closed any other way still holds its work |
+| `reviews_from_kit_only` | `yes` | `yes`, `no` | merge-check counts a review, approval or pre-PR result only if `save-review`, `approve`, triage, `verify-fixes`, the envelope or `pre-pr` wrote it; a file written or edited by hand counts for nothing |
+| `owner_ok_rule_changes` | `yes` | `yes`, `no` | A PR that changes agents, hooks, kit scripts, settings, the justfile, team.md, stack.json, owner rules, templates or CI can merge only after you OK it (`just owner-ok <pr> --quote "<your words>"`) |
+| `protect_rule_files` | `yes` | `yes`, `no` | Agents can't edit the rule files in the main checkout directly (team.md, stack.json, owner rules and questions, settings, hooks, agents, kit, justfile, the kit's records, other agents' notes, Claude Code's own settings); changes go through a PR. When the manager edits team.md, stack.json, owner rules, agent files or skills, Claude Code asks you first |
+| `role_commands` | `yes` | `yes`, `no` | Commands stay with their role: owner answers, settings and hiring with the manager; approve and verify-fixes with the tech lead; each review file saved by its own reviewer; your HUMAN-ONLY commands with you |
+| `allow_builtin_agents` | `no` | `yes`, `no` | `no`: the manager can launch only the team's own agents (not general-purpose or a second manager) |
+| `push_hook` | `yes` | `yes`, `no` | Git's own hooks (installed at session start, `just doctor` checks them) refuse an agent's push to, move or deletion of the integration or release branch, and tag pushes, however git was called. Your own terminal is never affected |
+| `kind_matches_change` | `yes` | `yes`, `no` | A chore/docs/ci/build/test branch can't change production code (that would skip the tester, pre-PR check and feature record), and feat/fix/refactor/perf branches need a feature or bug id |
+| `required_ci_checks` | `-` | check names | CI checks that must each pass (SUCCESS) before a merge, e.g. `gate`; with `-` at least one check must pass (all skipped is not green) |
 
 ### Approvals
 Says what the manager asks you before. Rows marked `always` can't be turned off.

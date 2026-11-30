@@ -11,7 +11,7 @@ omitClaudeMd: true
 color: red
 hooks:
   PreToolUse:
-    - matcher: "Edit|Write"
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
           command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/write-scope.sh --for code-reviewer .agents"

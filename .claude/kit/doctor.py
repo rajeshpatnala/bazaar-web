@@ -156,6 +156,14 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         problems.append(f".claude/settings.json invalid: {e}")
 
+    # the git-level lock on the protected branches (2026-11-30)
+    gh_args = [sys.executable, str(ROOT / ".claude" / "kit" / "kit.py"), "git-hooks", "--quiet"] + (["--install"] if FIX else [])
+    gh = subprocess.run(gh_args, capture_output=True, text=True, env=dict(os.environ, KIT_ROOT=str(ROOT)))
+    if gh.returncode != 0:
+        problems.append("the git hooks that lock the protected branches are missing (fix: python3 .claude/kit/doctor.py --fix)")
+    elif FIX and "installed" in gh.stdout:
+        fixed.append("installed the git hooks that lock the protected branches")
+
     # agents in sync with team.md
     sync = subprocess.run([sys.executable, str(ROOT / ".claude" / "kit" / "agents_sync.py"), "--check"],
                           capture_output=True, text=True)

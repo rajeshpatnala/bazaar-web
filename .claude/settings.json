@@ -77,7 +77,10 @@
       "Bash(git branch -D develop:*)",
       "Bash(git branch -d main:*)",
       "Bash(git branch -d develop:*)",
-      "Bash(gh repo delete:*)"
+      "Bash(gh repo delete:*)",
+      "Bash(git push --no-verify:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh auth token:*)"
     ],
     "ask": [
       "Bash(just promote:*)",
@@ -85,7 +88,25 @@
       "Bash(just protect-branches:*)",
       "Bash(python3 .claude/kit/kit.py promote:*)",
       "Bash(python3 .claude/kit/kit.py setup-branches:*)",
-      "Bash(python3 .claude/kit/kit.py protect-branches:*)"
+      "Bash(python3 .claude/kit/kit.py protect-branches:*)",
+      "Edit(./.agents/team.md)",
+      "Write(./.agents/team.md)",
+      "Edit(./.agents/stack.json)",
+      "Write(./.agents/stack.json)",
+      "Edit(./.agents/owner-rules.md)",
+      "Write(./.agents/owner-rules.md)",
+      "Edit(./justfile)",
+      "Write(./justfile)",
+      "Edit(./.claude/settings.json)",
+      "Edit(./.claude/settings.local.json)",
+      "Edit(./.claude/hooks/**)",
+      "Edit(./.claude/kit/**)",
+      "Edit(./.claude/agents/**)",
+      "Write(./.claude/settings.json)",
+      "Write(./.claude/settings.local.json)",
+      "Write(./.claude/hooks/**)",
+      "Write(./.claude/kit/**)",
+      "Write(./.claude/agents/**)"
     ]
   },
   "hooks": {
@@ -129,7 +150,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task",
+        "matcher": "Agent|Task|SendMessage",
         "hooks": [
           {
             "type": "command",
@@ -147,11 +168,21 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/git_guard.py launch",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "SubagentStop": [
       {
-        "matcher": "dev-data|dev-quant|dev-backtest|dev-execution|dev-api|dev-ui|dev-core",
+        "matcher": "dev-data|dev-quant|dev-backtest|dev-execution|dev-api|dev-ui|dev-core|cicd|tester",
         "hooks": [
           {
             "type": "command",
@@ -246,6 +277,15 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py git-hooks --install --quiet || true",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -254,6 +294,15 @@
           {
             "type": "command",
             "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py waiting --due --hook 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py owner-said --hook 2>/dev/null || true",
             "timeout": 15
           }
         ]

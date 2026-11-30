@@ -264,6 +264,11 @@
           "web/**"
         ],
         "heavy": true
+      },
+      {
+        "name": "live-trading-off",
+        "cmd": "python3 .claude/kit/default_feature_check.py live-trading",
+        "heavy": false
       }
     ],
     "check_steps": [
@@ -447,7 +452,11 @@
         "web/src/**/*Order*",
         "web/src/**/*KillSwitch*",
         "web/src/**/*kill-switch*",
-        "web/src/features/safety/**"
+        "web/src/features/safety/**",
+        "**/Cargo.toml",
+        "crates/cli/**",
+        "crates/server/src/main.rs",
+        "crates/server/src/app.rs"
       ],
       "envelope_checklist": [
         {
@@ -567,5 +576,64 @@
     "config/charges.toml",
     "config/risk.toml"
   ],
-  "live_path_review": "risk"
+  "live_path_review": "risk",
+  "slot_run_allowed": [
+    [
+      "-p",
+      "bazaar-server",
+      "--",
+      "openapi"
+    ],
+    [
+      "-p",
+      "bazaar-cli",
+      "--",
+      "--config-dir",
+      "fixtures/config"
+    ]
+  ],
+  "human_only_recipes": [
+    "run",
+    "ui-dev",
+    "set-secret",
+    "import-bhavcopy",
+    "refresh-instruments",
+    "backtest"
+  ],
+  "human_only_words": [
+    [
+      "refresh-instruments"
+    ],
+    [
+      "import-bhavcopy"
+    ],
+    [
+      "set-secret"
+    ],
+    [
+      "live-opt-in"
+    ],
+    [
+      "paper-session",
+      "new"
+    ],
+    [
+      "paper-session",
+      "resume"
+    ],
+    [
+      "history-checkpoint",
+      "accept-current"
+    ]
+  ],
+  "agent_cli_binaries": {
+    "names": [
+      "bazaar-cli",
+      "bazaar-server"
+    ],
+    "require": [
+      "--config-dir",
+      "fixtures/config"
+    ]
+  }
 }
