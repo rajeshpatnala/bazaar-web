@@ -2,7 +2,7 @@
 // Acceptance tests for BZ-LIVE slice 45d: demo ideas and their paper previews (AC-458, 459).
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { allBodies, claimProblems, previewProblems, texts } from "./test/checkers";
+import { allBodies, claimProblems, isText, previewProblems, texts } from "./test/checkers";
 import { call, get, type Json, loadDemo, NOW } from "./test/demo";
 
 const SYMBOLS = ["HDFCBANK", "HINDUNILVR", "INFY", "MARUTI", "RELIANCE"];
