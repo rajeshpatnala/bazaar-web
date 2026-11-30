@@ -149,6 +149,8 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
 ## Deferred
+- AC-17 one-read-transaction test `session_check_reads_only_the_callers_snapshot`: defer: slice 2b2
+- ledger.rs:86 decode MAX(kind = ?) as i64 compared to 1: defer: slice 2b2
 - BZ-F10-S10 slice 4 (RISK-202-1, RISK-202-2, SEC-202-2), DECIDED: owner 2026-11-28 kept P1 as written (a new session before any trade in the day or week window may get a fresh base; a switch after a trade in the window never raises it). The RISK-202-1 formula is not adopted and slice 4 is no longer blocked by it. Slice 4 tests the decided behaviour (plan AC-29: ₹94,984 day 1, fresh day base ₹1,00,000 on day 2, week base and loss keep P#1; switch after trading today keeps the day base); the assertion in `p1_literal_base_drops_an_idle_session_after_an_earlier_day_loss` stays.
 - BZ-F10-S10 slice 4 (SEC-202-1): `session_figures` trusts the caller to pass the whole ledger. Load every epoch in one consistent read in id order, with no filter and no silent LIMIT (a read over the per-session read bound of P17 is an error, never a truncation), with a test.
 - BZ-F10-S10 slice 3, and slice 8 resume (RISK-202-3): the one-opening-first and no-backdating checks live only in `session_figures`; `replay_pools` accepts a second or misplaced opening line. Position restore and the account balance run the same session checks (or move them into replay), with a test.
