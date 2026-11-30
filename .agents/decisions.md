@@ -43,3 +43,6 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-01 owner answered Q7: Your release branch isn't on GitHub yet, so it couldn't be locked. Should I put it there now? -> Skip the release branch for now
 - 2026-12-01 owner answered Q8: With their tests added, the next two steps are too big for one review. How should we handle this? -> Keep the 400-line limit and split into smaller steps
 - 2026-12-01 owner answered Q9: The team tool still can't add the tester's tests to either next step. How should we get past this? -> Put the fix in the larger upgrade; 45b and S10-2b wait until it is installed
+- 2026-12-01 owner answered Q10: Should I combine the tests by hand this once for the two waiting steps, instead of waiting for your upgrade? -> Yes, combine tests by hand this once for 45b and S10-2b
+- 2026-12-01 owner answered Q11: The paper-account safety change is too big for the pre-review check. May its written notes follow in a separate pull request? -> Yes: the 2b code goes to review now; the F10 feature notes follow in a separate pull request right after, this once
+- 2026-12-01 owner answered Q12: A tool bug now stops the finished safety change from merging, although it passed its checks. How should we get past it? -> Wait for the tool upgrade; continue after it in a new session
