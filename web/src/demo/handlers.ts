@@ -10,7 +10,8 @@ import { accountHandlers } from "../mocks/account";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
 import { ideasHandlers } from "../mocks/ideas";
 import { ordersHandlers } from "../mocks/orders";
-import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./data/safety";
+import { demoApprovals } from "./data/approvals";
+import { demoAlarms,demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./data/safety";
 
 type S = components["schemas"];
 
@@ -45,6 +46,7 @@ export const demoHandlers: RequestHandler[] = [
   ...ideasHandlers,
   ...ordersHandlers,
   ...accountHandlers,
+  http.get("/api/v1/approvals", () => HttpResponse.json<S["ApprovalListDto"]>(demoApprovals())),
   http.get("/api/v1/killswitch", () => HttpResponse.json<S["KillSwitchDto"]>(demoKillSwitch())),
   http.post("/api/v1/killswitch/engage", async ({ request }) => kill(demoEngage(await request.text()))),
   http.post("/api/v1/killswitch/release", async ({ request }) => kill(demoRelease(await request.text()))),

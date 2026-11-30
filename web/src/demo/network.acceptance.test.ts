@@ -6,17 +6,10 @@ import { server } from "../mocks/server";
 import { demoHandlers } from "./handlers";
 
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
-/** The kill switch routes check their body (AC-463), so they are sent a valid one. */
-const BODIES: Record<string, string> = {
-  "/api/v1/killswitch/engage": '{"reason":""}',
-  "/api/v1/killswitch/release": '{"phrase":"RELEASE KILL SWITCH"}',
-};
 const call = (method: Method, path: string) =>
   fetch(new URL(path, location.origin), {
     method,
-    ...(["POST", "PUT", "PATCH"].includes(method)
-      ? { body: BODIES[path] ?? "{}", headers: { "Content-Type": "application/json" } }
-      : {}),
+    ...(["POST", "PUT", "PATCH"].includes(method) ? { body: "{}", headers: { "Content-Type": "application/json" } } : {}),
   });
 
 /** Every route of the generated schema, the provisional UI routes, and server routes outside the schema. */
