@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any -- bodies are read as sent, so their shape is under test */
 // Acceptance tests for BZ-LIVE slice 45b: the demo kill switch (AC-458, 463). It follows the real route
 // (`crates/server/src/routes/killswitch.rs`) and keeps its state in module memory only.
 import { readdirSync, readFileSync } from "node:fs";
