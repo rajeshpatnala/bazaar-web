@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any -- bodies are read as sent, so their shape is under test */
 // Acceptance tests for BZ-LIVE slice 45d: demo ideas and their paper previews (AC-458, 459).
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
