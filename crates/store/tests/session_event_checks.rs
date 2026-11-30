@@ -15,6 +15,7 @@ use sqlx::sqlite::SqliteConnectOptions;
 const TS: &str = "2026-03-02T09:00:00+05:30";
 const O: &str = "opening";
 const E: &str = "opened";
+type Rows = &'static [(u32, &'static str)];
 
 /// Not the production hash: these stores are opened without chain verification.
 fn chain(prev: &[u8; 32], seq: u64, _: &AuditDraft) -> [u8; 32] {
@@ -189,7 +190,6 @@ async fn session_events_inconsistent_with_ledger_is_corrupt() {
     good.assert_accepted("consistent").await;
 
     // (case, ledger lines, events in insert order), every event correctly linked.
-    type Rows = &'static [(u32, &'static str)];
     let cases: [(&str, Rows, Rows); 9] = [
         ("ledger, no event", &[(1, O)], &[]),
         ("event, empty ledger", &[], &[(1, E)]),
