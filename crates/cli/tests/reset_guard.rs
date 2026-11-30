@@ -257,3 +257,36 @@ async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
     assert_eq!(reset(&store, owner, &guard).await, Err(refused));
     assert_eq!(contents(&store).await, before);
 }
+
+/// The current epoch and the number of lines dated since Monday; both reads run the session
+/// check.
+async fn current_and_since(store: &SqliteStore) -> (u32, usize) {
+    let current = store.ledger_current_epoch().await.expect("current epoch");
+    let since = store.ledger_lines_since(monday()).await.expect("since");
+    assert_eq!(current.len(), 1);
+    (current[0].epoch, since.lines.len())
+}
+
+/// The payload `PaperAccount::reset` really writes (not a test draft) passes the session check,
+/// at first open and at an owner reset, before and after a restart.
+#[tokio::test]
+async fn real_reset_payload_passes_session_check() {
+    let (store, dir) = opened(0).await;
+    assert_eq!(current_and_since(&store).await, (1, 1));
+    let guard = guard(&store, Duration::from_secs(5));
+    let owner = ResetReason::OwnerRequested;
+    assert_eq!(reset(&store, owner, &guard).await, Ok(2));
+    assert_eq!(current_and_since(&store).await, (2, 2));
+    let rows = store.read_all().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, epoch) in rows.iter().zip([1, 2]) {
+        assert_eq!(row.draft.kind, "paper_reset");
+        let payload = &row.draft.payload;
+        let named = format!("\"epoch\":{epoch},");
+        assert!(payload.contains(&named), "{payload}");
+    }
+    drop((store, guard));
+    let path = dir.path().join("paper.db");
+    let reopened = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(current_and_since(&reopened).await, (2, 2));
+}

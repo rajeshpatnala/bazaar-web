@@ -70,6 +70,8 @@ fn names_session(payload: &str, session: i64) -> bool {
 /// `opened` event; no event may name another session. An event's `audit_seq` must link the
 /// `paper_reset` row naming its session; only NULL (the 0010 backfill) is exempt. Any
 /// `resumed` is refused until slice 8, which must require an earlier `opened`. Else `Corrupt`.
+/// Returns one row per epoch and per event (bounded by the session count, not the line count);
+/// SQLite still visits every ledger line to group them.
 async fn ledger_session_events(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<(), RepoError> {
