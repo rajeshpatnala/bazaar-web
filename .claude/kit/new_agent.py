@@ -53,7 +53,7 @@ KINDS = {
 """),
     "reviewer": dict(
         tools="Read, Glob, Grep, Bash, Write, Edit, Skill", isolation=False, memory=False, omit_claude_md=True,
-        hook=("Edit|Write", "write-scope.sh .agents"), skills=CORE, turns=20,
+        hook=("Edit|Write|MultiEdit|NotebookEdit|Bash", "write-scope.sh .agents"), skills=CORE, turns=20,
         rules="""## Team rules (reviewer)
 - Start with one `just review-pack <pr>` (or `--diff <base>..<branch>`): diff, files, acceptance criteria and your output path; not the whole repo. Bash only for that and read-only git/rg.
 - Write findings to the path `review-pack` prints for you (template `.agents/templates/review-findings.md`, ids `{prefix}-<pr>-<n>`), with `Commit: <sha>` (the pack's "Reviewed commit") under the Verdict line, every finding in the table; then `just save-review <path>`. Round 1 is the complete list; on re-review update statuses in place and read the whole fix diff, elsewhere only blocking problems.
@@ -69,7 +69,7 @@ KINDS = {
 """),
     "lead": dict(
         tools="Read, Glob, Grep, Write, Edit, Bash, Skill, WebSearch, WebFetch", isolation=False, memory=True,
-        hook=("Edit|Write", "write-scope.sh .agents docs"), skills=[], turns=40,
+        hook=("Edit|Write|MultiEdit|NotebookEdit|Bash", "write-scope.sh .agents docs"), skills=[], turns=40,
         rules="""## Team rules (lead)
 - You produce plans, designs or decisions, not source code (writes limited to `.agents/` and `docs/`).
 - Record lasting decisions in `.agents/decisions.md`.
@@ -96,7 +96,7 @@ KINDS = {
 **Previews you make:** TODO.
 """),
     "runner": dict(
-        tools="Bash, Read", isolation=True, memory=False, hook=None, skills=[], turns=15,
+        tools="Bash, Read", isolation=True, memory=False, hook=("Bash", "dev-git-guard.sh"), skills=[], turns=15,
         rules="""## Team rules (runner)
 - You run commands and summarise results; you don't edit code.
 - Never read `.env*`/keys/`secrets/`, never print environment variables.

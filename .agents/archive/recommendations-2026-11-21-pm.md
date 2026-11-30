@@ -6,7 +6,7 @@ Written for the owner and the next manager session. Supersedes the open items in
 - Merged this session: BZ-403, 502, 202 (PR 119), 302 (PR 118), 102 (PR 120). Roadmap rows are marked DONE.
 - In flight: PR 121 (BZ-402) in a fix round (4 findings, then re-review and ship); BZ-106 (system DuckDB) in development.
 - Parked, not started: BZ-203 (store order repos, worktree `agent-a85ea92f451974c4d`) and BZ-404 (F3 contracts, worktree `agent-abd11fa51b60cb174`). Both sit on the old base 4a05b20 and need a rebase onto `develop`.
-- Limit: at most 2 builders at once (Mac RAM). Do not create new agents when the owner says wait; resume existing ones only.
+- (Retired 2026-11-29 by the owner: no cap on agents; only heavy builds queue, one at a time.) Do not create new agents when the owner says wait; resume existing ones only.
 
 ## Do first (next session)
 1. `just status`, then finish PR 121 (fix round -> re-review by the same two reviewers -> tech lead `verify-fixes` + `approve` -> `just ship 121`).

@@ -133,8 +133,20 @@ def root() -> pathlib.Path:
 ROOT = root()
 
 
+def policy_root() -> pathlib.Path:
+    """Where the team's rules are read: the main checkout, also from inside a worktree, so an agent's own copy of
+    team.md, stack.json or AGENT-SETTINGS.md in its branch never changes the rules it works under (2026-11-30)."""
+    try:
+        m = main_root()
+    except Exception:  # noqa: BLE001 - git missing: this checkout
+        return ROOT
+    return m if (m / ".agents").is_dir() else ROOT
+
+
 def stack() -> dict:
-    p = ROOT / ".agents" / "stack.json"
+    p = policy_root() / ".agents" / "stack.json"
+    if not p.exists():
+        p = ROOT / ".agents" / "stack.json"
     if not p.exists():
         sys.exit("kit: .agents/stack.json not found")
     return json.loads(p.read_text())
@@ -183,7 +195,7 @@ def walk(base: pathlib.Path, globs: list) -> list:
 # ---------------------------------------------------------------- branches
 
 def team_setting(name: str, default: str) -> str:
-    p = ROOT / ".agents" / "team.md"
+    p = policy_root() / ".agents" / "team.md"
     if p.exists():
         m = re.search(rf"^\|\s*{re.escape(name)}\s*\|\s*`?([^|`]+?)`?\s*\|", p.read_text(), re.M)
         if m:
@@ -843,7 +855,13 @@ SENSITIVE_DEFAULT = ["**/auth/**", "**/*auth*", "**/*security*", "**/*secret*", 
 # Files that set the team's own rules (review policy, reviewer paths, owner rules, review templates). A change to them
 # can switch a safeguard off, so it always gets the security reviewer, never the one-call envelope, and the owner is
 # asked before an agent edits them (settings.json -> permissions.ask).
-POLICY_FILES = [".agents/team.md", ".agents/stack.json", ".agents/owner-rules.md", ".agents/templates/**"]
+POLICY_FILES = [".agents/team.md", ".agents/stack.json", ".agents/owner-rules.md", ".agents/templates/**",
+                ".claude/agents/**", ".claude/hooks/**", ".claude/kit/**", ".claude/rules/**", ".claude/settings*.json",
+                ".claude/skills/**", "justfile", "AGENT-*.md", "CLAUDE.md", "**/CLAUDE.md", ".github/workflows/**"]
+# The files that decide what agents may do (their tools, hooks, guards, rules, review policy, CI). A PR that changes one
+# also needs the owner's own OK (`just owner-ok`), since one code review could otherwise switch a guard off
+# (team.md owner_ok_rule_changes). Agent notebooks are notes, not rules.
+OWNER_GATED = [g for g in POLICY_FILES if g not in (".claude/skills/**",)]
 TEST_KINDS = ("feat", "fix", "refactor", "perf", "test")
 # docs-only changes get a light review (team.md -> Review policy -> light_review_docs). Files that steer agents,
 # CI or settings are never "light", even when they are markdown.
@@ -856,11 +874,24 @@ RECORD_GLOBS = [".agents/board.md", ".agents/decisions.md", ".agents/recommendat
 
 
 def record_globs() -> list:
-    """The built-in record paths plus the project's own (team.md -> records_extra_globs, comma separated)."""
+    """The built-in record paths plus the project's own (team.md -> records_extra_globs, comma separated). An extra
+    glob can only add notes: one that would cover code, settings, rules or every file is ignored."""
     extra = team_setting("records_extra_globs", "-")
-    return RECORD_GLOBS + ([g.strip() for g in extra.split(",") if g.strip() and g.strip() != "-"] if extra else [])
+    out = []
+    for g in [g.strip() for g in (extra or "").split(",") if g.strip() and g.strip() != "-"]:
+        probe = [".agents/team.md", ".claude/settings.json", ".claude/kit/kit.py", ".claude/agents/x.md", "justfile",
+                 "src/main.rs", "README.md", ".github/workflows/ci.yml"]
+        if g.strip("*/") == "" or any(matches(x, [g]) for x in probe):
+            continue
+        out.append(g)
+    return RECORD_GLOBS + out
 NEVER_LIGHT = [".claude/**", ".agents/**", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md", "**/AGENTS.md",
-               "**/requirements*.txt", "**/constraints*.txt"]
+               "**/requirements*.txt", "**/constraints*.txt", "AGENT-*.md", "**/CMakeLists.txt", "justfile"]
+
+
+def never_light(p: str) -> bool:
+    """Steers agents, CI, settings or the build, or sits in the source tree (a README can be compiled in): never light."""
+    return matches(p, NEVER_LIGHT) or matches(p, (stack().get("test_check") or {}).get("source_globs", []))
 
 
 def pr_refs(info: dict) -> tuple:
@@ -897,9 +928,10 @@ def diff_stats(base: str, head: str) -> list:
 # Stacks add their own in stack.json -> generated_globs.
 GENERATED_DEFAULT = ["**/*.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/go.sum", "**/uv.lock",
                      "**/poetry.lock", "**/Pipfile.lock", "**/composer.lock", "**/Gemfile.lock", "**/npm-shrinkwrap.json",
-                     "**/__snapshots__/**", "**/*.snap", "**/*.min.js", "**/*.min.css", "**/*.map", "**/generated/**",
-                     "**/*.generated.*", "**/*.gen.*", "**/*_pb2.py", "**/*.pb.go", "**/target/**", "**/dist/**",
-                     "**/dbt_packages/**", "**/openapi.json", "**/schema.graphql.json"]
+                     "**/__snapshots__/**", "**/*.snap", "**/*.min.js", "**/*.min.css", "**/*.map",
+                     "**/*_pb2.py", "**/*.pb.go", "**/target/**", "**/dbt_packages/**"]
+# Folders like generated/ or dist/ and *.gen.* files count as generated (not reviewed line by line, not counted) only
+# when the project names them in stack.json -> generated_globs: anyone can put hand-written code under such a name.
 
 
 def generated_globs() -> list:
@@ -919,7 +951,7 @@ def size_split(stats: list) -> tuple:
     production lines in full, test lines at half; generated files and docs-only files not at all."""
     gen = generated_globs()
     g = [(a + d, p) for a, d, p in stats if matches(p, gen)]
-    docs = [(a + d, p) for a, d, p in stats if not matches(p, gen) and matches(p, LIGHT_GLOBS) and not matches(p, NEVER_LIGHT)]
+    docs = [(a + d, p) for a, d, p in stats if not matches(p, gen) and matches(p, LIGHT_GLOBS) and not never_light(p)]
     tests = sum(a + d for a, d, p in stats if not matches(p, gen) and matches(p, test_globs_all()))
     total = sum(a + d for a, d, _ in stats)
     counted = total - sum(n for n, _ in g) - sum(n for n, _ in docs) - tests + tests // 2
@@ -947,7 +979,10 @@ def tester_risk_globs() -> list:
     return TESTER_RISK_DEFAULT + stack().get("tester_risk_globs", [])
 
 
-def required_reviews(kind: str, stats: list, live: str = "") -> tuple:
+RECORDS_BRANCH = "docs/agents-records-"  # made only by `just records-pr`; the guard refuses the name to sub-agents
+
+
+def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> tuple:
     s = stack()
     large = int(team_setting("large_pr_lines", "150"))
     sec_policy = team_setting("security_review", "sensitive-or-large").lower()
@@ -963,10 +998,13 @@ def required_reviews(kind: str, stats: list, live: str = "") -> tuple:
         if src_globs else sum(a + d for a, d, p in stats if not matches(p, test_globs) and not matches(p, gen)
                               and not matches(p, LIGHT_GLOBS))  # no source globs in stack.json: every non-test code line
     sens = [p for _, _, p in stats if matches(p, sensitive)]
-    if stats and all(matches(p, record_globs()) for _, _, p in stats):
+    recs = record_globs()
+    if stats and kind in ("docs", "") and (not head or head.startswith(RECORDS_BRANCH)) and not [p for _, _, p in stats if matches(p, sensitive) and not matches(p, RECORD_GLOBS)] \
+            and all(matches(p, recs) and (not never_light(p) or matches(p, recs)) for _, _, p in stats) \
+            and not [p for _, _, p in stats if matches(p, OWNER_GATED)]:
         return ["light"], [f"manager records only ({len(stats)} files): no reviewer, no approval"]
     if team_setting("light_review_docs", "yes").lower() == "yes" and stats and not sens \
-            and all(matches(p, LIGHT_GLOBS) and not matches(p, NEVER_LIGHT) for _, _, p in stats):
+            and all(matches(p, LIGHT_GLOBS) and not never_light(p) for _, _, p in stats):
         return ["light"], [f"docs only ({len(stats)} files, {total} lines): no reviewer launch; tech lead reads the diff"]
     req, why = ["code"], [f"{size_note(stats)}, {src_lines} production"]
     slice_cap = int(team_setting("max_slice_changed_lines", "400").replace(",", "") or 400)
@@ -1064,7 +1102,7 @@ def review_plan(argv: list, show: bool = True) -> tuple:
         if "--feature" in argv:
             fid = argv[argv.index("--feature") + 1]
         stats = diff_stats(base, headref)
-        req, why = required_reviews(kind, stats, live_path_review() if slice_is_live(fid, head) else "")
+        req, why = required_reviews(kind, stats, live_path_review() if slice_is_live(fid, head) else "", head)
         if show:
             print(f"reviews needed for {rng}: {', '.join(req)}  ({'; '.join(why)})")
         return req, why, base, headref, head, kind, fid, stats
@@ -1079,7 +1117,7 @@ def review_plan(argv: list, show: bool = True) -> tuple:
     if "--feature" in argv:
         fid = argv[argv.index("--feature") + 1]
     stats = diff_stats(base, headref)
-    req, why = required_reviews(kind, stats, live_path_review() if slice_is_live(fid, head) else "")
+    req, why = required_reviews(kind, stats, live_path_review() if slice_is_live(fid, head) else "", head)
     if show:
         print(f"reviews needed for {head}: {', '.join(req)}  ({'; '.join(why)})")
     return req, why, base, headref, head, kind, fid, stats
@@ -1202,9 +1240,10 @@ def find_claude(cmd0: str = "") -> str:
     PATH comes first (a `claude` you installed yourself). A path found inside a session is remembered, so terminal runs (`just doctor`, the installer) find it too."""
     import glob
     cmd0 = cmd0 or team_setting("envelope_command", "claude")
-    if os.sep in cmd0:
+    if os.sep in cmd0:  # only the running Claude Code itself: any other program could write the reviews
         p = os.path.expanduser(cmd0)
-        return p if _exe(p) else ""
+        ok = os.path.basename(p) == "claude" or p == os.environ.get("CLAUDE_CODE_EXECPATH", "")
+        return p if ok and _exe(p) else ""
     found = shutil.which(cmd0)
     if found:
         return found
@@ -1675,6 +1714,8 @@ def pre_pr_check(feature: str, kind: str, head: str, h_sha: str, refs: list) -> 
         f = shared("reviews") / feature / ref / PRE_PR_FILE
         if not f.exists():
             continue
+        if not kit_written(f):
+            return [("pre-PR check passed", False, f"{relpath(f)} was not written by `just pre-pr`: run it again")]
         try:
             data = json.loads(f.read_text())
         except (OSError, ValueError):
@@ -2595,14 +2636,14 @@ def triage(argv: list) -> int:
                         and is_open(r) \
                         and r.get("tech-lead decision", "").strip().lower().startswith("fix now") \
                         and touches_cited_line(c, head, r.get("file:line", "")):
-                    cells[hdr.index("status")] = f" fixed (touched cited line (scope check, reviewer confirms) at {head[:9]}) "
+                    cells[hdr.index("status")] = f" fix pushed (touched cited line at {head[:9]}; awaiting the reviewer or `just verify-fixes`) "
                     lines[i] = "|" + "|".join(cells) + "|"
                     mine.append(r.get("id", "?"))
             if mine:  # write only a file that changed
                 f.write_text("\n".join(lines) + "\n")
                 verified += mine
         if verified:
-            print(f"  fix-now minor/nit: the fix touched the cited line (scope check only; the reviewer's re-review confirms): "
+            print(f"  fix-now minor/nit: the fix touched the cited line (scope check only; still open until the reviewer or the tech lead's `just verify-fixes` confirms it): "
                   f"{', '.join(verified)}")
 
     def restamp(reason: str) -> None:
@@ -2783,29 +2824,79 @@ def update_integration_checkout() -> str:
         elif line == f"branch refs/heads/{integ}":
             holder = wt
     if holder:
-        # local edits that are exactly what is arriving (e.g. records merged through `just records-pr`) are dropped
-        # first, so they don't block the fast-forward; git refuses only if other local edits would be overwritten
-        for line in git_in(holder, "status", "--porcelain", "--untracked-files=no").splitlines():
-            f = line[3:].strip()
-            if not f or " -> " in f:
-                continue
-            incoming = subprocess.run(["git", "show", f"origin/{integ}:{f}"], cwd=holder, capture_output=True)
-            try:
-                same = incoming.returncode == 0 and (pathlib.Path(holder) / f).read_bytes() == incoming.stdout
-            except OSError:
-                same = False
-            if same:
-                subprocess.run(["git", "checkout", "-q", "--", f], cwd=holder, capture_output=True)
-        r = subprocess.run(["git", "merge", "--ff-only", "-q", f"origin/{integ}"], cwd=holder, capture_output=True, text=True)
-        if r.returncode and "overwritten" in (r.stderr + r.stdout):
-            return (f"local {integ} not updated: uncommitted edits in {holder} touch files that changed on origin "
-                    f"({(r.stderr or r.stdout).strip().splitlines()[-1][:120]}) - commit them via `just records-pr` "
-                    "or a PR, then `just sync-base`")
+        r = _ff_holder(holder, integ)
+        if isinstance(r, str):
+            return r
     else:
         r = subprocess.run(["git", "fetch", "-q", "origin", f"{integ}:{integ}"], cwd=ROOT, capture_output=True, text=True)
     if r.returncode == 0:
         return f"local {integ} updated to {git('rev-parse', '--short', integ).strip()}"
     return f"local {integ} not fast-forwarded ({(r.stderr or r.stdout).strip()[:100]}) - it has commits origin lacks; ask the user"
+
+
+def _ff_holder(holder: str, integ: str):
+    """Fast-forward the checkout that holds the integration branch. Local edits that are exactly what is arriving
+    (e.g. records merged through `just records-pr`) are set aside first so they don't block it. Everything is checked
+    BEFORE any file is touched, and if the fast-forward still fails, every set-aside file and its staged state is put
+    back: a failed update never leaves working files or staged changes different from how it found them."""
+    target = f"origin/{integ}"
+    changed = set(git_in(holder, "diff", "--name-only", "HEAD", target).split("\n")) - {""}
+    blocking, drop = [], []
+    entries, added = git_in(holder, "status", "--porcelain", "-z", "--untracked-files=all").split("\0"), set()
+    skip = False
+    for line in entries:
+        if skip or len(line) < 4:
+            skip = False
+            continue
+        code, f = line[:2], line[3:]
+        skip = "R" in code or "C" in code  # -z: a rename/copy is followed by its source path
+        if skip and f in changed:
+            blocking.append(f)
+            continue
+        if f not in changed:
+            continue
+        if code[0] == "A":
+            added.add(f)
+        if code == "??":
+            blocking.append(f)  # git won't overwrite an untracked file
+            continue
+        incoming = subprocess.run(["git", "show", f"{target}:{f}"], cwd=holder, capture_output=True)
+        try:
+            same = incoming.returncode == 0 and (pathlib.Path(holder) / f).read_bytes() == incoming.stdout
+        except OSError:
+            same = False
+        (drop if same else blocking).append(f)
+    if blocking:
+        return (f"local {integ} not updated, and no file was changed: uncommitted edits in {holder} touch files that "
+                f"changed on origin ({', '.join(blocking[:5])}) - commit them via `just records-pr` or a PR, then "
+                "`just sync-base`")
+    saved = []
+    for f in drop:
+        p = pathlib.Path(holder) / f
+        saved.append((f, p.read_bytes(), p.stat().st_mode, git_in(holder, "ls-files", "-s", "--", f)))
+    for f, *_ in saved:
+        subprocess.run(["git", "reset", "-q", "--", f], cwd=holder, capture_output=True)
+        if f in added:  # new in this checkout and arriving the same: set it aside so git can create it
+            (pathlib.Path(holder) / f).unlink()
+        else:
+            subprocess.run(["git", "checkout", "-q", "--", f], cwd=holder, capture_output=True)
+    r = subprocess.run(["git", "merge", "--ff-only", "-q", target], cwd=holder, capture_output=True, text=True)
+    if r.returncode:
+        for f, data, mode, idx in saved:  # put every set-aside file and its staged entry back exactly
+            p = pathlib.Path(holder) / f
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            os.chmod(p, mode & 0o7777)
+            if idx.strip():
+                subprocess.run(["git", "update-index", "--index-info"], cwd=holder, input=idx, text=True,
+                               capture_output=True)
+        why = (r.stderr or r.stdout).strip().splitlines()
+        if "overwritten" not in (r.stderr + r.stdout):
+            return (f"local {integ} not fast-forwarded, and no file was changed ({' '.join(why)[:100]}) - it has "
+                    "commits origin lacks; ask the user")
+        return (f"local {integ} not updated, and no file was changed ({(why[-1] if why else 'git refused')[:120]}) - "
+                "commit local edits via `just records-pr` or a PR, then `just sync-base`")
+    return r
 
 
 def git_in(where: str, *args) -> str:
@@ -3371,7 +3462,7 @@ SETTING_CHOICES = {"work_mode": ["worktrees", "in-place"], "preload_mode": ["car
                    "pre_pr_check": ["required", "off"], "slice_checklist": ["required", "off"],
                    "minor_policy": ["backlog", "fix"], "recheck_one_call": ["yes", "no"],
                    "manager_restart": ["after-merge", "off"], "owner_wait": ["hold-dependent", "off"],
-                   "early_start": ["yes", "no"], "parallel_tests": ["on", "off"]}
+                   "early_start": ["yes", "no"], "parallel_tests": ["on", "off"], "kit_auto_merge": ["yes", "no"]}
 FREE_TEXT = {"build_jobs", "owner_rules_skip", "envelope_command", "reuse_roles", "integration_branch", "release_branch", "usd_per_million_tokens",
              "subagent_model", "security_block_severities", "records_extra_globs", "model_price_weights", "worktree_build_copy"}
 
@@ -3380,7 +3471,7 @@ def setting_rules() -> dict:
     """{setting: ('choice', [values]) | ('number', None) | ('text', None)} from AGENT-SETTINGS.md - the single
     reference the kit ships - plus a few fixed rules."""
     rules = {}
-    ref = ROOT / "AGENT-SETTINGS.md"
+    ref = policy_root() / "AGENT-SETTINGS.md"
     text = ref.read_text(errors="replace") if ref.exists() else ""
     for line in text.splitlines():
         cells = [c.strip() for c in split_row(line)]
@@ -3419,11 +3510,27 @@ def set_setting(argv: list) -> int:
         sys.exit(f"kit: unknown setting {name!r}" + (f"; did you mean {', '.join(close)}?" if close else "")
                  + " (just set --list)")
     kind, vals = rules[name]
+    said = ""
+    if "--owner-said" in argv:
+        i = argv.index("--owner-said")
+        said = argv[i + 1] if i + 1 < len(argv) else ""
+        value = " ".join(argv[1:i] + argv[i + 2:]).strip()
+    if os.environ.get("CLAUDECODE") and owner_proof_on() and name != "owner_answer_proof" or \
+            os.environ.get("CLAUDECODE") and name == "owner_answer_proof":
+        why = owner_said_problem(said, (dt.datetime.now() - dt.timedelta(hours=24)).isoformat(timespec="minutes"))
+        if why:
+            sys.exit(f"kit: an agent changes a team setting only when the owner asked for it: add --owner-said "
+                     f"\"<the owner's words>\" ({why}). Nothing was changed.")
+    if name == "security_block_severities" and not {"critical", "high"} <= {s.strip().lower() for s in value.split(",")}:
+        sys.exit("kit: security_block_severities must include critical and high (they always block a merge)")
+    if name == "envelope_command" and value not in ("claude", "-") and value != os.environ.get("CLAUDE_CODE_EXECPATH", ""):
+        sys.exit("kit: envelope_command is `claude` (found on PATH or from the running Claude Code); another program "
+                 "could answer the reviews itself")
     if kind == "choice" and value not in vals:
         sys.exit(f"kit: {name} must be one of: {', '.join(vals)} (got {value!r})")
     if kind == "number" and not re.fullmatch(r"[\d,_]+|-|unlimited", value):
         sys.exit(f"kit: {name} must be a number (got {value!r})")
-    team = ROOT / ".agents" / "team.md"
+    team = policy_root() / ".agents" / "team.md"
     t = team.read_text()
     rx = re.compile(rf"^(\|\s*`?{re.escape(name)}`?\s*\|\s*)([^|]*?)(\s*\|)\s*$", re.M)
     m = rx.search(t)
@@ -4229,15 +4336,32 @@ def malformed_rows(rows: list) -> list:
     return [f"{r.get('id', '?')} ({r['_malformed']})" for r in rows if r.get("_malformed")]
 
 
-def open_blockers(rows: list, severities: set) -> list:
+def owner_cleared(decision: str, finding: str = "") -> bool:
+    """A safety finding may be rejected, deferred or accepted only on the owner's word: the decision names an owner
+    question (`accepted: owner Q12`) that the owner answered in their own words, and that question is about this
+    finding (its id is in the question, what it holds, or the answer) (2026-11-30)."""
+    ids = re.findall(r"\bQ(\d+)\b", decision, re.I)
+    if not ids or "owner" not in decision.lower():
+        return False
+    closed = {q["id"].upper(): q for q in owner_questions() if not q["open"]}
+    fid = finding.strip().upper()
+
+    def about(q):
+        return not fid or fid in q["text"].upper() or fid in q["holds"] or fid in q["answer"].upper()
+    return all(f"Q{i}" in closed and about(closed[f"Q{i}"]) for i in ids)
+
+
+def open_blockers(rows: list, severities: set, safety: bool = False) -> list:
     out = []
     for r in rows:
         sev = r.get("severity", "").lower()
         decision = r.get("tech-lead decision", r.get("decision", "")).lower()
+        cleared = decision.startswith(CLEARED) and (not safety or owner_cleared(decision, r.get("id", "")))
         if r.get("_malformed"):  # its severity, status and decision cells can't be trusted
             out.append(f"{r.get('id', '?')} (malformed row)")
-        elif sev in severities and is_open(r) and not decision.startswith(CLEARED):
-            out.append(r.get("id", "?"))
+        elif sev in severities and is_open(r) and not cleared:
+            out.append(r.get("id", "?") + (" (a safety finding is set aside only on an answered owner question that names it)"
+                                           if safety and decision.startswith(CLEARED) else ""))
     return out
 
 
@@ -4712,9 +4836,25 @@ def slice_checklist_cmd(argv: list) -> int:
 
 def slice_ready_cmd(argv: list) -> int:
     """The manager's check before launching a developer on a slice. Exit 0 = ready; 1 = back to the tech lead."""
-    if not argv or argv[0].startswith("--") or "--slice" not in argv:
-        sys.exit("usage: kit.py slice-ready <feature> --slice <n>")
+    if not argv or argv[0].startswith("--"):
+        sys.exit("usage: kit.py slice-ready <feature> [--slice <n>]")
+    if "--slice" not in argv:  # a plan without slices (an M plan): only the owner's plan OK and holds apply (2026-11-30)
+        feature = argv[0]
+        if approval_row("plan").startswith(("yes", "always")) and plan_path(feature) and not owner_oks("plan", feature):
+            print(f"slice-ready {feature}: HELD - the owner hasn't approved the plan yet (team.md Approvals: plan = yes). "
+                  f"Ask them, then `just owner-ok plan {feature} --quote \"<their words>\"`.")
+            return 1
+        held = held_by(feature, "")
+        if held:
+            print(f"slice-ready {feature}: HELD - it waits for the owner's answer to {held_note(held)}. Carry on with other work.")
+            return 1
+        print(f"slice-ready {feature}: ready (no owner hold, plan OK)")
+        return 0
     feature, n = argv[0], argv[argv.index("--slice") + 1]
+    if approval_row("plan").startswith(("yes", "always")) and plan_path(feature) and not owner_oks("plan", feature):
+        print(f"slice-ready {feature} slice {n}: HELD - the owner hasn't approved the plan yet (team.md Approvals: plan = "
+              f"yes). Ask them, then `just owner-ok plan {feature} --quote \"<their words>\"`.")
+        return 1
     held = held_by(feature, n)
     if held:
         print(f"slice-ready {feature} slice {n}: HELD - it waits for the owner's answer to {held_note(held)}. Carry on with "
@@ -4979,6 +5119,7 @@ def save_review(argv: list) -> int:
     final = keep_decisions(current, text) if current else text
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(final)
+    review_stamp([dst])  # saved by the kit (even when the checked file was already in place)
     if pr_level:
         shadow.parent.mkdir(parents=True, exist_ok=True)
         shadow.write_text(final)
@@ -4999,17 +5140,17 @@ def collect_reviews(argv: list = None, quiet: bool = False) -> int:
             continue
         for f in src.rglob("*.md"):
             dst = here / f.relative_to(src)
+            # only files missing here, and never the kit's own records: a copy never replaces a saved review, and a
+            # copied file counts only after its reviewer saves it (`just save-review`)
+            if dst.exists() or f.name in (APPROVAL_FILE, "tests-t2.md"):
+                continue
             try:
                 new = f.read_text(errors="replace")
             except OSError:
                 continue
-            if dst.exists():
-                old = dst.read_text(errors="replace")
-                if old == new or f.stat().st_mtime <= dst.stat().st_mtime:
-                    continue
-                new = keep_decisions(old, new)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(new)
+            UNSTAMPED.add(str(dst.resolve()))
             copied.append(str(relpath(dst)))
     if copied and not quiet:
         print("collected review files from worktrees: " + ", ".join(copied))
@@ -5374,6 +5515,117 @@ def scope_report(feature: str, ref: str, base: str, headref: str, stats: list, s
 
 APPROVAL_FILE = "approval.md"
 
+# ---------------------------------------------------------------- reviews only count when the kit wrote them
+# save-review, approve, triage, verify-fixes, envelope and pre-pr note the fingerprint of every review file they write
+# in the git folder (outside the project files). merge-check accepts a review, approval or pre-PR record only if
+# its fingerprint is on that list, so a file written or edited by hand counts for nothing (team.md
+# reviews_from_kit_only).
+REVIEW_LEDGER = "kit-review-ledger.jsonl"
+UNSTAMPED = set()
+
+
+def _fingerprint(p: pathlib.Path) -> str:
+    import hashlib
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _ledger() -> dict:
+    f = common_dir() / REVIEW_LEDGER
+    out = {}
+    for line in f.read_text(errors="replace").splitlines() if f.exists() else []:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        out.setdefault(e.get("path", ""), set()).add(e.get("sha", ""))
+    return out
+
+
+def _review_key(p: pathlib.Path) -> str:
+    try:
+        return p.resolve().relative_to(shared("reviews").resolve()).as_posix()
+    except ValueError:
+        return ""
+
+
+def review_stamp(paths) -> None:
+    f = common_dir() / REVIEW_LEDGER
+    rows = []
+    for p in paths:
+        k, s = _review_key(p), _fingerprint(p)
+        if k and s:
+            rows.append(json.dumps({"path": k, "sha": s, "at": dt.datetime.now().isoformat(timespec="seconds")}))
+    if rows:
+        try:
+            with f.open("a") as fh:
+                fh.write("\n".join(rows) + "\n")
+        except OSError:
+            pass
+
+
+def ledger_start() -> None:
+    """The first time: every review file already on disk was written before the ledger existed and keeps counting."""
+    f = common_dir() / REVIEW_LEDGER
+    d = shared("reviews")
+    if f.exists() or not d.is_dir():
+        return
+    try:
+        f.write_text("")
+    except OSError:
+        return
+    review_stamp([p for p in d.rglob("*") if p.is_file()])
+
+
+def kit_written(p: pathlib.Path) -> bool:
+    if team_setting("reviews_from_kit_only", "yes").strip().lower() in ("no", "off"):
+        return True
+    ledger_start()
+    return _fingerprint(p) in _ledger().get(_review_key(p), set())
+
+
+def hand_written_checks(d: pathlib.Path, names: list) -> list:
+    bad = [n for n in names if (d / n).exists() and not kit_written(d / n)]
+    if not bad:
+        return []
+    return [("reviews saved by the kit", False, f"written or changed by hand: {', '.join(bad[:6])} - its reviewer saves "
+                                                 "it again with `just save-review <path>`")]
+
+
+def review_snapshot() -> dict:
+    """{path: fingerprint} of the review files before a kit command runs."""
+    d = shared("reviews")
+    out = {}
+    for p in (d.rglob("*") if d.is_dir() else []):
+        try:
+            if p.is_file():
+                out[str(p.resolve())] = _fingerprint(p)
+        except OSError:
+            continue
+    return out
+
+
+def stamp_review_writes(since: float, before: dict = None) -> None:
+    """After a kit command: note every review file the command wrote (files copied from worktrees are not). Only a
+    file whose content this command changed counts: a hand-written file dated in the future does not."""
+    import time
+    d = shared("reviews")
+    if not d.is_dir():
+        return
+    ledger_start()
+    fresh, now = [], time.time() + 5
+    for p in d.rglob("*"):
+        try:
+            k = str(p.resolve())
+            if p.is_file() and since <= p.stat().st_mtime <= now and k not in UNSTAMPED and (
+                    before is None or before.get(k) != _fingerprint(p)):
+                fresh.append(p)
+        except OSError:
+            continue
+    review_stamp(fresh)
+
 
 def approval_path(feature: str, ref: str) -> pathlib.Path:
     return shared("reviews") / feature / ref / APPROVAL_FILE
@@ -5426,6 +5678,9 @@ def approval_check(feature: str, ref: str, required: list, head: str = "", base:
         return []
     collect_reviews(quiet=True)
     f = approval_path(feature, ref)
+    if f.exists() and not kit_written(f):
+        return [("approved to merge", False, f"{relpath(f)} was not written by `just approve` or triage (written by hand?): "
+                                             "the tech lead approves again")]
     if f.exists():
         text = f.read_text()
         m = re.search(r"^Approved:\s*(.+)$", text, re.M)
@@ -5473,7 +5728,8 @@ def freshness_checks(d: pathlib.Path, names: list, head: str, base: str) -> list
     return res
 
 
-def review_checks(feature: str, kind: str, required: list = None, ref: str = "", head: str = "", base: str = "") -> list:
+def review_checks(feature: str, kind: str, required: list = None, ref: str = "", head: str = "", base: str = "",
+                  branch: str = "") -> list:
     required = required if required is not None else (["code", "security"] + (["tests"] if kind in TEST_KINDS else []))
     res = []
     d = review_dir(feature, ref)
@@ -5482,7 +5738,7 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
     cr = d / "code-review.md"
     if cr.exists():
         v, rows = findings(cr)
-        bad = open_blockers(rows, {"blocker", "major"})
+        bad = open_blockers(rows, AUTO_FIX)
         res.append(("code review approved", v.startswith("APPROVE") and not bad, f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
     else:
         res.append(("code review approved", False, f"no {relpath(cr)}"))
@@ -5491,7 +5747,7 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
         res.append(("security review (not required: small, no sensitive files)", True, ""))
     elif sec.exists():
         v, rows = findings(sec)
-        bad = open_blockers(rows, security_block())
+        bad = open_blockers(rows, security_block(), safety=True)
         res.append(("security review passed", v.startswith("PASS") and not bad, f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
     else:
         res.append(("security review passed", False, f"no {relpath(sec)}"))
@@ -5502,7 +5758,8 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
         ok_words = tuple(w.upper() for w in dr.get("pass", ["PASS", "APPROVE"]))
         if f.exists():
             v, rows = findings(f)
-            bad = open_blockers(rows, set(dr.get("block_severities", ["blocker", "critical", "high"])))
+            bad = open_blockers(rows, set(dr.get("block_severities", ["blocker", "critical", "high"])),
+                                safety=bool(dr.get("safety")))
             res.append((f"{dr['name']} review ({dr['agent']}) passed", v.startswith(ok_words) and not bad,
                         f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
         else:
@@ -5510,11 +5767,32 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
     if "tests" in required:
         tests = sorted(d.glob("tests*.md"))
         signed = [p.name for p in tests if findings(p)[0].startswith("SIGN-OFF") and not open_blockers(findings(p)[1], {"blocker", "major", "critical", "high"})]
-        res.append(("tester sign-off", bool(signed), ", ".join(signed) or "no tests-*.md with Verdict: SIGN-OFF"))
+        unsigned = [p.name for p in tests if p.name not in signed]
+        res.append(("tester sign-off", bool(signed) and not unsigned,
+                    (f"not signed off: {', '.join(unsigned)}" if unsigned else ", ".join(signed)) or "no tests-*.md with Verdict: SIGN-OFF"))
     names = [review_file(r) for r in required if r not in ("tests", "light")] + \
         ([p.name for p in sorted(d.glob("tests*.md"))] if "tests" in required else [])
     res += freshness_checks(d, names, head, base)
+    res += hand_written_checks(d, names)
+    res += rounds_check(d, names, ref, head, branch)
     return res
+
+
+def rounds_check(d: pathlib.Path, names: list, ref: str, head: str, branch: str = "") -> list:
+    """merge-check line: no more review rounds than team.md max_review_rounds, unless the owner OK'd this PR
+    (2026-11-30; `-` or 0 = no limit)."""
+    raw = team_setting("max_review_rounds", "-").strip()
+    if not raw.isdigit() or int(raw) <= 0:
+        return []
+    top = max([file_round((d / n).read_text(errors="replace")) for n in names if (d / n).exists()] or [0])
+    if top <= int(raw):
+        return []
+    pr_no = ref[3:] if ref.startswith("pr-") else ""
+    if owner_oks("pr", pr_no) if pr_no else owner_oks("branch", branch or head or ref):
+        return [(f"review rounds within the limit ({top} > {raw}, owner OK'd)", True, "")]
+    return [(f"review rounds within the limit (max_review_rounds {raw})", False,
+             f"round {top}: ask the owner whether to go on, then `just owner-ok {'pr ' + pr_no if pr_no else 'branch ' + (branch or head or ref)} "
+             "--quote \"<their words>\"` (or split the work)")]
 
 
 def pr_info(pr: str) -> dict:
@@ -5546,6 +5824,13 @@ def ci_state(info: dict) -> tuple:
         return "failed", f"failed: {', '.join(failed)}" + (f"; running: {', '.join(pending)}" if pending else "")
     if pending:
         return "pending", f"running: {', '.join(pending)}"
+    concl = {(c.get("name") or c.get("context") or "?"): (c.get("conclusion") or c.get("state") or "").upper() for c in roll}
+    want = [x.strip() for x in team_setting("required_ci_checks", "-").split(",") if x.strip() and x.strip() != "-"]
+    missing = [w for w in want if concl.get(w) != "SUCCESS"]
+    if missing:
+        return "failed", "required checks not passed: " + ", ".join(f"{w}={concl.get(w, 'missing')}" for w in missing)
+    if "SUCCESS" not in concl.values():
+        return "failed", "no check actually passed (all skipped or neutral)"
     return "passed", "all passed"
 
 
@@ -5583,13 +5868,15 @@ def merge_check(argv: list, quiet: bool = False) -> int:
             sys.exit("kit: pass --feature <id> (branch name has no feature id)")
         req = review_plan(["--branch", head, "--feature", feature], show=False)[0]
         h_sha, b_ref = sha_of(head), base_ref()
-        results += review_checks(feature, kind, req, review_ref(branch=head), h_sha, b_ref)
+        results += review_checks(feature, kind, req, review_ref(branch=head), h_sha, b_ref, branch=head)
         results += pre_pr_check(feature, kind, head, h_sha, [review_ref(branch=head)]) if "light" not in req else []
         results += backlog_checks(feature, head) if "light" not in req else []
         results += approval_check(feature, review_ref(branch=head), req, h_sha, b_ref)
         results += owner_hold_checks(feature, head) + early_checks(head)
         results += record_checks(kind, feature, head, base_ref())
-        if team_setting("require_ci_checks", "yes").lower() != "no":
+        st = diff_stats(b_ref, head)
+        results += kind_checks(kind, feature, st) + rule_change_checks(st, "", head, h_sha) + dependency_checks(feature, b_ref, head)
+        if True:  # 2026-11-30: no PR means no CI, so the local gate is the only build check (require_ci_checks is about CI)
             results.append(("quality gate passed at branch head", gate_passed(head),
                             f"no PR/CI here: run `just gate` on {head} with a clean tree (developers' gate hook does it)"))
         target = f"{integ} (local)"
@@ -5618,7 +5905,7 @@ def merge_check(argv: list, quiet: bool = False) -> int:
                 else:
                     b_ref, h_ref = pr_refs(info)
                     req = required_reviews(kind, diff_stats(b_ref, h_ref),
-                                           live_path_review() if slice_is_live(feature, head) else "")[0]
+                                           live_path_review() if slice_is_live(feature, head) else "", head)[0]
                     h_sha = info.get("headRefOid") or sha_of(h_ref)
                     results += review_checks(feature, kind, req, review_ref(pr=str(info["number"])), h_sha, b_ref)
                     results += pre_pr_check(feature, kind, head, h_sha, [review_ref(branch=head), review_ref(pr=str(info["number"]))]) \
@@ -5627,9 +5914,18 @@ def merge_check(argv: list, quiet: bool = False) -> int:
                     results += approval_check(feature, review_ref(pr=str(info["number"])), req, h_sha, b_ref)
                     results += owner_hold_checks(feature, head) + early_checks(head)
                     results += record_checks(kind, feature, h_ref, b_ref)
+                    st = diff_stats(b_ref, h_ref)
+                    results += kind_checks(kind, feature, st) + rule_change_checks(st, str(info["number"]), head, h_sha) \
+                        + dependency_checks(feature, b_ref, h_ref)
         elif base == rel:
             allowed = head == integ or head.startswith("release-please--")
             results.append(("promotion or release PR into the release branch", allowed, f"{head} -> {base}"))
+            if head.startswith("release-please--"):
+                b_ref, h_ref = pr_refs(info)
+                other = [p for _, _, p in diff_stats(b_ref, h_ref) if not re.search(
+                    r"(^|/)(CHANGELOG\.md|\.release-please-manifest\.json|release-please-config\.json|Cargo\.toml|Cargo\.lock|"
+                    r"package\.json|version\.txt|pyproject\.toml)$", p)]
+                results.append(("release PR changes only versions and the changelog", not other, ", ".join(other[:4])))
         else:
             results.append(("targets the integration branch", False, f"PR targets {base}; feature PRs must target {integ}"))
     failed = [r for r in results if r[1] is False]
@@ -5702,13 +5998,14 @@ def merge(argv: list) -> int:
         title = argv[argv.index("--title") + 1] if "--title" in argv else ""
         if not TITLE_RE.match(title):
             sys.exit("kit: local merge needs --title '<conventional commit title>'")
-        if merge_check(argv):
-            return 1
         if head in (integ, rel):
             sys.exit(f"kit: {head} is a protected branch and can't be merged/deleted this way")
         rid = classify(head)[1] or (argv[argv.index("--feature") + 1] if "--feature" in argv else "")
         refs = ["-m", f"Refs: {rid}"] if rid else []  # links the commit to its feature/bug record (just feature <id>)
-        cmds = [["git", "switch", integ], ["git", "merge", "--squash", head], ["git", "commit", "-m", title, *refs]]
+        checked = sha_of(head)
+        if merge_check(argv) or sha_of(head) != checked:
+            return 1
+        cmds = [["git", "switch", integ], ["git", "merge", "--squash", checked], ["git", "commit", "-m", title, *refs]]
         if delete_merged():  # team.md -> delete_merged_branches (default no: merged branches stay as history)
             cmds.append(["git", "branch", "-D", head])
         for cmd in cmds:
@@ -5722,16 +6019,20 @@ def merge(argv: list) -> int:
         return 0
     if info["baseRefName"] == rel:
         sys.exit(f"kit: PR targets {rel}; promotions and releases go through `just promote {argv[0]}` (asks the user)")
+    checked = info.get("headRefOid", "")
     rc_check = merge_check(argv)
     if rc_check:
         return rc_check
+    if not checked:
+        sys.exit(f"kit: GitHub did not report PR {argv[0]}'s head commit; nothing was merged")
     head = info["headRefName"]
     style = "--merge" if head == rel else "--squash"
     # team.md -> delete_merged_branches (default no); the integration and release branches are never deleted
     delete = ["--delete-branch"] if head not in (integ, rel) and delete_merged() else []
     rid = classify(head)[1] or (argv[argv.index("--feature") + 1] if "--feature" in argv else "")
     body = ["--body", f"Refs: {rid}\n\nPR #{argv[0]} from {head}"] if rid and style == "--squash" else []
-    rc = subprocess.run(["gh", "pr", "merge", argv[0], style, *delete, *body], cwd=ROOT).returncode
+    # --match-head-commit: GitHub merges only the commit merge-check checked; a push in between makes it refuse
+    rc = subprocess.run(["gh", "pr", "merge", argv[0], style, "--match-head-commit", checked, *delete, *body], cwd=ROOT).returncode
     if rc == 0:
         subprocess.run(["git", "fetch", "-q", "origin"], cwd=ROOT, capture_output=True)
     return rc
@@ -5739,7 +6040,7 @@ def merge(argv: list) -> int:
 
 def t2_signed(feature: str) -> bool:
     f = shared("reviews") / feature / "tests-t2.md"
-    if not f.exists():
+    if not f.exists() or not kit_written(f):
         return False
     v, rows = findings(f)
     return v.startswith("SIGN-OFF") and not open_blockers(rows, {"blocker", "major", "critical", "high"})
@@ -6150,8 +6451,8 @@ def verify_fixes(argv: list) -> int:
             if rid not in ids or "status" not in header:
                 continue
             r = byid.get(rid, {})
-            if r.get("severity") in AUTO_FIX or is_safety(f.name, r):
-                refused.append(f"{rid} ({'blocking' if r.get('severity') in AUTO_FIX else 'security/safety'}: its reviewer re-checks it)")
+            if r.get("severity") not in ("minor", "nit", "low") or is_safety(f.name, r):
+                refused.append(f"{rid} ({'security/safety' if is_safety(f.name, r) else 'not minor/nit/low (' + (r.get('severity') or '?') + ')'}: its reviewer re-checks it)")
                 continue
             cells[header.index("status")] = f" fixed (verified by tech lead at {head_sha[:9]}) "
             lines[i] = "|" + "|".join(cells) + "|"
@@ -6188,10 +6489,8 @@ def deferred_uncarried(feature: str, ref: str = "") -> list:
     reports = ".agents/reports"
     names = [n for n in git("ls-tree", "-r", "--name-only", ref, "--", FEATURE_DIR, reports).split()
              if pathlib.Path(n).name.upper().startswith(feature.upper() + "-") and n.endswith(".md")]
-    record = "\n".join(git("show", f"{ref}:{n}") for n in names)
-    local = [p for d in (FEATURE_DIR, reports) if (ROOT / d).exists() for p in (ROOT / d).glob(f"{feature}-*.md")]
-    record += "\n".join(p.read_text(errors="replace") for p in local)
-    return [x for x in deferred_open(feature) if x[0] not in record]
+    record = "\n".join(git("show", f"{ref}:{n}") for n in names)  # only what is committed on the integration branch
+    return [x for x in deferred_open(feature) if not re.search(rf"(?<![\w-]){re.escape(x[0])}(?![\w-])", record)]
 
 
 def deferred_cmd(argv: list) -> int:
@@ -6469,7 +6768,7 @@ STRICT_FLAGS = {"records-pr": {"--no-push"}, "milestone": {"--file"}, "sync-base
                 "board-archive": set(), "collect-reviews": set(), "approve": {"--branch", "--feature", "--note"},
                 "ship": {"--branch", "--title", "--timeout", "--feature"}, "merge": {"--branch", "--title", "--feature"},
                 "promote": set(), "verify-fixes": {"--branch", "--feature"}, "triage": {"--ref", "--dry-run"},
-                "set": {"--list", "-l"}, "bug-new": {"--feature", "--severity", "--reported-by"}}
+                "set": {"--list", "-l", "--owner-said"}, "bug-new": {"--feature", "--severity", "--reported-by"}}
 
 
 def command_help(cmd: str) -> str:
@@ -6576,7 +6875,300 @@ def owner_questions() -> list:
         holds = [h.strip().upper() for h in m.group(5).split(",") if h.strip() and h.strip().lower() not in ("nothing", "-")]
         out.append({"open": m.group(1) == " ", "id": m.group(2), "meta": meta, "text": m.group(4).strip(),
                     "holds": holds, "answer": (m.group(6) or "").strip()})
+    if out and owner_proof_on():
+        legacy = owner_log_legacy([q["id"] for q in out if not q["open"]])
+        for q in out:  # an answer counts only when it carries the owner's own words, found in a message they typed
+            if not q["open"] and q["id"] not in legacy and not answer_confirmed(q):
+                q["open"], q["unconfirmed"] = True, True
     return out
+
+
+# ---------------------------------------------------------------- the owner's own words (2026-11-30)
+# A UserPromptSubmit hook keeps every message the owner types (`kit.py owner-said --hook`) in the git folder, outside
+# the project files. An answer to an owner question, and a team setting changed by an agent, must quote words from
+# one of those messages; the quote is checked again against Claude Code's own record of the conversation.
+OWNER_LOG = "kit-owner-messages.jsonl"
+
+
+def owner_proof_on() -> bool:
+    return team_setting("owner_answer_proof", "quote").strip().lower() not in ("off", "no")
+
+
+def owner_log() -> pathlib.Path:
+    return common_dir() / OWNER_LOG
+
+
+def _said_norm(s: str) -> str:
+    s = (s or "").replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
+    return re.sub(r"\s+", " ", s).strip().strip("\"'`.!?,;: ").lower()
+
+
+def _whole_sentences(q: str, text: str) -> bool:
+    """`q` is one or more whole sentences of the message (never a piece of one: "ship PR 12" out of
+    "No, do NOT ship PR 12" is not the owner's OK)."""
+    t = re.sub(r"\s+", " ", (text or "").replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"')
+               .replace("\u201d", '"')).strip().lower()
+    parts = [p.strip().strip("\"'`.!?,;: ") for p in re.split(r"(?<=[.!?;])\s+|\s+-\s+|\n+", t) if p.strip()]
+    for i in range(len(parts)):
+        for j in range(i, len(parts)):
+            if " ".join(parts[i:j + 1]) == q or ". ".join(parts[i:j + 1]) == q:
+                return True
+    return False
+
+
+def _said_sha(s: str) -> str:
+    import hashlib
+    return hashlib.sha256(_said_norm(s).encode()).hexdigest()[:12]
+
+
+def _owner_log_rows() -> list:
+    f = owner_log()
+    rows = []
+    for line in f.read_text(errors="replace").splitlines() if f.exists() else []:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def owner_log_legacy(closed_now: list) -> set:
+    """Questions answered before the owner's messages were kept: they stay answered. Fixed the first time the log
+    is made, so a question closed later by hand can't join them."""
+    rows = _owner_log_rows()
+    if not rows:
+        try:
+            owner_log().parent.mkdir(parents=True, exist_ok=True)
+            with owner_log().open("a") as fh:
+                fh.write(json.dumps({"legacy_closed": sorted(closed_now),
+                                     "at": dt.datetime.now().isoformat(timespec="seconds")}) + "\n")
+        except OSError:
+            pass
+        return set(closed_now)
+    return set(next((r.get("legacy_closed") for r in rows if "legacy_closed" in r), []) or [])
+
+
+def owner_said_hook(argv: list) -> int:
+    """UserPromptSubmit hook: keep the message the owner just typed. Never blocks, prints nothing."""
+    try:
+        data = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return 0
+    text = data.get("prompt") or ""
+    if data.get("agent_id") or not text.strip():
+        return 0
+    owner_log_legacy([q["id"] for q in owner_questions_raw() if not q["open"]]) if not owner_log().exists() else None
+    try:
+        with owner_log().open("a") as fh:
+            fh.write(json.dumps({"at": dt.datetime.now().isoformat(timespec="seconds"), "text": text[:8000],
+                                 "session": data.get("session_id") or "",
+                                 "transcript": data.get("transcript_path") or ""}) + "\n")
+    except OSError:
+        pass
+    return 0
+
+
+def owner_questions_raw() -> list:
+    """The question file as written, without checking answers (used only to start the owner's message log)."""
+    f = shared(OWNER_Q)
+    return [{"id": m.group(2), "open": m.group(1) == " "} for m in
+            (Q_LINE.match(l.strip()) for l in (f.read_text(errors="replace").splitlines() if f.exists() else [])) if m]
+
+
+def _transcript_has(path: str, text: str) -> bool:
+    """Claude Code's own record of the conversation has a message the person typed that contains `text`."""
+    want = _said_norm(text)[:300]
+    try:
+        fh = open(path, errors="replace")
+    except OSError:
+        return False
+    with fh:
+        for line in fh:
+            if '"user"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
+                continue
+            c = (e.get("message") or {}).get("content")
+            parts = [c] if isinstance(c, str) else [x.get("text", "") for x in c or [] if isinstance(x, dict) and x.get("type") == "text"]
+            if any(want and want in _said_norm(p_) for p_ in parts):
+                return True
+    return False
+
+
+def owner_said_problem(quote: str, since: str = "") -> str:
+    """"" when `quote` is the owner's own words from a message they typed at or after `since` (ISO time); else why not."""
+    q = _said_norm(quote)
+    if not q:
+        return "give the owner's own words with --quote (copy them from their message)"
+    rows = [r for r in _owner_log_rows() if "text" in r]
+    if not rows:
+        return ("no message from the owner is on record yet (the kit keeps them from now on: ask the owner, and "
+                "quote their reply)")
+    for r in rows:
+        if since and r.get("at", "") < since[:16]:
+            continue
+        said = _said_norm(r["text"])
+        if not (q == said or _whole_sentences(q, r["text"])):
+            continue
+        tp = r.get("transcript") or ""
+        if tp and pathlib.Path(tp).is_file() and not _transcript_has(tp, r["text"]):
+            continue  # the kit's copy and Claude Code's record disagree: not the owner's words
+        return ""
+    when = f" since {since[:16].replace('T', ' ')}" if since else ""
+    return (f"those words are not in any message the owner typed{when}. Ask the owner and quote their reply exactly "
+            "(a short reply like \"2\" must be their whole message)")
+
+
+OWNER_OKS = "kit-owner-oks.jsonl"
+OK_KINDS = ("plan", "pr", "branch", "dependency", "budget")
+
+
+def owner_ok_cmd(argv: list) -> int:
+    """Manager: note the owner's OK, quoting their words: `owner-ok plan F14`, `owner-ok pr 215` (a PR that changes the
+    team's rules), `owner-ok dependency F14`, `owner-ok budget F14`. Checked like an answer to an owner question."""
+    usage = 'usage: kit.py owner-ok plan|pr|branch|dependency|budget <id> --quote "<the owner\'s exact words>"'
+    if len(argv) < 2 or argv[0] not in OK_KINDS or "--quote" not in argv:
+        sys.exit(usage)
+    kind, oid = argv[0], argv[1].lstrip("#")
+    quote = argv[argv.index("--quote") + 1] if argv.index("--quote") + 1 < len(argv) else ""
+    since = (dt.datetime.now() - dt.timedelta(hours=24)).isoformat(timespec="minutes")
+    why = owner_said_problem(quote, since)
+    if why:
+        print(f"owner-ok: NOT noted - {why}.\n{usage}")
+        return 1
+    sha = ""
+    if kind == "pr":
+        sha = pr_info(oid).get("headRefOid", "")
+    elif kind == "branch":
+        sha = sha_of(oid)
+    row = {"kind": kind, "id": oid.upper() if kind in ("plan", "dependency", "budget") else oid, "sha": sha,
+           "quote": " ".join(quote.split()), "at": dt.datetime.now().isoformat(timespec="seconds")}
+    with (common_dir() / OWNER_OKS).open("a") as fh:
+        fh.write(json.dumps(row) + "\n")
+    print(f"owner-ok: the owner's OK for {kind} {oid} is noted" + (f" (at commit {sha[:9]})" if sha else ""))
+    return 0
+
+
+def owner_oks(kind: str, oid: str) -> list:
+    f = common_dir() / OWNER_OKS
+    out = []
+    if not f.exists():  # the first time: plans that already exist were approved the old way, in conversation
+        d = main_root() / ".agents" / "plans"
+        ids = sorted({x.upper() for p in (d.glob("*.md") if d.is_dir() else [])
+                      for m in [re.match(r"^([A-Za-z]+-?\d+)", p.stem)] for x in ([p.stem] + ([m.group(1)] if m else [])) if x})
+        try:
+            f.write_text(json.dumps({"legacy_plans": ids, "at": dt.datetime.now().isoformat(timespec="seconds")}) + "\n")
+        except OSError:
+            pass
+    if kind == "plan":
+        try:
+            first = json.loads((f.read_text(errors="replace").splitlines() or ["{}"])[0])
+        except (OSError, ValueError):
+            first = {}
+        if str(oid).upper() in (first.get("legacy_plans") or []):
+            return [{"kind": "plan", "id": oid, "legacy": True}]
+    for line in f.read_text(errors="replace").splitlines() if f.exists() else []:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("kind") == kind and str(r.get("id", "")).upper() == str(oid).upper():
+            since = (dt.datetime.fromisoformat(r.get("at", "2000-01-01")) - dt.timedelta(hours=24)).isoformat(timespec="minutes")
+            if not owner_said_problem(r.get("quote", ""), since):
+                out.append(r)
+    return out
+
+
+def approval_row(prefix: str) -> str:
+    """The value of an Approvals-table row in team.md ('yes', 'no', 'always ...'), '' when the row is missing."""
+    p = policy_root() / ".agents" / "team.md"
+    for line in p.read_text(errors="replace").splitlines() if p.exists() else []:
+        cells = [c.strip() for c in split_row(line)]
+        if len(cells) >= 2 and cells[0].lower().startswith(prefix):
+            return cells[1].lower()
+    return ""
+
+
+def gated_files(stats: list) -> list:
+    return [p for _, _, p in stats if matches(p, OWNER_GATED)]
+
+
+def rule_change_checks(stats: list, pr_no: str, head: str, h_sha: str) -> list:
+    """merge-check line: a PR that changes the team's rules has the owner's own OK for its current rule changes."""
+    if team_setting("owner_ok_rule_changes", "yes").lower() in ("no", "off"):
+        return []
+    files = gated_files(stats)
+    if not files:
+        return []
+    oks = owner_oks("pr", pr_no) if pr_no else owner_oks("branch", head)
+    for r in oks:
+        s = r.get("sha", "")
+        if s and sha_of(s) and (s == h_sha or (is_ancestor(s, h_sha) and not
+                                [f for f in changed_files(s, h_sha) if matches(f, OWNER_GATED)])):
+            return [("owner OK'd the rule changes", True, f"at {s[:9]}")]
+    return [("owner OK'd the rule changes", False, f"changes the team's rules ({', '.join(files[:4])}): ask the owner, then "
+             f"`just owner-ok {'pr ' + pr_no if pr_no else 'branch ' + head} --quote \"<their words>\"`")]
+
+
+def _lock_names(ref: str) -> set:
+    """Package names in the lock files at ref (Cargo.lock, uv/poetry locks, pnpm-lock, package-lock)."""
+    names = set()
+    files = [f for f in git("ls-tree", "-r", "--name-only", ref).split("\n") if re.search(
+        r"(^|/)(Cargo\.lock|uv\.lock|poetry\.lock|pnpm-lock\.yaml|package-lock\.json)$", f)]
+    for f in files:
+        text = git("show", f"{ref}:{f}")
+        if f.endswith((".lock",)) and not f.endswith("yarn.lock"):
+            names |= {f"{f}:{m}" for m in re.findall(r'^name = "([^"]+)"', text, re.M)}
+        elif f.endswith("pnpm-lock.yaml"):
+            names |= {f"{f}:{m}" for m in re.findall(r"^  '?/?((?:@[^/\s]+/)?[^@\s/']+)@", text, re.M)}
+        elif f.endswith("package-lock.json"):
+            names |= {f"{f}:{m}" for m in re.findall(r'"node_modules/((?:@[^/"]+/)?[^/"]+)"', text)}
+    return names
+
+
+def dependency_checks(feature: str, base: str, head: str) -> list:
+    """merge-check line: no new package arrives without the owner's OK (team.md Approvals: new dependency = yes)."""
+    if not approval_row("new dependency").startswith(("yes", "always")):
+        return []
+    new = sorted(_lock_names(head) - _lock_names(base))
+    if not new:
+        return []
+    if owner_oks("dependency", feature):
+        return [("owner OK'd the new dependencies", True, ", ".join(n.split(":")[1] for n in new[:5]))]
+    return [("owner OK'd the new dependencies", False, f"new packages {', '.join(n.split(':')[1] for n in new[:6])}: "
+             f"ask the owner, then `just owner-ok dependency {feature} --quote \"<their words>\"`")]
+
+
+def kind_checks(kind: str, feature: str, stats: list) -> list:
+    """merge-check lines: the branch type fits the change, and work branches name their feature or bug."""
+    if team_setting("kind_matches_change", "yes").lower() in ("no", "off"):
+        return []
+    out = []
+    src = (stack().get("test_check") or {}).get("source_globs", [])
+    tests = test_globs_all()
+    prod = [p for _, _, p in stats if src and matches(p, src) and not matches(p, tests)]
+    if kind not in ("feat", "fix", "refactor", "perf") and prod:
+        out.append(("branch type fits the change", False, f"a {kind or 'untyped'} branch changes production code "
+                    f"({', '.join(prod[:3])}): use feat/ or fix/ so the tester, pre-PR and record rules apply"))
+    if kind in ("feat", "fix", "refactor", "perf") and not ID_RE.match(feature or ""):
+        out.append(("feature or bug id known", False, f"{feature or '(none)'} is not an id like F12 or B3: name the branch "
+                    f"{kind}/F<n>-slug"))
+    return out
+
+
+def answer_confirmed(q: dict) -> bool:
+    words = q_words(q["id"])
+    return bool(words) and q["meta"].get("said") == _said_sha(words) and not owner_said_problem(words, q["meta"].get("asked", ""))
+
+
+def q_words(qid: str) -> str:
+    f = shared("owner-input", "questions", f"{qid}.md")
+    m = re.search(r"^Owner's words: (.*)$", f.read_text(errors="replace"), re.M) if f.exists() else None
+    return m.group(1).strip() if m else ""
 
 
 def write_owner_questions(qs: list) -> None:
@@ -6663,9 +7255,18 @@ def ask_owner(argv: list) -> int:
 
 def answered_cmd(argv: list) -> int:
     """Manager: the owner answered. Closes the question, notes the decision, and frees the work it held."""
-    if len(argv) < 2 or not re.fullmatch(r"[Qq]\d+", argv[0]):
-        sys.exit('usage: kit.py answered Q<n> "<the owner\'s answer in a few words>"')
-    qid, answer = argv[0].upper(), " ".join(argv[1:]).replace("|", "/").strip()
+    usage = ('usage: kit.py answered Q<n> --quote "<the owner\'s exact words from their message>" ["<their answer in a few '
+             'words>"]')
+    quote = ""
+    if "--quote" in argv:
+        i = argv.index("--quote")
+        if i + 1 >= len(argv):
+            sys.exit(usage)
+        quote, argv = argv[i + 1], argv[:i] + argv[i + 2:]
+    if not argv or not re.fullmatch(r"[Qq]\d+", argv[0]) or (len(argv) < 2 and not quote):
+        sys.exit(usage)
+    qid = argv[0].upper()
+    answer = (" ".join(argv[1:]) or quote).replace("|", "/").replace("\n", " ").strip()
     qs = owner_questions()
     q = next((x for x in qs if x["id"] == qid), None)
     if not q:
@@ -6673,6 +7274,18 @@ def answered_cmd(argv: list) -> int:
     if not q["open"]:
         print(f"answered: {qid} was already closed ({q['answer']})")
         return 0
+    if owner_proof_on():
+        why = owner_said_problem(quote, q["meta"].get("asked", ""))
+        if why:
+            print(f"answered: {qid} NOT closed - {why}.\n{usage}")
+            return 1
+        f = shared("owner-input", "questions", f"{qid}.md")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        body = f.read_text(errors="replace") if f.exists() else f"# {qid}\n"
+        body = re.sub(r"^Owner's words: .*\n?", "", body, flags=re.M)
+        f.write_text(body.rstrip("\n") + "\n\nOwner's words: " + " ".join(quote.split()) + "\n")
+        q["meta"]["said"] = _said_sha(" ".join(quote.split()))
+    q.pop("unconfirmed", None)
     q["open"], q["answer"] = False, answer
     q["meta"]["answered"] = dt.datetime.now().isoformat(timespec="minutes")
     write_owner_questions(qs)
@@ -7048,7 +7661,59 @@ def tester_tests_problems(feature: str, n: str, base: str, head: str) -> tuple:
     return "", [f for f in changed_files(tip, head) if f in theirs]
 
 
-SLOT_TOOLS = {"cargo", "pnpm", "npm", "npx", "pnpx", "yarn", "bun", "node", "tsc", "vitest", "playwright", "jest", "rustc"}
+SLOT_TOOLS = {"cargo", "pnpm", "npm", "yarn", "bun", "node", "tsc", "vitest", "playwright", "jest", "rustc"}
+JS_SCRIPT_RUNNERS = {"pnpm", "npm", "yarn", "bun"}
+JS_OPTS_WITH_ARG = {"-C", "--dir", "--prefix", "--filter", "-F", "--cwd", "-w", "--workspace"}
+SLOT_CARGO = set(CARGO_ALLOWED) | {"llvm-cov", "run"}
+
+
+def slot_refusal(args: list) -> str:
+    """Why `kit.py slot` won't run this (empty = fine). A build slot runs builds and tests: never inline code, package
+    downloads, installs, or a program run that the project's own recipes don't run (2026-11-30)."""
+    tool = os.path.basename(args[0])
+    if tool not in SLOT_TOOLS and not (tool.startswith("cargo-") and tool in ("cargo-nextest", "cargo-llvm-cov")):
+        return f"only builds and tests run in a build slot ({', '.join(sorted(SLOT_TOOLS))})"
+    if tool == "cargo":
+        sub = next((a for a in args[1:] if not a.startswith(("-", "+"))), "")
+        if sub not in SLOT_CARGO:
+            return f"cargo {sub or '?'} doesn't run in a build slot (only {', '.join(sorted(SLOT_CARGO))})"
+        for a in args[1:args.index("--") if "--" in args else len(args)]:
+            if a.startswith(("--config", "-Z")):
+                return f"--config and -Z are not allowed before -- (got {a!r})"
+        if sub == "nextest" and not any(a in NEXTEST_ALLOWED for a in args[2:]):
+            return f"nextest must be followed by one of: {', '.join(NEXTEST_ALLOWED)}"
+        if sub == "run":
+            allowed = stack().get("slot_run_allowed") or []
+            if not any(all(x in args for x in pat) for pat in allowed):
+                return ("`cargo run` runs only the program runs listed in stack.json slot_run_allowed (the project's own "
+                        "recipes, e.g. on fixtures); run apps through their recipes")
+    if tool == "node":
+        rest = args[1:]
+        if any(a in ("-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--input-type", "-i",
+                     "--interactive", "--loader", "--experimental-loader") or a.startswith(("--eval=", "--require=",
+                     "--import=", "--loader=")) for a in rest) or not any(not a.startswith("-") for a in rest):
+            return "node runs a test or build script file in a build slot, never inline code"
+        script = next(a for a in rest if not a.startswith("-"))
+        if not re.search(r"(^|/)node_modules/", script):
+            return "node runs a tool from node_modules in a build slot (e.g. node_modules/vitest/vitest.mjs)"
+    if tool in JS_SCRIPT_RUNNERS:
+        i, words = 1, []
+        while i < len(args):
+            a = args[i]
+            if a in JS_OPTS_WITH_ARG:
+                i += 2
+                continue
+            if not a.startswith("-"):
+                words.append(a)
+            i += 1
+        first = words[0] if words else ""
+        if first in ("run", "run-script"):
+            first = words[1] if len(words) > 1 else ""
+        bad = {"exec", "dlx", "x", "create", "add", "install", "i", "ci", "remove", "rm", "uninstall", "update", "up",
+               "upgrade", "link", "publish", "pack", "patch", "patch-commit", "env", "config", "set", "init", "import"}
+        if not first or first in bad:
+            return f"{tool} {first or '(nothing)'} doesn't run in a build slot: only a package.json script (test, build, typecheck...)"
+    return ""
 
 
 def slot_cmd(argv: list) -> int:
@@ -7057,16 +7722,10 @@ def slot_cmd(argv: list) -> int:
     args = argv[1:] if argv[:1] == ["--"] else argv
     if not args:
         sys.exit("usage: kit.py slot -- <command ...>   e.g. kit.py slot -- pnpm -C web test:ci")
-    tool = os.path.basename(args[0])
-    if tool not in SLOT_TOOLS and not tool.startswith("cargo-"):
-        print(f"slot: only builds and tests run in a build slot ({', '.join(sorted(SLOT_TOOLS))}); "
-              f"run {tool!r} directly instead", file=sys.stderr)
+    refused = slot_refusal(args)
+    if refused:
+        print(f"slot: refused - {refused}; nothing was run", file=sys.stderr)
         return 2
-    if tool == "cargo":
-        for a in args[1:args.index("--") if "--" in args else len(args)]:
-            if a.startswith(("--config", "-Z")):
-                print(f"slot: --config and -Z are not allowed before -- (got {a!r})", file=sys.stderr)
-                return 2
     import contextlib
     slot = BuildSlot("slot " + os.path.basename(args[0]))
     with contextlib.redirect_stdout(sys.stderr):  # the command's own output may be redirected to a file
@@ -7081,14 +7740,96 @@ def slot_cmd(argv: list) -> int:
         slot.__exit__(None, None, None)
 
 
+GIT_HOOKS = ("reference-transaction", "pre-push")
+GIT_HOOK_MARK = "# kit git lock (installed by kit.py git-hooks)"
+
+
+def git_hook_text(name: str) -> str:
+    return f"""#!/bin/sh
+{GIT_HOOK_MARK}; see .claude/kit/git_ref_guard.py. team.md push_hook = no turns it off.
+here="$(cd "$(dirname "$0")" && pwd)"
+input="$(cat)"
+if [ -x "$here/{name}.kit-chained" ]; then
+  printf '%s\\n' "$input" | "$here/{name}.kit-chained" "$@" || exit $?
+fi
+common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || exit 0
+guard="$common/../.claude/kit/git_ref_guard.py"
+[ -f "$guard" ] || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+printf '%s\\n' "$input" | python3 "$guard" {name} "$@"
+"""
+
+
+def git_hooks_cmd(argv: list) -> int:
+    """`kit.py git-hooks [--install] [--quiet]`: the git-level lock on the protected branches (2026-11-30). Shows
+    whether git's reference-transaction and pre-push hooks run git_ref_guard.py; --install puts them in place (an
+    existing hook of your own is kept and still runs first, as <name>.kit-chained)."""
+    quiet = "--quiet" in argv
+    if team_setting("push_hook", "yes").lower() in ("no", "off", "false", "0", "-"):
+        if not quiet:
+            print("git hooks: off (team.md push_hook = no)")
+        return 0
+    if git("config", "core.hooksPath").strip():  # a hooks folder shared with the team or every repo: never edited by us
+        print("git hooks: not installed - core.hooksPath is set, so git's hooks live in a folder shared with your team "
+              "or your other repos. Add `python3 .claude/kit/git_ref_guard.py <hook> \"$@\"` to its pre-push and "
+              "reference-transaction hooks yourself, or set team.md push_hook = no.")
+        return 1
+    path = git("rev-parse", "--path-format=absolute", "--git-path", "hooks").strip()
+    if not path:
+        return 0 if quiet else 1
+    hooks = pathlib.Path(path)
+    missing = [n for n in GIT_HOOKS if GIT_HOOK_MARK not in ((hooks / n).read_text(errors="replace")
+                                                            if (hooks / n).exists() else "")]
+    if "--install" in argv and missing:
+        hooks.mkdir(parents=True, exist_ok=True)
+        clash = [n for n in missing if (hooks / n).exists() and (hooks / f"{n}.kit-chained").exists()]
+        if clash:  # never overwrite the hook of yours that we chained before
+            print(f"git hooks: not installed - {', '.join(clash)} was replaced after the kit chained the original "
+                  f"({', '.join(c + '.kit-chained' for c in clash)}); merge them by hand, then run git-hooks --install")
+            return 1
+        for n in missing:
+            f = hooks / n
+            if f.exists():
+                os.replace(f, hooks / f"{n}.kit-chained")
+            f.write_text(git_hook_text(n))
+            f.chmod(0o755)
+        print(f"git hooks: installed {', '.join(missing)} in {hooks}")
+        return 0
+    if missing:
+        print(f"git hooks: missing {', '.join(missing)} in {hooks} - run `python3 .claude/kit/kit.py git-hooks --install`")
+        return 1
+    if not quiet:
+        print(f"git hooks: in place ({hooks})")
+    return 0
+
+
 def _new_cmds() -> dict:
     """Commands added in the 2026-11-29 upgrade (one table instead of more `if cmd ==` lines)."""
     return {"ask-check": ask_check, "backlog": backlog_cmd, "pre-pr": pre_pr_cmd, "slice-checklist": slice_checklist_cmd, "slice-ready": slice_ready_cmd, "checklist-learn": checklist_learn,
             "ask-owner": ask_owner, "answered": answered_cmd, "waiting": waiting_cmd, "catch-up": catch_up,
-            "test-brief": test_brief, "take-tests": take_tests, "slot": slot_cmd}
+            "test-brief": test_brief, "take-tests": take_tests, "slot": slot_cmd, "owner-said": owner_said_hook,
+            "owner-ok": owner_ok_cmd, "git-hooks": git_hooks_cmd}
 
 
 def main(argv: list) -> int:
+    import time
+    start = time.time()
+    stamp = bool(argv) and argv[0] not in ("collect-reviews", "notes-sync", "handover", "owner-said", "--help", "-h")
+    try:
+        before = review_snapshot() if stamp else {}
+    except Exception:  # noqa: BLE001
+        before = None
+    try:
+        return _main(argv)
+    finally:
+        if stamp:
+            try:
+                stamp_review_writes(start, before)
+            except Exception:  # noqa: BLE001 - noting fingerprints must never break a command
+                pass
+
+
+def _main(argv: list) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SessionStart and SubagentStart: give every agent (and the manager) the owner's standing rules from
 # .agents/owner-rules.md and the current work mode, so they never depend on the manager retyping them.
-# Agents listed in team.md owner_rules_skip (default build-runner, cicd) get no owner rules.
+# Agents listed in team.md owner_rules_skip (default build-runner) get no owner rules.
 # At SessionStart the manager also gets the open questions waiting on the owner (.agents/owner-questions.md), to remind them.
 # Prints nothing when there is nothing to add. Never blocks.
 input=$(cat)
@@ -19,7 +19,9 @@ team = root / ".agents" / "team.md"
 team_text = team.read_text(errors="replace") if team.exists() else ""
 # Agents that never decide how the app behaves (team.md owner_rules_skip) don't need the owner's product rules.
 m = re.search(r"^\|\s*owner_rules_skip\s*\|\s*([^|]*)\|", team_text, re.M)
-skip = {x.strip(" `") for x in (m.group(1) if m else "build-runner, cicd").split(",") if x.strip(" `-")}
+skip = {x.strip(" `") for x in (m.group(1) if m else "build-runner").split(",") if x.strip(" `-")}
+# reviewers, leads and developers always get the owner's rules: they decide or check how the app behaves (2026-11-30)
+skip = {x for x in skip if not re.search(r"review|guardian|tech-lead|architect|manager|^dev-|tester|strategist", x)}
 parts = []
 rules = root / ".agents" / "owner-rules.md"
 if rules.exists() and not (event == "SubagentStart" and agent in skip):

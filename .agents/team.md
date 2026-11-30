@@ -226,6 +226,24 @@ passes (reviewers' verdicts, CI checks, target branch). The release branch only 
 
 | require_merge_approval | yes |
 | records_extra_globs | docs/strategy/**, .claude/agent-memory/** |
+| kit_auto_merge | yes |
+## Safety locks (2026-11-30; read live)
+
+Each lock closes a way around the rules above. Agents can't change this section: `just set` needs your own words
+when an agent runs it, and agents can't edit this file directly. You can always edit it by hand.
+
+| setting | value |
+|---|---|
+| owner_answer_proof | quote |
+| reviews_from_kit_only | yes |
+| owner_ok_rule_changes | yes |
+| protect_rule_files | yes |
+| role_commands | yes |
+| allow_builtin_agents | no |
+| push_hook | yes |
+| kind_matches_change | yes |
+| required_ci_checks | - |
+
 ## Approvals (manager asks the user before)
 
 | checkpoint | required |

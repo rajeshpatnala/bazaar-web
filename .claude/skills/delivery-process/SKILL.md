@@ -128,7 +128,10 @@ the owner can do go in the board's "Owner actions" list (`just status` shows the
 
 ## 6. Owner rules
 A correction that could recur: one line in `.agents/owner-rules.md` (max 20; a hook gives it to every agent), search
-the whole product for the same pattern once, fix every instance in one dispatch.
+the whole product for the same pattern once, fix every instance in one dispatch. Only the manager adds it, with the Edit
+tool: Claude Code then asks the owner to approve the change (team.md protect_rule_files), so a rule is never added
+without them. Plans: when team.md Approvals says plan = yes, record the owner's OK with
+`just owner-ok plan <F> --quote "<their words>"` before the first slice starts.
 
 ## 7. Records and bugs
 Features `F<n>`, bugs `B<n>`; feature records in `docs/features/`, bug records in `docs/bugs/`, both required by
