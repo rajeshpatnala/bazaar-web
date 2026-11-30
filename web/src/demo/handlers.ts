@@ -1,13 +1,15 @@
 /**
- * Demo answers: a list of its own, over the invented dataset in `./data` (the mock fixtures stay as they are).
+ * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Approve, the kill switch and
+ * the alarm answer from demo code. All figures are invented.
  * The last handlers answer every other `/api` and `/auth` request, so none can leave the browser.
  */
 import { http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
+import type { ApprovalResult } from "../features/orders/types";
+import { accountHandlers } from "../mocks/account";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
-import { demoApprovals, demoApproveAnswer, demoPreview } from "./data/approvals";
-import { demoIdeasResponse } from "./data/ideas";
-import { demoOverview } from "./data/overview";
+import { ideasHandlers } from "../mocks/ideas";
+import { ordersHandlers } from "../mocks/orders";
 import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./data/safety";
 
 type S = components["schemas"];
@@ -24,7 +26,13 @@ const notInDemo = () =>
     detail: "This is not part of the demo. Nothing was sent to the app's server.",
   });
 
-const kill = (a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : problem(a.body));
+/** Fits the dialog's "Not approved. " prefix. The same in every state: the demo records nothing. */
+const demoApproveAnswer: ApprovalResult = {
+  status: "rejected",
+  message: "Demo only: nothing was sent or recorded.",
+};
+
+const kill =(a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : problem(a.body));
 
 export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/auth/me", () => HttpResponse.json<S["AuthMeDto"]>(authMeFixture)),
@@ -32,15 +40,11 @@ export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  http.get("/api/v1/ideas", () => HttpResponse.json(demoIdeasResponse())),
-  http.get("/api/v1/overview", () => HttpResponse.json(demoOverview())),
-  http.get("/api/v1/approvals", () => HttpResponse.json<S["ApprovalListDto"]>(demoApprovals())),
-  http.post<{ id: string }>("/api/v1/ideas/:id/paper-preview", ({ params }) => {
-    const preview = demoPreview(params.id);
-    return preview ? HttpResponse.json(preview) : problem(problemFixture(404, "not_found"));
-  }),
-  // Records nothing, whatever the id, the kill switch or the expiry.
-  http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json(demoApproveAnswer)),
+  // Ahead of ordersHandlers, whose approve answer claims a record. Records nothing, in any state.
+  http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json<ApprovalResult>(demoApproveAnswer)),
+  ...ideasHandlers,
+  ...ordersHandlers,
+  ...accountHandlers,
   http.get("/api/v1/killswitch", () => HttpResponse.json<S["KillSwitchDto"]>(demoKillSwitch())),
   http.post("/api/v1/killswitch/engage", async ({ request }) => kill(demoEngage(await request.text()))),
   http.post("/api/v1/killswitch/release", async ({ request }) => kill(demoRelease(await request.text()))),
