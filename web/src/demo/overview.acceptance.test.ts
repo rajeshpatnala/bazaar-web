@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { allBodies, claimProblems, isText, present, previewProblems } from "./test/checkers";
-import { call, get, type Json, loadDemo, NOW } from "./test/demo";
+import { get, type Json, loadDemo, NOW } from "./test/demo";
 
 const SYMBOLS = ["HDFCBANK", "HINDUNILVR", "INFY", "MARUTI", "RELIANCE"];
 
