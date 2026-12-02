@@ -8315,8 +8315,17 @@ def _legacy_plan_ok(oid: str) -> bool:
         return False
     h = (first.get("legacy_plan_hashes") or {}).get(str(oid).upper(), "")
     cur = plan_path(oid)  # the plan the kit reads for this id must be that same unchanged file
-    return bool(h) and any(fid == str(oid).upper() and _file_hash(p) == h and (cur is None or cur.resolve() == p.resolve())
+    return bool(h) and any(fid == str(oid).upper() and _file_hash(p) == h and (cur is None or _same_file(cur, p))
                            for fid, p in _plan_files())
+
+
+def _same_file(a: pathlib.Path, b: pathlib.Path) -> bool:
+    """One file on disk, whatever letter case named it: on macOS `bz-522.md` opens `BZ-522.md` but keeps its own
+    spelling when resolved, so names are not compared (2026-12-02)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def owner_oks(kind: str, oid: str) -> list:

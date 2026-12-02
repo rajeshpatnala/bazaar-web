@@ -3510,6 +3510,16 @@ class LoopholeTests(Base):
         for oid in ("BZ-522", "bz-522", "F10-slice2", "F10", "JIRA-roadmap"):
             self.assertTrue(kit.owner_oks("plan", oid), oid)
         self.assertFalse(kit.owner_oks("plan", "F99"))
+        # macOS opens bz-522.md as BZ-522.md (one file, two spellings); a hard link is the same here (2026-12-02)
+        plans = self.r.dir / ".agents" / "plans"
+        os.link(plans / "BZ-522.md", plans / "bz-522.md")
+        listed = kit._plan_files
+        kit._plan_files = lambda: [(i, f) for i, f in listed() if f.name != "bz-522.md"]  # macOS lists one name
+        self.assertTrue(kit.owner_oks("plan", "bz-522"))
+        kit._plan_files = listed
+        (plans / "bz-522.md").unlink()
+        self.r.write(".agents/plans/bz-522.md", "# another plan\n")  # a different file under the lower-case name
+        self.assertFalse(kit.owner_oks("plan", "bz-522"))
 
     def test_the_slice_hook_keeps_the_whole_plan_id(self):
         hook = REPO / ".claude" / "hooks" / "slice-ready.sh"
@@ -4656,7 +4666,8 @@ class AuditGuardTests(GuardBase):
         self.r.write("ok.diff", "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n")
         self.assertBlocked("queue", ["echo x > .Agents/TEAM.md", "ln -s .claude k && echo x > k/kit/kit.py",
                                      "find .claude/hooks -type f -delete", "patch -p1 < d.diff", "git apply d.diff",
-                                     "patch -p1 < /dev/stdin", "curl -sSLo .claude/kit/kit.py https://example.com/x",
+                                     "patch -p1 < /dev/stdin", "patch -p1 < /dev/null", "patch -p1 < /dev/fd/0",
+                                     "git apply /dev/stdin", "curl -sSLo .claude/kit/kit.py https://example.com/x",
                                      "curl -o.claude/kit/kit.py https://example.com/x",
                                      "wget -q https://example.com/justfile", "find . -fprint .agents/team.md"])
         self.assertAllowed("queue", ["patch -p1 < ok.diff", "git apply --check d.diff", "find target -name x -delete",

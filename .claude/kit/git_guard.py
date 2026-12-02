@@ -1743,7 +1743,13 @@ def patch_problem(c: Cmd, base: str, main: pathlib.Path, caller: str) -> str:
         return "a patch the guard can't read, applied in the main checkout" if in_main else ""
     for f in files:
         try:
-            text = resolve(f, base).read_text(errors="replace")
+            src = resolve(f, base)
+            # only a plain file can be read as what the patch will see: /dev/stdin, /dev/fd/N, a pipe or a device
+            # gives the guard its own (empty) input, not the patch's - on macOS /dev/stdin reads as empty, not as an
+            # error (2026-12-02)
+            if not src.is_file():
+                raise OSError("not a plain file")
+            text = src.read_text(errors="replace")
         except OSError:
             return "a patch the guard can't read, applied in the main checkout" if in_main else ""
         names = re.findall(r"^(?:\+\+\+|---) (?:[ab]/)?(\S+)", text, re.M) + \
