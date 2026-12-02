@@ -174,6 +174,15 @@ def row(i, sev, loc="src/lib.rs:1", issue="a problem", fix="change it", status="
     return [i, sev, loc, issue, "why", fix, status, dec]
 
 
+def _case_insensitive_fs():
+    with tempfile.TemporaryDirectory() as d:
+        pathlib.Path(d, "Probe.md").write_text("x")
+        return pathlib.Path(d, "probe.md").exists()
+
+
+NEEDS_CLAUDE = unittest.skipUnless(shutil.which("claude"), "needs the claude program on PATH")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.r = KitRepo()
@@ -2460,6 +2469,7 @@ class RecheckTests(Base):
             {"name": "code", "verdict": "APPROVE", "previous": [{"id": "CR-1-1", "status": "fixed"}], "findings": []}]}))
         return self.r.kit("envelope", "--branch", self.b, "--feature", "F1")
 
+    @NEEDS_CLAUDE
     def test_one_call_recheck_covers_code_and_leaves_risk_to_its_reviewer(self):
         rc, out = self.run_recheck()
         self.assertIn("Still to re-check: risk-guardian", out)
@@ -2468,12 +2478,14 @@ class RecheckTests(Base):
         self.assertIn("test in the change: NO", msg)
         self.assertNotIn("'risk'", msg)
 
+    @NEEDS_CLAUDE
     def test_verify_by_missing_keeps_the_finding_open(self):
         rc, out = self.run_recheck()
         code = (self.r.dir / ".agents/reviews/F1/feat-F1-rc/code-review.md").read_text()
         self.assertIn("not fixed (its verify-by test is not in the change)", code)
         self.assertIn("Verdict: REQUEST CHANGES", code)
 
+    @NEEDS_CLAUDE
     def test_envelope_answer_with_unknown_values_writes_nothing(self):
         before = (self.r.dir / ".agents/reviews/F1/feat-F1-rc/code-review.md").read_text()
         for bad in ({"severity": "urgent", "file_line": "src/lib.rs:1", "issue": "x", "fix": "y"},
@@ -2520,6 +2532,7 @@ class RecheckTests(Base):
         self.assertEqual(rc, 0, out)
         self.assertIn("envelope feat-F1-rc: code", out)
 
+    @NEEDS_CLAUDE
     def test_verify_by_present_lets_it_close(self):
         self.r.git("switch", "-q", self.b)
         self.r.write("tests/a_test.rs", "#[test] fn returns_three() { assert_eq!(3, 3); }\n")
@@ -3067,6 +3080,7 @@ class ReviewFixTests(Base):
         self.assertEqual(len(lines), 1, lines)
 
     # --- 4: round 2 security
+    @NEEDS_CLAUDE
     def test_round_two_security_keeps_its_reviewer_on_a_sensitive_pr_and_one_calls_obey_the_switch(self):
         self.r.set("review_rounds", "fixes-only")
         fake = self.r.dir.parent / f"{self.r.dir.name}-env.json"
@@ -3495,6 +3509,7 @@ class LoopholeTests(Base):
         rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
         self.assertNotIn("review rounds within the limit", out)
 
+    @unittest.skipIf(_case_insensitive_fs(), "needs a case-sensitive file system")
     def test_plans_approved_before_the_upgrade_keep_going_whatever_their_ids(self):
         for name in ("BZ-522.md", "F10-slice2.md", "JIRA-roadmap.md"):
             self.r.write(f".agents/plans/{name}", "# plan\n")
