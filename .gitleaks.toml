@@ -1,0 +1,11 @@
+title = "bazaar gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Kit file hash fingerprints are not secrets"
+paths = [
+  '''\.claude/kit/MANIFEST\.json''',
+  '''\.agents/checklists/.*\.md''',
+]
