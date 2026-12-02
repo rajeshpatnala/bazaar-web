@@ -30,8 +30,14 @@ import urllib.parse
 
 SEPARATORS = {"&&", "||", ";", "|", "&", "|&", "\n", "(", ")", "{", "}", "!", "then", "do", "else", "elif", "fi", "done",
               "`", "if", "while", "until", ";;", "in"}
+# shell keywords end a command only where a command starts (2026-12-01, AUD-B-5): `git push -o do origin HEAD:develop`
+# is one git command, not `git push -o` plus a command `origin`
+KEYWORDS = {"{", "}", "!", "then", "do", "else", "elif", "fi", "done", "if", "while", "until", "in"}
+OPERATORS = SEPARATORS - KEYWORDS
 WRAPPERS = {"sudo", "command", "time", "nice", "nohup", "exec", "env", "xargs", "timeout", "builtin", "setsid", "stdbuf",
-            "ionice", "chrt", "taskset", "caffeinate", "watch", "parallel", "flock", "doas", "unbuffer"}
+            "ionice", "chrt", "taskset", "caffeinate", "watch", "parallel", "flock", "doas", "unbuffer", "busybox",
+            "toybox"}
+ARCHIVERS = ("unzip", "7z", "7za", "7zz", "bsdtar", "cpio", "jar", "ar", "unrar", "pax")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 INTERPRETERS = {"python", "python3", "python2", "node", "nodejs", "perl", "ruby", "deno", "bun", "php", "osascript", "lua",
                 "Rscript", "pwsh", "tclsh", "awk", "gawk"}
@@ -84,6 +90,28 @@ worktree write-tree lfs""".split())
 
 class Blocked(Exception):
     pass
+
+
+class CaseSet(set):
+    """Branch names compared without letter case: on a case-insensitive disk (macOS) Develop is develop (AUD-B-3)."""
+
+    def __contains__(self, x):
+        return isinstance(x, str) and any(x.lower() == y.lower() for y in self)
+
+
+def short_values(args: list, letters: str) -> list:
+    """The values of short options among `letters` in any spelling: `-B x`, `-Bx`, `-fB x`, `-fBx` (2026-12-01,
+    AUD-B-7: bundled flags used to hide -B/-C)."""
+    out = []
+    for i, a in enumerate(args):
+        if not re.match(r"^-[A-Za-z]", a) or a.startswith("--"):
+            continue
+        for j, ch in enumerate(a[1:], 1):
+            if ch in letters:
+                rest = a[j + 1:]
+                out.append(rest if rest else (args[i + 1] if i + 1 < len(args) else ""))
+                break
+    return out
 
 
 class Unreadable(Exception):
@@ -195,6 +223,19 @@ def scan(cmd: str) -> tuple:
     return "".join(out), bodies
 
 
+def _ends_command(t: str, cur: list) -> bool:
+    if t in OPERATORS or set(t) <= set(";&|()`\n"):
+        return True
+    return t in KEYWORDS and not cur  # a keyword only in command position
+
+
+def _no_functions(t: str, cur: list, prev: str) -> None:
+    """A shell function or alias defined in the command hides what a later word runs (`g() { git "$@"; }; g push`):
+    refused (2026-12-01, AUD-B-6)."""
+    if t.startswith("()") and len(cur) == 1 or (prev == "function" and len(cur) == 1 and cur[0] == "function"):
+        raise Unreadable("a shell function defined in the command hides what later runs - write the commands out")
+
+
 def tokens(cmd: str) -> list:
     """Shell-like split that keeps quoted text as one word and turns operators/newlines into separators."""
     text, _ = scan(cmd)
@@ -218,6 +259,9 @@ class Cmd(list):
     inline = ""         # code passed to an interpreter (python -c, node -e, a here-document)
     cwd = None          # env -C / --chdir
     envs = ()           # NAME=value assignments in front of it
+    unset = ()          # names `env -u` takes away
+    env_cleared = False  # env -i / env -: an empty environment
+    redirs = ()         # (operator, target) of its redirections
 
 
 def substitutions(word: str) -> list:
@@ -248,9 +292,11 @@ def simple_commands(cmd: str, depth: int = 0) -> list:
     """List of Cmd, with `bash -c '<script>'`, `eval`, `find -exec`, `$(...)`, `just --command`, here-documents fed to a
     shell, and inline interpreter code expanded or marked."""
     text, bodies = scan(cmd)
-    out, cur, piped, seps = [], [], [], set()
+    out, cur, piped, seps, prev = [], [], [], set(), ""
     for t in _split(text) + [";"]:
-        if t in SEPARATORS or set(t) <= set(";&|()`\n"):
+        _no_functions(t, cur, prev)
+        prev = t
+        if _ends_command(t, cur):
             if cur:
                 out.append(cur)
                 piped.append(bool(seps & {"|", "|&"}))
@@ -286,6 +332,20 @@ def simple_commands(cmd: str, depth: int = 0) -> list:
             script += 1
         if depth < 4 and name in SHELLS and script is not None and script < len(argv):  # bash -c / -lc / -ec
             expanded += simple_commands(argv[script], depth + 1)
+        elif name == "alias" and any("=" in a for a in argv[1:]):
+            raise Unreadable("an alias defined in the command hides what a later word runs - write the command out")
+        elif depth < 4 and name == "trap" and len(argv) > 1:  # trap '<commands>' EXIT runs them later
+            expanded.append(argv)
+            expanded += simple_commands(argv[1], depth + 1)
+        elif depth < 4 and name == "script" and not any(a in ("-c", "--command") or re.match(r"^-[a-zA-Z]*c$", a)
+                                                        for a in argv[1:]):
+            # macOS: script [-q] <file> <command ...> runs the command after the file
+            i = 1
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 2 if argv[i] in ("-F", "-t", "-T", "-B", "-I", "-O", "-E") else 1
+            expanded.append(argv)
+            if i + 1 < len(argv):
+                expanded += simple_commands(shlex.join(argv[i + 1:]), depth + 1)
         elif depth < 4 and name in ("eval", "source", ".") and name == "eval":
             if any(opaque(a) for a in argv[1:]):
                 raise Unreadable("eval of text only the shell knows")
@@ -365,7 +425,7 @@ def stdin_text(raw: list, producer, depth: int):
 def _commands_of(text: str) -> list:
     out, cur = [], []
     for t in _split(text) + [";"]:
-        if t in SEPARATORS or set(t) <= set(";&|()`\n"):
+        if _ends_command(t, cur):
             if cur:
                 out.append(cur)
             cur = []
@@ -376,7 +436,7 @@ def _commands_of(text: str) -> list:
 
 def interp_name(name: str) -> bool:
     return bool(re.fullmatch(r"(python[\d.]*|pypy[\d.]*|node(js)?|perl[\d.]*|ruby[\d.]*|deno|bun|php[\d.]*|osascript|lua"
-                             r"[\d.]*|Rscript|pwsh|tclsh|g?awk|jshell|irb)", name))
+                             r"[\d.]*|Rscript|pwsh|tclsh|g?awk|jshell|irb)", name, re.I))
 
 
 def inline_code(argv: list):
@@ -386,7 +446,8 @@ def inline_code(argv: list):
         return None
     if name in ("awk", "gawk"):
         prog = [a for a in argv[1:] if not a.startswith("-")]
-        return prog[0] if prog and "system" in prog[0] else None
+        # system(), print > "file", print | "cmd" and getline from a command can change files (2026-12-01 review)
+        return prog[0] if prog and re.search(r"system|>|\|", prog[0]) else None
     for i, a in enumerate(argv[1:], 1):
         if a in INLINE_FLAGS or re.match(r"^-[A-Za-z]*[ceEp]$", a) and not a.startswith("--"):
             if i + 1 < len(argv):
@@ -410,16 +471,41 @@ def slot_inner(argv: list):
     return rest[1:] if rest[:1] == ["--"] else rest
 
 
+REDIR_TOKEN = re.compile(r"^(\d*|&)(>>?|<|>&|<&|&>>?|>\|)(.*)$")
+
+
+def drop_redirects(argv: list) -> tuple:
+    """(argv without its redirections, [(operator, target)]). Redirections can stand anywhere, also before the command
+    word (`>/dev/null git push ...`) or between git and its subcommand (2026-12-01, AUD-B-6)."""
+    out, redirs, i = [], [], 0
+    while i < len(argv):
+        a = argv[i]
+        m = REDIR_TOKEN.match(a) if a != "<<<" and not a.startswith("<(") and not a.startswith(">(") else None
+        if m:
+            target = m.group(3)
+            if not target and i + 1 < len(argv):
+                target = argv[i + 1]
+                i += 1
+            redirs.append((m.group(2), target))
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out, redirs
+
+
 def strip_wrappers(argv: list) -> Cmd:
+    argv, redirs = drop_redirects(list(argv))
     inner = slot_inner(argv)
     if inner:
         c = strip_wrappers(inner)
         c.slotted = True
+        c.redirs = list(c.redirs) + redirs
         return c
-    i, fed, cwd, envs = 0, False, None, []
+    i, fed, cwd, envs, unset, cleared = 0, False, None, [], [], False
     while i < len(argv):
         a = argv[i]
-        base = os.path.basename(a)
+        base = os.path.basename(a).lower()  # Git, JUST, PRINTENV: the same programs on a case-insensitive disk
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a):  # FOO=bar cmd
             envs.append(a.split("=", 1)[0])
             i += 1
@@ -438,7 +524,7 @@ def strip_wrappers(argv: list) -> Cmd:
         elif base in ("chrt", "taskset", "strace", "ltrace", "ionice", "cpulimit", "unbuffer", "caffeinate", "sccache",
                       "ccache", "firejail", "proxychains", "proxychains4", "torsocks", "doas", "catchsegv", "valgrind",
                       "asdf", "direnv", "mise", "rtx", "devbox", "nix", "flox", "op", "dotenv", "with-contenv", "fakeroot",
-                      "chronic", "sem", "parallel", "watchexec", "cargo-watch", "entr"):
+                      "chronic", "sem", "parallel", "watchexec", "cargo-watch", "entr", "coproc", "xcrun", "arch"):
             # launchers that run the command after them: skip their options and their own arguments
             i += 1
             if base in ("asdf", "direnv", "mise", "rtx", "devbox", "flox", "op") and i < len(argv) and \
@@ -453,9 +539,12 @@ def strip_wrappers(argv: list) -> Cmd:
             if "--" in argv[i:]:
                 i = argv.index("--", i) + 1
                 continue
+            if base == "coproc" and i + 1 < len(argv) and re.fullmatch(r"[A-Za-z_]\w*", argv[i]) and \
+                    argv[i + 1] in ("{", "("):
+                i += 2  # coproc NAME { cmd; }
             while i < len(argv) and argv[i].startswith("-"):
                 i += 2 if argv[i] in ("-o", "-e", "-p", "-s", "-u", "-E", "-I", "-b", "-a", "-X", "-P", "-c", "-n", "-l",
-                                      "-j") else 1
+                                      "-j", "-sdk", "--sdk", "--toolchain", "-arch", "-d") else 1
             if base in ("chrt", "taskset", "cpulimit") and i < len(argv) and re.match(r"^(0x)?[0-9a-fA-F,-]+$", argv[i]):
                 i += 1  # priority or cpu mask
         elif base in WRAPPERS:
@@ -466,12 +555,24 @@ def strip_wrappers(argv: list) -> Cmd:
                 if env and argv[i] in ("-S", "--split-string") and i + 1 < len(argv):
                     argv = argv[:i] + _split(argv[i + 1]) + argv[i + 2:]  # env -S "cargo test": the string is the command
                     continue
+                if env:  # what env takes away from the command's environment (2026-12-01, AUD-B-16)
+                    o = argv[i]
+                    if o in ("-u", "--unset") and i + 1 < len(argv):
+                        unset.append(argv[i + 1])
+                    elif o.startswith("--unset="):
+                        unset.append(o.split("=", 1)[1])
+                    elif re.match(r"^-[a-zA-Z0-9]*u.", o) and not o.startswith("--"):
+                        unset.append(o[o.index("u") + 1:])
+                    if o in ("-i", "--ignore-environment", "-") or re.match(r"^-[a-zA-Z0-9]*i", o) and not o.startswith("--"):
+                        cleared = True
                 if env and argv[i] in ("-C", "--chdir") and i + 1 < len(argv):
                     cwd = argv[i + 1]
                 elif env and argv[i].startswith("--chdir="):
                     cwd = argv[i].split("=", 1)[1]
                 i += 2 if argv[i] in ("-u", "-n", "-s", "-k", "-I", "-C", "-P", "--chdir", "--unset", "-L", "-d", "-E",
                                       "-a", "--arg-file", "-g", "-p", "-c", "-o", "-e", "-i0") else 1
+            if env and i < len(argv) and argv[i] == "-":
+                cleared, i = True, i + 1
             if base == "timeout" and i < len(argv) and re.match(r"^\d", argv[i]):
                 i += 1
             if base == "flock" and i < len(argv):
@@ -479,7 +580,10 @@ def strip_wrappers(argv: list) -> Cmd:
         else:
             break
     c = Cmd(argv[i:])
-    c.fed, c.cwd, c.envs = fed, cwd, envs
+    if c and os.path.basename(c[0]) != os.path.basename(c[0]).lower():  # GIT, Just: one program on macOS
+        b = os.path.basename(c[0])
+        c[0] = c[0][:len(c[0]) - len(b)] + b.lower()
+    c.fed, c.cwd, c.envs, c.unset, c.env_cleared, c.redirs = fed, cwd, envs, unset, cleared, redirs
     return c
 
 
@@ -581,9 +685,8 @@ class Guard:
     def __init__(self, mode: str, root: pathlib.Path, cwd: str, protected: tuple, main: bool = True):
         self.mode, self.root, self.cwd, self.main = mode, root, cwd, main
         self.integ, self.rel = protected
-        self.prot = {self.integ, self.rel} | ({"main", "master"} if mode == "dev" else set())
+        self.prot = CaseSet({self.integ, self.rel} | ({"main", "master"} if mode == "dev" else set()))
         self.pr_merges = []
-        self.base_edits = False
         self.switched = {}  # git dir -> branch after a `git switch X` earlier in the same command line
         self.dirstack = []
 
@@ -691,10 +794,15 @@ class Guard:
                 raise Blocked("changing git aliases, push settings or the hooks folder (they decide what a later git command "
                               "really does)")
             return
-        if sub in ("send-pack", "http-push", "receive-pack"):
-            raise Blocked(f"`git {sub}` writes to a remote without the checks; use git push on your work branch")
         if sub == "subtree" and pos[:1] == ["push"]:
             raise Blocked("`git subtree push` - push your work branch and open a PR")
+        if sub == "remote" and pos[:1] and pos[0] in ("set-url", "add", "rename", "remove", "rm", "set-head", "set-branches",
+                                                      "prune", "update"):
+            # the git lock checks against origin, so origin's address is the owner's alone (AUD-B-4)
+            raise Blocked(f"`git remote {pos[0]}` changes where origin points; only the owner changes remotes")
+        if sub == "branch" and any(f.split("=")[0] in ("--delete",) or (re.match(r"^-[a-zA-Z]+$", f) and set(f[1:]) & set("dD"))
+                                   for f in flags):
+            raise Blocked("deleting branches: the owner's rule is that branches are never deleted (they stay as history)")
         if sub == "push":
             self.check_push(args, pos, flags, cwd, gopts)
         elif sub == "fetch":
@@ -718,14 +826,16 @@ class Guard:
             if any(short(p) in self.prot or opaque(p) for p in pos[1:]) or (pos and short(pos[0]) in self.prot):
                 raise Blocked("pointing HEAD or a branch at a protected branch with symbolic-ref")
         elif sub == "worktree" and pos[:1] == ["add"]:
-            new_branch = any(f in ("-b", "-B") or re.match(r"^-[bB].", f) for f in flags)  # -b feat/z origin/develop
-            if any(short(p) in self.prot for p in pos[2:]) and not new_branch and not any(f in ("--detach", "-d") for f in flags):
+            made = short_values(args, "bB")  # -b feat/z origin/develop; -B develop resets it
+            if any(short(v) in self.prot or opaque(v) for v in made):
+                self.wipe()
+            new_branch = bool(made)
+            wpos = [a for a in args[1:] if not a.startswith("-") and a not in made]
+            if any(short(p) in self.prot for p in wpos[1:]) and not new_branch and not any(f in ("--detach", "-d") for f in flags):
                 raise Blocked(f"a worktree on {self.integ}/{self.rel} - create a work branch instead (just new-branch)")
         elif sub in ("checkout", "switch"):
-            stuck = [f for f in flags if re.match(r"^-[BC].+", f)]
-            for f in stuck:
-                if short(f[2:]) in self.prot:
-                    self.wipe()
+            if any(short(v) in self.prot or opaque(v) for v in short_values(args, "BC")):
+                self.wipe()
             if any(f in ("-B", "-C", "--force-create") or f.startswith("--force-create=") for f in flags):
                 i = next((i for i, a in enumerate(args) if a in ("-B", "-C", "--force-create")), None)
                 if i is not None and i + 1 < len(args) and (short(args[i + 1]) in self.prot or opaque(args[i + 1])):
@@ -781,10 +891,12 @@ class Guard:
         if any(f in ("--force", "-f") or (re.match(r"^-[a-zA-Z]*f", f) and not f.startswith("--")) for f in flags):
             raise Blocked("force push (use --force-with-lease on your own work branch)")
         if any(f.split("=")[0] in ("--mirror", "--prune", "--all", "--branches", "--tags", "--follow-tags", "--no-verify",
-                                   "--exec", "--receive-pack", "--repo") for f in flags) or "-n" in flags and False:
+                                   "--exec", "--receive-pack", "--repo") for f in flags):
             raise Blocked("pushing many branches or tags at once, or skipping the push checks; push your one work branch")
         refspecs = pos[1:]
-        deleting = any(f in ("--delete", "-d") for f in flags)
+        deleting = any(f in ("--delete", "-d") or (re.match(r"^-[a-zA-Z]+$", f) and "d" in f) for f in flags)
+        if deleting or any(r.lstrip("+").startswith(":") and len(r.lstrip("+")) > 1 for r in refspecs):
+            raise Blocked("deleting a branch on origin: the owner's rule is that branches are never deleted")
         for r in [*pos[:1], *refspecs]:
             if opaque(r):
                 raise Blocked(f"a push argument only the shell can expand ({r}) - write the branch name out")
@@ -818,8 +930,12 @@ class Guard:
                 continue
             a.append(x)
             i += 1
-        if a[:1] == ["repo"] and len(a) > 1 and a[1] in ("delete", "archive", "rename", "edit", "unarchive", "set-default"):
-            raise Blocked("changing, deleting, archiving or renaming the repository")
+        if a[:1] == ["repo"] and len(a) > 1 and a[1] not in ("view", "list", "clone", "gitignore", "license"):
+            # only reading verbs: `gh repo sync --force` overwrites a remote branch (AUD-B-8)
+            raise Blocked(f"`gh repo {a[1]}` changes the repository (only view, list and clone are open to agents)")
+        if a[:2] == ["pr", "close"] and any(x in ("-d", "--delete-branch") or x.startswith("--delete-branch=")
+                                            for x in a):
+            raise Blocked("closing a PR with --delete-branch: branches are never deleted (owner's rule)")
         if a[:1] in (["alias"], ["extension"], ["ext"]) and len(a) > 1 and a[1] in ("set", "import", "install", "upgrade",
                                                                                    "exec"):
             raise Blocked("gh aliases and extensions hide what a later gh command really does")
@@ -832,10 +948,19 @@ class Guard:
             raise Blocked(f"`gh {a[0]} {a[1]}` changes the repository's settings, releases or workflows (owner only)")
         if a[:2] == ["pr", "review"] and any(x in ("--approve", "-a") for x in a):
             raise Blocked("approving a PR on GitHub: agents never approve; the kit records approvals (just approve)")
-        if a[:2] == ["pr", "edit"] and any(x.startswith("--base") or x == "-B" for x in a):
-            self.base_edits = True
-        if a[:2] == ["pr", "ready"] and False:
-            pass
+        if a[:2] == ["pr", "edit"]:  # retargeting a reviewed PR: only ever at the integration branch (2026-12-01)
+            for i, x in enumerate(a):
+                if x in ("--base", "-B"):
+                    val = a[i + 1] if i + 1 < len(a) else ""
+                elif x.startswith("--base="):
+                    val = x.split("=", 1)[1]
+                elif x.startswith("-B") and len(x) > 2:
+                    val = x[2:]
+                else:
+                    continue
+                if short(val.strip("'\"")) != self.integ or opaque(val):
+                    raise Blocked(f"moving a PR onto another base branch ({val or '?'}); a PR only ever targets "
+                                  f"{self.integ}, and promotions use `just promote`")
         if a[:1] == ["api"]:
             self.check_gh_api(a[1:])
         if a[:2] == ["pr", "merge"]:
@@ -844,36 +969,66 @@ class Guard:
             raise Blocked("`gh pr merge` merges without pinning the checked commit. Use `just ship <pr>` (it runs "
                           "merge-check and merges exactly the commit it checked)")
 
+    GH_API_SHORT_ARG = set("XFfHpqt")
+    GH_API_SHORT_BOOL = set("i")
+    GH_API_LONG_ARG = {"--method", "--field", "--raw-field", "--header", "--hostname", "--input", "--jq", "--preview",
+                       "--template", "--cache"}
+    GH_API_LONG_BOOL = {"--include", "--paginate", "--silent", "--slurp", "--verbose"}
+
     def check_gh_api(self, a: list):
-        method, fields, path = "", False, ""
+        """Agents only read through `gh api`: every flag is known (bundled short flags read letter by letter, so
+        `-iXPUT` is -i -X PUT; AUD-B-2) and the method is GET."""
+        method, fields, path, headers = "", False, "", []
         i = 0
         while i < len(a):
             x = a[i]
-            if x in ("-X", "--method") and i + 1 < len(a):
-                method = a[i + 1].upper()
-                i += 2
+            if x.startswith("--"):
+                name, eq, val = x.partition("=")
+                if name in self.GH_API_LONG_ARG:
+                    if not eq:
+                        val = a[i + 1] if i + 1 < len(a) else ""
+                        i += 1
+                    if name == "--method":
+                        method = val.upper()
+                    elif name in ("--field", "--raw-field", "--input"):
+                        fields = True
+                    elif name == "--header":
+                        headers.append(val)
+                elif name not in self.GH_API_LONG_BOOL:
+                    raise Blocked(f"`gh api` with an option the guard doesn't know ({name}); agents use plain GET reads")
+                i += 1
                 continue
-            if x.startswith("--method="):
-                method = x.split("=", 1)[1].upper()
-            elif x.startswith("-X") and len(x) > 2:
-                method = x[2:].lstrip("=").upper()
-            elif x in ("-f", "-F", "--field", "--raw-field", "--input") or x.startswith(("--field=", "--raw-field=",
-                                                                                          "--input=")) or \
-                    re.match(r"^-[fF].", x):
-                fields = True
-                if x in ("-f", "-F", "--field", "--raw-field", "--input"):
-                    i += 2
-                    continue
-            elif x in ("-H", "--header", "-q", "--jq", "-t", "--template", "--cache", "--hostname", "-p", "--preview"):
-                i += 2
+            if x.startswith("-") and len(x) > 1:
+                j = 1
+                while j < len(x):
+                    ch = x[j]
+                    if ch in self.GH_API_SHORT_BOOL:
+                        j += 1
+                        continue
+                    if ch in self.GH_API_SHORT_ARG:
+                        val = x[j + 1:]
+                        if not val:
+                            val = a[i + 1] if i + 1 < len(a) else ""
+                            i += 1
+                        if ch == "X":
+                            method = val.lstrip("=").upper()
+                        elif ch in "fF":
+                            fields = True
+                        elif ch == "H":
+                            headers.append(val)
+                        break
+                    raise Blocked(f"`gh api` with an option the guard doesn't know (-{ch}); agents use plain GET reads")
+                i += 1
                 continue
-            elif not x.startswith("-") and not path:
+            if not path:
                 path = urllib.parse.unquote(urllib.parse.unquote(x))
             i += 1
         if path.strip("/").lower() == "graphql":
             raise Blocked("GraphQL calls can merge or change anything. Use the kit commands or a read-only `gh` command")
-        writing = method in ("POST", "PUT", "PATCH", "DELETE") or (fields and method != "GET")
-        if writing:
+        if any(re.search(r"method-override", h, re.I) for h in headers):
+            raise Blocked("a `gh api` header that changes the request method")
+        writing = method not in ("", "GET", "HEAD") or (fields and method not in ("GET", "HEAD"))
+        if writing or opaque(method):
             raise Blocked(f"a `gh api` call that changes GitHub ({method or 'POST'} {path}). Agents only read through "
                           "gh api; merges, branches and settings go through the kit commands or the owner")
 
@@ -935,7 +1090,7 @@ def just_recipes(argv: list, root: pathlib.Path) -> list:
             i += 1  # NAME=value overrides a variable
     params, out = just_params(root), []
     while i < len(argv):
-        r = argv[i].split("::")[-1]
+        r = recipe_name(argv[i])
         out.append(r)
         if r not in params:
             break
@@ -946,31 +1101,85 @@ def just_recipes(argv: list, root: pathlib.Path) -> list:
     return out
 
 
+def recipe_name(word: str) -> str:
+    """A just recipe as just finds it: `./run`, `sub/run` and `mod::run` all run a recipe called run (AUD-B-1)."""
+    return re.split(r"::|/", word)[-1]
+
+
 def kit_recipes(argv: list, root: pathlib.Path) -> list:
     """The kit commands a command line runs: `just <recipe>...`, `python3 <any .py> <sub>`, `./kit.py <sub>`, `-m kit`."""
     name = os.path.basename(argv[0]) if argv else ""
     if name == "just":
         return just_recipes(argv, root)
     if name.endswith(".py"):
-        rest = [a for a in argv[1:] if not a.startswith("-")]
-        return rest[:1]
+        return _script_recipe(name, argv[1:])
     if re.match(r"^(python|pypy)[\d.]*$", name):
         i = 1
         while i < len(argv):
             a = argv[i]
-            if a == "-m" and i + 1 < len(argv):
-                rest = [x for x in argv[i + 2:] if not x.startswith("-")]
-                return rest[:1]
+            if a.startswith("-") and not a.startswith("--") and a != "-" and "m" in a[1:]:
+                # -m kit, -mkit, -Bm kit, -Bmkit: python runs a module (AUD-A-5)
+                k = a.index("m", 1)
+                mod, nxt = (a[k + 1:], i + 1) if a[k + 1:] else ((argv[i + 1] if i + 1 < len(argv) else ""), i + 2)
+                return _script_recipe(mod.split(".")[-1] + ".py", argv[nxt:])
             if a in ("-W", "-X", "--check-hash-based-pycs") and i + 1 < len(argv):
                 i += 2
                 continue
             if a.startswith("-") and a != "-":
                 i += 1
                 continue
-            rest = [x for x in argv[i + 1:] if not x.startswith("-")]  # the script (a file or - for stdin), then its sub
-            return rest[:1]
-        return []
+            # the script (a file or - for stdin), then its sub
+            if a == "-":
+                return _script_recipe(stdin_script(argv, root), argv[i + 1:])
+            return _script_recipe(kit_script_name(a, root), argv[i + 1:])
+        # no script: python reads it from stdin (`python3 < .claude/kit/kit.py answered`, 2026-12-01 review)
+        return _script_recipe(stdin_script(argv, root), [])
     return []
+
+
+def stdin_script(argv: list, root: pathlib.Path) -> str:
+    """The kit script fed on stdin by `< file`, by its kit name; '' when stdin isn't a file."""
+    files = [t for op, t in getattr(argv, "redirs", ()) if op.endswith("<") and op != "<<"]
+    return kit_script_name(files[-1], root) if files else ""
+
+
+_KIT_HASHES: dict = {}
+
+
+def kit_script_name(path: str, root: pathlib.Path) -> str:
+    """A script's name as the kit knows it: its own name, or the name of the kit script it is a copy of
+    (`cp .claude/kit/kit_merge.py /tmp/km.py && python3 /tmp/km.py take` runs kit-merge; 2026-12-01 review)."""
+    base = os.path.basename(path)
+    try:
+        p = pathlib.Path(os.path.expanduser(path))
+        if not p.is_absolute():
+            p = pathlib.Path(os.getcwd()) / p
+        if base in SCRIPT_RECIPES or base in ("kit.py", "doctor.py") or not p.is_file() or p.stat().st_size > 2_000_000:
+            return base
+        import hashlib
+        key = str(root)
+        if key not in _KIT_HASHES:
+            kd = pathlib.Path(root) / ".claude" / "kit"
+            _KIT_HASHES[key] = {hashlib.sha256(f.read_bytes()).hexdigest(): f.name
+                                for f in list(kd.glob("*.py")) + list(kd.glob("installer/*.py")) if f.is_file()}
+        return _KIT_HASHES[key].get(hashlib.sha256(p.read_bytes()).hexdigest(), base)
+    except OSError:
+        return base
+
+
+# kit scripts run directly: the command they stand for (2026-12-01, AUD-D-4: `python3 .claude/kit/kit_merge.py take`
+# used to read as a command called `take`)
+SCRIPT_RECIPES = {"kit_merge.py": "kit-merge", "agents_sync.py": "agents-sync", "new_agent.py": "new-agent",
+                  "install.py": "install", "budget.py": "budget-task"}
+
+
+def _script_recipe(script: str, rest: list) -> list:
+    if script in SCRIPT_RECIPES:
+        return [SCRIPT_RECIPES[script]]
+    if script == "doctor.py":
+        return ["doctor-fix"] if "--fix" in rest else ["doctor"]
+    words = [x for x in rest if not x.startswith("-")]
+    return words[:1]
 
 
 def recipe_of(argv: list) -> str:
@@ -981,15 +1190,20 @@ def recipe_of(argv: list) -> str:
             o = argv[i].split("=", 1)[0]
             i += (3 if o == "--set" else (2 if o in JUST_OPTS_WITH_ARG and "=" not in argv[i] else 1)) \
                 if argv[i].startswith("-") else 1
-        return argv[i] if i < len(argv) else ""
+        return recipe_name(argv[i]) if i < len(argv) else ""
     if name.startswith("python") or name == "kit.py" or argv[0].endswith("kit.py"):
         idx = next((i for i, x in enumerate(argv) if x.endswith("kit.py")), None)
+        if idx is None and name.startswith("python") and any(
+                op.endswith("<") and op != "<<" and t.endswith("kit.py") for op, t in getattr(argv, "redirs", ())):
+            rest = [a for a in argv[1:] if a != "-" and not a.startswith("-")]  # python3 - < kit.py answered
+            return rest[0] if rest else ""
         return argv[idx + 1] if idx is not None and idx + 1 < len(argv) else ""
     return ""
 
 
 MAIN_ONLY = {"answered", "ask-owner", "set", "owner-ok", "agents-sync", "agents-settings", "new-agent", "work-mode",
-             "budget-task", "records-pr", "promote", "setup-branches", "protect-branches", "export-kit", "kit-merge"}
+             "budget-task", "records-pr", "promote", "setup-branches", "protect-branches", "export-kit", "kit-merge",
+             "trust-start", "doctor-fix", "install", "ask-ok"}
 LEAD_ROLE = {"approve": ("tech-lead",), "verify-fixes": ("tech-lead",)}
 MAIN_OR_LEAD = {"merge", "ship", "triage"}
 REVIEW_OWNERS = {"code": ("code-reviewer", "combined-reviewer"), "security": ("security-reviewer", "combined-reviewer"),
@@ -1005,6 +1219,10 @@ def role_problem(argv: Cmd, caller: str, is_main: bool, root: pathlib.Path) -> s
     if not is_main and argv and os.path.basename(argv[0]) in ("git", "gh") and any("agents-records-" in a for a in argv):
         return ("branches named docs/agents-records-* skip review: only the manager's `just records-pr` makes them; "
                 "use your own branch name")
+    if argv and os.path.basename(argv[0]) == "just":
+        words = [a for a in argv[1:] if not a.startswith("-") and not re.match(r"^[A-Za-z_][\w-]*=", a)]
+        if words and "/" in words[0]:
+            return f"a recipe named with a folder ({words[0]}) - run the project's recipe by its plain name"
     for rec in kit_recipes(argv, root):
         if "$" in rec or "`" in rec:
             return f"a kit command named by a variable ({rec}) - write the command out"
@@ -1019,17 +1237,41 @@ def role_problem(argv: Cmd, caller: str, is_main: bool, root: pathlib.Path) -> s
         if rec == "save-review":
             words = [a for a in argv[argv.index(rec) + 1:] if not a.startswith("-")] if rec in argv else \
                 [a for a in argv[2:] if not a.startswith("-")]
-            stem = re.sub(r"(-\d+)?\.md$", "", os.path.basename(words[0])) if words else ""
-            stem = "tests" if stem.startswith("tests") else stem
+            base = os.path.basename(words[0]) if words else ""
+            stem = re.sub(r"(-\d+)?\.md$", "", base.lower())
+            stem = "tests" if re.fullmatch(r"tests(-[a-z0-9]+)*", stem) else stem
+            stem = "code" if stem == "code-review" else stem
             owners = REVIEW_OWNERS.get(stem) or tuple(d.get("agent") for d in stack_of(root).get("domain_reviews") or []
-                                                      if re.sub(r"\.md$", "", d.get("file", "")) == stem) or ()
-            if owners and stem != "tests":
+                                                      if re.sub(r"\.md$", "", d.get("file", "")).lower() == stem) or ()
+            if not owners or base != base.lower() or "$" in base or "*" in base or "?" in base:
+                return (f"`{base or '(no file)'}` is not a review file a reviewer saves (approval.md and pre-pr.json are "
+                        "the kit's own; names are lower case): save your own report by its exact path")
+            if stem != "tests":
                 owners = (*owners, "combined-reviewer")
-            if owners and who not in owners:
-                return f"`{stem}.md` is written by {', '.join(sorted(set(owners)))} only; each reviewer saves its own report"
+            if who not in owners:
+                return f"`{base}` is written by {', '.join(sorted(set(owners)))} only; each reviewer saves its own report"
         if rec == "envelope" and "--save" in argv and not (is_main or who == "combined-reviewer"):
             return "`envelope --save` records the combined review; only the manager or the combined-reviewer runs it"
     return ""
+
+
+AGENT_CLIS = {"claude", "claude-code", "codex", "gemini", "aider", "cursor-agent", "opencode", "goose", "qwen",
+              "copilot", "openhands", "plandex", "auggie"}
+
+
+def agent_cli(c) -> bool:
+    """An AI agent's command line: by its name, or through npx/pnpm dlx/bunx/uvx/pipx run of its package."""
+    if not c:
+        return False
+    name = os.path.basename(c[0]).lower()
+    if name in AGENT_CLIS:
+        return True
+    words = [w.lower() for w in c[1:] if not w.startswith("-")]
+    runner = name in ("npx", "bunx", "uvx", "pnpx") or (name in ("pnpm", "yarn", "bun", "pipx", "npm") and words[:1] in
+                                                          (["dlx"], ["x"], ["run"], ["exec"]))
+    pkgs = words[1:] if name in ("pnpm", "yarn", "bun", "pipx", "npm") else words
+    return runner and any(re.search(r"(^|/)(@anthropic-ai/claude-code|claude|@openai/codex|codex|@google/gemini-cli|"
+                                    r"gemini|aider-chat|aider|opencode-ai|opencode)(@[\w.^~-]+)?$", w) for w in pkgs[:2])
 
 
 def human_only_problem(argv: Cmd, root: pathlib.Path) -> str:
@@ -1046,12 +1288,86 @@ def human_only_problem(argv: Cmd, root: pathlib.Path) -> str:
                 return f"`{' '.join(seq)}` is for the owner only"
     bins = st.get("agent_cli_binaries") or {}
     names, need = bins.get("names") or [], bins.get("require") or []
+    if name == "just" and "cli-fixture" in just_recipes(argv, root):
+        rest = argv[argv.index(next(a for a in argv if recipe_name(a) == "cli-fixture")) + 1:]
+        if any(a.split("=", 1)[0] in DIR_OPTS for a in rest):
+            return "cli-fixture fixes the fixture config and a temp data folder; no --data-dir or --config-dir of your own"
+    prog = None
     if names and need and any(name == n or name.startswith(n + "-") or name == n.split("-")[0] for n in names):
-        joined = " ".join(words)
-        if " ".join(need) not in joined:
-            return (f"running {name} directly: agents run the app only on fixtures (`just cli-fixture ...`), never on "
-                    "the real configuration or data")
+        prog = words[1:]
+    elif name == "cargo" and cargo_sub_of(argv) in ("run", "r"):  # cargo run -p bazaar-cli -- <program args>
+        pkg = cargo_package(argv)
+        if pkg and any(pkg == n for n in names):
+            prog = argv[argv.index("--") + 1:] if "--" in argv else []
+    if prog is not None and need and not fixture_args_ok(prog, need):
+        return (f"running {name} directly: agents run the app only on fixtures (`just cli-fixture ...`), never on "
+                "the real configuration or data")
     return ""
+
+
+DIR_OPTS = ("--data-dir", "--config-dir")
+
+
+def cargo_sub_of(argv: list) -> str:
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a.startswith("+"):
+            i += 1
+        elif a.startswith("-"):
+            i += 2 if a in ("--manifest-path", "--config", "--color", "-C", "-Z", "--target-dir", "-p", "--package", "-j",
+                            "--jobs") else 1
+        else:
+            return a
+    return ""
+
+
+def cargo_package(argv: list) -> str:
+    cut = argv.index("--") if "--" in argv else len(argv)
+    for i, a in enumerate(argv[:cut]):
+        if a in ("-p", "--package", "--bin") and i + 1 < cut:
+            return argv[i + 1]
+        if a.startswith(("--package=", "--bin=")):
+            return a.split("=", 1)[1]
+        if a.startswith("-p") and len(a) > 2:
+            return a[2:]
+    return ""
+
+
+def fixture_args_ok(prog: list, need: list) -> bool:
+    """The app's own arguments name the fixture config exactly once, as a real option and value before any `--`, and a
+    data folder (if any) only under a temp folder (2026-12-01, AUD-B-15/C-2: a substring test let
+    `--x '--config-dir fixtures/config'` or a second --config-dir through)."""
+    cut = prog.index("--") if "--" in prog else len(prog)
+    args = prog[:cut]
+    vals = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        k, eq, v = a.partition("=")
+        if k in DIR_OPTS:
+            if not eq:
+                v = args[i + 1] if i + 1 < len(args) else ""
+                i += 1
+            vals.setdefault(k, []).append(v)
+        elif any(o in a for o in DIR_OPTS):
+            return False  # the option hidden inside another word
+        i += 1
+    want_opt, want_val = (need + ["", ""])[:2]
+    got = vals.get(want_opt, [])
+    if len(got) != 1 or os.path.normpath(got[0]) != os.path.normpath(want_val) or opaque(got[0]):
+        return False
+    if not vals.get("--data-dir"):
+        return False  # without it the app uses data/, the owner's own (AUD-C-2)
+    for d in vals.get("--data-dir", []):
+        real = os.path.realpath(os.path.expanduser(d)) if not opaque(d) and os.path.isabs(os.path.expanduser(d)) else ""
+        temps = [os.path.realpath(t) for t in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders",
+                                                 os.environ.get("TMPDIR") or "/tmp")]
+        if len(vals["--data-dir"]) > 1 or not real or not any(real == t or real.startswith(t.rstrip("/") + "/") for t in temps):
+            return False
+    if any(o in prog[cut:] for o in DIR_OPTS):
+        return False
+    return True
 
 
 # ----------------------------------------------------------------------------------------------- rule files
@@ -1059,7 +1375,9 @@ RULE_FILES = (".agents/team.md", ".agents/stack.json", ".agents/owner-rules.md",
               ".agents/owner-input/**", ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks/**",
               ".claude/agents/**", ".claude/kit/**", ".claude/skills/**", "justfile", "AGENT-SETTINGS.md", "CLAUDE.md",
               ".mcp.json")
-GIT_FILES = ("hooks/**", "config", "config.worktree", "kit-*", "info/**", "worktrees/*/config.worktree")
+GIT_FILES = ("hooks/**", "config", "config.worktree", "kit-*", "info/**", "worktrees/*/config.worktree",
+             # the branches themselves: writing a ref file moves a branch with no git hook running (AUD-B-13)
+             "refs/**", "packed-refs", "HEAD", "ORIG_HEAD", "worktrees/*/HEAD", "logs/**", "shallow", "objects/info/**")
 HOME_FILES = (".claude/settings.json", ".claude/settings.local.json", ".claude/projects/**", ".claude.json",
               ".gitconfig", ".config/git/**", ".claude/hooks/**", ".claude/agents/**", ".claude/CLAUDE.md")
 ASK_FILES = (".agents/team.md", ".agents/stack.json", ".agents/owner-rules.md", ".claude/agents/**", ".claude/skills/**",
@@ -1076,38 +1394,43 @@ def resolve(path: str, cwd: str) -> pathlib.Path:
 
 
 def _match(rel: str, pats) -> bool:
-    return any(fnmatch.fnmatchcase(rel, p) or (p.endswith("/**") and (rel == p[:-3] or rel.startswith(p[:-2])))
+    """Path patterns compared without letter case (`.Agents/TEAM.md` is team.md on macOS; AUD-B-14)."""
+    rel = rel.lower()
+    return any(fnmatch.fnmatchcase(rel, p.lower()) or (p.endswith("/**") and (rel == p[:-3].lower() or
+                                                                              rel.startswith(p[:-2].lower())))
                for p in pats)
 
 
 def rule_file(path: pathlib.Path, main: pathlib.Path, caller: str) -> str:
     """'' or the protected area this resolved path is in. Worktrees are ordinary work: only the live files count."""
     s = path.as_posix()
+    sl = s.lower()
     roots = []
     for base in {main, pathlib.Path(os.path.realpath(main))}:
         roots.append(base.as_posix().rstrip("/"))
     for r in roots:
-        if s == r or s.startswith(r + "/"):
+        if sl == r.lower() or sl.startswith(r.lower() + "/"):
             rel = s[len(r) + 1:]
-            if rel.startswith(".claude/worktrees/"):
+            rl = rel.lower()
+            if rl.startswith(".claude/worktrees/"):
                 inner = rel.split("/", 3)[3] if rel.count("/") >= 3 else ""
-                m = re.match(r"^\.claude/agent-memory(?:-local)?/([^/]+)/", inner)
+                m = re.match(r"^\.claude/agent-memory(?:-local)?/([^/]+)/", inner, re.I)
                 if m and m.group(1) != (caller or "manager"):
                     return rel  # another agent's notes travel to the main checkout with notes-sync
                 return ""
-            if rel.startswith(".git/"):
+            if rl.startswith(".git/"):
                 return ".git/" + rel[5:] if _match(rel[5:], GIT_FILES) else ""
             if _match(rel, RULE_FILES):
                 return rel
-            m = re.match(r"^\.claude/agent-memory(?:-local)?/([^/]+)/", rel)
+            m = re.match(r"^\.claude/agent-memory(?:-local)?/([^/]+)/", rel, re.I)
             if m and m.group(1) != (caller or "manager"):
                 return rel
     common = git_common(main)
-    if common and (s == common or s.startswith(common + "/")):
+    if common and (sl == common.lower() or sl.startswith(common.lower() + "/")):
         rel = s[len(common) + 1:]
         return ".git/" + rel if _match(rel, GIT_FILES) else ""
     home = os.path.realpath(os.path.expanduser("~"))
-    if s.startswith(home + "/") and _match(s[len(home) + 1:], HOME_FILES):
+    if sl.startswith(home.lower() + "/") and _match(s[len(home) + 1:], HOME_FILES):
         return "~/" + s[len(home) + 1:]
     return ""
 
@@ -1153,9 +1476,45 @@ def write_targets(argv: Cmd, raw_redirects: list) -> list:
         fi = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("-f", "--file") or re.match(r"^-?[a-zA-Z]*f$", a)]
         if "c" in mode.lstrip("-") or "r" in mode.lstrip("-") or "u" in mode.lstrip("-") or "--create" in argv:
             out += fi
+    elif name in ("curl", "wget"):
+        # -o FILE in any spelling (-sSLo FILE, -oFILE), and the remote name -O / wget's default writes (AUD-B-14)
+        urls = [a for a in args if re.match(r"^[a-z]+://", a, re.I)]
+        for i, a in enumerate(argv[1:], 1):
+            if a in ("--output", "--output-document", "--directory-prefix", "-P") and i + 1 < len(argv):
+                out.append(argv[i + 1])
+            elif a.startswith(("--output=", "--output-document=", "--directory-prefix=")):
+                out.append(a.split("=", 1)[1])
+            elif re.match(r"^-[A-Za-z]+$", a) or re.match(r"^-[A-Za-z]*[oOP].+", a):
+                flags = a[1:]
+                for j, ch in enumerate(flags):
+                    if ch == "o" or (name == "wget" and ch in "OP"):
+                        out.append(flags[j + 1:] or (argv[i + 1] if i + 1 < len(argv) else ""))
+                        break
+                    if ch == "O" and name == "curl":
+                        out += [u.split("?")[0].rstrip("/").split("/")[-1] for u in urls]
+            if a in ("--remote-name", "--remote-name-all"):
+                out += [u.split("?")[0].rstrip("/").split("/")[-1] for u in urls]
+        if name == "wget" and not any(a in ("-O", "--output-document") or a.startswith(("--output-document=", "-O"))
+                                      or re.match(r"^-[A-Za-z]*O", a) for a in argv[1:]):
+            out += [u.split("?")[0].rstrip("/").split("/")[-1] or "index.html" for u in urls]
+    elif name in ARCHIVERS and (
+            name in ("unzip", "unrar") or any(re.match(r"^-?[a-zA-Z]*[xie]", a) for a in argv[1:2]) or
+            any(a in ("-x", "-i", "--extract", "-r") for a in argv[1:])):
+        # an archive extracts into its own folders: the whole target folder counts as written (2026-12-01 review)
+        dest = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("-d", "-C", "--directory")] + \
+            [a[2:] for a in argv[1:] if a.startswith("-o") and len(a) > 2 and name.startswith("7z")]
+        out += dest or ["."]
+    elif name == "find" and any(a in ("-delete", "-fprint", "-fprint0", "-fprintf", "-fls") for a in argv):
+        start = []
+        for a in argv[1:]:
+            if a.startswith("-") or a in ("(", "!", ")"):
+                break
+            start.append(a)
+        if "-delete" in argv:
+            out += start or ["."]
+        out += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("-fprint", "-fprint0", "-fprintf", "-fls")]
     elif name in WRITERS:
-        out += args if name not in ("curl", "wget") else [argv[i + 1] for i, a in enumerate(argv[:-1])
-                                                          if a in ("-o", "--output", "-O", "--output-document")]
+        out += args
         out += [a.split("=", 1)[1] for a in argv[1:] if a.startswith(("of=", "--target-directory=", "--output="))]
     elif name in ("sort", "shuf") and any(a == "-o" or a.startswith(("-o", "--output")) for a in argv[1:]):
         out += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-o"] + \
@@ -1192,14 +1551,20 @@ def rule_dir(path: pathlib.Path, main: pathlib.Path, caller: str) -> str:
     """'' or the rule files inside a folder a command replaces wholesale (`git checkout X -- .agents`, `rm -r .claude`)."""
     s, roots = path.as_posix().rstrip("/"), {main.as_posix().rstrip("/"), os.path.realpath(main).rstrip("/")}
     for r in roots:
-        if s == r:
+        if s.lower() == r.lower():
             return "the whole main checkout (rule files included)"
-        if s.startswith(r + "/"):
+        if s.lower().startswith(r.lower() + "/"):
             rel = s[len(r) + 1:]
-            if rel.startswith(".claude/worktrees/"):
+            rl = rel.lower()
+            if rl.startswith(".claude/worktrees/"):
                 return ""
-            if any(p.startswith(rel + "/") for p in RULE_FILES) or rel in (".git", ".claude/agent-memory"):
+            if any(p.lower().startswith(rl + "/") for p in RULE_FILES) or rl in (".git", ".claude/agent-memory", ".claude",
+                                                                                 ".agents", "data"):
                 return rel + "/ (rule files inside)"
+    common = git_common(main)
+    if common and s.lower() in (common.lower(), common.lower() + "/refs", common.lower() + "/refs/heads",
+                                common.lower() + "/hooks"):
+        return ".git" + s[len(common):] + "/ (branches or hooks inside)"
     return ""
 
 
@@ -1237,7 +1602,8 @@ def bash_rule_writes(cmd: str, cwd: str, main: pathlib.Path, caller: str) -> str
             sub, gargs, gcwd, gopts = git_parts(c)
             if gcwd:
                 k = known_path(gcwd, main, base)
-                base = UNKNOWN_DIR if k is None else str(resolve(k, base))
+                # never resolved against a folder only the shell knows (AUD-B-9)
+                base = UNKNOWN_DIR if k is None or (base == UNKNOWN_DIR and not os.path.isabs(k)) else str(resolve(k, base))
             if any(o.startswith("--work-tree") or o.startswith("--git-dir") for o in gopts):
                 return "a git command aimed at another work tree or git folder (--work-tree/--git-dir)"
             folder = (sub in ("checkout", "restore", "reset", "stash", "clean", "read-tree", "checkout-index") and
@@ -1259,19 +1625,37 @@ def bash_rule_writes(cmd: str, cwd: str, main: pathlib.Path, caller: str) -> str
                     team_row(main, "work_mode", "worktrees") != "in-place" and "--" not in gargs[1:] and \
                     [a for a in gargs if not a.startswith("-")][:1] and len([a for a in gargs if not a.startswith("-")]) == 1:
                 return "switching the main checkout's branch (its live rule files come from that branch)"
+        if name == "ln":  # a link into a rule area lets a later plain write change it (AUD-B-14)
+            for t in [a for a in c[1:] if not a.startswith("-")]:
+                if opaque(t) or base == UNKNOWN_DIR:
+                    if PATHISH.search(t) or opaque(t):
+                        return f"a link to {t} (a folder the guard can't see, or a rule area)"
+                    continue
+                p = resolve(t, base)
+                hit = rule_file(p, main, caller) or rule_dir(p, main, caller)
+                if hit:
+                    return f"a link to {hit}"
+        patch_hit = patch_problem(c, base, main, caller)
+        if patch_hit:
+            return patch_hit
         for t in write_targets(c, []):
             if base == UNKNOWN_DIR and not os.path.isabs(os.path.expanduser(t)):
-                if PATHISH.search(t) or name in ("rm", "mv", "cp", "rsync", "tar", "unzip"):
+                if PATHISH.search(t) or name in ("rm", "mv", "cp", "rsync", "tar", "unzip", "find") + ARCHIVERS:
                     return f"{t} in a folder only the shell knows (a variable in cd)"
                 continue
-            if name in ("rm", "mv", "cp", "rsync", "tar", "unzip", "ditto", "install", "ln") and not opaque(t):
+            if name in ("rm", "mv", "cp", "rsync", "tar", "unzip", "ditto", "install", "ln", "find") + ARCHIVERS and \
+                    not opaque(t):
                 hit = rule_dir(resolve(t, base), main, caller)
                 if hit:
                     return hit
             if opaque(t):
                 if PATHISH.search(t) or name in ("rm", "mv", "cp", "tee", "ln", "rsync", "install") and \
                         re.search(r"^[*?\[{]|/[*?\[{]", t):
-                    for g in _glob(t, base):
+                    try:
+                        picked = _glob(t, base)
+                    except Blocked as e:
+                        return str(e)
+                    for g in picked:
                         hit = rule_file(resolve(g, base), main, caller)
                         if hit:
                             return hit
@@ -1282,20 +1666,111 @@ def bash_rule_writes(cmd: str, cwd: str, main: pathlib.Path, caller: str) -> str
             if hit:
                 return hit
         code = c.inline
-        if code and PATHISH.search(code) and re.search(r"open\s*\(|write|unlink|rename|replace|remove|rmtree|copy|move|"
-                                                       r"truncate|chmod|symlink|>\s*['\"]|fs\.|File\.|Path\(", code):
-            return "a rule file named in inline code"
+        if code and PATHISH.search(code) and inline_writes(code):
+            return ("a rule file named in inline code that can write files (to only read one, use the Read tool, `cat` "
+                    "or `jq`)")
+    return ""
+
+
+WRITE_CODE = re.compile(r"write|unlink|rename|os\.replace|\.replace\s*\(\s*(Path|['\"][^'\"]*/)|remove|rmtree|copy|move|"
+                        r"truncate|chmod|chown|symlink|hardlink|mkdir|makedirs|touch|>\s*['\"]|fs\.(?!read|exists|stat|"
+                        r"access|open\w*\([^)]*['\"]r['\"])|File\.(?!read|exist)|os\.open|tofile|savetxt|\.save\b|"
+                        r"\bsystem\b|exec|eval|subprocess|popen|spawn|shutil|pathlib\.Path\.\w+\s*=|setattr", re.I)
+
+
+def inline_writes(code: str) -> bool:
+    """Inline code that may change a file. Clear reads (json.load(open(p)), Path(p).read_text(), fs.readFileSync) are
+    fine; anything that writes, or that we can't tell (an open() whose mode isn't a plain read), counts as writing
+    (2026-12-01: every inline code naming a rule file used to be blocked, reads included)."""
+    if WRITE_CODE.search(code):
+        return True
+    for m in re.finditer(r"\bopen\s*\(", code):
+        depth, i, args = 1, m.end(), ""
+        while i < len(code) and depth:
+            ch = code[i]
+            depth += ch in "([{"
+            depth -= ch in ")]}"
+            if depth:
+                args += ch
+            i += 1
+        if depth:
+            return True  # can't read the call: assume it writes
+        parts, d, cur = [], 0, ""
+        for ch in args:
+            if ch == "," and d == 0:
+                parts.append(cur)
+                cur = ""
+                continue
+            d += ch in "([{"
+            d -= ch in ")]}"
+            cur += ch
+        parts.append(cur)
+        mode = next((x.split("=", 1)[1] for x in parts if re.match(r"\s*mode\s*=", x)), None)
+        if mode is None and len(parts) > 1 and "=" not in parts[1].split("(")[0]:
+            mode = parts[1]
+        if mode is not None and not re.fullmatch(r"\s*['\"](r|rb|rt|br|tr|U|rU)['\"]\s*", mode):
+            return True
+    return False
+
+
+def patch_problem(c: Cmd, base: str, main: pathlib.Path, caller: str) -> str:
+    """`patch` and `git apply/am` write the files named inside the diff: those names are read and checked; a diff the
+    guard can't read is refused in the main checkout (2026-12-01, AUD-B-14)."""
+    name = os.path.basename(c[0]) if c else ""
+    files = []
+    if name == "patch":
+        if any(a in ("--dry-run", "-C", "--check") for a in c[1:]):
+            return ""
+        for i, a in enumerate(c[1:], 1):
+            if a in ("-i", "--input") and i + 1 < len(c):
+                files.append(c[i + 1])
+            elif a.startswith("--input="):
+                files.append(a.split("=", 1)[1])
+        files += [t for op, t in c.redirs if op == "<"]
+        pos = [a for a in c[1:] if not a.startswith("-")]
+        if len(pos) >= 2:
+            files.append(pos[1])
+    elif name == "git":
+        sub, gargs, _, _ = git_parts(c)
+        if sub not in ("apply", "am") or any(a in ("--check", "--stat", "--numstat", "--summary", "--show-current-patch")
+                                             for a in gargs):
+            return ""
+        files += [a for a in gargs if not a.startswith("-")] + [t for op, t in c.redirs if op == "<"]
+    else:
+        return ""
+    in_main = base != UNKNOWN_DIR and rule_dir(resolve(".", base), main, caller) != "" or base == UNKNOWN_DIR
+    if not files or any(opaque(f) or f == "-" for f in files) or base == UNKNOWN_DIR:
+        return "a patch the guard can't read, applied in the main checkout" if in_main else ""
+    for f in files:
+        try:
+            text = resolve(f, base).read_text(errors="replace")
+        except OSError:
+            return "a patch the guard can't read, applied in the main checkout" if in_main else ""
+        names = re.findall(r"^(?:\+\+\+|---) (?:[ab]/)?(\S+)", text, re.M) + \
+            [x for m in re.finditer(r"^diff --git a/(\S+) b/(\S+)", text, re.M) for x in m.groups()] + \
+            re.findall(r"^rename (?:from|to) (\S+)", text, re.M)
+        for n in names:
+            if n == "/dev/null":
+                continue
+            for cand in (n, n.split("/", 1)[1] if "/" in n else n):
+                hit = rule_file(resolve(cand, base), main, caller)
+                if hit:
+                    return f"a patch that changes {hit}"
     return ""
 
 
 def _glob(pattern: str, cwd: str) -> list:
+    """Files a command's glob would pick, only inside the folder it runs in: a pattern reaching outside, or `**` that
+    walks a whole tree, is refused rather than walked (a slow guard is a skipped guard; AUD-B-19)."""
     import glob as g
     p = os.path.expanduser(pattern)
     p = p if os.path.isabs(p) else os.path.join(cwd or ".", p)
+    if "**" in pattern:
+        raise Blocked(f"a recursive file pattern ({pattern}) in a command that writes files - name the files")
     try:
-        return g.glob(p, recursive=True, include_hidden=True)[:2000]
+        return g.glob(p, include_hidden=True)[:2000]
     except TypeError:  # python < 3.11
-        return g.glob(p, recursive=True)[:2000]
+        return g.glob(p)[:2000]
 
 
 # ----------------------------------------------------------------------------------------------- manager / queue
@@ -1395,6 +1870,19 @@ def check_queue(argv: Cmd, caller: str):
         raise Blocked(f"`{' '.join(argv[:3])}` outside the build queue - {QUEUE_HINT}")
     elif name in JS_RUNNERS:
         words = {a.split("/")[-1] for a in argv[1:] if not a.startswith("-")}
+        i, sub = 1, ""
+        while i < len(argv):  # the subcommand after options such as -C web (AUD-C-10)
+            a = argv[i]
+            if a in ("-C", "--dir", "--prefix", "--filter", "-F", "--cwd", "-w", "--workspace"):
+                i += 2
+            elif a.startswith("-"):
+                i += 1
+            else:
+                sub = a
+                break
+        if name in ("pnpm", "npm", "yarn", "bun") and sub in ("dlx", "exec", "x", "create", "init"):
+            raise Blocked(f"`{name} {sub}` downloads or runs a program outside the project's scripts; add a script to "
+                          "package.json (reviewed in the PR) and run that")
         if name in ("npx", "pnpx", "bunx") or words & (HEAVY_JS_WORDS | HEAVY_TOOLS) or \
                 any(w.startswith("test:") for w in words) or (name == "deno" and words & {"test", "bench", "compile", "check"}):
             raise Blocked(f"`{name} {' '.join(argv[1:4])}` outside the build queue - {QUEUE_HINT}")
@@ -1451,18 +1939,21 @@ def queue_mode(data: dict, root: pathlib.Path, caller: str, is_main: bool) -> in
     try:
         cmds = simple_commands(cmd)
     except Unreadable as e:
-        if re.search(rf"\b({HEAVY_NAMES}|just|kit|git|gh|python\w*|node|perl|ruby|bash|sh)\b", cmd):
-            return block("command guard", f"the command can't be read safely ({e}); write it out plainly")
-        return 0
+        # a command the guard can't read is never let through: it could write a rule file or start a build
+        # (2026-12-01 review: `f() { cp /tmp/x .claude/settings.json; }; f` passed)
+        return block("command guard", f"the command can't be read safely ({e}); write it out plainly")
     roles = switch_on(main, "role_commands")
     if switch_on(main, "protect_rule_files"):
         hit = bash_rule_writes(cmd, data.get("cwd") or str(root), main, caller if not is_main else "manager")
         if hit:
             return block("rule-file guard", f"this command would change {hit}, a live rule file. Agents never change "
                          "settings, hooks, the kit, the owner's rules or other agents' notes (team.md protect_rule_files)")
-        if re.search(r"\bCLAUDE(CODE|_CODE_ENTRYPOINT)=|\benv\s+(-[a-zA-Z]*i|--ignore-environment)\b|\bunset\s+[^;&|\n]*CLAUDE|"
-                     r"\benv\s+(-u\s*|--unset[= ])CLAUDE|\bexport\s+-n\s+CLAUDE", cmd):
-            return block("command guard", "changing the variables that mark an agent's shell")
+    # the variables that mark an agent's shell: checked always, whatever team.md says (AUD-B-16)
+    if re.search(r"\bCLAUDE(CODE|_CODE_ENTRYPOINT|_CONFIG_DIR|_PROJECT_DIR)=|\benv\s+(-[a-zA-Z]*i|--ignore-environment)\b|"
+                 r"\bunset\s+[^;&|\n]*CLAUDE|\benv\b[^;&|\n]*(-u\s*|--unset[= ])CLAUDE|\bexport\s+-n\s+CLAUDE", cmd) or any(
+            c.env_cleared or any(u.upper().startswith("CLAUDE") for u in c.unset) or
+            any(e.upper().startswith("CLAUDE") for e in c.envs) for c in cmds):
+        return block("command guard", "changing the variables that mark an agent's shell")
     limit = team_row(main, "heavy_builds_at_once", "1")
     if limit != "0" and re.search(rf"(\$\(|`)\s*((which|command\s+-v|type\s+-p)\s+)?({HEAVY_NAMES})\b", cmd) and not any(
             c.slotted for c in cmds):
@@ -1471,6 +1962,13 @@ def queue_mode(data: dict, root: pathlib.Path, caller: str, is_main: bool) -> in
         for c in cmds:
             if not c:
                 continue
+            if "owner-said" in kit_recipes(c, main) or "owner-said" in c and any(x.endswith("kit.py") for x in c):
+                # only Claude Code runs it, as the UserPromptSubmit hook (that never passes through this guard)
+                raise Blocked("`owner-said` keeps the owner's typed messages; only Claude Code itself runs it, never a "
+                              "shell (2026-12-01)")
+            if agent_cli(c):  # a Claude (or another agent) started from a shell could type "yes" as the owner (AUD-A-1)
+                raise Blocked(f"starting another AI agent ({os.path.basename(c[0])}) from a shell; launch agents with the "
+                              "Agent tool, and the kit's own one-call reviews run it themselves")
             if roles:
                 if re.search(r"[$`]", c[0]) and not Guard.main_safe_var(c[0]):
                     raise Blocked(f"a command name only the shell knows ({c[0]}) - write the command out")
@@ -1497,14 +1995,56 @@ def queue_mode(data: dict, root: pathlib.Path, caller: str, is_main: bool) -> in
     return 0
 
 
-def scope_mode(data: dict, root: pathlib.Path, caller: str, dirs: list) -> int:
+def worktree_of(cwd: str, main: pathlib.Path):
+    """The top folder of the git worktree `cwd` is in, when it is a worktree of the same repository as `main` (not
+    the main checkout itself); else None."""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+                           cwd=cwd or None, capture_output=True, text=True, timeout=10)
+        top, common = (r.stdout.strip().splitlines() + ["", ""])[:2]
+        m = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(main),
+                           capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return None
+    if not top or not common or os.path.realpath(common) != os.path.realpath(m) or \
+            os.path.realpath(top) == os.path.realpath(str(main)):
+        return None
+    return pathlib.Path(os.path.realpath(top))
+
+
+def scope_mode(data: dict, root: pathlib.Path, caller: str, dirs: list, git_ok: set = frozenset()) -> int:
     """A coordinating or reviewing agent writes only under its own folders (Edit/Write: the resolved path, so `..` and
-    links don't get out; Bash: redirections, copies and in-place edits)."""
+    links don't get out; Bash: redirections, copies and in-place edits). A folder may be a pattern
+    (`.agents/reviews/**/security*.md`): then only matching files (2026-12-01, AUD-C-15). `--allow-git=a,b` lets the
+    manager and the tech lead run those git subcommands (AUD-C-6)."""
     cwd = data.get("cwd") or str(root)
     main = main_checkout(root)
+    globs = [d for d in dirs if any(ch in d for ch in "*?[")]
+    dirs = [d for d in dirs if d not in globs]
     allowed = [str(resolve(d, str(root))) for d in dirs] + [str(resolve(d, str(main))) for d in dirs]
+    pats = [str(resolve(".", str(b))).rstrip("/") + "/" + g for g in globs for b in (root, main)]
     allowed += [str(resolve(f".claude/agent-memory/{caller}", str(main))), str(resolve(f".claude/agent-memory-local/{caller}",
                                                                                      str(main)))]
+    wt = worktree_of(cwd, main)
+    if wt:  # the same folders in the agent's own worktree of this repo (review-pack prints that path; 2026-12-01)
+        allowed += [str(resolve(d, str(wt))) for d in dirs]
+        pats += [str(wt).rstrip("/") + "/" + g for g in globs]
+
+    def glob_re(g: str) -> str:  # `*` stays inside one folder; `**/` is any number of folders
+        out, i = "", 0
+        while i < len(g):
+            if g.startswith("**/", i):
+                out, i = out + "(?:[^/]+/)*", i + 3
+            elif g[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif g[i] == "?":
+                out, i = out + "[^/]", i + 1
+            else:
+                out, i = out + re.escape(g[i]), i + 1
+        return out
+
+    def in_scope(p: str) -> bool:
+        return any(p.startswith(a.rstrip("/") + "/") for a in allowed) or any(re.fullmatch(glob_re(g), p) for g in pats)
     ti = data.get("tool_input") or {}
     if data.get("tool_name") in ("Edit", "Write", "MultiEdit", "NotebookEdit") or (
             not data.get("tool_name") and (ti.get("file_path") or ti.get("notebook_path"))):
@@ -1512,7 +2052,7 @@ def scope_mode(data: dict, root: pathlib.Path, caller: str, dirs: list) -> int:
         if not path:
             return 0
         p = str(resolve(path, cwd))
-        if any(p.startswith(a.rstrip("/") + "/") for a in allowed):
+        if in_scope(p):
             return 0
         return block("write scope", f"this agent may only write under: {', '.join(dirs)} (plus its own notes); {path} is "
                      "outside. Source changes are made by developers - report it to the manager instead")
@@ -1541,17 +2081,20 @@ def scope_mode(data: dict, root: pathlib.Path, caller: str, dirs: list) -> int:
         if c.inline and re.search(r"open\s*\(.*['\"][wax]|write|unlink|rename|remove|rmtree|copy|move|fs\.", c.inline):
             return block("write scope", "inline code that writes files; this agent writes only its report (Write tool)")
         if name == "git":
-            sub, _, _, _ = git_parts(c)
+            sub, gargs, _, _ = git_parts(c)
             if sub in ("commit", "push", "merge", "rebase", "reset", "checkout", "switch", "restore", "apply", "am",
-                       "cherry-pick", "revert", "stash", "clean", "rm", "mv", "add", "worktree", "branch", "tag"):
+                       "cherry-pick", "revert", "stash", "clean", "rm", "mv", "add", "worktree", "branch", "tag",
+                       "pull", "update-index", "read-tree", "checkout-index", "init", "clone") and sub not in git_ok:
                 return block("write scope", f"`git {sub}`: this agent reads code; developers change it")
+            if sub in ("checkout", "restore") and sub in git_ok and "--" in gargs:
+                return block("write scope", f"`git {sub} -- <files>` replaces files; developers change code")
     bad += [(t, cwd) for t in targets]
     for t, base in bad:
         if t.startswith("/dev/") or t in ("&1", "&2", "-"):
             continue
         p = str(resolve(t, base))
         under = lambda roots: any(p == a or p.startswith(a.rstrip("/") + "/") for a in roots)
-        if under(allowed) or (under(temps) and not under(repos)):
+        if under(allowed) or in_scope(p) or (under(temps) and not under(repos)):
             continue
         return block("write scope", f"this agent may only write under: {', '.join(dirs)} (plus its own notes). "
                          f"{t} is outside. Source changes are made by developers - report it instead")
@@ -1574,6 +2117,25 @@ def launch_mode(data: dict, root: pathlib.Path, caller: str, is_main: bool) -> i
     return 0
 
 
+# tools any agent may use; everything else (MCP tools, Monitor, PowerShell, tools added later) is refused unless
+# stack.json allowed_tools names it (2026-12-01, AUD-B-18/C-9: unhooked tools skipped every guard)
+SAFE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Bash", "Agent", "Task",
+              "TodoWrite", "TodoRead", "WebSearch", "WebFetch", "SendMessage", "Skill", "ExitPlanMode", "EnterPlanMode",
+              "AskUserQuestion", "TaskOutput", "BashOutput", "KillShell", "KillBash", "ToolSearch", "TaskCreate", "TaskGet",
+              "TaskList", "TaskUpdate", "TaskStop"}
+
+
+def tools_mode(data: dict, root: pathlib.Path) -> int:
+    tool = str(data.get("tool_name") or "")
+    if tool in SAFE_TOOLS:
+        return 0
+    extra = stack_of(main_checkout(root)).get("allowed_tools") or []
+    if any(fnmatch.fnmatchcase(tool, p) for p in extra if isinstance(p, str)):
+        return 0
+    return block("tool guard", f"`{tool}` is not one of the tools the team's guards check (it could run commands or "
+                 "send files without them). The owner can allow it by adding it to .agents/stack.json allowed_tools")
+
+
 def main(argv: list) -> int:
     mode = argv[0] if argv else "branch"
     for_agent = argv[argv.index("--for") + 1] if "--for" in argv and argv.index("--for") + 1 < len(argv) else ""
@@ -1589,11 +2151,14 @@ def main(argv: list) -> int:
     if for_agent == "manager" and not caller and data.get("agent_id"):
         return 0
     root = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd())
+    if mode == "tools":
+        return tools_mode(data, root)
     if mode == "launch":
         return launch_mode(data, root, caller, is_main)
     if mode == "scope":
-        dirs = [a for a in argv[1:] if a != "--for" and a != for_agent]
-        return scope_mode(data, root, caller or for_agent, dirs)
+        dirs = [a for a in argv[1:] if a != "--for" and a != for_agent and not a.startswith("--allow-git=")]
+        git_ok = {s for a in argv if a.startswith("--allow-git=") for s in a.split("=", 1)[1].split(",") if s}
+        return scope_mode(data, root, caller or for_agent, dirs, git_ok)
     if mode == "manager" and data.get("tool_name") == "Read":
         path = (data.get("tool_input") or {}).get("file_path") or ""
         if BULKY.search(path):
@@ -1614,7 +2179,7 @@ def main(argv: list) -> int:
             return 2
         return 0
     words = r"git|gh|bash|sh|zsh|eval|curl|wget|\$|`" + (r"|just|kit|python\w*|uv|\.py" if mode == "dev" else "")
-    if not re.search(rf"\b({words})\b|\$|`", cmd) and not re.search(r"github|/api/v3/", cmd, re.I):  # fast exit
+    if not re.search(rf"\b({words})\b|\$|`", cmd, re.I) and not re.search(r"github|/api/v3/", cmd, re.I):  # fast exit
         return 0
     cwd = data.get("cwd") or os.getcwd()
     protected = protected_names(main_checkout(root))
@@ -1633,5 +2198,38 @@ def main(argv: list) -> int:
     return 0
 
 
+def _fail_closed(label: str, run) -> int:
+    """Any error inside the guard blocks the call, with a reason (2026-12-01: an unexpected input or a kit bug used to
+    exit 1, which Claude Code treats as 'not blocked')."""
+    import signal
+
+    def _late(*_):
+        raise TimeoutError("took too long")
+    try:  # a hook that runs past its time limit doesn't block, so the guard stops itself first (AUD-B-19, C-8)
+        signal.signal(signal.SIGALRM, _late)
+        signal.alarm(max(1, int(os.environ.get("KIT_GUARD_DEADLINE") or 20)))
+    except (ValueError, AttributeError, OSError):
+        pass
+    try:
+        try:
+            rc = run()
+        finally:
+            try:  # the alarm is for this check only, never for whatever runs after it in the same process
+                signal.alarm(0)
+            except (ValueError, AttributeError, OSError):
+                pass
+    except SystemExit as e:
+        rc = e.code
+        if rc in (None, 0, 2):
+            return rc or 0
+        print(f"Blocked by {label}: the guard stopped early ({str(rc)[:200]}); nothing was run.", file=sys.stderr)
+        return 2
+    except BaseException as e:  # noqa: BLE001 - fail closed
+        print(f"Blocked by {label}: the guard could not check this call ({type(e).__name__}: {str(e)[:200]}); "
+              "nothing was run. Tell the manager.", file=sys.stderr)
+        return 2
+    return rc if rc in (0, 2) else 2
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(_fail_closed("command guard", lambda: main(sys.argv[1:])))

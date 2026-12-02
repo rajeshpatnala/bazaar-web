@@ -337,7 +337,15 @@ def list_params() -> int:
     return 0
 
 
+SYNCED_ENV = ROOT / ".claude" / "kit" / ".agents-sync-env.json"  # env values this script wrote (so `-` removes only those)
+
+
 def main() -> int:
+    unknown_args = [a for a in sys.argv[1:] if a not in ("--list", "--check")]
+    if unknown_args:  # AUD-D-21: a typo or --help never writes
+        print(f"agents-sync: unknown argument(s) {' '.join(unknown_args)}; nothing was written. Use --check (read-only) "
+              "or --list.", file=sys.stderr)
+        return 2
     if "--list" in sys.argv:
         return list_params()
     check = "--check" in sys.argv
@@ -349,6 +357,9 @@ def main() -> int:
     changed, problems = [], []
 
     for agent, row in table.items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,40}", agent):  # a team.md row never names a path
+            problems.append(f"{agent!r}: not a valid agent name; skipped")
+            continue
         unknown = [c for c in row if c not in AGENT_PARAMS and c not in KIT_COLUMNS and c not in NESTED_PARAMS]
         for c in unknown:
             problems.append(f"{agent}: unknown column '{c}' (see: python3 .claude/kit/agents_sync.py --list)")
@@ -410,7 +421,9 @@ def main() -> int:
             if before != after:
                 changed.append(f"{agent}: preloaded skills {len(before)} -> {len(after)}")
         # agent-attached guard hooks apply to this agent only (older files lack --for and also fired for other agents)
-        scoped = [re.sub(r'(\.claude/hooks/(?:write-scope|dev-git-guard)\.sh)(?! --for)', rf'\1 --for {agent}', l) for l in new_front]
+        scoped = [l if "--for" in l else  # already scoped (also the wrapped form: `...guard.sh\" --for x; r=$?...`)
+                  re.sub(r'(\.claude/hooks/(?:write-scope|dev-git-guard)\.sh(?:\\")?)', rf'\1 --for {agent}', l)
+                  for l in new_front]
         if scoped != new_front:
             new_front = scoped
             changed.append(f"{agent}: guard hooks scoped to {agent}")
@@ -434,6 +447,10 @@ def main() -> int:
         s = json.loads(SETTINGS.read_text())
         env = s.setdefault("env", {})
         before = dict(env)
+        try:
+            synced = json.loads(SYNCED_ENV.read_text()) if SYNCED_ENV.exists() else {}
+        except ValueError:
+            synced = {}
         for name, value in session.items():
             if name not in SESSION_PARAMS:
                 problems.append(f"Session: unknown setting '{name}' (see --list)")
@@ -441,18 +458,24 @@ def main() -> int:
             var, validator, _ = SESSION_PARAMS[name]
             value = (value or "-") if name == "subagent_model" else (value or "-").replace(",", "").replace("_", "")
             if value == "-":
-                env.pop(var, None)
+                if var in env and synced.get(var) == env[var]:
+                    env.pop(var, None)  # only a value this script set; one you set by hand stays
+                elif var in env:
+                    problems.append(f"Session: {name} is - but {var} was set by hand in settings.json; left as is")
                 continue
             err = validator(value)
             if err:
                 problems.append(f"Session: {name} '{value}' {err}")
                 continue
             env[var] = value
+            synced[var] = value
         for var in set(before) | set(env):
             if before.get(var) != env.get(var):
                 changed.append(f"session: {var} {before.get(var, '-')} -> {env.get(var, '-')}")
         if env != before and not check:
             SETTINGS.write_text(json.dumps(s, indent=2) + "\n")
+        if not check:
+            SYNCED_ENV.write_text(json.dumps({k: v for k, v in synced.items() if env.get(k) == v}, indent=1) + "\n")
 
     # The main session (the manager) summarises at the manager row's context_window. An agent file's
     # autoCompactWindow is documented for sub-agents only, so the main session gets the settings-level key too.

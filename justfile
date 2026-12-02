@@ -356,6 +356,10 @@ cli-fixture *args:
     set -euo pipefail
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
+    for a in "$@"; do  # the fixture config and the temp data folder are fixed (2026-12-01)
+      case "$a" in --data-dir|--data-dir=*|--config-dir|--config-dir=*|--accept-rollback|--accept-rollback=*)
+        echo "cli-fixture: $a is not allowed here (fixtures and a temp data folder only)" >&2; exit 2;; esac
+    done
     python3 .claude/kit/kit.py slot -- cargo run -q -p bazaar-cli -- --config-dir fixtures/config --data-dir "$tmp" "$@"
 
 # golden backtest regression against committed baselines
