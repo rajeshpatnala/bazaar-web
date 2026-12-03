@@ -1,2 +1,3 @@
 - [pre-pr character cap](project_pre_pr_char_cap.md) — diff with 12 context lines must be <= 60000 chars, besides the 400 counted lines
 - [Fix round in a worktree](project_fix_round_in_worktree.md) — fix-list may falsely say "nothing to fix": stop and report to the manager; push only your assigned PR branch
+- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first on sliced-plan branches; never run or copy records if criteria are wrong
