@@ -1,36 +1,18 @@
 /**
- * Demo scenarios, chosen by `?demo=`. They shape what the demo handlers answer; no feature code knows about them.
- * The choice lives in the URL and in this module's memory only.
+ * Demo scenarios: they shape what the demo handlers answer; no feature code knows about them.
+ * Only the demo worker loads this module; the choice itself is in `scenarioChoice.ts`.
  */
 import { delay, getResponse, HttpHandler, http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
 import { problemFixture } from "../mocks/handlers";
+import type { Scenario } from "./scenarioChoice";
 
-export const SCENARIOS = ["normal", "slow", "fail", "stale", "expire"] as const;
-export type Scenario = (typeof SCENARIOS)[number];
+export { activeScenario, parseScenario, SCENARIOS, switchScenario } from "./scenarioChoice";
+export type { Scenario };
 
 const SLOW_MS = 3_000;
 const STALE_MS = 20 * 60_000;
 const EXPIRE_MS = 15_000;
-
-/** Exact match only. Empty, unrecognised or repeated is normal and flagged; the raw value is not kept. */
-export function parseScenario(search: string): { scenario: Scenario; unknown: boolean } {
-  const values = new URLSearchParams(search).getAll("demo");
-  const found = values.length === 1 ? SCENARIOS.find((s) => s === values[0]) : undefined;
-  return { scenario: found ?? "normal", unknown: values.length > 0 && !found };
-}
-
-let active: ReturnType<typeof parseScenario> | undefined;
-/** Parsed at the first call (the worker start) and kept: navigating inside the app drops the query. */
-export const activeScenario = () => (active ??= parseScenario(window.location.search));
-
-/** Put the choice in the URL and reload, so that all demo state starts again. */
-export function switchScenario(next: string, page: Pick<Window, "location" | "history"> = window) {
-  const url = new URL(page.location.href);
-  url.searchParams.set("demo", next);
-  page.history.replaceState(page.history.state, "", url);
-  page.location.reload();
-}
 
 const EVERY_PATH = ["/api", "/api/*", "/auth", "/auth/*"];
 const isCatchAll = (h: RequestHandler) =>

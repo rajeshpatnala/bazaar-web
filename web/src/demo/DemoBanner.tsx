@@ -1,4 +1,4 @@
-import { activeScenario, SCENARIOS, switchScenario } from "./scenario";
+import { activeScenario, SCENARIOS, switchScenario } from "./scenarioChoice";
 
 /** Fixed text beside the disclaimer. No props, no dismiss; the shell shows it only in demo mode. */
 export function DemoBanner() {
