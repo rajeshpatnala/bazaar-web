@@ -240,19 +240,35 @@
         "name": "ui-typecheck",
         "cmd": "pnpm -s -C web typecheck",
         "needs": "test -f web/package.json",
-        "optional": true
+        "optional": true,
+        "paths": [
+          "web/**"
+        ],
+        "heavy": true
       },
       {
         "name": "ui-lint",
         "cmd": "pnpm -s -C web lint",
         "needs": "test -f web/package.json",
-        "optional": true
+        "optional": true,
+        "paths": [
+          "web/**"
+        ]
       },
       {
         "name": "ui-test",
         "cmd": "pnpm -s -C web test:ci",
         "needs": "test -f web/package.json",
-        "optional": true
+        "optional": true,
+        "paths": [
+          "web/**"
+        ],
+        "heavy": true
+      },
+      {
+        "name": "live-trading-off",
+        "cmd": "python3 .claude/kit/default_feature_check.py live-trading",
+        "heavy": false
       }
     ],
     "check_steps": [
@@ -272,8 +288,14 @@
         "cmd": "pnpm -C web audit --prod",
         "cache": false,
         "needs": "test -f web/package.json",
-        "optional": true
+        "optional": true,
+        "paths": [
+          "web/**"
+        ]
       }
+    ],
+    "build_ignore": [
+      "previews/**"
     ]
   },
   "db_check": {
@@ -429,7 +451,12 @@
         "web/src/**/*approval*",
         "web/src/**/*Order*",
         "web/src/**/*KillSwitch*",
-        "web/src/**/*kill-switch*"
+        "web/src/**/*kill-switch*",
+        "web/src/features/safety/**",
+        "**/Cargo.toml",
+        "crates/cli/**",
+        "crates/server/src/main.rs",
+        "crates/server/src/app.rs"
       ],
       "envelope_checklist": [
         {
@@ -442,7 +469,14 @@
         }
       ],
       "envelope": false,
-      "safety": true
+      "safety": true,
+      "pack_docs": [
+        "risk-guardian PR checklist",
+        "DecisionGate rule catalogue"
+      ],
+      "pack_files": [
+        "config/risk.toml"
+      ]
     },
     {
       "name": "quant",
@@ -477,6 +511,11 @@
           "skill": "bz-backtest-risk",
           "sections": "golden rules"
         }
+      ],
+      "pack_docs": [
+        "bz-quant: golden rules",
+        "bz-quant: red flags",
+        "bz-backtest-risk: golden rules"
       ]
     }
   ],
@@ -537,5 +576,71 @@
     "config/charges.toml",
     "config/risk.toml"
   ],
-  "live_path_review": "risk"
+  "live_path_review": "risk",
+  "slot_run_allowed": [
+    [
+      "-p",
+      "bazaar-server",
+      "--",
+      "openapi"
+    ],
+    [
+      "-p",
+      "bazaar-cli",
+      "--",
+      "--config-dir",
+      "fixtures/config"
+    ]
+  ],
+  "human_only_recipes": [
+    "run",
+    "ui-dev",
+    "set-secret",
+    "import-bhavcopy",
+    "refresh-instruments",
+    "backtest"
+  ],
+  "human_only_words": [
+    [
+      "refresh-instruments"
+    ],
+    [
+      "import-bhavcopy"
+    ],
+    [
+      "set-secret"
+    ],
+    [
+      "live-opt-in"
+    ],
+    [
+      "paper-session",
+      "new"
+    ],
+    [
+      "paper-session",
+      "resume"
+    ],
+    [
+      "history-checkpoint",
+      "accept-current"
+    ],
+    [
+      "audit-anchor",
+      "adopt"
+    ],
+    [
+      "--accept-rollback"
+    ]
+  ],
+  "agent_cli_binaries": {
+    "names": [
+      "bazaar-cli",
+      "bazaar-server"
+    ],
+    "require": [
+      "--config-dir",
+      "fixtures/config"
+    ]
+  }
 }

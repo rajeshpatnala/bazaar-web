@@ -624,6 +624,13 @@
     [
       "history-checkpoint",
       "accept-current"
+    ],
+    [
+      "audit-anchor",
+      "adopt"
+    ],
+    [
+      "--accept-rollback"
     ]
   ],
   "agent_cli_binaries": {
