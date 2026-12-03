@@ -4122,6 +4122,17 @@ class Fixes20261201Tests(GuardBase):
             self.assertIn("can't tell which tester tests", out)
         self.r.git("switch", "-q", "develop")
 
+    def test_pre_pr_reads_the_branch_own_plan(self):  # Q29: F10-slice10 branches were checked against F10's plan
+        self.r.git("switch", "-q", "develop")
+        for name, ac in (("F10-execution-pipeline", "feature-wide criterion"), ("F10-slice10", "slice-ten criterion")):
+            self.r.write(f".agents/plans/{name}.md", f"# plan\n\n## Acceptance criteria\n- AC-1: {ac}\n")
+        b = "feat/F10-slice10-s2b2-active-session"
+        self.r.branch(b, {"src/session.rs": "pub fn s() {}\n"})
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slice-ten criterion", out)
+        self.assertNotIn("feature-wide criterion", out.split("## Diff")[0])
+
     def test_live_branches_pass_the_feature_id_check_only_with_a_plan(self):
         kit = self.kitmod()
         stats = [(1, 0, "src/demo.rs")]

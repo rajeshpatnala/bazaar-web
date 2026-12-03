@@ -1815,7 +1815,7 @@ def pre_pr_cmd(argv: list) -> int:
     if counted > cap:
         print(f"pre-pr {head}: FIX FIRST - {size_line} Split the change before opening the PR; nothing was sent.")
         return 1
-    plan = plan_path(feature)
+    plan = branch_plan(head)[0] or plan_path(feature)  # the branch's own plan, e.g. F10-slice10, before the feature's
     text = plan.read_text(errors="replace") if plan else ""
     acc = plan_section(text, "Acceptance criteria")
     checks = table_rows(slice_checklist_text(text, n)) if n else []
