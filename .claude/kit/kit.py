@@ -1166,9 +1166,9 @@ def _split_slice(branch: str) -> tuple:
     return (m.group(1)[:s.start()], s.group(1).lower()) if s else ("", "")
 
 
-def plan_stems() -> list:
+def plan_stems(bases: list = None) -> list:
     out = []
-    for base in dict.fromkeys([main_root(), ROOT]):
+    for base in dict.fromkeys(bases or [main_root(), ROOT]):
         d = base / ".agents" / "plans"
         out += [p for p in sorted(d.glob("*.md")) if not p.name.endswith("-tests.md")] if d.is_dir() else []
     seen, res = set(), []
@@ -1179,14 +1179,14 @@ def plan_stems() -> list:
     return res
 
 
-def branch_plan(branch: str) -> tuple:
+def branch_plan(branch: str, bases: list = None) -> tuple:
     """(plan file, slice, problem) for a slice branch. The work id in the name is the plan's whole id
     (F10-slice10, LIVE-and-base-webapp) or the start of exactly one plan's id (LIVE -> LIVE-and-base-webapp).
     problem says why a branch that carries a slice can't be tied to one plan ('' when fine or when no slice)."""
     wid, sid = _split_slice(branch)
     if not sid:
         return None, "", ""
-    plans = plan_stems()
+    plans = plan_stems(bases)
     exact = [p for p in plans if p.stem.lower() == wid.lower()]
     if exact:
         return exact[0], sid, ""
@@ -1815,9 +1815,22 @@ def pre_pr_cmd(argv: list) -> int:
     if counted > cap:
         print(f"pre-pr {head}: FIX FIRST - {size_line} Split the change before opening the PR; nothing was sent.")
         return 1
-    plan = branch_plan(head)[0] or plan_path(feature)  # the branch's own plan, e.g. F10-slice10, before the feature's
+    feat_plan = plan_path(feature)  # main checkout first
+    in_main = feat_plan is not None and feat_plan.parent == main_root() / ".agents" / "plans"
+    # the branch's own plan, e.g. F10-slice10, before the feature's; worktree plans only when main has none (SEC-232-1)
+    own, _, why = branch_plan(head, [main_root()] if in_main else None)
+    if why and not (feat_plan and feat_plan.stem.lower() == feature.lower()):
+        print(f"pre-pr {head}: FIX FIRST - {why}. Nothing was sent.")
+        return 1
+    plan = own or feat_plan
     text = plan.read_text(errors="replace") if plan else ""
     acc = plan_section(text, "Acceptance criteria")
+    if plan and not acc:
+        acc = plan_section(feat_plan.read_text(errors="replace"), "Acceptance criteria") if feat_plan else ""
+        if not acc:
+            print(f"pre-pr {head}: FIX FIRST - neither {plan.name} nor the feature's plan has \"Acceptance criteria\". "
+                  "Nothing was sent.")
+            return 1
     checks = table_rows(slice_checklist_text(text, n)) if n else []
     diff, gen_lines = git_diff_reviewable(base, head, 12, stats)
     max_chars = int(team_setting("envelope_max_diff_chars", "60000"))

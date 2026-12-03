@@ -4133,6 +4133,48 @@ class Fixes20261201Tests(GuardBase):
         self.assertIn("slice-ten criterion", out)
         self.assertNotIn("feature-wide criterion", out.split("## Diff")[0])
 
+    def slice_branch(self, plans: dict, b: str = "feat/F10-s2-x") -> str:
+        self.r.git("switch", "-q", "develop")
+        for name, text in plans.items():
+            self.r.write(f".agents/plans/{name}.md", text)
+        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n"})
+        return b
+
+    def test_pre_pr_ignores_worktree_plan_over_main(self):  # SEC-232-1
+        b = self.slice_branch({"F10-execution": "# plan\n\n## Acceptance criteria\n- AC-1: main criterion\n"})
+        wt = self.r.dir.parent / (self.r.dir.name + "-wt")
+        self.r.git("worktree", "add", "-q", str(wt), b)
+        self.addCleanup(shutil.rmtree, wt, True)
+        (wt / ".agents/plans").mkdir(parents=True, exist_ok=True)
+        (wt / ".agents/plans/F10.md").write_text("# plan\n\n## Acceptance criteria\n- AC-1: worktree criterion\n")
+        r = subprocess.run([sys.executable, str(wt / ".claude/kit/kit.py"), "pre-pr", "--dry-run"], cwd=wt,
+                           capture_output=True, text=True, env=dict(os.environ, KIT_ROOT=str(wt)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("main criterion", r.stdout)
+        self.assertNotIn("worktree criterion", r.stdout)
+
+    def test_pre_pr_branch_plan_without_criteria_does_not_pass_empty(self):  # SEC-232-2
+        b = self.slice_branch({"F10": "# plan\n\n## Acceptance criteria\n- AC-1: feature criterion\n",
+                               "F10-slice10": "# plan\n\n## Goal\ng\n"}, "feat/F10-slice10-s2-x")
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("feature criterion", out)
+        self.r.write(".agents/plans/F10.md", "# plan\n\n## Goal\ng\n")
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIX FIRST - neither F10-slice10.md nor the feature's plan has", out)
+
+    def test_pre_pr_refuses_ambiguous_slice_plan(self):  # SEC-232-3
+        plan = "# plan\n\n## Acceptance criteria\n- AC-1: some criterion\n"
+        b = self.slice_branch({"F10-alpha": plan, "F10-beta": plan})
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FIX FIRST", out)
+        self.assertIn("2 plans start with F10", out)
+        self.r.write(".agents/plans/F10.md", plan)
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        self.assertEqual(rc, 0, out)
+
     def test_live_branches_pass_the_feature_id_check_only_with_a_plan(self):
         kit = self.kitmod()
         stats = [(1, 0, "src/demo.rs")]
