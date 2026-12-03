@@ -185,3 +185,12 @@ pub(crate) fn test_draft(kind: &str) -> AuditDraft {
         payload: "{}".to_owned(),
     }
 }
+
+/// A reset's audit row: its payload names the epoch, as the paper account writes it.
+#[cfg(test)]
+pub(crate) fn test_reset_draft(epoch: u32) -> AuditDraft {
+    AuditDraft {
+        payload: format!("{{\"epoch\":{epoch}}}"),
+        ..test_draft(bazaar_core::ports::PAPER_RESET_AUDIT_KIND)
+    }
+}

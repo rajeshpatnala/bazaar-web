@@ -19,6 +19,7 @@ import filecmp
 import fnmatch
 import json
 import re
+import os
 import pathlib
 import shutil
 import subprocess
@@ -39,7 +40,70 @@ KIT_OWNED = (".claude/agents/", ".claude/skills/", ".claude/hooks/", ".claude/ru
 KEEP_IF_EXISTS = {".agents/team.md", ".agents/stack.json", ".agents/project.md", ".agents/owner-rules.md", ".agents/decisions.md", ".agents/board.md",
                   ".agents/codemap.md", ".agents/known-pitfalls.md", ".env.example", "version.txt", ".release-please-manifest.json", "CHANGELOG.md"}
 
-report = {"added": [], "updated": [], "merged": [], "kept": [], "side": [], "settings": []}
+report = {"added": [], "updated": [], "merged": [], "kept": [], "side": [], "settings": [], "edited": [], "problems": []}
+MANIFEST = ".claude/kit/MANIFEST.json"  # what the kit shipped last time (sha256 per file): tells your edits and deletions
+BASE = ".claude/kit/base/"
+# never installed from a package: an exported zip can carry one project's records, which belong to that project only
+# (AUD-D-12, AUD-D-24)
+RECORD_PREFIXES = (".agents/reviews/", ".agents/owner-input/", ".agents/archive/", ".agents/backup-", ".agents/.gate/",
+                   ".agents/board-archive/", ".agents/hiring/", ".claude/agent-memory-local/", ".agents/codemap/")
+RECORD_FILES = {".agents/budget.csv", ".agents/budget-sessions.json", ".agents/owner-questions.md", ".agents/current-task",
+                ".agents/kit-upgrades-applied.json", ".claude/kit/stack.kit.json", MANIFEST, ".mcp.json",
+                ".claude/settings.local.json", ".agents/decisions.md", ".agents/board.md"}
+# empty starting copies a new project needs (the board, the decision log): written only when the project has none
+STARTER_FILES = {".agents/board.md", ".agents/decisions.md"}
+# engine and guards: put back even when deleted, because the kit's safety checks need them
+ENGINE = (".claude/kit/", ".claude/hooks/")
+# text files merged three ways like instruction files once the kit has their earlier version (CI workflows etc.)
+MERGE_TEXT = (".github/",)
+# allow rules the kit no longer ships because they let agents around a guard (AUD-C-10): removed on upgrade
+RETIRED_ALLOW = {"Bash(pnpm:*)", "Bash(pnpm -s -C web:*)"}
+
+
+def agent_shell() -> bool:
+    """True inside a Claude Code session (an agent's shell): the installer rewrites rules, so only the owner runs it."""
+    return bool(os.environ.get("CLAUDECODE"))
+
+
+def file_sha(p: pathlib.Path) -> str:
+    import hashlib
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def unsafe_dst(target: pathlib.Path, dst: pathlib.Path) -> bool:
+    """A destination that is (or sits under) a link, or resolves outside the repository (AUD-D-16)."""
+    t = target.resolve()
+    p = dst
+    while p != target and p != p.parent:
+        if p.is_symlink():
+            return True
+        p = p.parent
+    try:
+        dst.resolve().relative_to(t)
+    except ValueError:
+        return True
+    return False
+
+
+def backup_once(target: pathlib.Path, backup: pathlib.Path, r: str) -> None:
+    src, b = target / r, backup / r
+    if src.is_file() and not b.exists():
+        b.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, b)
+
+
+def base_text(target: pathlib.Path, r: str):
+    """The kit's version of r installed last time (kept in the repo), or the package's copy of the previous kit."""
+    for f in (target / BASE / r, KIT / BASE / r):
+        if f.is_file() and not f.is_symlink():
+            return f.read_text(errors="replace")
+    return None
+
+
+def keep_base(target: pathlib.Path, r: str, text: str) -> None:
+    f = target / BASE / r
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
 
 
 def kit_merge_module():
@@ -89,9 +153,25 @@ def is_secret(path: str) -> bool:
 
 
 def ask(question: str) -> bool:
+    """Without a terminal the answer is No (AUD-D-14: fail closed)."""
     if not sys.stdin.isatty():
-        return True
+        return False
     return input(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
+
+
+def confirm(question: str) -> bool:
+    """Go ahead: the owner says yes in the terminal, or passed --yes (--force) outside any Claude Code session."""
+    if ("--yes" in sys.argv or "--force" in sys.argv) and not agent_shell():
+        return True
+    return ask(question)
+
+
+def owner_yes(question: str) -> bool:
+    """A choice only the owner makes at the terminal (widening permissions, a downgrade, another kit): no flag
+    answers it, and without a terminal it is No."""
+    if not sys.stdin.isatty() or agent_shell():
+        return False
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
 def merge_lines(dst: pathlib.Path, src: pathlib.Path) -> None:
@@ -160,6 +240,22 @@ def merge_claude_md(dst: pathlib.Path, src: pathlib.Path, backup: pathlib.Path =
                               f"If you had added your own notes inside it, copy them back from {b.relative_to(dst.parent)} - "
                               f"outside the <!-- {MARK} --> markers they survive future upgrades")
     span = kit_block_span(text, start, end)
+    target = dst.parent
+    old_base = base_text(target, "CLAUDE.md")
+    if span and old_base is not None and backup is not None:  # AUD-D-8: your edits inside the kit section are merged
+        mine_block = strip_markers(text[span[0]:span[1]])
+        base_block, kit_block = strip_markers(old_base), strip_markers(kit)
+        if mine_block not in (base_block, kit_block):
+            km = kit_merge_module()
+            merged, raw, conf = km.three_way(mine_block + "\n", base_block + "\n", kit_block + "\n")
+            if conf:
+                side = dst.with_name("CLAUDE.md.kit")
+                side.write_text(kit)
+                report["side"].append("CLAUDE.md: you and the kit both changed the same lines inside the kit section; "
+                                      "yours were kept and the kit's version is in CLAUDE.md.kit (ask the manager to merge)")
+                return
+            block = f"{start}\n{merged.strip()}\n{end}\n"
+            report["merged"].append("CLAUDE.md (your edits inside the kit section kept)")
     if span:
         new = text[:span[0]] + block + text[span[1]:].lstrip("\n")
     elif not text.strip():
@@ -168,47 +264,104 @@ def merge_claude_md(dst: pathlib.Path, src: pathlib.Path, backup: pathlib.Path =
         new = text.rstrip() + "\n\n" + block
     text = original
     if new != text:
+        if backup is not None:
+            backup_once(dst.parent, backup, "CLAUDE.md")
         dst.write_text(new)
         report["merged"].append("CLAUDE.md (kit section)")
 
 
-def merge_justfile(target: pathlib.Path, src: pathlib.Path) -> None:
+def merge_justfile(target: pathlib.Path, src: pathlib.Path, backup: pathlib.Path = None) -> None:
     jf, aj = target / "justfile", target / "agents.just"
-    text = jf.read_text()
+    text, kit = jf.read_text(), src.read_text()
+    backup = backup or target / ".agents" / f"backup-{dt.datetime.now():%Y%m%d-%H%M%S}"
     if "import 'agents.just'" in text:  # merged before: only refresh the kit recipes
         if not aj.exists() or not filecmp.cmp(src, aj, shallow=False):
+            backup_once(target, backup, "agents.just")
             shutil.copyfile(src, aj)
             report["updated"].append("agents.just")
         return
-    if text.startswith("# Task runner used by humans and agents"):  # the kit's own justfile
+    if text.startswith("# Task runner used by humans and agents"):  # the kit's own justfile, maybe with your edits
+        base = base_text(target, "justfile")
+        backup_once(target, backup, "justfile")
+        if base is not None and text != base:
+            km = kit_merge_module()
+            merged, raw, conf = km.three_way(text, base, kit)
+            if conf:
+                jf.with_name("justfile.kit").write_text(kit)
+                report["side"].append("justfile: you and the kit changed the same recipes; yours were kept, the kit's "
+                                      "version is in justfile.kit (missing kit recipes are listed below)")
+                return
+            jf.write_text(merged)
+            report["merged"].append("justfile (your recipe edits kept)")
+            return
+        if base is None and text != kit:
+            mine_only = sorted(just_recipes_in(text) - just_recipes_in(kit))
+            report["side"].append("justfile replaced by the kit's (no earlier kit copy to merge with); your old one is in "
+                                  f"{backup.name}/justfile" + (f"; recipes only you had: {', '.join(mine_only)}" if mine_only else ""))
         shutil.copyfile(src, jf)
         report["updated"].append("justfile")
         return
+    backup_once(target, backup, "agents.just")
     shutil.copyfile(src, aj)
     jf.write_text(f"# {MARK}: agent recipes\nimport 'agents.just'\n\n" + text)
     report["merged"].append("justfile (imports agents.just; rename any duplicate recipe names in yours)")
 
 
 def merge_settings(dst: pathlib.Path, src: pathlib.Path, backup: pathlib.Path) -> None:
+    """Key by key, against the kit's settings from last time (AUD-D-10): what tightens (deny and ask rules, guard hooks,
+    rules the kit retired) goes in by itself; what widens (allow rules, env values, new top-level keys) needs the
+    owner's yes at the terminal, and without it is left out and listed. Rules you removed are not put back."""
     before = dst.read_text()
     mine, kit = json.loads(before), json.loads(src.read_text())
-    widened = []  # what can widen permissions or change behaviour: always listed for the owner
+    target = dst.parent.parent
+    try:
+        base = json.loads(base_text(target, ".claude/settings.json") or "null")
+    except ValueError:
+        base = None
+    base = base if isinstance(base, dict) else {}
+    widened, refused = [], []
+    rec = json.loads(src.read_text())  # the base for next time: without what the owner didn't accept, so it is asked again
     if mine.get("agent") and mine["agent"] != "manager":
         report["side"].append(f".claude/settings.json: your \"agent\" was {mine['agent']!r}, now \"manager\"")
     mine["agent"] = "manager"
     env = mine.setdefault("env", {})
-    for k, v in kit.get("env", {}).items():
-        if env.get(k) != v:
-            widened.append(f"env key {'changed' if k in env else 'added'}: {k}")  # names only, never values
-            env[k] = v
+    env_new = {k: v for k, v in kit.get("env", {}).items()
+               if env.get(k) != v and not (k in base.get("env", {}) and k not in env)}  # one you removed stays removed
+    if env_new:
+        names = ", ".join(sorted(env_new))  # names only, never values
+        if owner_yes(f"The kit sets these environment values for Claude Code: {names}. Apply them?"):
+            env.update(env_new)
+            widened.append(f"env keys set: {names}")
+        else:
+            refused.append(f"env keys not changed (no yes at the terminal): {names}")
+            for k in env_new:
+                rec.get("env", {}).pop(k, None)
     perms = mine.setdefault("permissions", {})
+    base_perms = base.get("permissions", {})
     for key in ("allow", "deny", "ask"):  # "ask" = the owner approves (promote, settings, rule files, kit scripts)
         cur = perms.setdefault(key, [])
-        new = [r for r in kit.get("permissions", {}).get(key, []) if r not in cur]
+        kit_rules = kit.get("permissions", {}).get(key, [])
+        new = [r for r in kit_rules if r not in cur and not (key == "allow" and r in base_perms.get(key, []))]
         if key == "allow":
+            gone = [r for r in cur if r in RETIRED_ALLOW or (r in base_perms.get("allow", []) and r not in kit_rules)]
+            if gone:  # the kit stopped allowing these: tightening, applied by itself
+                perms[key] = cur = [r for r in cur if r not in gone]
+                report["merged"].append(".claude/settings.json: allow rules the kit retired were removed: " + ", ".join(gone))
+            if new and not owner_yes("The kit allows these new commands without asking: " + ", ".join(new) + ". Add them?"):
+                refused.append("allow rules not added (no yes at the terminal): " + ", ".join(new))
+                rec["permissions"]["allow"] = [r for r in rec["permissions"]["allow"] if r not in new]
+                new = []
             widened += [f"allow rule added: {r}" for r in new]
         cur += new
     hooks = mine.setdefault("hooks", {})
+    cmds = lambda d: {h.get("command") for es in (d.get("hooks") or {}).values() for e in es for h in e.get("hooks", [])}
+    retired = (cmds(base) - cmds(kit)) if base else set()
+    if retired:  # a kit hook the kit replaced (e.g. now wrapped so it blocks when it can't run): the old one goes
+        for event, entries in hooks.items():
+            for e in entries:
+                e["hooks"] = [h for h in e.get("hooks", []) if h.get("command") not in retired]
+            hooks[event] = [e for e in entries if e.get("hooks")]
+        report["merged"].append(f".claude/settings.json: {len(retired)} old kit hook command(s) replaced by the new ones")
     for event, entries in kit.get("hooks", {}).items():
         cur = hooks.setdefault(event, [])
         existing = {h.get("command") for entry in cur for h in entry.get("hooks", [])}
@@ -222,16 +375,21 @@ def merge_settings(dst: pathlib.Path, src: pathlib.Path, backup: pathlib.Path) -
                         wider = alts + [a for a in kit_alts if a not in alts]
                         if wider != alts:
                             entry["matcher"] = "|".join(wider)
-                            widened.append(f"hook matcher widened: {event}: {entry['matcher']}")
+                            widened.append(f"guard hook now also watches: {event}: {entry['matcher']}")
             missing = [h for h in e.get("hooks", []) if h.get("command") not in existing]
             if missing:
                 cur.append({**e, "hooks": missing})
                 existing.update(h.get("command") for h in missing)
                 widened += [f"hook added: {event}: {h.get('command')}" for h in missing]
-    for k, v in kit.items():  # new top-level kit keys (e.g. includeGitInstructions); your own values stay
-        mine.setdefault(k, v)
-    had = json.loads(before)
-    widened += [f"top-level key added: {k}" for k, v in mine.items() if k not in had and v != {}]  # names only
+    new_keys = [k for k in kit if k not in mine and k not in base]
+    if new_keys and not owner_yes("The kit adds these Claude Code settings: " + ", ".join(new_keys) + ". Add them?"):
+        refused.append("settings not added (no yes at the terminal): " + ", ".join(new_keys))
+        for k in new_keys:
+            rec.pop(k, None)
+        new_keys = []
+    for k in new_keys:
+        mine[k] = kit[k]
+        widened.append(f"top-level key added: {k}")
     out = json.dumps(mine, indent=2) + "\n"
     if out != before:
         b = backup / ".claude" / "settings.json"
@@ -239,8 +397,8 @@ def merge_settings(dst: pathlib.Path, src: pathlib.Path, backup: pathlib.Path) -
         b.write_text(before)
         dst.write_text(out)
         report["merged"].append(f".claude/settings.json (your old file: {backup.name}/.claude/settings.json)")
-        report["settings"] += widened
-
+    report["settings"] += widened + refused
+    keep_base(target, ".claude/settings.json", json.dumps(rec, indent=2) + "\n")
 
 
 LEGACY_SCRIPTS = ["scripts/gate.sh", "scripts/test-check.sh", "scripts/codemap.sh", "scripts/budget.py",
@@ -398,7 +556,14 @@ def _merge_value(mine, kit, base, path: str, kept: list):
     Unchanged by you -> the new kit value; changed by you -> yours (named in `kept`); new kit keys/items -> added."""
     if mine == kit:
         return mine
-    if base is not None and mine == base:
+    if base is not None and mine == base and not (isinstance(mine, dict) and isinstance(kit, dict)):
+        if isinstance(mine, list) and isinstance(kit, list):
+            dropped = [x for x in mine if x not in kit]
+            if dropped:  # AUD-D-11: a gate step, rule or route the kit no longer lists stays until you remove it
+                kept.append(f"{path} (the kit dropped {len(dropped)} item(s); yours kept, remove by hand if you agree)")
+                return list(kit) + [x for x in dropped if x not in kit]
+        if not isinstance(kit, (dict, list)):
+            kept.append(f"{path}: {json.dumps(mine)[:60]} -> {json.dumps(kit)[:60]} (kit's new value)")
         return kit
     if isinstance(mine, dict) and isinstance(kit, dict):
         out = dict(mine)
@@ -407,6 +572,9 @@ def _merge_value(mine, kit, base, path: str, kept: list):
                 out[k] = v
             else:
                 out[k] = _merge_value(mine[k], v, (base or {}).get(k) if isinstance(base, dict) else None, f"{path}.{k}", kept)
+        gone = [k for k in mine if k not in kit and isinstance(base, dict) and k in base]
+        if gone:
+            kept.append(f"{path}: the kit no longer has {', '.join(gone)}; yours kept, remove by hand if you agree")
         return out
     named = lambda xs: isinstance(xs, list) and xs and all(isinstance(x, dict) and "name" in x for x in xs)
     if named(mine) and named(kit):
@@ -415,11 +583,16 @@ def _merge_value(mine, kit, base, path: str, kept: list):
         out = [_merge_value(x, kmap[x["name"]], bmap.get(x["name"]), f"{path}[{x['name']}]", kept) if x["name"] in kmap else x
                for x in mine]
         have = {x["name"] for x in mine}
+        gone = [n for n in have if n not in kmap and n in bmap]
+        if gone:
+            kept.append(f"{path}: the kit no longer has {', '.join(gone)}; yours kept, remove by hand if you agree")
         out += [x for x in kit if x["name"] not in have and x["name"] not in bmap]  # new in the kit (not ones you removed)
         return out
-    plain = lambda xs: isinstance(xs, list) and all(isinstance(x, (str, int, float)) for x in xs)
-    if plain(mine) and plain(kit) and plain(base):  # e.g. review globs: the kit's new items come in, yours stay
-        out = list(mine) + [x for x in kit if x not in mine and x not in base]
+    if isinstance(mine, list) and isinstance(kit, list) and (base is None or isinstance(base, list)):
+        # any list (review globs, word lists such as human_only_words): the kit's new items come in, yours stay, and an
+        # item you removed stays removed (2026-12-01: lists of lists used to keep only yours, so new guard words were lost)
+        b = base or []
+        out = list(mine) + [x for x in kit if x not in mine and x not in b]
         if any(x not in kit for x in mine):
             kept.append(path)
         return out
@@ -446,15 +619,20 @@ def merge_stack_json(target: pathlib.Path, backup: pathlib.Path) -> None:
             b.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dst, b)
             dst.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
-            report["merged"].append(".agents/stack.json (new kit keys added"
-                                    + (f"; your values kept: {', '.join(k.replace('stack.', '') for k in kept[:6])}" if kept else "") + ")")
+            report["merged"].append(".agents/stack.json (new kit keys added)")
+            report["side"] += [f".agents/stack.json: {k.replace('stack.', '', 1)}" for k in kept]
     base_f.parent.mkdir(parents=True, exist_ok=True)
     base_f.write_text(json.dumps(kit, indent=2, ensure_ascii=False) + "\n")
 
 
 def migrate_legacy(target: pathlib.Path, backup: pathlib.Path) -> None:
-    """Upgrade installs of the first Rust kit layout (scripts/ at the repo root)."""
+    """Upgrade installs of the first Rust kit layout (scripts/ at the repo root). Value migrations (old defaults to new
+    ones) run only for kits older than the versioned ones, so a value you chose again later is never flipped back
+    (AUD-D-5); approval rows are never changed (AUD-D-6); team.md is backed up before any change."""
     moved = []
+    values_once = not (target / ".claude" / "kit" / "KIT_VERSION.json").exists()
+    if (target / ".agents" / "team.md").exists():
+        backup_once(target, backup, ".agents/team.md")
     for r in LEGACY_SCRIPTS:
         f = target / r
         if f.exists():
@@ -476,6 +654,7 @@ def migrate_legacy(target: pathlib.Path, backup: pathlib.Path) -> None:
                     e["hooks"], changed = keep, True
             s["hooks"][event] = [e for e in entries if e.get("hooks")]
         if changed:
+            backup_once(target, backup, ".claude/settings.json")  # before the first change, not after it
             st.write_text(json.dumps(s, indent=2) + "\n")
             moved.append(".claude/settings.json (old hook commands)")
     team = target / ".agents" / "team.md"
@@ -494,11 +673,9 @@ passes. The release branch only moves through `just promote <pr>`, which Claude 
 
 """
         t = t.replace("## Approvals", section + "## Approvals", 1) if "## Approvals" in t else t + "\n" + section
-        t = t.replace("| merge to main | yes |", "| merge feature PRs into the integration branch | no (tech lead merges when merge-check passes) |")
-        t = t.replace("| release (merging the release PR -> tag) | yes |", "| promote to the release branch / merge the release PR | always (Claude Code asks you) |")
         team.write_text(t)
         moved.append(".agents/team.md (added Branches section)")
-    if team.exists():
+    if team.exists() and values_once:
         t = team.read_text()
         before = t
         # manager: summarise at 160k and keep its cache for an hour (only when still at the old defaults)
@@ -524,6 +701,17 @@ passes. The release branch only moves through `just promote <pr>`, which Claude 
         for name, old_n, new_n in [("tech-lead", 60, 40), ("architect", 40, 30), ("tester", 60, 40), ("code-reviewer", 40, 15),
                                    ("security-reviewer", 40, 15), ("cicd", 60, 40), ("build-runner", 15, 10)]:
             t = re.sub(rf"^(\|\s*{name}\s*\|[^|]*\|[^|]*\|)\s*{old_n}\s*\|", rf"\g<1> {new_n} |", t, flags=re.M)
+        if (KIT / ".agents" / "team.md").exists():
+            t = reviewers_without_memory(t)
+        old_rows = dict(re.findall(r"^\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|", before, re.M))
+        for k, v in re.findall(r"^\|\s*([^|\n]+?)\s*\|\s*([^|\n]*?)\s*\|", t, re.M):
+            if k in old_rows and old_rows[k] != v:
+                moved.append(f".agents/team.md: {k} {old_rows[k]} -> {v} (old kit default; once)")
+        if t != before:
+            team.write_text(t)
+    if team.exists():
+        t = team.read_text()
+        before = t
         kit_team = KIT / ".agents" / "team.md"
         if kit_team.exists():
             kt = kit_team.read_text()
@@ -544,7 +732,6 @@ passes. The release branch only moves through `just promote <pr>`, which Claude 
         t = upgrade_agent_tables(t, kit_team.read_text() if kit_team.exists() else "")
         if kit_team.exists():
             t = add_missing_agent_rows(t, kit_team.read_text(), target)
-            t = reviewers_without_memory(t)
         if t != before:
             team.write_text(t)
             moved.append(".agents/team.md (new settings added; your values kept)")
@@ -585,20 +772,26 @@ def ask_no(question: str) -> bool:
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
-def check_kit_match(target: pathlib.Path) -> None:
+def check_kit_match(target: pathlib.Path, upgrading: bool) -> None:
+    """Refuse another kit, an older kit, or a package that can't say what it is (AUD-D-13). Only the owner's yes at
+    the terminal overrides; --force no longer does."""
     new, have = kit_identity(KIT), kit_identity(target)
-    if not have.get("id") or not new.get("id"):
+    if (upgrading or have.get("id")) and (not new.get("id") or not isinstance(new.get("version"), int)):
+        sys.exit("STOP: this kit package has no valid identity (.claude/kit/KIT_VERSION.json with id and version), so it "
+                 "can't be checked against the kit you have. Nothing changed. Use a kit zip built by the kit itself.")
+    if not have.get("id"):
         return
     if have["id"] != new["id"]:
         print(f"STOP: this repository uses the '{have.get('title') or have['id']}' kit, and you are installing the "
               f"'{new.get('title') or new['id']}' kit from {KIT}.")
         print("Installing a different kit replaces its agents, skills and recipes. Usually this is the wrong folder.")
-        if not ask_no("Install the different kit anyway?"):
-            sys.exit("Nothing changed. Run the installer from the right kit folder (or pass --force).")
-    elif have.get("built") and new.get("built") and new["built"] < have["built"]:
-        print(f"STOP: the kit you are installing (built {new['built']}) is OLDER than the one installed ({have['built']}).")
-        if not ask_no("Install the older kit anyway?"):
-            sys.exit("Nothing changed. Unzip the newest kit and run its installer (or pass --force).")
+        if not owner_yes("Install the different kit anyway?"):
+            sys.exit("Nothing changed. Run the installer from the right kit folder.")
+    elif new["version"] < int(have.get("version") or 0):
+        print(f"STOP: the kit you are installing (version {new['version']}) is OLDER than the one installed "
+              f"({have['version']}). It would take out newer guards.")
+        if not owner_yes("Install the older kit anyway?"):
+            sys.exit("Nothing changed. Unzip the newest kit and run its installer.")
 
 
 def just_recipes_in(text: str) -> set:
@@ -623,38 +816,77 @@ def main() -> int:
         sys.exit("Run this against your repository: python3 install.py /path/to/your/repo")
     if not target.exists():
         sys.exit(f"{target} does not exist")
+    if agent_shell():  # AUD-D-14 / AUD-D-4: an agent never installs or upgrades the kit
+        sys.exit("STOP: the installer rewrites the team's rules and guards, so only you run it, in your own terminal "
+                 "(not from a Claude Code session). Nothing changed.")
     print(f"Installing the {TITLE} agent kit into {target}\n")
+    upgrading = (target / ".claude" / "kit" / "kit.py").exists()  # a fresh install adds every file
+    check_kit_match(target, upgrading)
+    if (target / ".git").exists() and subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=target,
+                                                     capture_output=True).returncode == 0:
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=target,
+                               capture_output=True, text=True).stdout.strip()
+        if dirty:  # a clean start means one `git checkout .` undoes the whole upgrade
+            sys.exit("STOP: these files have changes that aren't committed:\n" + "\n".join(dirty.splitlines()[:10])
+                     + "\nCommit or stash them first, so the upgrade can be undone in one step. Nothing changed.")
+    if not confirm(f"{'Upgrade' if upgrading else 'Install'} the kit in {target}? Every file it changes is backed up "
+                   "first."):
+        sys.exit("Nothing changed (no yes; run it in a terminal, or pass --yes).")
     if not (target / ".git").exists():
-        if ask(f"{target} is not a git repository. Initialise one?"):
+        if ask(f"{target} is not a git repository. Initialise one?") or "--yes" in sys.argv or "--force" in sys.argv:
             subprocess.run(["git", "init", "-q", "-b", "main"], cwd=target, check=True)
             report["added"].append(".git (new repository)")
         else:
             sys.exit("The kit needs a git repository (agents use branches and worktrees).")
 
-    check_kit_match(target)
     backup = target / ".agents" / f"backup-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    try:
+        shipped_before = json.loads((target / MANIFEST).read_text()) if (target / MANIFEST).exists() else {}
+    except ValueError:
+        shipped_before = {}
+    shipped_now = {}
+    km = kit_merge_module()
+    if km:
+        try:
+            # an unreadable upgrade log or ledger stops before any file is written, the migrations included
+            # (2026-12-01 review: stack.json was already changed when this said "Nothing changed")
+            km.pending_entries(target, KIT)
+        except km.LogError as e:
+            sys.exit(f"STOP: {e}. Nothing changed.")
     migrate_legacy(target, backup)
     merge_stack_json(target, backup)
-    km = kit_merge_module()
     to_merge, same_instr = [], []
-    upgrading = (target / ".claude" / "kit" / "kit.py").exists()  # a fresh install adds every file
     for src in sorted(KIT.rglob("*")):
-        if src.is_dir() or any(part in SKIP for part in src.relative_to(KIT).parts):
+        if any(part in SKIP for part in src.relative_to(KIT).parts):
             continue
         r = rel(src)
-        if r.startswith(".claude/kit/base/"):
+        if src.is_symlink():  # AUD-D-16: a link in the package could hand over any file on the disk
+            report["side"].append(f"{r}: is a link in the kit package, not copied")
+            continue
+        if src.is_dir():
+            continue
+        if r.startswith(BASE):
             continue  # the kit's earlier versions, read by kit_merge only
+        if (r in RECORD_FILES and not (r in STARTER_FILES and not (target / r).exists())) or r.startswith(RECORD_PREFIXES):
+            continue  # another project's records in an exported zip: never installed (AUD-D-12)
         if is_secret(r):
             report["side"].append(f"{r}: looks like a secret file, not copied")
             continue
         dst = target / r
+        if unsafe_dst(target, dst):
+            report["problems"].append(f"{r}: the place it goes is a link or leads outside the repository; not written")
+            continue
+        shipped_now[r] = file_sha(src)
         dst.parent.mkdir(parents=True, exist_ok=True)
 
         if not dst.exists():
-            if upgrading and km and km.mergeable(r) and not r.startswith(KIT_OWNED) and (
-                    (target / ".claude" / "kit" / "base" / r).exists() or (KIT / ".claude" / "kit" / "base" / r).exists()):
+            deleted = upgrading and (r in shipped_before or (km and km.mergeable(r) and not r.startswith(KIT_OWNED) and (
+                (target / BASE / r).exists() or (KIT / BASE / r).exists())))
+            if deleted and not r.startswith(ENGINE):  # AUD-D-15: what you deleted stays deleted
                 report["side"].append(f"{r}: you deleted it; the kit still has it, so it was not put back")
                 continue
+            if deleted:
+                report["side"].append(f"{r}: was missing and is part of the kit's engine and guards, so it was put back")
             if r == "justfile":
                 shutil.copyfile(src, dst)
             elif r == "CLAUDE.md":  # wrapped in markers so your own notes outside them survive upgrades
@@ -662,39 +894,60 @@ def main() -> int:
             else:
                 shutil.copy2(src, dst)
             report["added"].append(r)
-            if km and km.mergeable(r) and not r.startswith(KIT_OWNED + KEEP_PREFIXES) and r not in KEEP_IF_EXISTS:
+            if km and (km.mergeable(r) or r.startswith(MERGE_TEXT)) and not r.startswith(KEEP_PREFIXES) \
+                    and r not in KEEP_IF_EXISTS:
                 same_instr.append(r)  # its base for the next upgrade
             continue
         if filecmp.cmp(src, dst, shallow=False):
-            if km and km.mergeable(r) and not r.startswith(KIT_OWNED + KEEP_PREFIXES) and r not in KEEP_IF_EXISTS:
+            if km and (km.mergeable(r) or r.startswith(MERGE_TEXT)) and not r.startswith(KEEP_PREFIXES) \
+                    and r not in KEEP_IF_EXISTS:
                 same_instr.append(r)
+            if r in ("justfile", "CLAUDE.md", ".claude/settings.json"):
+                keep_base(target, r, src.read_text())
             continue
         if r == ".gitignore":
             merge_lines(dst, src)
         elif r == "CLAUDE.md":
             merge_claude_md(dst, src, backup)
         elif r == "justfile":
-            merge_justfile(target, src)
+            merge_justfile(target, src, backup)
         elif r == ".claude/settings.json":
             merge_settings(dst, src, backup)
         elif r == ".agents/stack.json":
             pass  # merged above (merge_stack_json)
         elif r in KEEP_IF_EXISTS or r.startswith(KEEP_PREFIXES):
             report["kept"].append(r)
+        elif r.startswith(KIT_OWNED) and km and km.mergeable(r) and upgrading and base_text(target, r) is not None:
+            to_merge.append(r)  # AUD-D-9: an agent or skill file you edited is merged, not replaced
         elif r.startswith(KIT_OWNED):
             b = backup / r
             b.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dst, b)
+            if r in shipped_before and file_sha(dst) != shipped_before[r]:
+                report["edited"].append(r)  # you had changed the kit's file: listed in full, your copy in the backup
             shutil.copy2(src, dst)
             report["updated"].append(r)
+            if km and km.mergeable(r):
+                same_instr.append(r)
         elif km and km.is_state(r):
             report["kept"].append(r)  # your project's working state: never merged, no .kit copy
         elif km and km.mergeable(r):
             to_merge.append(r)  # merged below, after every kit file is in place
+        elif km and r.startswith(MERGE_TEXT) and base_text(target, r) is not None:
+            to_merge.append(r)  # CI and repo settings: your edits and the kit's merged three ways, clashes asked
         else:  # your own file (Dockerfile, workflows, deny.toml, ...): keep it, put ours beside it
             side = dst.with_name(dst.name + ".kit")
             shutil.copy2(src, side)
             report["side"].append(f"{r} kept; kit version saved as {side.relative_to(target)}")
+
+    for r in ("justfile", "CLAUDE.md"):  # the kit's version becomes the base for next time, unless you still decide
+        if (KIT / r).is_file() and (target / r).exists() and not (target / (r + ".kit")).exists():
+            keep_base(target, r, (KIT / r).read_text())
+    if (KIT / ".claude" / "settings.json").is_file() and (target / ".claude" / "settings.json").exists() \
+            and not base_text(target, ".claude/settings.json"):
+        keep_base(target, ".claude/settings.json", (KIT / ".claude" / "settings.json").read_text())
+    (target / MANIFEST).parent.mkdir(parents=True, exist_ok=True)
+    (target / MANIFEST).write_text(json.dumps(dict(sorted({**shipped_before, **shipped_now}.items())), indent=0) + "\n")
 
     if km:
         res = km.run_install(target, KIT, to_merge, backup)
@@ -713,6 +966,7 @@ def main() -> int:
         report["merged"] += [f"owner decision: {x}" for x in res.get("owner decisions applied", [])]
         report["kept"] = [k for k in report["kept"] if k not in res.get("_touched", [])]
         report["merged"] += [f"not merged: {x}" for x in res.get("errors", [])]
+        report["problems"] += [f"not merged: {x}" for x in res.get("errors", [])]
         report["side"] += [f"decision not applied (you had changed the words): {x}" for x in res.get("could not apply", [])]
         if res.get("report"):
             report["merged"].append(f"report for you and the manager: {res['report'][0]}")
@@ -733,7 +987,11 @@ def main() -> int:
     print_section("Kept your version", report["kept"], limit=12)
     print_section("Needs a look", report["side"])
     print_section("Check what was added to your .claude/settings.json", report["settings"], limit=1000)
+    print_section("Kit files you had edited, replaced by the kit's version (yours are in the backup)", report["edited"],
+                  limit=10_000)
     missing = check_recipes(target)
+    if missing:
+        report["problems"].append(f"missing kit recipes: {', '.join(missing)}")
     if missing:
         print("\n" + "!" * 70)
         print(f"MISSING KIT RECIPES in your justfile: {', '.join(missing[:12])}{' ...' if len(missing) > 12 else ''}")
@@ -741,7 +999,13 @@ def main() -> int:
               f"{KIT / 'justfile'} and add them back.")
         print("!" * 70)
     print()
-    subprocess.run([sys.executable, str(doctor), "--fix"], cwd=target)
+    # 2026-12-01: records made before the kit checked them are trusted once, here, and never again at run time
+    kit_py = target / ".claude" / "kit" / "kit.py"
+    if kit_py.exists() and subprocess.run([sys.executable, str(kit_py), "trust-start"], cwd=target,
+                                          env=dict(os.environ, KIT_ROOT=str(target))).returncode != 0:
+        report["problems"].append("`kit.py trust-start` failed")
+    if doctor.exists() and subprocess.run([sys.executable, str(doctor), "--fix"], cwd=target).returncode != 0:
+        report["problems"].append("doctor reported problems (above)")
     print(f"""
 Next:
   1. Fill in {target / '.env'} yourself (agents never read it).
@@ -758,6 +1022,11 @@ Next:
         print("     you about each place where your edit and the kit's change clash (`just kit-merge`).")
     if report["side"]:
         print("  6. Ask the manager to have the cicd agent merge the remaining *.kit files with yours.")
+    if report["problems"]:  # AUD-D-14: a half-good upgrade never reports success
+        print("\nFINISHED WITH PROBLEMS:")
+        for x in report["problems"]:
+            print(f"  - {x}")
+        return 1
     return 0
 
 

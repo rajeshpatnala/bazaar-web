@@ -43,7 +43,7 @@ New agents you hire get their rows here automatically.
 | agent | context_window | cache_ttl | memory | permission_mode |
 |---|---|---|---|---|
 | manager | 160,000 | 1h | project | - |
-| tech-lead | - | - | project | - |
+| tech-lead | - | 1h | project | - |
 | architect | - | - | project | - |
 | dev-data | - | - | project | - |
 | dev-quant | - | - | project | - |
@@ -64,7 +64,7 @@ New agents you hire get their rows here automatically.
 | combined-reviewer | - | - | none | - |
 
 - `context_window`: 100,000-1,000,000 tokens; the conversation is summarised when it reaches this size.
-  Smaller = cheaper turns on long tasks. The manager defaults to 160,000: its whole conversation is re-sent on
+  Smaller = cheaper turns on long tasks. The manager summarises at 160,000 and is restarted from the board at `manager_clear_at` (80,000; owner, 2026-11-30): its whole conversation is re-sent on
   every step, so a long one is the biggest cost; the board carries the state across summaries and fresh sessions. Needs Claude Code 2.1.296+.
 - `cache_ttl`: 5m | 1h - how long the agent's prompt cache lives. 1h makes repeat launches within an hour
   cheaper (ignored while on usage credits). The manager defaults to 1h: it often waits longer than 5 minutes for
@@ -107,14 +107,14 @@ then there is no fixed cap on developers - the budget is the governor.
 |---|---|
 | work_mode | worktrees |
 | max_review_rounds | 3 |
-| max_slice_changed_lines | 400 |
+| max_slice_changed_lines | 500 |
 | small_max_files | 3 |
 | checkpoint_commits | yes |
 | preview_first | yes |
 
 | reuse_roles | tech-lead, architect, market-strategist |
 | reuse_window_minutes | 90 |
-| reuse_max_context | 300000 |
+| reuse_max_context | 80,000 |
 | efficiency_review | yes |
 | reuse_max_steps | 60 |
 | min_slice_lines | 150 |
@@ -130,6 +130,8 @@ then there is no fixed cap on developers - the budget is the governor.
 | worktree_build_copy | target |
 | early_start | yes |
 | worktree_idle_hours | 2 |
+| reuse_idle_minutes | 5 |
+| read_max_lines | 400 |
 - `heavy_builds_at_once`: compiling commands (cargo build/clippy/test, or a step marked `"heavy"`) that may run at the
   same time across the checkout and every worktree; the rest wait for a free slot. `1` keeps parallel agents from
   running the machine out of memory; `0` = no limit.
@@ -206,7 +208,7 @@ Set `usd_per_million_tokens` to your blended rate to see dollar estimates.
 | per_day_tokens | 15,000,000 |
 | warn_percent | 80 |
 | usd_per_million_tokens | - |
-| manager_clear_at | 150,000 |
+| manager_clear_at | 80,000 |
 | budget_measure | tokens |
 | manager_restart | after-merge |
 | model_price_weights | opus 1.67, sonnet 1, haiku 0.33 |

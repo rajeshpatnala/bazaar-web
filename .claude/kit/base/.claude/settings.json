@@ -1,0 +1,346 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "agent": "manager",
+  "env": {
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(cargo fmt:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo check:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo nextest:*)",
+      "Bash(cargo doc:*)",
+      "Bash(cargo tree:*)",
+      "Bash(cargo deny:*)",
+      "Bash(cargo llvm-cov:*)",
+      "Bash(cargo bench:*)",
+      "Bash(cargo run -q -p bazaar-cli -- check-connections:*)",
+      "Bash(pnpm -C web typecheck:*)",
+      "Bash(pnpm -C web lint:*)",
+      "Bash(pnpm -C web format:*)",
+      "Bash(pnpm -C web test:*)",
+      "Bash(pnpm -C web test:ci:*)",
+      "Bash(pnpm -C web build:*)",
+      "Bash(pnpm -C web audit:*)",
+      "Bash(pnpm -C web install --frozen-lockfile:*)",
+      "Bash(node --version:*)",
+      "Bash(just:*)",
+      "Bash(rg:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git fetch:*)",
+      "Bash(git switch:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git rebase:*)",
+      "Bash(gh pr:*)",
+      "Read(./.env.example)",
+      "Edit(./.agents/reviews/**)",
+      "Write(./.agents/reviews/**)"
+    ],
+    "deny": [
+      "Bash(*bazaar-cli*history-checkpoint accept-current*)",
+      "Bash(just cli-fixture history-checkpoint accept-current*)",
+      "Bash(*bazaar-cli*paper-session new*)",
+      "Bash(just cli-fixture paper-session new*)",
+      "Bash(*bazaar-cli*paper-session resume*)",
+      "Bash(just cli-fixture paper-session resume*)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.development)",
+      "Read(**/.env.test)",
+      "Read(**/.env.staging)",
+      "Read(**/.env.production)",
+      "Read(**/.envrc)",
+      "Read(./data/**)",
+      "Edit(./data/**)",
+      "Write(./data/**)",
+      "Read(./secrets/**)",
+      "Read(**/*.pem)",
+      "Read(**/*.p8)",
+      "Read(**/*.p12)",
+      "Read(**/*.key)",
+      "Edit(**/.env)",
+      "Write(**/.env)",
+      "Bash(printenv:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push origin --delete main:*)",
+      "Bash(git push origin --delete develop:*)",
+      "Bash(git push origin :main:*)",
+      "Bash(git push origin :develop:*)",
+      "Bash(git branch -D main:*)",
+      "Bash(git branch -D develop:*)",
+      "Bash(git branch -d main:*)",
+      "Bash(git branch -d develop:*)",
+      "Bash(gh repo delete:*)",
+      "Bash(git push --no-verify:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh auth token:*)"
+    ],
+    "ask": [
+      "Bash(just promote:*)",
+      "Bash(just setup-branches:*)",
+      "Bash(just protect-branches:*)",
+      "Bash(python3 .claude/kit/kit.py promote:*)",
+      "Bash(python3 .claude/kit/kit.py setup-branches:*)",
+      "Bash(python3 .claude/kit/kit.py protect-branches:*)",
+      "Edit(./.agents/team.md)",
+      "Write(./.agents/team.md)",
+      "Edit(./.agents/stack.json)",
+      "Write(./.agents/stack.json)",
+      "Edit(./.agents/owner-rules.md)",
+      "Write(./.agents/owner-rules.md)",
+      "Edit(./justfile)",
+      "Write(./justfile)",
+      "Edit(./.claude/settings.json)",
+      "Edit(./.claude/settings.local.json)",
+      "Edit(./.claude/hooks/**)",
+      "Edit(./.claude/kit/**)",
+      "Edit(./.claude/agents/**)",
+      "Write(./.claude/settings.json)",
+      "Write(./.claude/settings.local.json)",
+      "Write(./.claude/hooks/**)",
+      "Write(./.claude/kit/**)",
+      "Write(./.claude/agents/**)",
+      "Bash(just *promote*)",
+      "Bash(*kit.py promote*)",
+      "Bash(just *protect-branches*)",
+      "Bash(just *set-secret*)",
+      "Edit(./CLAUDE.md)",
+      "Write(./CLAUDE.md)",
+      "Edit(./.mcp.json)",
+      "Write(./.mcp.json)",
+      "Edit(./.claude/skills/**)",
+      "Write(./.claude/skills/**)",
+      "Edit(./.github/**)",
+      "Write(./.github/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/kit/git_guard.py\" tools; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-secrets.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/branch-guard.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/agent-reuse.sh",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/read-narrow.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/slice-ready.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/queue-guard.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/git_guard.py launch; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "dev-data|dev-quant|dev-backtest|dev-execution|dev-api|dev-ui|dev-core|cicd|tester",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/dev-gate.sh",
+            "timeout": 900
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/budget-meter.sh",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py notes-sync --quiet || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/budget-meter.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/agent-context.sh",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/after-git-sync.sh",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/agent-context.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py preflight --quiet --cached || true",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py codemap >/dev/null 2>&1 || true",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/doctor.py --quiet || true",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py worktree-clean --auto || true",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py git-hooks --install --quiet || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py waiting --due --hook 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIT_ROOT=\"$CLAUDE_PROJECT_DIR\" python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/kit.py owner-said --hook 2>/dev/null || true",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "includeGitInstructions": false,
+  "statusLine": {
+    "type": "command",
+    "command": "d=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}\"; python3 \"$d/.claude/kit/statusline.py\""
+  },
+  "worktree": {
+    "baseRef": "head"
+  },
+  "autoCompactWindow": 160000
+}
