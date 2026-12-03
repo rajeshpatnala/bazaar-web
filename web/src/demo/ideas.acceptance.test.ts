@@ -19,9 +19,9 @@ describe("slice 45d demo ideas", () => {
   it("ac458 demo_preview_matches_idea: each idea's preview carries that idea's own values", async () => {
     const { ideas } = await get("/api/v1/ideas");
     expect(ideas).toHaveLength(SYMBOLS.length);
-    const sources = readdirSync("src/demo/data", { encoding: "utf8" })
+    const sources = readdirSync("src/demo/samples", { encoding: "utf8" })
       .filter((f) => !/\.test\./.test(f))
-      .map((f) => readFileSync(`src/demo/data/${f}`, "utf8"))
+      .map((f) => readFileSync(`src/demo/samples/${f}`, "utf8"))
       .join("\n");
     for (const idea of ideas as Json[]) {
       const r = await call("POST", `/api/v1/ideas/${idea.id}/paper-preview`);
