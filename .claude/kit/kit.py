@@ -1825,11 +1825,11 @@ def pre_pr_cmd(argv: list) -> int:
     plan = own or feat_plan
     text = plan.read_text(errors="replace") if plan else ""
     acc = plan_section(text, "Acceptance criteria")
-    if plan and not acc:
+    if plan and not acc:  # a plan without criteria never passes empty, the feature's own plan included (SEC-232-2)
         acc = plan_section(feat_plan.read_text(errors="replace"), "Acceptance criteria") if feat_plan else ""
         if not acc:
-            print(f"pre-pr {head}: FIX FIRST - neither {plan.name} nor the feature's plan has \"Acceptance criteria\". "
-                  "Nothing was sent.")
+            print(f"pre-pr {head}: FIX FIRST - no \"Acceptance criteria\" in {plan.name}, and the feature's plan gives "
+                  "none either. Nothing was sent.")
             return 1
     checks = table_rows(slice_checklist_text(text, n)) if n else []
     diff, gen_lines = git_diff_reviewable(base, head, 12, stats)

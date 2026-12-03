@@ -4162,7 +4162,10 @@ class Fixes20261201Tests(GuardBase):
         self.r.write(".agents/plans/F10.md", "# plan\n\n## Goal\ng\n")
         rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
         self.assertEqual(rc, 1, out)
-        self.assertIn("FIX FIRST - neither F10-slice10.md nor the feature's plan has", out)
+        self.assertIn('FIX FIRST - no "Acceptance criteria" in F10-slice10.md', out)
+        rc, out = self.r.kit("pre-pr", "--branch", self.slice_branch({}, "feat/F10-s3-y"), "--dry-run")  # feature plan only
+        self.assertEqual(rc, 1, out)
+        self.assertIn('FIX FIRST - no "Acceptance criteria" in F10.md', out)
 
     def test_pre_pr_refuses_ambiguous_slice_plan(self):  # SEC-232-3
         plan = "# plan\n\n## Acceptance criteria\n- AC-1: some criterion\n"
@@ -4171,9 +4174,10 @@ class Fixes20261201Tests(GuardBase):
         self.assertEqual(rc, 1, out)
         self.assertIn("FIX FIRST", out)
         self.assertIn("2 plans start with F10", out)
-        self.r.write(".agents/plans/F10.md", plan)
+        self.r.write(".agents/plans/F10.md", plan.replace("some criterion", "exact-plan criterion"))
         rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
         self.assertEqual(rc, 0, out)
+        self.assertIn("exact-plan criterion", out)
 
     def test_live_branches_pass_the_feature_id_check_only_with_a_plan(self):
         kit = self.kitmod()
