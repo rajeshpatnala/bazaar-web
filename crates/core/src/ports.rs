@@ -298,13 +298,13 @@ pub trait PaperLedgerRepo: Send + Sync {
     /// Append one entry; same rules as [`Self::append_many`].
     fn append(&self, entry: LedgerEntry) -> impl Future<Output = Result<(), RepoError>> + Send;
     /// Append all `entries` in order, all-or-nothing: on error none of them is stored. Entries
-    /// must target the current epoch, else `RepoError::Conflict`; an empty ledger has none, so
+    /// must target the active session, else `RepoError::Conflict`; an empty ledger has none, so
     /// every entry is a `Conflict` there. A [`LEDGER_OPENING_KIND`] entry is `RepoError::Other`.
     fn append_many(
         &self,
         entries: Vec<LedgerEntry>,
     ) -> impl Future<Output = Result<(), RepoError>> + Send;
-    /// Entries of the current epoch in order.
+    /// Entries of the active session (the latest session event's, not the highest epoch) in order.
     fn current_epoch(&self) -> impl Future<Output = Result<Vec<LedgerEntry>, RepoError>> + Send;
     /// Every line of every epoch except those with a well-formed timestamp (RFC 3339 ending in
     /// `+05:30`) dated before `day`; malformed and other-offset lines of any date are returned
@@ -315,7 +315,7 @@ pub trait PaperLedgerRepo: Send + Sync {
         day: NaiveDate,
     ) -> impl Future<Output = Result<LedgerSince, RepoError>> + Send;
     /// Audited reset: in ONE transaction insert the opening line of epoch `opening.epoch` and the
-    /// `audit` row; both or neither. `opening.epoch` must be exactly the current epoch + 1 (0 on
+    /// `audit` row; both or neither. `opening.epoch` must be exactly the highest epoch + 1 (0 on
     /// an empty ledger counts as epoch 0), else `RepoError::Conflict` and nothing is stored (a
     /// racing second reset loses). `opening.kind` must be [`LEDGER_OPENING_KIND`] and
     /// `audit.kind` [`PAPER_RESET_AUDIT_KIND`], else `RepoError::Other`. This is the only way to

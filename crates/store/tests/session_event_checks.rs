@@ -244,6 +244,9 @@ async fn session_event_without_audit_row_is_corrupt() {
         ("paper_reset", r#"{"epoch":1"#),
         ("paper_reset", r#"{"epoch":1}x"#),
         ("paper_reset", "{}"),
+        // SEC-222-1: a repeated key (a last-wins reader would see 1), and an array.
+        ("paper_reset", r#"{"epoch":2,"epoch":1}"#),
+        ("paper_reset", "[1]"),
     ] {
         let db = Db::bare(&[1]).await;
         let seq = db.audit(kind, body).await;

@@ -145,12 +145,16 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Part 1 (#217) added 0010 and its tests, run by tests only. Part 2 closes what it left: the app applies 0010; `ledger_new_epoch` writes the opening line, the audit row and the linked `opened` event in one transaction (AC-16, AC-44); a failed 0010 refuses the store open (AC-14); `CHECK (audit_seq >= 1)` and the column-rule tests. Reads still use `MAX(epoch)` (slice 2b moves them to the latest event).
 - Forward only: a build without 0010 refuses to open an upgraded database.
 
+## BZ-F10-S10 slice 2b2 (active paper session)
+- The store's active session is the session of the event with the highest event id (never time or `MAX(epoch)`): `ledger_current_epoch` reads it and appends to any other session are `Conflict`. A new session is the highest number over events and ledger + 1. All of this runs on the rows of the one consistency check.
+- Any `resumed` event is still `Corrupt` until slice 8, so the app cannot make the active session differ from the highest one yet. The in-memory fakes follow in 2b3.
+- Closed from 2b: the one-read-transaction test, the opening-flag decode, SEC-222-1 (the audit payload is read as a typed object, so a repeated `epoch` key or an array is refused) and RISK-222-1.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
 ## Deferred
-- AC-17 one-read-transaction test `session_check_reads_only_the_callers_snapshot`: defer: slice 2b2
-- ledger.rs:86 decode MAX(kind = ?) as i64 compared to 1: defer: slice 2b2
+- BZ-F10-S10 slice 8 (found in 2b2): `PaperAccount::reset` takes the next session number as the active one + 1; after a resume the store wants the highest + 1 and answers `Conflict` (nothing written). Fix with the switch commands, with a test.
 - BZ-F10-S10 slice 4 (RISK-202-1, RISK-202-2, SEC-202-2), DECIDED: owner 2026-11-28 kept P1 as written (a new session before any trade in the day or week window may get a fresh base; a switch after a trade in the window never raises it). The RISK-202-1 formula is not adopted and slice 4 is no longer blocked by it. Slice 4 tests the decided behaviour (plan AC-29: ₹94,984 day 1, fresh day base ₹1,00,000 on day 2, week base and loss keep P#1; switch after trading today keeps the day base); the assertion in `p1_literal_base_drops_an_idle_session_after_an_earlier_day_loss` stays.
 - BZ-F10-S10 slice 4 (SEC-202-1): `session_figures` trusts the caller to pass the whole ledger. Load every epoch in one consistent read in id order, with no filter and no silent LIMIT (a read over the per-session read bound of P17 is an error, never a truncation), with a test.
 - BZ-F10-S10 slice 3, and slice 8 resume (RISK-202-3): the one-opening-first and no-backdating checks live only in `session_figures`; `replay_pools` accepts a second or misplaced opening line. Position restore and the account balance run the same session checks (or move them into replay), with a test.
