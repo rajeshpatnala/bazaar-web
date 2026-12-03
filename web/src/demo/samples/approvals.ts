@@ -3,7 +3,7 @@ import { istAt } from "./time";
 
 const startedAt = Date.now();
 
-/** One invented pending approval; its times are computed once, when demo mode starts. */
+/** One invented pending approval; its times are computed once, when the demo module loads. */
 export const demoApprovals = (): components["schemas"]["ApprovalListDto"] => ({
   approvals: [
     {
