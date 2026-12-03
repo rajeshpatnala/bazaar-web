@@ -1,13 +1,15 @@
 import type { components } from "../../api/schema";
 import { istAt } from "./time";
 
-/** One invented pending approval; only its times are computed. */
+const startedAt = Date.now();
+
+/** One invented pending approval; its times are computed once, when demo mode starts. */
 export const demoApprovals = (): components["schemas"]["ApprovalListDto"] => ({
   approvals: [
     {
       ...{ id: "000000000000000000000000000000a1", symbol: "RELIANCE", side: "buy", qty: 8 },
-      created_at: istAt(-30_000),
-      expires_at: istAt(270_000),
+      created_at: istAt(-30_000, startedAt),
+      expires_at: istAt(270_000, startedAt),
     },
   ],
 });
