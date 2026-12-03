@@ -2,7 +2,9 @@
 # PreToolUse (Agent/Task): before the manager launches a FRESH tech lead, architect, reviewer (or another role in
 # reuse_roles) while one already worked on the same task in this session (and its context is still small), block once and point at the warm agent to continue with SendMessage.
 # A fresh launch re-pays the whole cold start (prompt, CLAUDE.md, preloaded skills). Repeating the same launch
-# goes through, so genuinely parallel or unrelated work is never stuck. Never blocks anything else.
+# goes through, so genuinely parallel or unrelated work is never stuck. Only an agent whose cache is still warm counts
+# (reuse_idle_minutes, or 60 with cache_ttl 1h). SendMessage to an agent idle past that is stopped once: its cache has
+# expired, so a fresh agent with a `just handover` brief is cheaper (owner, 2026-11-30). Never blocks anything else.
 input=$(cat)
 root="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 INPUT="$input" ROOT="$root" python3 - <<'PY'
@@ -14,12 +16,57 @@ except ValueError:
     sys.exit(0)
 ti = data.get("tool_input") or {}
 agent, session = ti.get("subagent_type") or "", data.get("session_id") or ""
+roles, window, max_ctx, idle = {"tech-lead", "architect", "code-reviewer", "security-reviewer"}, 90, 80_000, 5
+team = root / ".agents" / "team.md"
+tt = team.read_text(errors="replace") if team.exists() else ""
+
+
+def warm_minutes(name):
+    """How long an agent's cache stays warm after its run: 60 minutes with cache_ttl 1h, else reuse_idle_minutes."""
+    m = re.search(rf"^\|\s*{re.escape(name)}\s*\|\s*[^|]*\|\s*1h\s*\|", tt, re.M)
+    return 60 if m else idle
+
+
+m = re.search(r"^\|\s*reuse_idle_minutes\s*\|\s*(\d+)", tt, re.M)
+if m:
+    idle = int(m.group(1))
+ledger = root / ".agents" / "budget.csv"
+now = dt.datetime.now()
+if data.get("tool_name") == "SendMessage":
+    # continuing an agent whose cache has expired writes its whole conversation again at full price (owner,
+    # 2026-11-30: 406 of 522 expiries came from this): stop once and suggest a fresh agent with a handover note
+    to = str(ti.get("to") or ti.get("recipient") or ti.get("agent") or "").strip()
+    if not to or not ledger.exists():
+        sys.exit(0)
+    last = None
+    with ledger.open() as f:
+        for r in csv.DictReader(f):
+            if r.get("source") == "auto" and re.search(rf"id {re.escape(to)}$", r.get("note", "")):
+                last = r
+    if not last:
+        sys.exit(0)
+    try:
+        ended = dt.datetime.fromisoformat(f"{last['date']}T{last['time']}")
+    except (KeyError, ValueError):
+        sys.exit(0)
+    gone = (now - ended).total_seconds() / 60
+    size = int(last.get("tokens") or 0)
+    if gone <= warm_minutes(last.get("agent", "")) or size < 20_000:
+        sys.exit(0)
+    key = hashlib.sha1(f"cold|{to}|{last['date']}T{last['time']}".encode()).hexdigest()[:16]
+    seen = root / ".agents" / ".reuse-nudged"
+    done = seen.read_text().split() if seen.exists() else []
+    if key in done:
+        sys.exit(0)  # sent again: the manager decided this agent must continue
+    seen.write_text("\n".join((done + [key])[-200:]) + "\n")
+    print(f"Cold agent: {last.get('agent', to)} ({to}) has been idle {gone:.0f} minutes, so its cache has expired and "
+          f"continuing it re-writes its whole conversation (~{size // 1000}k tokens) at full price. Start a fresh "
+          f"{last.get('agent', 'agent')} instead, with `just handover` (and the open findings or next step) as its brief. "
+          "If it really must be this agent, send the same message again and it goes through.", file=sys.stderr)
+    sys.exit(2)
 if not agent or not session:
     sys.exit(0)
-roles, window, max_ctx = {"tech-lead", "architect", "code-reviewer", "security-reviewer"}, 90, 100_000
-team = root / ".agents" / "team.md"
-if team.exists():
-    tt = team.read_text(errors="replace")
+if tt:
     m = re.search(r"^\|\s*reuse_roles\s*\|\s*([^|]*)\|", tt, re.M)
     if m:
         roles = {r.strip() for r in m.group(1).split(",") if r.strip() and r.strip() != "-"}
@@ -29,14 +76,13 @@ if team.exists():
     m = re.search(r"^\|\s*reuse_max_context\s*\|\s*([\d,_]+)", tt, re.M)
     if m:
         max_ctx = int(m.group(1).replace(",", "").replace("_", ""))
+window = min(window, warm_minutes(agent))  # only a warm agent is worth continuing
 ct = root / ".agents" / "current-task"
 task_now = ct.read_text().strip() if ct.exists() else ""
 if agent not in roles:
     sys.exit(0)
-ledger = root / ".agents" / "budget.csv"
 if not ledger.exists():
     sys.exit(0)
-now = dt.datetime.now()
 prev = None
 with ledger.open() as f:
     for r in csv.DictReader(f):

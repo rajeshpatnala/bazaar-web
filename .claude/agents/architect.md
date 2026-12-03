@@ -12,7 +12,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/write-scope.sh --for architect .agents docs"
+          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/write-scope.sh\" --for architect .agents docs; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
 ---
 
 You are the **architect**. You produce designs, not code (writes limited to `.agents/` and `docs/`).

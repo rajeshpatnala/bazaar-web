@@ -1,0 +1,17 @@
+---
+name: review-file-edits
+description: hand edits to review files break the kit fingerprint; save-review is reviewer-only; `just backlog --set` is blocked by the guard and `kit` is not a known feature
+metadata:
+  type: feedback
+---
+
+Editing a decision cell in `.agents/reviews/<F>/<ref>/*.md` by hand changes its sha, so merge-check adds "reviews saved by
+the kit: changed by hand" and `just approve` refuses until the reviewer re-saves (`just save-review` is blocked for the
+tech lead). `just verify-fixes` refuses security findings. `just backlog <F> --set ...` is blocked by the queue guard
+(`--set` read as a just flag) and `backlog` ignores feature id `kit` (no plan, so not a known feature).
+
+**Why:** seen on PR 224 (kit upgrade 6, 2026-12-03); reported to the manager as kit failures.
+**How to apply:** never hand-edit review files (the manager rejected it). A security finding on a BLOCK review needs
+the security reviewer's re-check and save, so give the decision to the manager for that reviewer. To undo an edit,
+restore the exact bytes: the file must match `.saved/` (cmp) for the fingerprint to pass again. Check whether these kit bugs are fixed before relying on it.
+Related: [[verdict-gate]], [[findings-table-pipes]].

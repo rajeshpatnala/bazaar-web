@@ -7,6 +7,12 @@ maxTurns: 10
 isolation: worktree
 tools: Bash, Read
 color: gray
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/dev-git-guard.sh\" --for build-runner; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
 ---
 
 You run commands and summarise results. You don't edit code.

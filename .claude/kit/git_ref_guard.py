@@ -12,9 +12,17 @@ spelling of a command gets around it:
         create a missing integration branch
 
 A person's own terminal is never affected (no CLAUDECODE variable and no Claude Code process above it).
-team.md push_hook = no switches it off. Installed by `kit.py git-hooks --install` (SessionStart, doctor --fix).
+team.md push_hook = no switches it off once `kit.py git-hooks --install` has run again. Installed by
+`kit.py git-hooks --install` (SessionStart, doctor --fix), which keeps this guard's copy, the protected branch names,
+origin's address and the switch inside the git folder (.git/kit-ref-guard.py, .git/kit-ref-config.json), where the
+checked-out files can't change them (2026-12-01, AUD-B-4/B-17).
+
+The kit's own merge moves a protected branch only with a one-use note naming that branch, its old commit and its
+new one (.git/kit-ref-tokens.jsonl), written by the merge just before the move (AUD-B-16).
 """
+import json
 import os
+import time
 import pathlib
 import re
 import subprocess
@@ -30,9 +38,58 @@ def git(*args, cwd=None) -> str:
         return ""
 
 
+def common_dir() -> pathlib.Path:
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    return pathlib.Path(common) if common else pathlib.Path.cwd() / ".git"
+
+
 def main_checkout() -> pathlib.Path:
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     return pathlib.Path(common).parent if common else pathlib.Path.cwd()
+
+
+def ref_config(root: pathlib.Path) -> dict:
+    """What install recorded (protected names, origin's address, the switch); team.md only before the first install."""
+    try:
+        d = json.loads((common_dir() / "kit-ref-config.json").read_text())
+        if isinstance(d, dict) and d.get("protected"):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"push_hook": team_row(root, "push_hook", "yes"),
+            "protected": [team_row(root, "integration_branch", "develop"), team_row(root, "release_branch", "main")],
+            "origin_url": ""}
+
+
+def is_protected(name: str, prot) -> bool:
+    return any(name.lower() == p.lower() for p in prot)  # Develop is develop on a case-insensitive disk (AUD-B-3)
+
+
+TOKENS = "kit-ref-tokens.jsonl"
+
+
+def take_token(ref: str, old: str, new: str) -> bool:
+    """A one-use note from the kit's checked merge for exactly this move (ref, old commit, new commit), not expired."""
+    f = common_dir() / TOKENS
+    try:
+        rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
+    except (OSError, ValueError):
+        return False
+    now, hit, keep = time.time(), None, []
+    for r in rows:
+        if hit is None and isinstance(r, dict) and r.get("ref", "").lower() == ref.lower() and r.get("new") == new and \
+                (r.get("old") or "0" * 40) in (old, "0" * 40 if ZERO.match(old) else old) and r.get("until", 0) >= now:
+            hit = r
+            continue
+        if isinstance(r, dict) and r.get("until", 0) >= now:
+            keep.append(r)
+    if hit is None:
+        return False
+    try:
+        f.write_text("".join(json.dumps(r) + "\n" for r in keep))
+    except OSError:
+        return False
+    return True
 
 
 def team_row(root: pathlib.Path, key: str, default: str) -> str:
@@ -112,12 +169,12 @@ def kit_running(chain: list, root: pathlib.Path, subs: tuple) -> bool:
     return False
 
 
-def origin_has(name: str) -> str:
-    """The commit origin's own copy of a branch has, asked from origin itself (the local origin/<name> ref can be moved
-    by anyone); '' when origin can't be reached or has no such branch."""
+def origin_has(name: str, url: str = "") -> str:
+    """The commit origin's own copy of a branch has, asked from origin itself at the address recorded at install (the
+    local origin/<name> ref and the origin setting can be changed by anyone); '' when it can't be reached."""
     try:
-        r = subprocess.run(["git", "ls-remote", "--heads", "origin", f"refs/heads/{name}"], capture_output=True, text=True,
-                           timeout=20, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        r = subprocess.run(["git", "ls-remote", "--heads", url or "origin", f"refs/heads/{name}"], capture_output=True,
+                           text=True, timeout=20, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
     except Exception:  # noqa: BLE001
         return ""
     return r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() else ""
@@ -129,7 +186,7 @@ def refuse(why: str) -> int:
     return 1
 
 
-def reference_transaction(state: str, lines: list, root: pathlib.Path, prot: set, chain: list) -> int:
+def reference_transaction(state: str, lines: list, root: pathlib.Path, prot, chain: list, url: str = "") -> int:
     if state != "prepared":
         return 0
     updates = {}
@@ -138,18 +195,18 @@ def reference_transaction(state: str, lines: list, root: pathlib.Path, prot: set
         if len(parts) >= 3:
             updates[parts[2]] = (parts[0], parts[1])
     for ref, (old, new) in updates.items():
-        if not ref.startswith("refs/heads/") or ref[len("refs/heads/"):] not in prot:
+        if not ref.startswith("refs/heads/") or not is_protected(ref[len("refs/heads/"):], prot):
             continue
         name = ref[len("refs/heads/"):]
-        if kit_running(chain, root, ("merge", "ship", "setup-branches")):
-            continue
+        if kit_running(chain, root, ("merge", "ship", "setup-branches")) and take_token(ref, old, new):
+            continue  # the kit's checked merge, for exactly this move
         if ZERO.match(new):
             return refuse(f"{name} may not be deleted")
-        if new.startswith("ref:"):
-            continue
+        if new.startswith("ref:"):  # a protected branch turned into a pointer to another branch moves it (AUD-B-13)
+            return refuse(f"turning {name} into a pointer to {new[4:]}")
         exists = bool(git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}"))  # git gives zeros when no old value was named
-        has_origin = bool(git("remote", "get-url", "origin"))
-        if has_origin and new == origin_has(name):
+        has_origin = bool(url or git("remote", "get-url", "origin"))
+        if has_origin and new == origin_has(name, url):
             continue  # catching up with origin: nothing new
         if not exists and not has_origin:
             continue  # a repo without origin: creating the branch for the first time
@@ -158,7 +215,7 @@ def reference_transaction(state: str, lines: list, root: pathlib.Path, prot: set
     return 0
 
 
-def pre_push(lines: list, root: pathlib.Path, prot: set, chain: list) -> int:
+def pre_push(lines: list, root: pathlib.Path, prot, chain: list) -> int:
     for line in lines:
         parts = line.split()
         if len(parts) < 4:
@@ -167,8 +224,9 @@ def pre_push(lines: list, root: pathlib.Path, prot: set, chain: list) -> int:
         if remote_ref.startswith("refs/tags/"):
             return refuse(f"pushing tag {remote_ref[len('refs/tags/'):]} (releases are tagged by the release workflow)")
         name = remote_ref[len("refs/heads/"):] if remote_ref.startswith("refs/heads/") else ""
-        if name in prot:
-            if ZERO.match(remote_sha) and not ZERO.match(local_sha) and kit_running(chain, root, ("setup-branches",)):
+        if name and is_protected(name, prot):
+            if ZERO.match(remote_sha) and not ZERO.match(local_sha) and kit_running(chain, root, ("setup-branches",)) and \
+                    take_token(f"push:{remote_ref}", remote_sha, local_sha):
                 continue  # the kit's branch setup creates a missing integration branch
             return refuse(f"pushing to {name}")
     return 0
@@ -178,18 +236,22 @@ def run(argv: list, stdin: str) -> int:
     if not argv:
         return 0
     root = main_checkout()
-    if team_row(root, "push_hook", "yes").lower() in ("no", "off", "false", "0", "-"):
+    cfg = ref_config(root)
+    if str(cfg.get("push_hook", "yes")).lower() in ("no", "off", "false", "0", "-"):
         return 0
-    prot = {team_row(root, "integration_branch", "develop"), team_row(root, "release_branch", "main")}
+    prot = [p for p in cfg.get("protected") or [] if p]
+    url = cfg.get("origin_url") or ""
     lines = [l for l in stdin.splitlines() if l.strip()]
     if argv[0] == "reference-transaction" and (argv[1:2] != ["prepared"] or not any(
-            f"refs/heads/{p}" in l.split()[2:3] for l in lines for p in prot)):
+            len(l.split()) >= 3 and l.split()[2].lower() in {f"refs/heads/{p}".lower() for p in prot} for l in lines)):
         return 0  # the common case: nothing protected moves, so no process lookups
     chain = ancestors()
     if not is_agent(chain):
         return 0
+    if url and git("remote", "get-url", "origin") != url and argv[0] == "pre-push":
+        return refuse("origin no longer points where it did at install (only the owner changes remotes)")
     if argv[0] == "reference-transaction":
-        return reference_transaction(argv[1] if len(argv) > 1 else "", lines, root, prot, chain)
+        return reference_transaction(argv[1] if len(argv) > 1 else "", lines, root, prot, chain, url)
     if argv[0] == "pre-push":
         return pre_push(lines, root, prot, chain)
     return 0
