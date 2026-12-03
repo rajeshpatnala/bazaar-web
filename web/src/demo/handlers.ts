@@ -11,7 +11,7 @@ import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers"
 import { ideasHandlers } from "../mocks/ideas";
 import { ordersHandlers } from "../mocks/orders";
 import { demoApprovals } from "./samples/approvals";
-import { demoAlarms,demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
+import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
 
 type S = components["schemas"];
 
@@ -33,7 +33,7 @@ const demoApproveAnswer: ApprovalResult = {
   message: "Demo only: nothing was sent or recorded.",
 };
 
-const kill =(a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : problem(a.body));
+const kill = (a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : problem(a.body));
 
 export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/auth/me", () => HttpResponse.json<S["AuthMeDto"]>(authMeFixture)),
