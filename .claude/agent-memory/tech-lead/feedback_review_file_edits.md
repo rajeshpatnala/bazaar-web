@@ -10,6 +10,10 @@ the kit: changed by hand" and `just approve` refuses until the reviewer re-saves
 tech lead). `just verify-fixes` refuses security findings. `just backlog <F> --set ...` is blocked by the queue guard
 (`--set` read as a just flag) and `backlog` ignores feature id `kit` (no plan, so not a known feature).
 
+No kit command writes a tech-lead decision cell (kit 202612022000): on PRs 225/227 (2026-12-04) I recorded decisions in
+`just approve <pr> --feature BZ --note "..."` instead. Caveat: `just triage <F> --ref pr-N` deletes the approval while a
+row still "needs tech lead", and a wrong "fix now (auto)" on a security row keeps merge-check blocked until its reviewer re-saves.
+
 Still blocked on 2026-12-04 (kit 202612022000): the guard (git_guard.py ~1990) checks every `-` arg, even after the recipe name.
 
 **Why:** seen on PR 224 (kit upgrade 6, 2026-12-03); reported to the manager as kit failures.

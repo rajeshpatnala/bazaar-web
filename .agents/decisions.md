@@ -53,3 +53,7 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-01 owner answered Q11: The paper-account safety change is too big for the pre-review check. May its written notes follow in a separate pull request? -> Yes: the 2b code goes to review now; the F10 feature notes follow in a separate pull request right after, this once
 - 2026-12-01 owner answered Q12: A tool bug now stops the finished safety change from merging, although it passed its checks. How should we get past it? -> Wait for the tool upgrade; continue after it in a new session
 - 2026-12-04 owner answered Q19: Two tool faults still block the event-checks change, though all its tests pass. Will you merge it yourself on GitHub? -> Yes, merged it himself on GitHub
+- 2026-12-04 owner answered Q10: Should I combine the tests by hand this once for the two waiting steps, instead of waiting for your upgrade? -> yes
+- 2026-12-04 owner answered Q20: May I merge the small update to the tool that installs helpers in your automated checks? -> yes
+- 2026-12-04 owner answered Q22: May I merge the small update to the tool that prepares your release notes and version numbers? -> yes
+- 2026-12-04 owner answered Q23: May I merge the small update to the tool that checks your app's outside building blocks for known risks? -> yes
