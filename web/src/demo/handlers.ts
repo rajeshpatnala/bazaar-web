@@ -10,8 +10,8 @@ import { accountHandlers } from "../mocks/account";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
 import { ideasHandlers } from "../mocks/ideas";
 import { ordersHandlers } from "../mocks/orders";
-import { demoApprovals } from "./data/approvals";
-import { demoAlarms,demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./data/safety";
+import { demoApprovals } from "./samples/approvals";
+import { demoAlarms,demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
 
 type S = components["schemas"];
 
