@@ -245,9 +245,9 @@ impl SqliteStore {
     /// Audited reset: the opening line of epoch `opening.epoch`, the audit row and the
     /// session's `opened` event (linked to that row, timed by the line) in ONE transaction.
     /// `opening.epoch` must be the highest session number (events and ledger, not the active
-    /// one) + 1, else `Conflict` (a racing second reset loses). The ledger tail must still be `expected_tail` inside this transaction, else
-    /// `Conflict` (a line landed after the caller's decision). On any error nothing is stored.
-    /// Old entries stay.
+    /// one) + 1, else `Conflict` (a racing second reset loses). The ledger tail must still be
+    /// `expected_tail` inside this transaction, else `Conflict` (a line landed after the
+    /// caller's decision). On any error nothing is stored. Old entries stay.
     pub async fn ledger_new_epoch(
         &self,
         opening: &LedgerEntry,
