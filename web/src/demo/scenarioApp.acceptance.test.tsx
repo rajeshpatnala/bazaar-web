@@ -104,6 +104,9 @@ describe("slice 45c start-up texts", () => {
     await boot();
     await appUp();
     expect(page()).not.toContain(STARTING);
+    // Let the app's first reads finish, so none is recorded by the next test.
+    await screen.findByText("OFF", {}, wait);
+    await settle();
   });
 
   it.each(["start rejects", "building the worker throws"])("ac461 demo_start_failure_logs_cause: %s", async (how) => {
@@ -249,7 +252,7 @@ describe("slice 45c actions under fail and slow", () => {
     await boot("/?demo=fail");
     await appUp();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Engage kill switch" }));
+    await user.click(await screen.findByRole("button", { name: "Engage kill switch" }, wait));
     await user.click(await screen.findByRole("button", { name: "Engage now" }, wait));
     expect(await screen.findByText(/Engage(:| failed)/, {}, wait)).toBeVisible();
     expect(killSwitch().getByText("UNKNOWN")).toBeVisible();
