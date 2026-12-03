@@ -82,7 +82,7 @@ KINDS = {
 """),
     "prototyper": dict(
         tools="Read, Glob, Grep, Write, Edit, Bash, Skill", isolation=False, memory=False,
-        hook=("Edit|Write", "write-scope.sh previews .agents"), skills=[], turns=30,
+        hook=("Edit|Write|MultiEdit|NotebookEdit|Bash", "write-scope.sh previews .agents"), skills=[], turns=30,
         rules="""## Team rules (prototyper)
 - You make throwaway previews so the owner can choose a direction by looking, before anything is built.
 - Write only under `previews/<task-id>/` (gitignored). No git commits, no dependency installs, no changes to the product.
@@ -147,8 +147,18 @@ def split_doc(text: str):
     return m.group(1).split("\n"), text[m.end():]
 
 
+HIRING = ".agents/hiring"
+
+
 def read_body_file(path: str) -> str:
+    """Only a draft under .agents/hiring/ (AUD-D-20): never a file elsewhere on the disk copied into an agent."""
     p = (ROOT / path) if not pathlib.Path(path).is_absolute() else pathlib.Path(path)
+    if p.is_symlink():
+        fail(f"{path} is a link; put the draft itself under {HIRING}/")
+    try:
+        p.resolve().relative_to((ROOT / HIRING).resolve())
+    except ValueError:
+        fail(f"body and skill files come only from {HIRING}/ (got {path}); write the draft there first")
     if not p.exists():
         fail(f"body file not found: {path}")
     text = p.read_text().strip()
@@ -165,6 +175,8 @@ def check_skills(skills, allow_new=None):
 
 def write_skill(name: str, skill_file, stub: bool, description: str) -> None:
     sk = SKILLS / name / "SKILL.md"
+    if sk.parent.exists():  # AUD-D-18: an existing skill (security-review, a domain pack) is never overwritten
+        fail(f"{sk.parent.relative_to(ROOT)} already exists; pick another name, or change that skill by hand")
     sk.parent.mkdir(parents=True, exist_ok=True)
     content = read_body_file(skill_file) if skill_file else f"# {name}\n\nTODO - standards, procedures and examples for this specialty."
     sk.write_text(f"---\nname: {name}\ndescription: {safe_desc('Specialist knowledge for ' + name + ' - ' + description)}\n---\n\n{content}\n")
@@ -183,9 +195,9 @@ def kind_of(front) -> str:
     hooks = "\n".join(front)
     if "dev-git-guard.sh" in hooks:
         return "developer"
-    if re.search(r"write-scope\.sh( --for \S+)? \.agents docs", hooks):
+    if re.search(r"write-scope\.sh(\\?\")?( --for \S+)? \.agents docs", hooks):
         return "lead"
-    if re.search(r"write-scope\.sh( --for \S+)? \.agents", hooks):
+    if re.search(r"write-scope\.sh(\\?\")?( --for \S+)? '?\.agents", hooks):
         return "reviewer"
     return "runner" if iso and "Write" not in tools else "lead"
 
@@ -234,6 +246,8 @@ def install(a) -> None:
         fail("--kind and --description are required to install")
     k = KINDS[a.kind]
     new_skill = a.name if (a.skill_file or a.new_skill) else None
+    if new_skill and (SKILLS / new_skill).exists():  # AUD-D-18: checked before anything is written
+        fail(f".claude/skills/{new_skill} already exists; pick another name, or change that skill by hand")
     skills = list(dict.fromkeys(k["skills"] + [s.strip() for s in (a.skills or "").split(",") if s.strip()] + ([new_skill] if new_skill else [])))
     check_skills(skills, allow_new=new_skill)
     turns = a.max_turns or k["turns"]
@@ -252,9 +266,13 @@ def install(a) -> None:
         front.append("omitClaudeMd: true")  # reviewers work from review-pack + skills; keeps their start small
     if k["hook"]:
         matcher, script = k["hook"]
+        # a guard that can't run blocks: any exit other than 0 becomes 2 (2026-12-01, AUD-C-8)
+        s_name, _, s_rest = with_for(script, a.name).partition(" ")
         front += ["hooks:", "  PreToolUse:", f'    - matcher: "{matcher}"', "      hooks:",
                   "        - type: command",
-                  f'          command: "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/{with_for(script, a.name)}"']
+                  f'          command: "bash \\"$CLAUDE_PROJECT_DIR/.claude/hooks/{s_name}\\" {s_rest}; r=$?; '
+                  '[ \\"$r\\" = 0 ] && exit 0; [ \\"$r\\" = 2 ] || echo \\"Blocked: the guard could not run (exit $r)\\" '
+                  '>&2; exit 2"']
     prefix = "".join(w[0] for w in a.name.split("-")).upper()[:4] or "RV"
     if prefix in {"ADR", "SEC", "CR", "TS"}:  # avoid clashing with ADRs and built-in finding ids
         prefix += "X"
@@ -315,13 +333,29 @@ def update(a) -> None:
     print(f"agent  {path.relative_to(ROOT)} updated ({kind})")
 
 
+CORE_ROLES = {"manager", "tech-lead", "code-reviewer", "security-reviewer", "combined-reviewer", "tester", "cicd",
+              "architect", "build-runner"}
+
+
+def review_roles() -> set:
+    """Extra reviewers from the stack (risk-guardian, quant-reviewer, ...): merge-check asks for their reviews."""
+    try:
+        st = json.loads((ROOT / ".agents" / "stack.json").read_text())
+    except (OSError, ValueError):
+        return set()
+    return {ea.get("name") for ea in st.get("extra_agents", []) if ea.get("kind") == "reviewer"} | set(
+        st.get("review_routes", {}).keys() if isinstance(st.get("review_routes"), dict) else [])
+
+
 def retire(a) -> None:
     path = AGENTS / f"{a.name}.md"
     if not path.exists():
         fail(f"no agent named {a.name}")
-    if a.name in {"manager", "tech-lead"}:
-        fail(f"{a.name} is a core role and can't be retired")
+    if a.name in CORE_ROLES or a.name in review_roles():  # AUD-D-19: the roles merge-check relies on stay
+        fail(f"{a.name} is a core or review role and can't be retired (the owner removes it by hand if really needed)")
     RETIRED.mkdir(parents=True, exist_ok=True)
+    if (RETIRED / path.name).exists():
+        fail(f".claude/agents-retired/{path.name} already exists; nothing was retired (it would be overwritten)")
     shutil.move(str(path), RETIRED / path.name)
     team_rows(remove=a.name)
     gate_hook(a.name, False)

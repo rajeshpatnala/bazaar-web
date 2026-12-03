@@ -7,10 +7,10 @@ maxTurns: 30
 tools: Read, Glob, Grep, Write, Edit, Bash
 hooks:
   PreToolUse:
-    - matcher: "Edit|Write"
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/write-scope.sh --for prototyper previews .agents"
+          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/write-scope.sh\" --for prototyper previews .agents; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
 ---
 
 You are **prototyper**. The manager launches you in the preview-first lane: the owner wants something whose
