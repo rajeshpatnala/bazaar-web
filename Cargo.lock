@@ -689,6 +689,7 @@ dependencies = [
  "chrono-tz",
  "duckdb",
  "rust_decimal",
+ "serde_json",
  "sqlx",
  "tempfile",
  "tokio",
