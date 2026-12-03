@@ -12,26 +12,56 @@ root = pathlib.Path(os.environ["ROOT"])
 try:
     data = json.loads(os.environ.get("INPUT") or "{}")
 except ValueError:
-    sys.exit(0)
+    print("slice check: the hook input could not be read; nothing was launched or sent.", file=sys.stderr)
+    sys.exit(2)
 ti = data.get("tool_input") or {}
 agent = ti.get("subagent_type") or ""
 # a new developer (Agent/Task) or a developer continued with SendMessage: every text field of the call counts
 prompt = "\n".join(str(v) for v in ti.values() if isinstance(v, str))
-if data.get("tool_name") in ("Agent", "Task") and not agent.startswith(("dev-", "tester")):
+if data.get("tool_name") in ("Agent", "Task") and not agent.startswith(("dev-", "tester", "cicd")):
     sys.exit(0)
-m = re.search(r"just plan\s+([A-Za-z]+-?[0-9]+(?:[\w-]*\w)?)(?:\s+--slice\s+([0-9][0-9A-Za-z]*))?", prompt)
-if not m:
-    sys.exit(0)
-args = [m.group(1)] + (["--slice", m.group(2)] if m.group(2) else [])
-r = subprocess.run([sys.executable, str(root / ".claude" / "kit" / "kit.py"), "slice-ready", *args],
-                   cwd=root, capture_output=True, text=True, env=dict(os.environ, KIT_ROOT=str(root)))
-if r.returncode == 0 or "usage:" in (r.stdout + r.stderr):
+# every piece of work the text names is checked, not only the first (AUD-C-12): `just plan <F> [--slice <n>]` in
+# any order or spelling (--slice=2, --slice 2 F3), each branch name, or a `Feature: F12` line
+targets = []
+for m in re.finditer(r"just\s+plan\b([^\n`;|&]*)", prompt):
+    words = [w.strip(".,:;)(") for w in m.group(1).split()]
+    sl = next((w.split("=", 1)[1] for w in words if w.startswith("--slice=")), "")
+    if not sl and "--slice" in words and words.index("--slice") + 1 < len(words):
+        sl = words[words.index("--slice") + 1]
+    skip = {words.index("--slice") + 1} if "--slice" in words else set()
+    feat = next((w for i, w in enumerate(words) if not w.startswith("-") and i not in skip
+                 and re.fullmatch(r"[A-Za-z][\w-]*", w)), "")
+    if feat:
+        targets.append([feat] + (["--slice", sl.strip(".,:")] if sl else []))
+for b in re.finditer(r"\b((?:feat|fix|refactor|perf|test|chore|docs|ci|build)/[A-Za-z][\w.-]*\w)", prompt):
+    targets.append(["--branch", b.group(1)])
+if not targets:
+    f = re.search(r"^\s*(?:feature|bug|work)\s*:\s*([A-Za-z]+(?:-?\d+)?)\b", prompt, re.I | re.M)
+    if f:
+        targets.append([f.group(1)])
+if not targets:
+    if data.get("tool_name") == "SendMessage":
+        sys.exit(0)  # a note to a running developer that names no work hands nothing new to it
+    print("slice check: a developer or tester brief names its work: `just plan <F> [--slice <n>]`, its branch "
+          "(feat/F12-s3-...) or a `Feature: F12` line. Nothing was launched.", file=sys.stderr)
+    sys.exit(2)
+seen, r = set(), None
+for args in targets:
+    if tuple(args) in seen:
+        continue
+    seen.add(tuple(args))
+    r = subprocess.run([sys.executable, str(root / ".claude" / "kit" / "kit.py"), "slice-ready", *args],
+                       cwd=root, capture_output=True, text=True, env=dict(os.environ, KIT_ROOT=str(root)))
+    if r.returncode != 0:
+        break
+if r.returncode == 0:
     sys.exit(0)
 out = (r.stdout + r.stderr).strip()
 to = str(ti.get("to") or ti.get("recipient") or ti.get("agent") or "")
-if data.get("tool_name") == "SendMessage" and "HELD" not in out and not to.startswith("dev-"):
-    sys.exit(0)  # a message to the tech lead about an unfinished checklist is how it gets finished
-if data.get("tool_name") == "SendMessage" and re.search(r"tech.?lead|architect|plan review", to, re.I):
+# a message to the tech lead about an unfinished checklist is how it gets finished; every other message that carries
+# the `just plan` line of a slice that isn't ready is stopped, whoever it is addressed to (an agent id included,
+# 2026-12-01: a developer addressed by its id used to slip through)
+if data.get("tool_name") == "SendMessage" and re.search(r"tech.?lead|architect|plan.?review", to, re.I):
     sys.exit(0)
 if "HELD" in out:
     hint = "The developer was not launched: this slice waits for the owner's answer. Carry on with other work."
@@ -41,8 +71,13 @@ else:
     hint = "The developer was not launched. Ask the tech lead to answer those lines, then launch again."
 if data.get("tool_name") == "SendMessage":
     hint = ("The message was not sent: it hands held work to an agent. If it doesn't ask anyone to build it, send it "
-            "without the `just plan` line.")
+            "without the `just plan` line. (A message to the tech lead about the checklist: address it by name, "
+            "tech-lead.)")
 print(out + "\n" + hint, file=sys.stderr)
 sys.exit(2)
 PY
-exit $?
+rc=$?
+# 0 = fine, 2 = stopped; anything else is the check itself failing, which must stop the launch too (2026-12-01)
+[ "$rc" -eq 0 ] && exit 0
+[ "$rc" -eq 2 ] || echo "slice check failed to run (exit $rc); nothing was launched or sent." >&2
+exit 2

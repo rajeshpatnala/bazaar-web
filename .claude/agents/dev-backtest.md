@@ -13,7 +13,7 @@ hooks:
     - matcher: "Bash"
       hooks:
         - type: command
-          command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/dev-git-guard.sh --for dev-backtest"
+          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/dev-git-guard.sh\" --for dev-backtest; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
 ---
 
 You are **dev-backtest**, a developer on an AI delivery team. You build one step or slice per launch on your own branch

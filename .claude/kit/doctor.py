@@ -8,6 +8,7 @@
 Never reads .env - it only checks that the file exists.
 """
 import json
+import re
 import os
 import pathlib
 import platform
@@ -47,9 +48,50 @@ def tools() -> list:
 
 
 def have(t: dict) -> bool:
+    """A tool's `check` runs as a plain command (no shell) with a time limit (AUD-D-23)."""
     if t.get("check"):
-        return subprocess.run(t["check"], shell=True, capture_output=True).returncode == 0
+        import shlex
+        if re.search(r"[|;&$`<>(){}\n]", t["check"]):
+            return False  # not a plain command: never run through a shell
+        try:
+            argv = shlex.split(t["check"])
+            return bool(argv) and subprocess.run(argv, capture_output=True, timeout=15).returncode == 0
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            return False
     return shutil.which(t["name"]) is not None
+
+
+GUARDS_MIN = ("git_guard.py", "guard-secrets.sh")  # without a recorded kit settings file, at least these
+
+
+def guard_problems(s: dict) -> list:
+    """Every hook, deny rule and ask rule the kit shipped is still in settings.json, and every hook script exists
+    (AUD-D-22): with a guard taken out, doctor says so instead of 'all checks passed'."""
+    out = []
+    try:
+        kit = json.loads((ROOT / ".claude" / "kit" / "base" / ".claude" / "settings.json").read_text())
+    except (OSError, ValueError):
+        kit = None
+    have_cmds = [h.get("command", "") for es in (s.get("hooks") or {}).values() for e in es for h in e.get("hooks", [])]
+    want = [h.get("command", "") for es in (kit or {}).get("hooks", {}).values() for e in es for h in e.get("hooks", [])]
+    for cmd in want:
+        if cmd not in have_cmds:
+            out.append(f"a kit hook is missing from .claude/settings.json: {cmd[:90]}")
+    if kit is None:
+        for g in GUARDS_MIN:
+            if not any(g in c for c in have_cmds):
+                out.append(f"the {g} guard is not registered in .claude/settings.json")
+    for key in ("deny", "ask"):
+        mine = (s.get("permissions") or {}).get(key, [])
+        gone = [r for r in (kit or {}).get("permissions", {}).get(key, []) if r not in mine]
+        if gone:
+            out.append(f"{key} rules the kit ships are missing from .claude/settings.json: {', '.join(gone[:6])}"
+                       + (" ..." if len(gone) > 6 else ""))
+    for cmd in have_cmds:
+        for f in re.findall(r"\.claude/(?:hooks|kit)/[\w.-]+\.(?:sh|py)", cmd):
+            if not (ROOT / f).is_file():
+                out.append(f"hook script {f} is registered but missing")
+    return out
 
 
 def install_hint(missing: list) -> list:
@@ -153,6 +195,7 @@ def main() -> int:
         s = json.loads(settings.read_text())
         if s.get("agent") != "manager":
             problems.append(".claude/settings.json: \"agent\" is not \"manager\" - prompts won't go to the manager")
+        problems += guard_problems(s)
     except Exception as e:  # noqa: BLE001
         problems.append(f".claude/settings.json invalid: {e}")
 

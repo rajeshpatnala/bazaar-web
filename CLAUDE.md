@@ -11,7 +11,7 @@ who launches agents. Your own agent file says your job; read only what your task
 3. **Git:** your own branch from `just base`, Conventional Commit titles; merges only through `just ship` once a PR is approved (the manager runs it; developers never merge); the release branch moves only via `just promote` (the user approves); never delete, force-move or reset the integration or release branch.
 4. **Quality:** developers write unit tests with every change; each step is verified T0 (gate) + T1 (one quick look), the full matrix once per feature; reviewers never change source.
 5. **Scope and questions:** do your task only; ask instead of guessing on contracts, data meaning or security; replies <= 15 lines, details in files.
-6. **Read narrowly:** `just codemap find <word>` before searching, diffs before whole files, `just docs "<topic>"` before whole handbooks, `just section <file> "<heading>"` before whole long notes (a hook blocks whole reads of big markdown files). Every tool call re-sends your context.
+6. **Read narrowly:** `just codemap find <word>` before searching, diffs before whole files, `just docs "<topic>"` before whole handbooks, `just section <file> "<heading>"` before whole long notes (a hook blocks whole reads of any big file, with Read or with `cat`/`nl`, and `sed -n`/`head`/`tail` spans over 400 lines: grep -n first, then read that part). Every tool call re-sends your context.
 7. **Records and the kit:** feature and bug records travel with the code; if a kit step fails, stop and report (`just preflight`) - never work around it.
 
 ## Never break (Bazaar Rust web trading app)
