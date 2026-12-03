@@ -41,16 +41,16 @@ export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  // Ahead of ordersHandlers, whose approve answer claims a record. Records nothing, in any state.
+  // The demo's own routes go ahead of the shared lists; ordersHandlers' approve answer claims a record.
   http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json<ApprovalResult>(demoApproveAnswer)),
-  ...ideasHandlers,
-  ...ordersHandlers,
-  ...accountHandlers,
   http.get("/api/v1/approvals", () => HttpResponse.json<S["ApprovalListDto"]>(demoApprovals())),
   http.get("/api/v1/killswitch", () => HttpResponse.json<S["KillSwitchDto"]>(demoKillSwitch())),
   http.post("/api/v1/killswitch/engage", async ({ request }) => kill(demoEngage(await request.text()))),
   http.post("/api/v1/killswitch/release", async ({ request }) => kill(demoRelease(await request.text()))),
   http.get("/api/v1/alarms", () => HttpResponse.json<S["AlarmDto"][]>(demoAlarms())),
+  ...ideasHandlers,
+  ...ordersHandlers,
+  ...accountHandlers,
   // Keep last: the first matching handler wins.
   ...["/api", "/api/*", "/auth", "/auth/*"].map((path) => http.all(path, notInDemo)),
 ];
