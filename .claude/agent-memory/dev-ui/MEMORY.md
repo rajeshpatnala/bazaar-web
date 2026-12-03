@@ -1,1 +1,2 @@
+- [Demo data folder read denied](demo-data-folder-read-denied.md) — web/src/demo/data refused to Read/diff: report, don't read around
 - [Fix round in another worktree](fix-round-in-another-worktree.md) — fix-list may falsely say "nothing to fix": stop and report to the manager; push only your assigned PR branch, never force
