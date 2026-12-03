@@ -1,6 +1,6 @@
 ---
 name: verdict-gate
-description: merge-check needs reviewer verdict APPROVE/PASS; tech-lead defer/reject of every finding does not clear REQUEST CHANGES or BLOCK
+description: merge-check needs reviewer verdict exactly APPROVE/PASS (kit 202612022000+); "APPROVE WITH MINORS" now fails; tech-lead defer/reject does not clear a non-approving verdict
 metadata:
   type: feedback
 ---
@@ -9,7 +9,13 @@ Deferring or rejecting every finding clears open blockers and lets `just approve
 "code review approved" / "security review passed" while the verdict line says REQUEST CHANGES or BLOCK. Only the
 reviewer can change its verdict (re-check round on the same commit); the tech lead never edits it.
 
-**Why:** seen on PR 214 (kit upgrade 3, 2026-11-29): all 11 findings deferred, approve ok, merge-check FAIL on verdicts.
+Kit update 2026-12-03 (202612022000) changed merge-check and save-review from `startswith("APPROVE")` to exact
+`== "APPROVE"`, but the findings template and code-review skill still offer "APPROVE WITH MINORS". Reviews saved before
+(e.g. PR 222) now read "FAIL code review approved (verdict APPROVE WITH MINORS; open: none)". Reported as a kit bug on
+2026-12-04; fix is either a kit change (owner approves) or the reviewer re-saving with `Verdict: APPROVE`.
+
+**Why:** seen on PR 214 (2026-11-29) and PR 222 (2026-12-04).
 **How to apply:** when deferring everything on a REQUEST CHANGES/BLOCK review, tell the manager up front that a
-reviewer re-check is needed for the verdict; use full reviewers (not the one-call recheck) on `.claude/**` PRs.
-Related: [[findings-table-pipes]]. Editing decision cells by script: an empty last cell shifts split columns; check the status cell survived.
+reviewer re-check is needed for the verdict; use full reviewers (not the one-call recheck) on `.claude/**` PRs. Check
+whether the template/skill now match the kit before blaming a reviewer for "WITH MINORS".
+Related: [[findings-table-pipes]], [[review-file-edits]]. Editing decision cells by script: an empty last cell shifts split columns; check the status cell survived.
