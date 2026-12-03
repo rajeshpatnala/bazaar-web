@@ -228,7 +228,7 @@ describe("slice 45b guard proof: each checker fails when its rule is broken", ()
 });
 
 describe("slice 45b demo data sources", () => {
-  const dir = "src/demo/data";
+  const dir = "src/demo/samples";
   const files = () =>
     readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(
       (f) => /\.tsx?$/.test(f) && !/\.test\./.test(f),
