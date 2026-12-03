@@ -3,14 +3,16 @@ on:
   push:
     branches: [main]
 
+# each job gets only what it needs (AUD-C-16)
 permissions:
-  contents: write
-  pull-requests: write
-  packages: write
+  contents: read
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -29,6 +31,9 @@ jobs:
     # hashFiles() is not allowed in a job-level `if` (it made the whole workflow invalid), so it is checked per step.
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: hashFiles('Dockerfile') != ''
@@ -39,9 +44,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - if: hashFiles('Dockerfile') != ''
         name: Build and push
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name }}   # passed as data, never pasted into the script
         run: |
           IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}
-          TAG=${{ needs.release-please.outputs.tag_name }}
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::unexpected tag '$TAG'"; exit 1 ;; esac
           docker build -t "$IMAGE:$TAG" -t "$IMAGE:sha-${GITHUB_SHA::7}" .
           docker push "$IMAGE:$TAG"
           docker push "$IMAGE:sha-${GITHUB_SHA::7}"

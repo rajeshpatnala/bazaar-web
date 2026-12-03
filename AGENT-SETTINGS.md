@@ -78,7 +78,7 @@ When the agent's conversation reaches this many tokens, Claude Code summarises i
 ### `cache_ttl`
 How long the agent's prompt cache stays warm. With `1h`, launching the same agent again within an hour re-uses the cache and costs less (cache writes cost a little more). Ignored while you're on usage credits.
 - Values: `5m`, `1h`, or `-` (5 minutes).
-- Example - reviewers launched many times a session: `| code-reviewer | - | 1h | ... |`
+- The tech lead has `1h` (owner, 2026-11-30): it is the agent continued most, and with 5 minutes its whole conversation was written again after almost every pause. Reviewers and testers stay at 5 minutes: they write a lot of new context, and 1-hour writes cost about twice as much.
 
 ### `memory`
 Where the agent keeps notes it learns between runs.
@@ -125,13 +125,14 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | Setting | Default | What it does |
 |---|---|---|
 | `work_mode` | `worktrees` | `worktrees`: developers run in parallel, each in its own git worktree. `in-place`: one developer at a time in your checkout, for repos where worktrees fail. `just preflight` recommends one; switch with `just work-mode in-place` |
-| `max_review_rounds` | 3 | Fix-and-recheck rounds before the manager asks you; merge-check refuses a PR past it until you OK it (`just owner-ok pr <n> --quote "<your words>"`); `-` = no limit |
-| `max_slice_changed_lines` | 400 | Largest piece of work one developer gets |
+| `max_review_rounds` | 3 | Fix-and-recheck rounds before the manager asks you; merge-check refuses a PR past it until you OK the extra rounds (the manager asks for "up to round N"; `just owner-ok rounds <pr> --quote "<your reply>"`); `-` = no limit |
+| `max_slice_changed_lines` | 500 | Largest piece of work one developer gets |
 | `small_max_files` | 3 | Work touching at most this many files in one area is size S: no plan, one developer, gate only |
 | `checkpoint_commits` | `yes` | Developers commit on their feature branch each time the gate passes, so "undo that step" is a `git revert`, not another agent run |
 | `reuse_roles` | `tech-lead, architect` (+ the kit's consulting agents) | agent names, comma-separated | Agents the manager continues instead of relaunching; a hook blocks the first fresh launch within `reuse_window_minutes` (90) and names the warm agent |
-| `reuse_window_minutes` | 90 | How long after a run an agent still counts as warm for the reuse hook |
-| `reuse_max_context` | 120,000 | Past this size a warm agent is restarted with a short handoff instead of continued (`just warm`) |
+| `reuse_window_minutes` | 90 | How long after a run the reuse hook looks back for the same agent. It only points at an agent whose cache is still warm: within `reuse_idle_minutes` (or 60 minutes for an agent with `cache_ttl 1h`) |
+| `reuse_idle_minutes` | 5 | An agent idle longer than this (its cache has expired) is not continued: continuing would write its whole conversation to the cache again at full price. Start a fresh one with `just handover` as the brief (owner, 2026-11-30). Agents with `cache_ttl 1h` count as warm for 60 minutes |
+| `reuse_max_context` | 80,000 | Past this size a warm agent is restarted with a short handoff instead of continued (`just warm`; owner, 2026-11-30) |
 | `reuse_max_steps` | 60 | Past this many steps a developer's next slice goes to a fresh developer with the slice brief (`just warm`, `just next`): long runs cost more per step |
 | `min_slice_lines` | 150 | `just plan` flags slices estimated below this (each PR pays its own reviews); `0` turns the flag off |
 | `efficiency_review` | `yes` | After a feature's last merge the manager runs `just efficiency` and adds a few observations (no agent) |
@@ -140,7 +141,8 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | `build_jobs` | `-` | Cap on cargo's parallel jobs and test threads for kit-run builds (`-` = one per CPU). Lower = less memory per build |
 | `build_wait_minutes` | 30 | How long a gate waits for a build slot before it stops |
 | `rustc_wrapper` | `auto` | `auto`: use sccache when it is installed; `sccache`: always; `none`: never. Any other wrapper comes only from your own `RUSTC_WRAPPER` environment variable |
-| `read_whole_kb` | 24 | A markdown file bigger than this (KB) can't be read whole: agents use `just codemap find`, `just plan --slice`, `just section` or Read with offset/limit (`0` = off) |
+| `read_whole_kb` | 24 | A file bigger than this (KB) can't be read whole, by Read or by `cat`/`nl`/`less` in the shell: agents use `just codemap find`, `just plan --slice`, `just section`, grep -n, or Read with offset/limit (`0` = off) |
+| `read_max_lines` | 400 | Longest part of a big file one `sed -n A,Bp`, `head` or `tail` may print (owner, 2026-11-30: whole-file `cat`/`sed` were about 6% of spend) |
 | `owner_rules_skip` | `build-runner` | Agents that don't get the owner rules at start, because they never decide how the app behaves (`-` = everyone gets them) |
 | `preview_first` | `yes` | Look-and-feel work gets a cheap preview you pick from before anything is built (frontend kits: clickable demo pages) |
 
@@ -192,7 +194,7 @@ Check what a PR will get: `just review-plan <pr>`.
 | `per_day_tokens` | 45,000,000 | Budget for one day |
 | `warn_percent` | 80 | When the manager warns you a budget is nearly used |
 | `usd_per_million_tokens` | `-` | Your blended price, to show dollar estimates |
-| `manager_clear_at` | 90,000 | Manager conversation size at which you are told to run `just milestone` and `/clear` |
+| `manager_clear_at` | 80,000 | Manager conversation size at which the manager writes the board's Resume note and starts fresh (`just milestone`, `/clear`; owner, 2026-11-30: its history was 17% of all spend) |
 | `budget_measure` | `cost-eq` | `tokens`: caps count each run's final context (well below the real cost). `cost-eq`: caps count what runs really cost, the manager included - raise `per_day_tokens` about 3x when you switch |
 | `manager_restart` | `after-merge` | `after-merge`: after each merged PR the manager writes the board's Resume note and starts fresh from the board. `off`: only at `manager_clear_at` |
 | `model_price_weights` | `opus 1.67, sonnet 1, haiku 0.33` | Price of a token on each model relative to the others, for `just efficiency`'s price-weighted view |
@@ -226,6 +228,19 @@ Each lock closes a way around the other rules. An agent can change one only with
 | `push_hook` | `yes` | `yes`, `no` | Git's own hooks (installed at session start, `just doctor` checks them) refuse an agent's push to, move or deletion of the integration or release branch, and tag pushes, however git was called. Your own terminal is never affected |
 | `kind_matches_change` | `yes` | `yes`, `no` | A chore/docs/ci/build/test branch can't change production code (that would skip the tester, pre-PR check and feature record), and feat/fix/refactor/perf branches need a feature or bug id |
 | `required_ci_checks` | `-` | check names | CI checks that must each pass (SUCCESS) before a merge, e.g. `gate`; with `-` at least one check must pass (all skipped is not green) |
+
+**Your words count once (2026-12-01).** One reply answers one request. A short reply such as "yes" or "2" counts only
+for the question asked just before it (for an OK: Claude's message just before your reply must name the plan, PR,
+branch or setting), and only once. A reply that names what it approves ("OK the F14 plan") always counts, once. A
+message counts only when Claude Code's own record of the conversation has it, so words typed into a command never do.
+
+**What these locks can't stop (known limits).** They read commands as text, and run inside git for the protected
+branches. A script file run by an interpreter (`python3 tool.py`, `bash x.sh`) is not read, so a determined or
+misled agent could still change a rule file, the kit's records in the git folder, or Claude Code's conversation
+records that way. They stop mistakes and casual workarounds, not a deliberate attack from inside your own machine.
+The real safeguards stay outside the agents' reach: GitHub branch protection (turn it on), your own review of what
+merges, and keeping real secrets out of the project folder and environment. The first-run trust of old records
+happens once, at install (`kit.py trust-start`); after that a missing or deleted record trusts nothing.
 
 ### Approvals
 Says what the manager asks you before. Rows marked `always` can't be turned off.

@@ -115,7 +115,6 @@
    {
     "type": "owner_rule_remove",
     "match": "Never run more than one Rust build at a time",
-    "match_re": "only one building agent (at once|at a time)|more than one rust build at a time",
     "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
     "weight": "override"
    },
@@ -163,6 +162,84 @@
     "match": "- Limit: at most 2 builders at once (Mac RAM). Do not create new agents when the owner says wait; resume existing ones only.\n",
     "text": "- (Retired 2026-11-29 by the owner: no cap on agents; only heavy builds queue, one at a time.) Do not create new agents when the owner says wait; resume existing ones only.\n",
     "why": "owner, 2026-11-29: remove the one-building-agent rule; only heavy builds queue",
+    "weight": "override"
+   }
+  ]
+ },
+ {
+  "id": "2026-12-01-audit-and-tokens",
+  "date": "2026-12-01",
+  "weight": "override",
+  "summary": "Audit fixes, a PR may be 500 lines, and the token savings: the manager restarts at 80,000, an agent is continued only while its cache is warm (5 minutes; 1 hour for the tech lead), and big files are read in parts by every tool",
+  "changes": [
+   {
+    "file": ".agents/team.md",
+    "weight": "override",
+    "what": "max_slice_changed_lines 400 -> 500 (your decision, 2026-11-30)."
+   },
+   {
+    "file": ".agents/owner-rules.md",
+    "weight": "override",
+    "what": "Your rule 'Past 400 changed lines, stop' now says 500."
+   },
+   {
+    "file": ".agents/team.md",
+    "weight": "override",
+    "what": "manager_clear_at 150,000 -> 80,000 and reuse_max_context -> 80,000, tech lead on the 1-hour cache (your decision, 2026-11-30). The new rows reuse_idle_minutes (5) and read_max_lines (400) are added like every new setting."
+   },
+   {
+    "file": ".claude/agents/tech-lead.md",
+    "weight": "override",
+    "what": "The tech lead keeps its cache for 1 hour."
+   }
+  ],
+  "actions": [
+   {
+    "type": "replace_text",
+    "file": ".agents/team.md",
+    "match": "| max_slice_changed_lines | 400 |\n",
+    "text": "| max_slice_changed_lines | 500 |\n",
+    "why": "owner, 2026-11-30: a PR may be up to 500 changed lines",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/owner-rules.md",
+    "match": "- Past 400 changed lines, stop:",
+    "text": "- Past 500 changed lines, stop:",
+    "why": "owner, 2026-11-30: a PR may be up to 500 changed lines",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/team.md",
+    "match": "| manager_clear_at | 150,000 |\n",
+    "text": "| manager_clear_at | 80,000 |\n",
+    "why": "owner, 2026-11-30: token savings (manager restarts at 80k, warm-only reuse, tech lead 1-hour cache)",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/team.md",
+    "match": "| reuse_max_context | 300000 |\n",
+    "text": "| reuse_max_context | 80,000 |\n",
+    "why": "owner, 2026-11-30: token savings (manager restarts at 80k, warm-only reuse, tech lead 1-hour cache)",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".agents/team.md",
+    "match": "| tech-lead | - | - | project | - |\n",
+    "text": "| tech-lead | - | 1h | project | - |\n",
+    "why": "owner, 2026-11-30: token savings (manager restarts at 80k, warm-only reuse, tech lead 1-hour cache)",
+    "weight": "override"
+   },
+   {
+    "type": "replace_text",
+    "file": ".claude/agents/tech-lead.md",
+    "match": "maxTurns: 40\ntools: Read, Glob, Grep, Write, Edit, Bash\n",
+    "text": "maxTurns: 40\nexperimental:\n  cacheTtl: 1h\ntools: Read, Glob, Grep, Write, Edit, Bash\n",
+    "why": "owner, 2026-11-30: token savings (manager restarts at 80k, warm-only reuse, tech lead 1-hour cache)",
     "weight": "override"
    }
   ]

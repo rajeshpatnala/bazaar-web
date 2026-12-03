@@ -439,7 +439,7 @@ def main(argv: list) -> int:
         # Tell the OWNER (not the manager) when the session gets expensive: a long manager conversation is re-sent on
         # every step, and the plan allowance is the real limit. Shown once per level, as a Claude Code system message.
         msgs, me = [], sessions[sid]
-        clear_at = int(team_value("manager_clear_at", "150,000").replace(",", "").replace("_", "") or 150000)
+        clear_at = int(team_value("manager_clear_at", "80,000").replace(",", "").replace("_", "") or 80000)
         level = (ctx // 50_000) * 50_000
         if ctx >= clear_at and level > int(me.get("warned_ctx", 0)):
             me["warned_ctx"] = level
