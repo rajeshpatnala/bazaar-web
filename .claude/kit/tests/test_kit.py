@@ -4179,6 +4179,13 @@ class Fixes20261201Tests(GuardBase):
         self.assertEqual(rc, 0, out)
         self.assertIn("exact-plan criterion", out)
 
+    def test_pre_pr_slice_branch_with_only_the_feature_plan(self):  # AC-5
+        b = self.slice_branch({"F77": "# plan\n\n## Acceptance criteria\n- AC-1: feature criterion\n"},
+                              "feat/F77-slice10-s2-x")  # a slice branch; F77.md is its only plan
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("## Acceptance criteria (from F77.md)\n- AC-1: feature criterion", out.split("## Diff")[0])
+
     def test_live_branches_pass_the_feature_id_check_only_with_a_plan(self):
         kit = self.kitmod()
         stats = [(1, 0, "src/demo.rs")]
