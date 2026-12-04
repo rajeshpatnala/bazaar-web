@@ -57,3 +57,19 @@ it("demo_stale_preview_is_blocked", async () => {
     expect(gate, id).toEqual({ verdict: "block", reasons: delayed.gate.reasons });
   }
 });
+
+it("demo_expire_does_not_slide: the same preview read again 60 s later gets a fresh 15 s", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 0 });
+  try {
+    server.resetHandlers(...applyScenario("expire", demoHandlers));
+    const expiry = async () => {
+      const res = await call("/api/v1/ideas/demo-reliance/paper-preview", "POST");
+      return Date.parse((await res.json()).expires_at);
+    };
+    expect(await expiry()).toBe(15_000);
+    vi.setSystemTime(60_000);
+    expect(await expiry()).toBe(75_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
