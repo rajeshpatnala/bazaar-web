@@ -4159,6 +4159,7 @@ class Fixes20261201Tests(GuardBase):
         rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
         self.assertEqual(rc, 0, out)
         self.assertIn("feature criterion", out)
+        self.assertIn("## Acceptance criteria (from F10.md)\n- AC-1: feature criterion", out)  # AC-3: names the file
         self.r.write(".agents/plans/F10.md", "# plan\n\n## Goal\ng\n")
         rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
         self.assertEqual(rc, 1, out)
