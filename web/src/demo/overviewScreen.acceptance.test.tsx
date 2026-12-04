@@ -3,9 +3,9 @@
 import { screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { server } from "../mocks/server";
+import { DELAYED } from "./test/demo";
 import { card, json, openDemo, text } from "./test/screens";
 
-const DELAYED = "The data is delayed, so this order cannot be approved.";
 const wait = { timeout: 5_000 };
 
 vi.setConfig({ testTimeout: 20_000 });

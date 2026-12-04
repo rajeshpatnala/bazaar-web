@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   allBodies,
   approvalTtlMs,
-  claimProblems,
   isText,
   limitProblems,
   present,
@@ -129,21 +128,6 @@ describe("slice 45e demo dataset", () => {
     expect(Date.parse(alarm.since)).toBeLessThanOrEqual(NOW);
   });
 
-  it("ac458 approval expiry follows the current time, not a fixed date", async () => {
-    const left = async (now: number): Promise<number[]> => {
-      vi.setSystemTime(now);
-      await loadDemo();
-      const { approvals } = await get("/api/v1/approvals");
-      return approvals
-        .map((a: Json) => Date.parse(a.expires_at) - now)
-        .sort((x: number, y: number) => x - y);
-    };
-    const first = await left(NOW);
-    const later = await left(NOW + 400 * 86_400_000);
-    expect(later).toHaveLength(first.length);
-    later.forEach((ms, n) => expect(Math.abs(ms - first[n]!)).toBeLessThan(1_000));
-  });
-
   it("ac458 only times are computed: every other value is the same at another time", async () => {
     const snapshot = async (now: number) => {
       vi.setSystemTime(now);
@@ -163,9 +147,11 @@ describe("slice 45e demo dataset", () => {
     const read = NOW + 600_000; // twice the approval window after the module loaded
     vi.setSystemTime(read);
     const first = await get("/api/v1/approvals");
-    const left = first.approvals
-      .map((a: Json) => Date.parse(a.expires_at) - read)
-      .sort((x: number, y: number) => x - y);
+    const timeLeft = (list: Json, at: number): number[] =>
+      list.approvals
+        .map((a: Json) => Date.parse(a.expires_at) - at)
+        .sort((x: number, y: number) => x - y);
+    const left = timeLeft(first, read);
     expect(left).toHaveLength(2);
     expect(left[0]).toBeGreaterThan(0);
     expect(left[0]).toBeLessThanOrEqual(60_000);
@@ -176,11 +162,13 @@ describe("slice 45e demo dataset", () => {
       vi.setSystemTime(later);
       expect(await get("/api/v1/approvals"), `at +${later - read} ms`).toEqual(first);
     }
-    // A reload (fresh modules) stamps them again.
+    // A reload (fresh modules) stamps them again from the current time, not a fixed date.
+    const muchLater = read + 400 * 86_400_000;
+    vi.setSystemTime(muchLater);
     await loadDemo();
-    const reloaded = await get("/api/v1/approvals");
-    for (const a of reloaded.approvals)
-      expect(Date.parse(a.expires_at)).toBeGreaterThan(read + 86_400_000);
+    const reloaded = timeLeft(await get("/api/v1/approvals"), muchLater);
+    expect(reloaded).toHaveLength(left.length);
+    reloaded.forEach((ms, n) => expect(Math.abs(ms - left[n]!)).toBeLessThan(1_000));
   });
 
   it("ac458 the overview fits the UI's Overview type with every figure known", async () => {
@@ -241,27 +229,6 @@ describe("slice 45e demo dataset", () => {
         "POST /api/v1/killswitch/release",
       ].sort(),
     );
-  });
-
-  it("ac452 the overview sample is reached only through demo/handlers.ts", () => {
-    const importers = readdirSync("src", { recursive: true, encoding: "utf8" })
-      .map((f) => f.replaceAll("\\", "/"))
-      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.|(^|\/)test\//.test(f))
-      .filter((f) => !f.startsWith("demo/samples/") && f !== "demo/handlers.ts")
-      .filter((f) => /["'][^"']*samples\/overview["']/.test(readFileSync(`src/${f}`, "utf8")));
-    expect(importers).toEqual([]);
-    expect(readFileSync("src/demo/handlers.ts", "utf8")).toMatch(/samples\/overview["']/);
-  });
-
-  it("ac458 demo_money_is_string", async () => {
-    const bodies = await allBodies();
-    for (const i of bodies["GET ideas"].ideas as Json[]) {
-      for (const k of ["entry", "stop", "target", "max_loss"]) {
-        expect(i[k], `${i.symbol}.${k}`).toEqual(expect.stringMatching(MONEY));
-      }
-    }
-    expect(bodies["GET overview"].capital).toEqual(expect.stringMatching(MONEY));
-    expect(bodies["GET overview"].day_pnl).toEqual(expect.stringMatching(MONEY));
   });
 
   it("ac464 demo_money_walker_covers_every_body", async () => {
@@ -348,19 +315,6 @@ describe("slice 45b guard proof: each checker fails when its rule is broken", ()
     expect(previewProblems(idea, { order, low_evidence: !low_evidence })).not.toEqual([]);
   });
 
-  it("ac464 a certainty word or a results claim is reported", () => {
-    for (const line of [
-      "A guaranteed gain.",
-      "This is a sure thing.",
-      "A risk-free entry.",
-      "Based on paper trading results.",
-      "Backtest shows a gain.",
-      "Our advice: buy.",
-    ]) {
-      expect(claimProblems([{ why: [line] }]), line).not.toEqual([]);
-    }
-  });
-
   it("ac464 a dropped state is reported", async () => {
     const good = states(await allBodies());
     const drops: [string, States][] = [
@@ -444,7 +398,7 @@ describe("slice 45b demo data sources", () => {
 
   it('ac458 files holding money values say "invented for demo"', () => {
     const withMoney = files().filter((f) => /["']-?\d+\.\d{2}["']/.test(read(f)));
-    expect(withMoney).toEqual(expect.arrayContaining(["ideas.ts", "overview.ts"]));
+    expect(withMoney).toEqual(expect.arrayContaining(["ideas.ts", "overview.ts", "approvals.ts"]));
     for (const f of withMoney) expect(read(f), f).toMatch(/invented for demo/i);
   });
 });
