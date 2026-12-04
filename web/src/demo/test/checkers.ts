@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- bodies are read as sent, so their shape is under test */
 // The demo bodies and checkers shared by the slice 45d tests and the slice 45e tests and guard proofs.
+import { readFileSync } from "node:fs";
 import { call, get, type Json, PHRASE } from "./demo";
 
 /** Every demo body, keyed by the request that gave it. */
@@ -62,3 +63,64 @@ export function texts(v: unknown): string[] {
 }
 export const claimProblems = (v: unknown) =>
   texts(v).flatMap((t) => CLAIMS.filter(([, re]) => re.test(t)).map(([name]) => `${name}: ${t}`));
+
+/** The limits an allowed demo idea has to fit, in paise, read from the shipped config, never written here (AC-466). */
+export function riskLimits(): { maxRisk: number; maxNotional: number } {
+  const toml = readFileSync("../config/risk.toml", "utf8");
+  const value = (section: string, key: string): number => {
+    const body = toml.split(/^\[/m).find((s) => s.startsWith(`${section}]`)) ?? "";
+    const found = new RegExp(`^${key}\\s*=\\s*"([0-9.]+)"`, "m").exec(body)?.[1];
+    if (found === undefined) throw new Error(`config/risk.toml has no [${section}] ${key}`);
+    return Number(found);
+  };
+  const cash = value("execution", "paper_starting_cash_inr");
+  // Cash in rupees times a percentage is that many paise.
+  return {
+    maxRisk: cash * value("limits", "max_risk_per_trade_pct"),
+    maxNotional: Math.min(
+      cash * value("limits", "max_position_value_pct"),
+      value("limits", "max_notional_per_order_inr") * 100,
+    ),
+  };
+}
+
+const paise = (v: unknown) =>
+  typeof v === "string" && /^\d+\.\d{2}$/.test(v) ? Number(v.replace(".", "")) : Number.NaN;
+
+/**
+ * For a preview that says `allow`: the idea's figures and the preview's own figures must both fit the limits.
+ * A figure that cannot be read is a problem, never a pass.
+ */
+export function limitProblems(idea: Json, preview: Json, limits = riskLimits()): string[] {
+  if (preview.gate?.verdict !== "allow") return [];
+  const order: Json = preview.order ?? {};
+  const out: string[] = [];
+  const figures: [string, Json][] = [
+    ["idea", idea],
+    ["preview", order],
+  ];
+  for (const [name, f] of figures) {
+    const risk = paise(f.max_loss) + paise(order.charges);
+    if (!(risk <= limits.maxRisk))
+      out.push(`${idea.id} ${name}: max loss plus charges is ${risk} paise, over ${limits.maxRisk}`);
+    const notional =
+      Number.isInteger(f.quantity) && f.quantity > 0 ? f.quantity * paise(f.entry) : Number.NaN;
+    if (!(notional <= limits.maxNotional))
+      out.push(`${idea.id} ${name}: notional is ${notional} paise, over ${limits.maxNotional}`);
+  }
+  return out;
+}
+
+/** A refusal reason that names late data. */
+export const DELAY_REASON = /delay|stale|out of date|\bold\b/i;
+
+/** A delayed idea's preview must be a refusal that says the data is the reason. */
+export function delayedProblems(idea: Json, preview: Json): string[] {
+  if (idea.data_delayed !== true) return [];
+  const out: string[] = [];
+  if (preview.gate?.verdict !== "block")
+    out.push(`${idea.id}: delayed data, but the verdict is ${preview.gate?.verdict}`);
+  if (!texts(preview.gate?.reasons).some((r) => DELAY_REASON.test(r)))
+    out.push(`${idea.id}: no reason says the data is delayed`);
+  return out;
+}
