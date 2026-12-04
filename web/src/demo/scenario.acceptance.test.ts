@@ -42,6 +42,8 @@ const READS: [string, string][] = [
   ["POST", "/api/v1/ideas/demo-reliance/paper-preview"],
 ];
 
+const DELAYED = "The data is delayed, so this order cannot be approved.";
+
 /** Stands in for bodies that 45b, 45d and 45e add later: nested, listed, path params. */
 const later = () => ({
   approvals: {
@@ -144,9 +146,12 @@ describe("slice 45c scenarios", () => {
   });
 
   it("ac454 demo_scenarios_shape_responses: stale makes every as_of 20 minutes old and data delayed", async () => {
-    for (const [method, path] of READS) {
+    // INFY's preview is already blocked (low evidence): stale keeps it blocked and swaps in its own reason.
+    const infy: [string, string] = ["POST", "/api/v1/ideas/demo-infy/paper-preview"];
+    for (const [method, path] of [...READS, infy]) {
       use("normal");
       const plain = await json(method, path);
+      if (path === infy[1]) expect(plain.gate.verdict).toBe("block");
       use("stale");
       const from = Date.now();
       const body = await json(method, path);
@@ -157,7 +162,11 @@ describe("slice 45c scenarios", () => {
       expect(values(body, "data_delayed").length, path).toBe(values(plain, "data_delayed").length);
       // The preview's own expiry is built per request, so it is left out of the comparison.
       const rewritten = ["as_of", "data_delayed", "expires_at"];
-      expect(strip(body, rewritten), path).toEqual(strip(plain, rewritten));
+      // AC-467: a preview's gate is rewritten too, to a block with exactly the delayed reason.
+      const isPreview = path.endsWith("/paper-preview");
+      if (isPreview) expect(body.gate, path).toEqual({ verdict: "block", reasons: [DELAYED] });
+      const expected = isPreview ? { ...plain, gate: body.gate } : plain;
+      expect(strip(body, rewritten), path).toEqual(strip(expected, rewritten));
     }
   });
 
@@ -170,6 +179,18 @@ describe("slice 45c scenarios", () => {
     const body = await json("POST", "/api/v1/ideas/demo-reliance/paper-preview");
     expectNear(body.expires_at, from, Date.now(), 15_000);
     expect(strip(body, ["expires_at"])).toEqual(strip(plain, ["expires_at"]));
+
+    // AC-467: each preview answer gets its own 15 s; each listed approval keeps its first expiry.
+    const expiries = async (): Promise<number[]> =>
+      (await json("GET", "/api/v1/approvals")).approvals.map((a: { expires_at: string }) =>
+        Date.parse(a.expires_at),
+      );
+    const rows = await expiries();
+    expect(rows).toEqual([from + 15_000, from + 15_000]);
+    vi.setSystemTime(from + 60_000);
+    const second = await json("POST", "/api/v1/ideas/demo-reliance/paper-preview");
+    expect(Date.parse(second.expires_at)).toBe(from + 75_000);
+    expect(await expiries()).toEqual(rows);
   });
 
   it("ac465 demo_scenarios_cover_later_bodies: stale rewrites only as_of and data_delayed, at any depth", async () => {
