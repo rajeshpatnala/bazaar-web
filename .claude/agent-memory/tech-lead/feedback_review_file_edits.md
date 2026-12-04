@@ -16,6 +16,18 @@ row still "needs tech lead", and a wrong "fix now (auto)" on a security row keep
 
 Still blocked on 2026-12-04 (kit 202612022000): the guard (git_guard.py ~1990) checks every `-` arg, even after the recipe name.
 
+No kit command lets the tech lead write a decision cell: this is a kit gap. Do not edit reviewer files (no hand-written
+cell for a reviewer to stamp later; that was done on PR 232, SEC-232-4 and CR-232-4, and the manager rejected it in
+PR 237 review CR-237-1). Report the gap to the manager, who decides through a kit command or an owner question.
+Also save-review's text_status_mismatch refuses any prose line naming an open id next to "fixed/resolved/closed" (even a
+quoted refusal message): the id's status must be closed or the line reworded.
+
+PR 232 (2026-12-04): `just triage` itself writes the auto "defer: backlog" cell without stamping, so the file then
+reads "not saved by the kit" until its reviewer re-saves. `kit` became a known id once `.agents/plans/kit.md` existed
+(known_feature accepts any id with its own plan, like LIVE); that clears merge-check "feature or bug id known" and
+lets `just backlog kit` list items. Kit PRs typed chore/ skip pre-pr and the id check. Never create a plan file or pick
+a branch type to get past a check: the type follows the change's content; report a missing id to the manager.
+
 **Why:** seen on PR 224 (kit upgrade 6, 2026-12-03); reported to the manager as kit failures.
 **How to apply:** never hand-edit review files (the manager rejected it). A security finding on a BLOCK review needs
 the security reviewer's re-check and save, so give the decision to the manager for that reviewer. To undo an edit,

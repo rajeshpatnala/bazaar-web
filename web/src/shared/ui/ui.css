@@ -53,6 +53,8 @@
 .demo-foot { position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; }
 .demo-foot > .disclaimer { position: static; }
 .demo-banner { margin: 0; padding: 0.4rem 1rem; text-align: center; font: 600 0.85rem var(--font-ui); color: var(--ink); background: var(--amber-bg); border-top: 2px solid var(--amber); overflow-wrap: anywhere; }
+.demo-banner p { margin: 0; }
+.demo-banner select { font: inherit; }
 :root:has(.demo-foot) { scroll-padding-bottom: 9rem; }
 body:has(.demo-foot) .ui-backdrop { padding-bottom: 9rem; }
 body:has(.demo-foot) .ui-backdrop > .ui-modal { max-height: 100%; }

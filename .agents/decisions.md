@@ -57,3 +57,29 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-04 owner answered Q20: May I merge the small update to the tool that installs helpers in your automated checks? -> yes
 - 2026-12-04 owner answered Q22: May I merge the small update to the tool that prepares your release notes and version numbers? -> yes
 - 2026-12-04 owner answered Q23: May I merge the small update to the tool that checks your app's outside building blocks for known risks? -> yes
+- 2026-12-04 owner answered Q21: A safety rule protecting your trading records also blocks a same-named folder in the app's code. How should we fix it? -> Rename the code folder; the data protection rule stays unchanged
+- 2026-12-04 LIVE: demo values folder is web/src/demo/samples/ (was web/src/demo/data/, blocked by the owner-data read rule, which stays). Owner Q21; name by tech lead.
+- 2026-12-04 owner answered Q24: Do you approve the updated app plan, so a developer can continue the practice screens with the renamed folder? -> yes
+- 2026-12-04 owner answered Q25: Two saved sets of tests confuse the system. May I give the old, replaced set a new name, keeping everything in it? -> Rename the old replaced test branch; nothing deleted
+- 2026-12-04 owner answered Q26: May we let team members use their report tool, so their final reports reach me again? -> Allow the report tool
+- 2026-12-04 owner answered Q30: May we use the updated plan for the demo screens, with added detail for the failure and delay examples? -> Approve the updated demo screen plan
+- 2026-12-04 owner answered Q27: May we use the updated plan for the demo screens, with added detail for the failure and delay examples? -> Approve the updated demo screen plan
+- 2026-12-04 owner answered Q28: May we use the updated practice-account plan, which adds two more checks on choosing the current practice session? -> Approve the updated practice-account plan
+- 2026-12-04 owner answered Q29: Our own pre-submission check reads the wrong plan for the practice account; may we repair that team tool now? -> Repair the pre-pr plan lookup now
+- 2026-12-04 owner answered Q31: All planning papers are ready and raise many overlapping questions for you; shall I have them merged into one short list? -> Merge the research questions into one short list
+- 2026-12-04 owner answered Q33: May we use the updated plan for the demo screens, which adds a rule that demo figures respect your safety limits? -> 1 - approve the updated plan
+- 2026-12-04 owner answered Q34: Do you approve the updated plan for the demo screens, as you just chose? -> yes
+- 2026-12-04 owner answered Q35: The first demo screen change has passed the limit of three review rounds. Allow round 4? -> yes
+- 2026-12-04 owner answered Q36: Do you approve the new demo plan, which blocks approving out-of-date previews and stops approval expiry times moving later? -> yes
+- 2026-12-04 owner answered Q37: In demo mode, one invented order preview shows an oversized order as allowed. Merge the first demo change before fixing it? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q38: Do you approve the same demo plan under its second name, so the next demo part can start? -> yes
+- 2026-12-04 owner answered Q40: Merge the demo change although it shows an oversized order as allowed and hides one idea's weak-evidence warning? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q39: The merge check needs your exact words on that demo preview point. Merge the first demo change before fixing it? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q41: Merge the first demo change now, although its preview shows one oversized order as allowed, and fix that next? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q32: Should year one prove the app follows its rules, judged against a simple index fund, where doing no trade is fine? -> 1 - yes, keep it: year one proves the app follows its rules, then compare with index funds, Nifty 50 growth and mutual funds; a weaker strategy that passes its tests is shown with an honest comparison and watched.
+- 2026-12-04 BZ-LIVE-S45c (tech lead): ship PR 233 as approved at 1c9e431 (AC-454 base, 457, 461, 465) after the tester's tests review of the two waiting-only edits; no split (it would remove reviewed AC-461 code and re-add it). The stale-preview block and non-sliding expiry (RISK-231-1, CR-231-1, c396b95) become AC-467, first commit of 45e, with the F13 scenarios record; branches feat/LIVE-s45c-scenarios-split and -startup-notices are kept unused. Plan: .agents/plans/LIVE-and-base-webapp.md.
+- 2026-12-04 owner answered Q43: Do you approve the updated demo plan, which merges the demo scenarios change as reviewed and moves two small fixes later? -> yes
+- 2026-12-04 owner answered Q42: A safety guard stopped an edit during a team-tool fix, so it is paused. How should we proceed? -> 1 - owner checks the two newer commits and sends them himself; then re-review
+- 2026-12-04 owner answered Q44: The merge check files the same demo plan under a second name. Do you approve it under that name too? -> yes
+- 2026-12-04 owner answered Q45: The team tool does not count its own test file as tests, so reviews of its fix cannot be saved. Correct that setting? -> 1: yes, add the team tool's test folder to the list of test files
+- 2026-12-04 owner answered Q46: The demo ideas change needs review round 4, one over our limit of three. Allow round 4 and merge? -> yes
