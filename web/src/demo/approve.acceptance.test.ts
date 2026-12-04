@@ -40,7 +40,7 @@ describe("slice 45b demo approve", () => {
 
   it("ac462 demo_approve_leaves_list_unchanged", async () => {
     const before = await get("/api/v1/approvals");
-    expect(before.approvals).toHaveLength(1);
+    expect(before.approvals).toHaveLength(2);
     for (const a of before.approvals) expect((await approve(a.id)).body).toEqual(DEMO_APPROVE);
     await approve("appr-1");
     expect(await get("/api/v1/approvals")).toEqual(before);
