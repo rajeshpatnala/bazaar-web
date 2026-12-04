@@ -12,3 +12,5 @@
 - [Single roadmap](feedback_single_roadmap.md) — only .agents/plans/ROADMAP.md; manager keeps it current (2026-11-26)
 - [No recommendation notes](feedback_no_recommendation_notes.md) — don't load .agents recommendation notes into memory/context (2026-11-27)
 - [Kit edits stay on develop](project_kit_edits_stay_on_develop.md) — owner dropped syncing kit source (2026-11-28); warn before any kit install
+- [App work first](feedback_app_work_first.md) — owner: too much notes/kit upkeep, not enough development (2026-12-04)
+- [No report re-asks](feedback_no_report_reask.md) — agent ends without report: read its saved files, don't ask again (owner, 2026-12-04)
