@@ -1,0 +1,18 @@
+---
+name: owner-accept-words
+description: a safety finding clears only if the owner's own words are exactly the option number or "accept the risk"; "okay approved 1" fails; a hand-edited decision cell also breaks the kit fingerprint
+metadata:
+  type: feedback
+---
+
+merge-check clears a safety finding (risk/quant) only when its decision starts `accepted`/`defer`/`reject`, names
+`owner Q<n>`, the kit stored the finding id when asking, and `owner_cleared()` in .claude/kit/kit.py sees the owner's
+own words (`Owner's words:` line of the Q file) as exactly the option number ("1", "option 1", "a") or "accept the
+risk". On 2026-12-04 Q37 (RISK-231-1, PR 231) was answered "okay approved 1": the kit treats it as not picked, so
+the row stayed open. No kit command writes the decision cell; a hand edit adds "reviews saved by the kit" FAIL until
+the reviewer re-saves. I restored the exact bytes (cmp with `.saved/`).
+
+**Why:** the kit deliberately ignores agent-written answers (AUD-A-7); I must not work around it.
+**How to apply:** before editing a decision to `accepted: owner Q<n>`, check the Q file's owner words are a bare
+option or "accept the risk"; if not, tell the manager to re-ask. After a valid answer, the edit still needs the
+reviewer to re-save the file. Related: [[review-file-edits]], [[verdict-gate]].
