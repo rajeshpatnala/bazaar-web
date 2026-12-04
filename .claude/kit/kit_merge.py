@@ -35,7 +35,58 @@ import sys
 import tempfile
 
 STATE = "kit-merge.json"           # in the git folder: open questions from the last upgrade
-APPLIED = "kit-upgrades-applied.json"  # in the git folder: upgrade-log entries already applied
+APPLIED = "kit-upgrades-applied.json"  # in the git folder: upgrade-log entries already applied (older kits)
+# committed with the project, so a fresh clone or a second machine never replays an entry (AUD-D-3)
+APPLIED_COMMITTED = ".agents/kit-upgrades-applied.json"
+# the only files an upgrade-log action may change (AUD-D-1): rule and instruction text, never code, hooks, settings,
+# secrets or git's own files
+ACTION_FILES = (".agents/team.md", ".agents/owner-rules.md", "AGENT-SETTINGS.md", "CLAUDE.md")
+ACTION_DIRS = (".claude/agents/", ".claude/agent-memory/", ".claude/skills/", ".agents/plans/", ".agents/reports/",
+               ".agents/archive/", ".agents/handoff-")
+
+
+class LogError(Exception):
+    """The upgrade log can't be read: the install stops before changing anything."""
+
+
+def action_target_ok(target: pathlib.Path, r: str) -> bool:
+    if not r or r.startswith(("/", "~")) or ".." in pathlib.PurePosixPath(r).parts or "\\" in r:
+        return False
+    if not (r in ACTION_FILES or (r.startswith(ACTION_DIRS) and r.endswith(".md"))):
+        return False
+    f = target / r
+    try:  # no link may lead the write somewhere else
+        if any(p.is_symlink() for p in [f, *f.parents] if target in [p, *p.parents]):
+            return False
+        return target.resolve() in f.resolve().parents
+    except OSError:
+        return False
+PERM_KEYS = re.compile(r"^(tools|disallowedTools|allowedTools|allowed-tools|hooks|permissionMode|mcpServers|model|skills)\s*:",
+                       re.I)
+
+
+def frontmatter_perms(text: str) -> list:
+    """The lines of an agent or skill file's frontmatter that decide what it may do (tools, hooks, permission mode),
+    with their indented continuation lines. An upgrade-log edit may not change them (2026-12-01 review)."""
+    if not text.startswith("---"):
+        return []
+    end = text.find("\n---", 3)
+    out, inside = [], False
+    for line in text[3:end if end > 0 else len(text)].splitlines():
+        if PERM_KEYS.match(line):
+            inside = True
+            out.append(line.rstrip())
+        elif inside and line[:1] in (" ", "\t", "-") and line.strip():
+            out.append(line.rstrip())
+        else:
+            inside = False
+    return out
+
+
+def widens(cur: str, new: str) -> bool:
+    return frontmatter_perms(cur) != frontmatter_perms(new)
+
+
 BASE_DIR = ".claude/kit/base"
 LOG = ".claude/kit/UPGRADES.json"
 # your project's own working state: never merged, never given a .kit copy
@@ -134,18 +185,43 @@ WEIGHTS = {"optional": 0, "merge": 1, "override": 2}
 
 
 def log_entries(kit_root: pathlib.Path) -> list:
-    try:
-        e = json.loads((kit_root / LOG).read_text())
-    except (OSError, ValueError):
+    """The package's upgrade log. Missing = no entries; present but unreadable = stop (AUD-D-3)."""
+    f = kit_root / LOG
+    if not f.exists():
         return []
-    return e if isinstance(e, list) else []
+    try:
+        e = json.loads(f.read_text())
+    except (OSError, ValueError) as ex:
+        raise LogError(f"{LOG} in the kit can't be read ({ex})")
+    if not isinstance(e, list):
+        raise LogError(f"{LOG} in the kit is not a list of entries")
+    return e
+
+
+def applied_ids(target: pathlib.Path) -> set:
+    out = set()
+    for f in (git_dir(target) / APPLIED, target / APPLIED_COMMITTED):
+        if not f.exists():
+            continue
+        try:
+            out |= set(json.loads(f.read_text()))
+        except (OSError, ValueError, TypeError) as ex:
+            raise LogError(f"{f} can't be read ({ex}); fix or remove it, then run the installer again")
+    return out
+
+
+def save_applied(target: pathlib.Path, applied: set) -> None:
+    text = json.dumps(sorted(applied), indent=1) + "\n"
+    for f in (target / APPLIED_COMMITTED, git_dir(target) / APPLIED):
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text)
+        except OSError:
+            pass
 
 
 def pending_entries(target: pathlib.Path, kit_root: pathlib.Path) -> list:
-    try:
-        applied = set(json.loads((git_dir(target) / APPLIED).read_text()))
-    except (OSError, ValueError):
-        applied = set()
+    applied = applied_ids(target)
     return [e for e in log_entries(kit_root) if e.get("id") and e["id"] not in applied]
 
 
@@ -170,7 +246,9 @@ def merge_file(target: pathlib.Path, kit_root: pathlib.Path, r: str, backup: pat
         report.setdefault("side", []).append(r)
         return "side"
     base = None
-    for cand in (target / BASE_DIR / r, dst.with_name(dst.name + ".kit"), kit_root / BASE_DIR / r):
+    # the protected base kept at install, or the package's own copy of the previous kit; never a loose <name>.kit
+    # beside your file, which anyone could have written (AUD-D-17)
+    for cand in (target / BASE_DIR / r, kit_root / BASE_DIR / r):
         base = read(cand)
         if base is not None:
             break
@@ -227,81 +305,109 @@ def record_bases(target: pathlib.Path, kit_root: pathlib.Path, files: list) -> N
 
 
 def apply_log(target: pathlib.Path, kit_root: pathlib.Path, backup: pathlib.Path, report: dict) -> None:
-    """Apply the upgrade log's owner decisions once (owner-rule lines added or removed)."""
-    try:
-        entries = json.loads((kit_root / LOG).read_text())
-    except (OSError, ValueError):
-        return
-    applied_f = git_dir(target) / APPLIED
-    try:
-        applied = set(json.loads(applied_f.read_text()))
-    except (OSError, ValueError):
-        applied = set()
+    """Apply the upgrade log's owner decisions once (owner-rule lines added or removed, exact words replaced).
+    Fails closed (AUD-D-1..3): only rule and instruction files, exact non-empty words that occur once, one owner-rule
+    line per removal, no patterns; an entry counts as applied only when every action in it went in (or became an
+    open question for the owner); the list of applied entries is committed with the project."""
+    entries = log_entries(kit_root)
+    applied = applied_ids(target)
     rules = target / ".agents" / "owner-rules.md"
-    for e in entries if isinstance(entries, list) else []:
+
+    def question(file, why, match, text, reason):
+        report.setdefault("could not apply", []).append(
+            f"{file}: {why}. {reason}: \"{short(match, 160)}\"; the new words would be: \"{short(text, 160)}\"")
+        report.setdefault("_decisions", []).append({"file": file, "why": why, "match": match, "text": text})
+
+    def back_up(r):
+        b = backup / r
+        if not b.exists():
+            b.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target / r, b)
+
+    for e in entries:
         eid = e.get("id")
         if not eid or eid in applied:
             continue
+        done = True
         for a in e.get("actions") or []:
             weight = a.get("weight") or e.get("weight") or "merge"
+            why = a.get("why", eid)
             if weight != "override":  # only decisions the owner approved change the owner's own rules by themselves
                 report.setdefault("suggested owner-rule changes", []).append(
                     f"{a.get('type', '').replace('owner_rule_', '')}: {a.get('match') or a.get('text', '')}"[:160])
                 continue
-            if a.get("type") == "replace_text" and a.get("file") and a.get("match"):
-                f = (target / a["file"]).resolve()
-                if target.resolve() not in f.parents or not f.is_file():
-                    continue  # you no longer have that file: nothing to change
-                text = f.read_text(errors="replace")
-                if a.get("text") and a["text"] in text and a["text"] not in a["match"]:
-                    continue  # already done
-                if a["match"] not in text:
-                    report.setdefault("could not apply", []).append(
-                        f"{a['file']}: {a.get('why', eid)}. You changed (or removed) the words it replaces: "
-                        f"\"{short(a['match'], 160)}\"; the new words would be: \"{short(a.get('text', ''), 160)}\"")
+            kind = a.get("type")
+            if kind == "replace_text":
+                r, match, text = a.get("file") or "", a.get("match") or "", a.get("text", "")
+                if not match.strip() or not action_target_ok(target, r):
+                    report.setdefault("errors", []).append(f"upgrade log {eid}: refused an action on '{r}' (only rule and "
+                                                           "instruction files, with exact non-empty words)")
+                    done = False
                     continue
-                b = backup / a["file"]
-                if not b.exists():
-                    b.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(f, b)
-                f.write_text(text.replace(a["match"], a.get("text", "")))
-                report.setdefault("_touched", []).append(a["file"])
-                report.setdefault("owner decisions applied", []).append(
-                    f"{a['file']}: replaced \"{short(a['match'], 100)}\" ({a.get('why', eid)})")
-                continue
-            if a.get("type") in ("owner_rule_remove", "owner_rule_add") and rules.exists():
+                f = target / r
+                if not f.is_file():
+                    continue  # you no longer have that file: nothing to change
+                cur = f.read_text(errors="replace")
+                if text and text in cur and text not in match:
+                    continue  # already done
+                n = cur.count(match)
+                if n == 0 and a.get("if_missing") == "skip":
+                    continue  # a kit default this project never had (or changed): nothing to ask
+                if n != 1:
+                    question(r, why, match, text, "You changed (or removed) the words it replaces" if n == 0 else
+                             f"The words it replaces occur {n} times, so the kit won't guess which one")
+                    continue
+                if widens(cur, cur.replace(match, text, 1)):
+                    report.setdefault("errors", []).append(f"upgrade log {eid}: refused a change to the tools, hooks or "
+                                                           f"permissions in '{r}' (those change only through the installer)")
+                    done = False
+                    continue
+                back_up(r)
+                f.write_text(cur.replace(match, text, 1))
+                report.setdefault("_touched", []).append(r)
+                report.setdefault("owner decisions applied", []).append(f"{r}: replaced \"{short(match, 100)}\" ({why})")
+            elif kind in ("owner_rule_remove", "owner_rule_add"):
+                if not rules.exists() or not action_target_ok(target, ".agents/owner-rules.md"):
+                    question(".agents/owner-rules.md", why, a.get("match", ""), a.get("text", ""),
+                             "Your owner-rules file is missing, so this decision has nowhere to go")
+                    continue
                 text = rules.read_text(errors="replace")
-                b = backup / ".agents" / "owner-rules.md"
-                if not b.exists():
-                    b.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(rules, b)
-                if a["type"] == "owner_rule_remove":
+                if kind == "owner_rule_remove":
+                    match = (a.get("match") or "").strip()
+                    if len(match) < 12:  # never a blank or a fragment that hits every rule (AUD-D-2)
+                        report.setdefault("errors", []).append(f"upgrade log {eid}: refused a rule removal without exact words")
+                        done = False
+                        continue
                     lines = text.splitlines(keepends=True)
-                    def hit(l):  # `match` = exact words; `match_re` = also the line after your own rewording
-                        return l.lstrip().startswith("- ") and (a.get("match", "\0") in l or bool(
-                            a.get("match_re") and re.search(a["match_re"], l, re.I)))
-                    gone = [l for l in lines if hit(l)]
-                    if gone:
-                        rules.write_text("".join(l for l in lines if not hit(l)))
-                        report.setdefault("_touched", []).append(".agents/owner-rules.md")
-                        for g in gone:
-                            report.setdefault("owner decisions applied", []).append(
-                                f"owner-rules.md: removed \"{short(g, 400)}\" ({a.get('why', eid)})")
+                    gone = [i for i, l in enumerate(lines) if l.lstrip().startswith("- ") and match in l]
+                    if len(gone) != 1:
+                        if gone or a.get("match_re"):  # reworded or twice: the owner decides
+                            question(".agents/owner-rules.md", why, match, "", "The rule it removes isn't there word "
+                                     "for word" if not gone else f"{len(gone)} rules contain those words")
+                        continue
+                    back_up(".agents/owner-rules.md")
+                    removed = lines.pop(gone[0])
+                    rules.write_text("".join(lines))
+                    report.setdefault("_touched", []).append(".agents/owner-rules.md")
+                    report.setdefault("owner decisions applied", []).append(
+                        f"owner-rules.md: removed \"{short(removed, 400)}\" ({why})")
                 elif a.get("text") and a["text"].strip() not in text:
+                    back_up(".agents/owner-rules.md")
                     rules.write_text(text.rstrip("\n") + "\n" + a["text"].strip() + "\n")
                     report.setdefault("_touched", []).append(".agents/owner-rules.md")
                     report.setdefault("owner decisions applied", []).append(
-                        f"owner-rules.md: added \"{a['text'].strip()[:70]}\" ({a.get('why', eid)})")
-        applied.add(eid)
-    try:
-        applied_f.write_text(json.dumps(sorted(applied)))
-    except OSError:
-        pass
+                        f"owner-rules.md: added \"{a['text'].strip()[:70]}\" ({why})")
+            else:
+                report.setdefault("errors", []).append(f"upgrade log {eid}: unknown action '{kind}'")
+                done = False
+        if done:
+            applied.add(eid)
+    save_applied(target, applied)
 
 
 def save_state(target: pathlib.Path, state: dict) -> None:
     f = git_dir(target) / STATE
-    if state["files"]:
+    if state["files"] or state.get("decisions"):
         f.write_text(json.dumps(state, indent=1))
     elif f.exists():
         f.unlink()
@@ -374,20 +480,65 @@ def run_install(target: pathlib.Path, kit_root: pathlib.Path, files: list, backu
             report.setdefault("side", []).append(r)
             report.setdefault("errors", []).append(f"{r}: {e}")
     apply_log(target, kit_root, backup, report)
-    earlier = load_state(target)["files"]
+    old = load_state(target)
+    earlier = old["files"]
     for r, info in earlier.items():  # questions from an earlier run stay open until answered
         cur = read(target / r)
         if r not in state["files"] and cur is not None and sha(cur) == info.get("merged_sha"):
             state["files"][r] = info
+    decisions = list(old.get("decisions") or [])
+    for d in report.pop("_decisions", []):  # an owner decision the upgrade couldn't apply: a question until settled
+        if not any(x["file"] == d["file"] and x["match"] == d["match"] for x in decisions):
+            decisions.append(dict(d, n=f"d{max([int(x['n'][1:]) for x in decisions] or [0]) + 1}"))
+    if decisions:
+        state["decisions"] = decisions
     save_state(target, state)
     # the kit's version becomes the base for the next upgrade, except where you still have to decide (or it wasn't
     # merged): those keep the old base, so the same choices come back instead of being lost
     record_bases(target, kit_root, [r for r in files if r not in report.get("side", []) and r not in state["files"]])
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
     if any(report.get(k) for k in ("merged", "taken", "questions", "optional", "overridden", "owner decisions applied",
-                                   "suggested owner-rule changes", "side", "could not apply")) or state["files"]:
+                                   "suggested owner-rule changes", "side", "could not apply")) or state["files"] or state.get("decisions"):
         report["report"] = [str(write_report(target, kit_root, report, state, stamp).relative_to(target))]
     return report
+
+
+def decide_decision(target: pathlib.Path, r: str, n: str, take: bool) -> int:
+    """An owner decision the upgrade couldn't apply (its words were changed). take = put it in (only while the words
+    it replaces are back in the file); keep = close it, leaving the file as it is (also after a change by hand)."""
+    state = load_state(target)
+    ds = state.get("decisions") or []
+    d = next((x for x in ds if x["file"] == r and x["n"] == n), None)
+    if not d:
+        print(f"kit-merge: {r} has no question {n}")
+        return 1
+    if take:
+        if not action_target_ok(target, r):
+            print(f"kit-merge: {r} is not a rule or instruction file the kit may change. Nothing was changed.")
+            return 1
+        cur = read(target / r) or ""
+        if cur.count(d["match"]) > 1:
+            print(f"kit-merge: the words it replaces occur {cur.count(d['match'])} times in {r}, so the kit won't guess "
+                  "which one. Make the change by hand with the owner's OK, then close it with "
+                  f"`just kit-merge keep {r} {n}`. Nothing was changed.")
+            return 1
+        if d["match"] in cur and widens(cur, cur.replace(d["match"], d["text"], 1)):
+            print(f"kit-merge: this would change the tools, hooks or permissions in {r}. Nothing was changed.")
+            return 1
+        if d["match"] not in cur:
+            print(f"kit-merge: the words it replaces aren't in {r} any more, so the kit can't put it in. Make the change "
+                  f"by hand with the owner's OK (the new words: \"{short(d['text'], 400)}\"), then close it with "
+                  f"`just kit-merge keep {r} {n}`. Nothing was changed.")
+            return 1
+        import datetime as _dt
+        b = target / ".agents" / f"backup-{_dt.datetime.now():%Y%m%d-%H%M%S}" / r
+        b.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target / r, b)  # your file as it was, before the change
+        (target / r).write_text(cur.replace(d["match"], d["text"], 1))
+    state["decisions"] = [x for x in ds if x is not d]
+    save_state(target, state)
+    print(f"kit-merge: {r}: {'the decision is in the file' if take else 'kept yours'} ({n} closed)")
+    return 0
 
 
 def decide(target: pathlib.Path, r: str, ns: list, take: bool) -> int:
@@ -437,6 +588,8 @@ def main(argv: list) -> int:
     target = common if (common / ".agents").is_dir() else target
     cmd = argv[0] if argv else "list"
     if cmd in ("take", "keep"):
+        if len(argv) == 3 and re.fullmatch(r"d\d+", argv[2]):
+            return decide_decision(target, argv[1], argv[2], cmd == "take")
         if len(argv) < 3 or not all(a.isdigit() for a in argv[2:]):
             sys.exit(f"usage: kit_merge.py {cmd} <file> <question number>...")
         return decide(target, argv[1], [int(a) for a in argv[2:]], cmd == "take")
@@ -451,9 +604,14 @@ def main(argv: list) -> int:
                 print(f"  {c['file']}: {c['what']}")
         return 0
     state = load_state(target)
-    if not state["files"]:
+    if not state["files"] and not state.get("decisions"):
         print("kit-merge: no open questions from the last upgrade")
         return 0
+    for d in state.get("decisions") or []:
+        print(f"{d['file']} question {d['n']} (a decision of yours the upgrade couldn't apply: {short(d['why'], 80)}):\n"
+              f"  it replaces: {short(d['match'], 160)}\n  with:        {short(d['text'], 160)}\n"
+              f"  ask the owner; make the change by hand if they want it, then `just kit-merge keep {d['file']} {d['n']}` "
+              "closes it (keep also means: leave the file as it is)")
     for r, info in state["files"].items():
         for c in info["conflicts"]:
             print(f"{r} question {c['n']} (after \"{short(c['after_line'], 60)}\"):\n  yours (kept): {short(c['yours'], 160)}\n"

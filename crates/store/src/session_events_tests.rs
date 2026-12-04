@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
-use crate::audit::{MAX_ACTOR, append_in_tx, test_chain, test_draft};
+use crate::audit::{MAX_ACTOR, append_in_tx, test_chain, test_draft, test_reset_draft};
 use crate::sqlite::{SqliteStore, migrator_through};
 
 type Event = (i64, i64, String, String, String, Option<i64>);
@@ -422,7 +422,7 @@ async fn first_open_writes_line_event_audit_atomically() {
     ] {
         let s = SqliteStore::open_in_memory().await.unwrap();
         sqlx::query(boom).execute(&s.pool).await.unwrap();
-        let draft = test_draft("paper_reset");
+        let draft = test_reset_draft(1);
         assert_eq!(
             s.ledger_new_epoch(&opening(1), 0, &draft, test_chain).await,
             Err(RepoError::Other),
@@ -453,7 +453,7 @@ async fn first_open_event_links_its_audit_row() {
         tx.commit().await.unwrap();
     }
     // The longest actor the audit log accepts must not fail on the event.
-    let mut draft = test_draft("paper_reset");
+    let mut draft = test_reset_draft(1);
     draft.actor = "a".repeat(MAX_ACTOR);
     s.ledger_new_epoch(&opening(1), 0, &draft, test_chain)
         .await
@@ -468,6 +468,7 @@ async fn first_open_event_links_its_audit_row() {
 
     // A later new epoch writes its own event; a refused one writes none.
     draft.actor = "tester".into();
+    draft.payload = test_reset_draft(2).payload;
     assert_eq!(
         s.ledger_new_epoch(&opening(2), 0, &draft, test_chain).await,
         Err(RepoError::Conflict)
@@ -485,7 +486,7 @@ async fn fresh_db_restarts_after_first_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new.db");
     let s = SqliteStore::open_anchored(&path, test_chain).await.unwrap();
-    s.ledger_new_epoch(&opening(1), 0, &test_draft("paper_reset"), test_chain)
+    s.ledger_new_epoch(&opening(1), 0, &test_reset_draft(1), test_chain)
         .await
         .unwrap();
     let stored = events(&s.pool).await;

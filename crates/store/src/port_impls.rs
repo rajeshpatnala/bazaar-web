@@ -216,7 +216,7 @@ mod tests {
     use rust_decimal::Decimal;
 
     use super::*;
-    use crate::audit::{test_chain, test_draft};
+    use crate::audit::{test_chain, test_draft, test_reset_draft};
 
     async fn store() -> SqliteStore {
         SqliteStore::open_in_memory().await.unwrap()
@@ -373,7 +373,7 @@ mod tests {
             ..entry(1, "100000.50")
         };
         assert_eq!(
-            PaperLedgerRepo::new_epoch(&s, opening, 0, test_draft("paper_reset"), test_chain).await,
+            PaperLedgerRepo::new_epoch(&s, opening, 0, test_reset_draft(1), test_chain).await,
             Ok(1)
         );
         // One bad epoch in the batch stores none of it.
@@ -390,7 +390,7 @@ mod tests {
             ..entry(2, "50")
         };
         assert_eq!(
-            PaperLedgerRepo::new_epoch(&s, next, 2, test_draft("paper_reset"), test_chain).await,
+            PaperLedgerRepo::new_epoch(&s, next, 2, test_reset_draft(2), test_chain).await,
             Ok(2)
         );
         let cur = PaperLedgerRepo::current_epoch(&s).await.unwrap();

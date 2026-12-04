@@ -257,3 +257,20 @@ async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
     assert_eq!(reset(&store, owner, &guard).await, Err(refused));
     assert_eq!(contents(&store).await, before);
 }
+
+/// The payload `PaperAccount::reset` really writes passes the session check, which every ledger
+/// read and new epoch runs: at first open, at an owner reset and after a restart.
+#[tokio::test]
+async fn real_reset_payload_passes_session_check() {
+    let (store, dir) = opened(0).await;
+    let guard = guard(&store, Duration::from_secs(5));
+    let owner = ResetReason::OwnerRequested;
+    assert_eq!(reset(&store, owner, &guard).await, Ok(2));
+    drop((store, guard));
+    let path = dir.path().join("paper.db");
+    let reopened = SqliteStore::open(&path).await.unwrap();
+    let current = reopened.ledger_current_epoch().await;
+    assert_eq!(current.map(|l| (l.len(), l[0].epoch)), Ok((1, 2)));
+    let since = reopened.ledger_lines_since(monday()).await;
+    assert_eq!(since.map(|s| s.lines.len()), Ok(2));
+}
