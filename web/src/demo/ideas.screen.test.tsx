@@ -23,11 +23,13 @@ it("ac466 the delayed idea's dialog says why and keeps Approve disabled", async 
   expect(approve).toBeDisabled();
 });
 
-it("ac466 the low-evidence idea's dialog shows its own figures and label", async () => {
+it("ac466 the low-evidence idea's dialog shows its label, names G01 and keeps Approve disabled", async () => {
   const { dialog, approve } = await review("INFY");
   expect(within(dialog).getByText("Low evidence")).toBeVisible();
   expect(text(dialog)).toContain("INFY (Sell)");
-  await waitFor(() => expect(approve).toBeEnabled());
+  expect(text(dialog)).toContain("not passed");
+  expect(within(dialog).getByRole("listitem")).toHaveTextContent(/Evidence bar \(G01\)/);
+  expect(approve).toBeDisabled();
 });
 
 it("ac466 an idea with enough evidence has no low-evidence label in its dialog", async () => {

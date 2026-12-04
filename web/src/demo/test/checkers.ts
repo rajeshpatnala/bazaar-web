@@ -64,23 +64,29 @@ export function texts(v: unknown): string[] {
 export const claimProblems = (v: unknown) =>
   texts(v).flatMap((t) => CLAIMS.filter(([, re]) => re.test(t)).map(([name]) => `${name}: ${t}`));
 
-/** The limits an allowed demo idea has to fit, in paise, read from the shipped config, never written here (AC-466). */
-export function riskLimits(): { maxRisk: number; maxNotional: number } {
+/** One number of `config/risk.toml`, read from the shipped file; a missing key throws. */
+function riskConfig(section: string, key: string): number {
   const toml = readFileSync("../config/risk.toml", "utf8");
-  const value = (section: string, key: string): number => {
-    const body = toml.split(/^\[/m).find((s) => s.startsWith(`${section}]`)) ?? "";
-    const found = new RegExp(`^${key}\\s*=\\s*"([0-9.]+)"`, "m").exec(body)?.[1];
-    if (found === undefined) throw new Error(`config/risk.toml has no [${section}] ${key}`);
-    return Number(found);
-  };
-  const cash = value("execution", "paper_starting_cash_inr");
+  const body = toml.split(/^\[/m).find((s) => s.startsWith(`${section}]`)) ?? "";
+  const found = new RegExp(`^${key}\\s*=\\s*"?([0-9.]+)"?`, "m").exec(body)?.[1];
+  if (found === undefined) throw new Error(`config/risk.toml has no [${section}] ${key}`);
+  return Number(found);
+}
+
+/** The approval window of `config/risk.toml`, in milliseconds. */
+export const approvalTtlMs = () => riskConfig("execution", "approval_ttl_secs") * 1000;
+
+/** The limits an allowed demo idea has to fit, in paise, read from the shipped config, never written here (AC-466). */
+export function riskLimits(): { maxRisk: number; maxNotional: number; minBuffer: number } {
+  const cash = riskConfig("execution", "paper_starting_cash_inr");
   // Cash in rupees times a percentage is that many paise.
   return {
-    maxRisk: cash * value("limits", "max_risk_per_trade_pct"),
+    maxRisk: cash * riskConfig("limits", "max_risk_per_trade_pct"),
     maxNotional: Math.min(
-      cash * value("limits", "max_position_value_pct"),
-      value("limits", "max_notional_per_order_inr") * 100,
+      cash * riskConfig("limits", "max_position_value_pct"),
+      riskConfig("limits", "max_notional_per_order_inr") * 100,
     ),
+    minBuffer: riskConfig("limits", "min_charges_slippage_buffer") * 100,
   };
 }
 
@@ -100,7 +106,8 @@ export function limitProblems(idea: Json, preview: Json, limits = riskLimits()):
     ["preview", order],
   ];
   for (const [name, f] of figures) {
-    const risk = paise(f.max_loss) + paise(order.charges);
+    // As G02: the charges allowance is never below the configured floor.
+    const risk = paise(f.max_loss) + Math.max(paise(order.charges), limits.minBuffer);
     if (!(risk <= limits.maxRisk))
       out.push(`${idea.id} ${name}: max loss plus charges is ${risk} paise, over ${limits.maxRisk}`);
     const notional =
