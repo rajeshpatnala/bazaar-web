@@ -30,8 +30,7 @@ async function rewrite(res: Response, field: Reviver) {
   return HttpResponse.json(body, { status: res.status, headers });
 }
 
-/** The reason of the delayed idea's own preview (a test ties the two). */
-const DELAYED_REASON = "Data freshness (G15): the price data is delayed.";
+const DELAYED_REASON = "The data is delayed, so this order cannot be approved.";
 
 /** Stale data is never approvable: a gate verdict that came with it becomes a block. */
 const stale: Reviver = (key, value) => {

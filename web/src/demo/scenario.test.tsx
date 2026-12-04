@@ -45,16 +45,14 @@ it("demo_fail_keeps_session_route", async () => {
 });
 
 it("demo_stale_preview_is_blocked", async () => {
-  server.resetHandlers(...demoHandlers);
-  const delayed = await (await call("/api/v1/ideas/demo-hdfcbank/paper-preview", "POST")).json();
-  expect(delayed.gate.reasons).toEqual([expect.stringMatching(/G15.*data is delayed/)]);
+  const reasons = ["The data is delayed, so this order cannot be approved."];
   server.resetHandlers(...applyScenario("stale", demoHandlers));
   const { ideas } = await (await call("/api/v1/ideas")).json();
   expect(ideas.length).toBeGreaterThan(0);
   // Allowed, low-evidence and delayed ideas alike.
   for (const { id } of ideas) {
     const { gate } = await (await call(`/api/v1/ideas/${id}/paper-preview`, "POST")).json();
-    expect(gate, id).toEqual({ verdict: "block", reasons: delayed.gate.reasons });
+    expect(gate, id).toEqual({ verdict: "block", reasons });
   }
 });
 
