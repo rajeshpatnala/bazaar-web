@@ -4,7 +4,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { server } from "../mocks/server";
-import { PHRASE } from "./test/demo";
+import { limitProblems } from "./test/checkers";
+import { call, get, type Json, PHRASE } from "./test/demo";
 import { card, json, openDemo, text } from "./test/screens";
 
 const RESULT = "Not approved. Demo only: nothing was sent or recorded.";
@@ -24,6 +25,15 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+async function fittingSymbol(): Promise<string> {
+  for (const idea of (await get("/api/v1/ideas")).ideas as Json[]) {
+    if (idea.data_delayed) continue;
+    const { body } = await call("POST", `/api/v1/ideas/${idea.id}/paper-preview`);
+    if (body.gate.verdict === "allow" && limitProblems(idea, body).length === 0) return idea.symbol;
+  }
+  throw new Error("no demo idea is allowed and inside config/risk.toml");
+}
+
 describe("slice 45b demo screens", () => {
   it("ac458 the one demo alarm is shown", async () => {
     await openDemo("/");
@@ -36,9 +46,9 @@ describe("slice 45b demo screens", () => {
 
   it("ac462 demo_approve_says_nothing_recorded: the review dialog's result", async () => {
     const user = await openDemo("/ideas");
-    // ASSUMED: RELIANCE, the symbol of the shared preview mock, is one of the ideas that can be reviewed.
-    const reliance = await card("RELIANCE");
-    await user.click(within(reliance).getByRole("button", { name: "Review paper order" }));
+    // A 45d demo idea whose own preview is allowed and inside config/risk.toml (AC-466).
+    const idea = await card(await fittingSymbol());
+    await user.click(within(idea).getByRole("button", { name: "Review paper order" }));
     const dialog = await screen.findByRole("dialog", { name: /Review paper order/ });
     const approve = await within(dialog).findByRole(
       "button",
