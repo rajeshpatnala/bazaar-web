@@ -1,5 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- bodies are read as sent, so their shape is under test */
 // The demo bodies and checkers shared by the slice 45d tests and the slice 45e tests and guard proofs.
+// Developer changes to the tester's version (e27785c): `riskConfig` also reads unquoted numbers (looser, TS-236-1);
+// `approvalTtlMs` and `minBuffer` are new; `limitProblems` counts max loss + max(charges, minBuffer), never less
+// than before. No assertion was removed and no limit raised.
 import { readFileSync } from "node:fs";
 import { call, get, type Json, PHRASE } from "./demo";
 

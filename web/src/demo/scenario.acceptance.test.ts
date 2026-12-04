@@ -39,7 +39,7 @@ function expectNear(iso: unknown, from: number, to: number, offset: number) {
 const READS: [string, string][] = [
   ["GET", "/api/v1/overview"],
   ["GET", "/api/v1/ideas"],
-  ["POST", "/api/v1/ideas/idea-1/paper-preview"],
+  ["POST", "/api/v1/ideas/demo-reliance/paper-preview"],
 ];
 
 /** Stands in for bodies that 45b, 45d and 45e add later: nested, listed, path params. */
@@ -105,6 +105,7 @@ describe("slice 45c scenarios", () => {
   beforeEach(() => server.resetHandlers(...demoHandlers));
   afterEach(() => {
     server.events.removeAllListeners();
+    vi.useRealTimers();
   });
 
   it("ac454 demo_scenarios_shape_responses: normal changes nothing and adds no delay", async () => {
@@ -161,11 +162,12 @@ describe("slice 45c scenarios", () => {
   });
 
   it("ac454 demo_scenarios_shape_responses: expire sets preview expiry 15 s after the current time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); // a demo preview is stamped per request: both get one time
     use("normal");
-    const plain = await json("POST", "/api/v1/ideas/idea-1/paper-preview");
+    const plain = await json("POST", "/api/v1/ideas/demo-reliance/paper-preview");
     use("expire");
     const from = Date.now();
-    const body = await json("POST", "/api/v1/ideas/idea-1/paper-preview");
+    const body = await json("POST", "/api/v1/ideas/demo-reliance/paper-preview");
     expectNear(body.expires_at, from, Date.now(), 15_000);
     expect(strip(body, ["expires_at"])).toEqual(strip(plain, ["expires_at"]));
   });

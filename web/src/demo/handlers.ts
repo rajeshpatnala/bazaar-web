@@ -1,6 +1,6 @@
 /**
- * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Ideas, the paper preview,
- * approve, the kill switch and the alarm answer from demo code. All figures are invented.
+ * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Approve, the kill switch and
+ * the alarm answer from demo code. All figures are invented.
  * The last handlers answer every other `/api` and `/auth` request, so none can leave the browser.
  */
 import { http, HttpResponse, type RequestHandler } from "msw";
@@ -49,8 +49,8 @@ export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  // The demo's own routes go ahead of the shared list. The shared ideas (list) and orders (preview, approve) lists
-  // are not used: these three routes replace every route they held.
+  // Not used: ideasHandlers (only GET ideas) and ordersHandlers (only POST paper-preview and POST approve, whose
+  // answer claims a record). The next three handlers answer all three routes.
   http.get("/api/v1/ideas", () => HttpResponse.json<IdeasResponse>(demoIdeas())),
   http.post("/api/v1/ideas/:id/paper-preview", ({ params }) => preview(String(params.id))),
   http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json<ApprovalResult>(demoApproveAnswer)),
