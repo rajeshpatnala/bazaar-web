@@ -6,10 +6,25 @@ import { server } from "../mocks/server";
 import { demoHandlers } from "./handlers";
 
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
-const call = (method: Method, path: string) =>
-  fetch(new URL(path, location.origin), {
+/** Slice 45b (AC-463): the demo kill switch refuses an empty body, so these two send what the screens send. */
+const bodyFor = (path: string) => {
+  if (path === "/api/v1/killswitch/engage") return JSON.stringify({ reason: "" });
+  if (path === "/api/v1/killswitch/release") return JSON.stringify({ phrase: "RELEASE KILL SWITCH" });
+  return "{}";
+};
+/** Slice 45b (AC-458): a preview of an unknown idea is a 404, so "idea-1" stands for a listed demo idea. */
+const real = async (path: string) => {
+  if (!path.endsWith("/idea-1/paper-preview")) return path;
+  const res = await fetch(new URL("/api/v1/ideas", location.origin));
+  const { ideas } = (await res.json()) as { ideas: { id: string }[] };
+  return path.replace("idea-1", ideas[0]!.id);
+};
+const call = async (method: Method, path: string) =>
+  fetch(new URL(await real(path), location.origin), {
     method,
-    ...(["POST", "PUT", "PATCH"].includes(method) ? { body: "{}", headers: { "Content-Type": "application/json" } } : {}),
+    ...(["POST", "PUT", "PATCH"].includes(method)
+      ? { body: bodyFor(path), headers: { "Content-Type": "application/json" } }
+      : {}),
   });
 
 /** Every route of the generated schema, the provisional UI routes, and server routes outside the schema. */
