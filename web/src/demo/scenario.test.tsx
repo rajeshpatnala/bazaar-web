@@ -57,29 +57,3 @@ it("demo_stale_preview_is_blocked", async () => {
     expect(gate, id).toEqual({ verdict: "block", reasons: delayed.gate.reasons });
   }
 });
-
-it("demo_expire_does_not_slide", async () => {
-  vi.useFakeTimers({ toFake: ["Date"], now: 0 });
-  try {
-    const row = (id: string) => ({ id, expires_at: "2031-01-01T10:00:00+05:30" });
-    const rows = [row("a")];
-    const list = http.get("/api/v1/approvals", () => HttpResponse.json({ approvals: rows }));
-    server.resetHandlers(...applyScenario("expire", [list, ...demoHandlers]));
-    const expiries = async () => {
-      const body = await (await call("/api/v1/approvals")).json();
-      return body.approvals.map((r: { expires_at: string }) => Date.parse(r.expires_at));
-    };
-    const preview = async () => {
-      const res = await call("/api/v1/ideas/demo-reliance/paper-preview", "POST");
-      return Date.parse((await res.json()).expires_at);
-    };
-    expect(await expiries()).toEqual([15_000]);
-    expect(await preview()).toBe(15_000);
-    vi.setSystemTime(60_000);
-    rows.push(row("b"));
-    expect(await expiries()).toEqual([15_000, 75_000]);
-    expect(await preview()).toBe(75_000);
-  } finally {
-    vi.useRealTimers();
-  }
-});

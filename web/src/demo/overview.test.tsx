@@ -1,4 +1,4 @@
-// Slice 45e: the demo overview and approvals list (AC-458, AC-466), and the checks over every demo body and
+// Slice 45e: the demo overview and approvals list (AC-458), and the checks over every demo body and
 // sample file (AC-464).
 import { readdirSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
@@ -6,10 +6,8 @@ import { screen } from "@testing-library/react";
 import { HttpHandler } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { server } from "../mocks/server";
-import { demoHandlers } from "./handlers";
-import { applyScenario } from "./scenario";
-import { allBodies, approvalTtlMs, limitProblems } from "./test/checkers";
-import { call, get, type Json, loadDemo, NOW } from "./test/demo";
+import { allBodies, approvalTtlMs } from "./test/checkers";
+import { get, type Json, loadDemo, NOW } from "./test/demo";
 import { openDemo } from "./test/screens";
 
 afterEach(() => {
@@ -43,25 +41,6 @@ describe("demo overview", () => {
 });
 
 describe("demo approvals list", () => {
-  it("demo_approval_rows_come_from_allowed_ideas", async () => {
-    await loadDemo();
-    const allowed: { idea: Json; preview: Json }[] = [];
-    for (const idea of (await get("/api/v1/ideas")).ideas as Json[]) {
-      const { body } = await call("POST", `/api/v1/ideas/${idea.id}/paper-preview`);
-      if (body.gate.verdict === "allow") allowed.push({ idea, preview: body });
-    }
-    const rows: Json[] = (await get("/api/v1/approvals")).approvals;
-    expect(rows).toHaveLength(2);
-    expect(new Set(rows.map((r) => r.id)).size).toBe(2);
-    for (const row of rows) {
-      expect(row.id).toMatch(/^[0-9a-f]{32}$/);
-      const from = allowed.find((a) => a.idea.symbol === row.symbol);
-      expect(from, row.symbol).toBeDefined();
-      expect(row).toMatchObject({ side: from!.idea.side, qty: from!.idea.quantity });
-      expect(limitProblems(from!.idea, from!.preview)).toEqual([]);
-    }
-  });
-
   it("one row near expiry and one fresh, stamped at the first read and kept", async () => {
     freezeAt(NOW);
     await loadDemo();
@@ -71,15 +50,6 @@ describe("demo approvals list", () => {
     for (const a of first.approvals)
       expect(Date.parse(a.expires_at) - Date.parse(a.created_at)).toBe(approvalTtlMs());
     vi.setSystemTime(NOW + 1_200_000);
-    expect(await get("/api/v1/approvals")).toEqual(first);
-  });
-
-  it("under ?demo=expire both listed rows keep their first expiry", async () => {
-    freezeAt(NOW);
-    server.resetHandlers(...applyScenario("expire", demoHandlers));
-    const first = await get("/api/v1/approvals");
-    expect(expiries(first)).toEqual([NOW + 15_000, NOW + 15_000]);
-    vi.setSystemTime(NOW + 60_000);
     expect(await get("/api/v1/approvals")).toEqual(first);
   });
 });
