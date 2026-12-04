@@ -6,7 +6,7 @@
 import { http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
 import type { IdeasResponse } from "../features/ideas/types";
-import type { ApprovalResult, PaperPreview } from "../features/orders/types";
+import type { ApprovalResult } from "../features/orders/types";
 import { accountHandlers } from "../mocks/account";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
 import { demoApprovals, demoPreview } from "./samples/approvals";
@@ -39,7 +39,7 @@ const kill = (a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : 
 const preview = (ideaId: string) => {
   const body = demoPreview(ideaId);
   return body
-    ? HttpResponse.json<PaperPreview>(body)
+    ? HttpResponse.json(body)
     : problem({ ...problemFixture(404, "not_found"), detail: "There is no such demo idea." });
 };
 
