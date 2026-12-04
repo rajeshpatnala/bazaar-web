@@ -1,16 +1,16 @@
 /**
- * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Approve, the kill switch and
- * the alarm answer from demo code. All figures are invented.
+ * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Ideas, the paper preview,
+ * approve, the kill switch and the alarm answer from demo code. All figures are invented.
  * The last handlers answer every other `/api` and `/auth` request, so none can leave the browser.
  */
 import { http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
-import type { ApprovalResult } from "../features/orders/types";
+import type { IdeasResponse } from "../features/ideas/types";
+import type { ApprovalResult, PaperPreview } from "../features/orders/types";
 import { accountHandlers } from "../mocks/account";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
-import { ideasHandlers } from "../mocks/ideas";
-import { ordersHandlers } from "../mocks/orders";
-import { demoApprovals } from "./samples/approvals";
+import { demoApprovals, demoPreview } from "./samples/approvals";
+import { demoIdeas } from "./samples/ideas";
 import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
 
 type S = components["schemas"];
@@ -35,21 +35,29 @@ const demoApproveAnswer: ApprovalResult = {
 
 const kill = (a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : problem(a.body));
 
+/** An unknown id gets no figures at all, and is not echoed back. */
+const preview = (ideaId: string) => {
+  const body = demoPreview(ideaId);
+  return body
+    ? HttpResponse.json<PaperPreview>(body)
+    : problem({ ...problemFixture(404, "not_found"), detail: "There is no such demo idea." });
+};
+
 export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/auth/me", () => HttpResponse.json<S["AuthMeDto"]>(authMeFixture)),
   // The current time, so that expiry judged from the server time behaves as it does for real.
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  // The demo's own routes go ahead of the shared lists; ordersHandlers' approve answer claims a record.
+  // The demo's own routes go ahead of the shared lists.
+  http.get("/api/v1/ideas", () => HttpResponse.json<IdeasResponse>(demoIdeas())),
+  http.post("/api/v1/ideas/:id/paper-preview", ({ params }) => preview(String(params.id))),
   http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json<ApprovalResult>(demoApproveAnswer)),
   http.get("/api/v1/approvals", () => HttpResponse.json<S["ApprovalListDto"]>(demoApprovals())),
   http.get("/api/v1/killswitch", () => HttpResponse.json<S["KillSwitchDto"]>(demoKillSwitch())),
   http.post("/api/v1/killswitch/engage", async ({ request }) => kill(demoEngage(await request.text()))),
   http.post("/api/v1/killswitch/release", async ({ request }) => kill(demoRelease(await request.text()))),
   http.get("/api/v1/alarms", () => HttpResponse.json<S["AlarmDto"][]>(demoAlarms())),
-  ...ideasHandlers,
-  ...ordersHandlers,
   ...accountHandlers,
   // Keep last: the first matching handler wins.
   ...["/api", "/api/*", "/auth", "/auth/*"].map((path) => http.all(path, notInDemo)),
