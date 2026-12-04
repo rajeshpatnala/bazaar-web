@@ -1,2 +1,3 @@
 - [Demo data folder read denied](demo-data-folder-read-denied.md) — a code folder named data/ is unreadable; demo values are in samples/
+- [Tester tests count toward size cap](tester-tests-count-toward-size-cap.md) — merged tester tests count at half; plan a split before pre-pr
 - [Fix round in another worktree](fix-round-in-another-worktree.md) — fix-list may falsely say "nothing to fix": stop and report to the manager; push only your assigned PR branch, never force
