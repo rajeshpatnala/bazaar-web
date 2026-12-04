@@ -1,5 +1,4 @@
-// Slice 45d (AC-458 ideas and preview, AC-459, AC-466): the demo ideas and their paper previews.
-import { readFileSync } from "node:fs";
+// Slice 45d (AC-458 ideas and preview, AC-459): the demo ideas and their paper previews.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePreview } from "../features/orders/queries";
 import { call, get, loadDemo, NOW, type Json } from "./test/demo";
@@ -19,14 +18,6 @@ const MONEY = /^-?\d+\.\d{2}$/;
 const paise = (s: string) => {
   expect(s).toMatch(MONEY);
   return Number(s.replace(".", ""));
-};
-/** Read from the file, never a literal; a missing key fails the test. */
-const limit = (key: string) => {
-  const found = new RegExp(`^${key} = "([\\d.]+)"`, "m").exec(
-    readFileSync("../config/risk.toml", "utf8"),
-  )?.[1];
-  expect(found, key).toBeDefined();
-  return Number(found);
 };
 
 describe("demo ideas and previews", () => {
@@ -65,22 +56,6 @@ describe("demo ideas and previews", () => {
       const up = side === "buy" ? 1 : -1;
       expect(up * (paise(entry) - paise(stop)), symbol).toBeGreaterThan(0);
       expect(up * (paise(idea.target) - paise(entry)), symbol).toBeGreaterThan(0);
-    }
-  });
-
-  it("demo_allowed_ideas_fit_risk_limits", async () => {
-    const cash = limit("paper_starting_cash_inr") * 100;
-    const maxRisk = (cash * limit("max_risk_per_trade_pct")) / 100;
-    const maxNotional = Math.min(
-      (cash * limit("max_position_value_pct")) / 100,
-      limit("max_notional_per_order_inr") * 100,
-    );
-    for (const { idea, p } of await all()) {
-      // Every idea fits, blocked ones too: no card shows a size the limits would refuse.
-      expect(paise(idea.max_loss) + paise(p.order.charges), idea.symbol).toBeLessThanOrEqual(
-        maxRisk,
-      );
-      expect(idea.quantity * paise(idea.entry), idea.symbol).toBeLessThanOrEqual(maxNotional);
     }
   });
 

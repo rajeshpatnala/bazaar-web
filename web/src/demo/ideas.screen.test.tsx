@@ -10,12 +10,9 @@ async function review(symbol: string) {
   const user = await openDemo("/ideas");
   await user.click(within(await card(symbol)).getByRole("button", { name: "Review paper order" }));
   const dialog = await screen.findByRole("dialog", { name: /Review paper order/ });
-  // The Approve button exists only once the preview has arrived.
-  const approve = await within(dialog).findByRole(
-    "button",
-    { name: "Approve paper order" },
-    { timeout: 5_000 },
-  );
+  // "Safety checks:" is rendered only once the preview has arrived.
+  await within(dialog).findByText(/Safety checks:/, undefined, { timeout: 5_000 });
+  const approve = within(dialog).getByRole("button", { name: "Approve paper order" });
   return { dialog, approve };
 }
 

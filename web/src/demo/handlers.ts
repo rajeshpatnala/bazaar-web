@@ -49,7 +49,8 @@ export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  // The demo's own routes go ahead of the shared lists.
+  // The demo's own routes go ahead of the shared list. The shared ideas (list) and orders (preview, approve) lists
+  // are not used: these three routes replace every route they held.
   http.get("/api/v1/ideas", () => HttpResponse.json<IdeasResponse>(demoIdeas())),
   http.post("/api/v1/ideas/:id/paper-preview", ({ params }) => preview(String(params.id))),
   http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json<ApprovalResult>(demoApproveAnswer)),
