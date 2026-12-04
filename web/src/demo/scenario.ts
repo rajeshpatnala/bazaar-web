@@ -19,8 +19,10 @@ const isCatchAll = (h: RequestHandler) =>
   h instanceof HttpHandler && EVERY_PATH.includes(String(h.info.path));
 const timeFromNow = (ms: number) => new Date(Date.now() + ms).toISOString();
 
+type Reviver = (key: string, value: unknown) => unknown;
+
 /** Rewrite named fields of a JSON answer, at any depth. A field that is not there is never added. */
-async function rewrite(res: Response, field: (key: string, value: unknown) => unknown) {
+async function rewrite(res: Response, field: Reviver) {
   if (!res.headers.get("content-type")?.includes("json")) return res;
   const headers = new Headers(res.headers);
   headers.delete("content-length");
@@ -28,26 +30,42 @@ async function rewrite(res: Response, field: (key: string, value: unknown) => un
   return HttpResponse.json(body, { status: res.status, headers });
 }
 
-const FIELDS = {
-  stale: (key: string, value: unknown) => {
-    if (key === "as_of" && typeof value === "string") return timeFromNow(-STALE_MS);
-    if (key === "data_delayed" && typeof value === "boolean") return true;
-    return value;
-  },
-  expire: (key: string, value: unknown) =>
-    key === "expires_at" && typeof value === "string" ? timeFromNow(EXPIRE_MS) : value,
+/** The reason of the delayed idea's own preview (a test ties the two). */
+const DELAYED_REASON = "Data freshness (G15): the price data is delayed.";
+
+/** Stale data is never approvable: a gate verdict that came with it becomes a block. */
+const stale: Reviver = (key, value) => {
+  if (key === "as_of" && typeof value === "string") return timeFromNow(-STALE_MS);
+  if (key === "data_delayed" && typeof value === "boolean") return true;
+  const gate = value as { verdict?: unknown } | null;
+  if (key !== "gate" || typeof gate?.verdict !== "string") return value;
+  return { ...gate, verdict: "block", reasons: [DELAYED_REASON] };
 };
+
+/** A preview gets a fresh expiry each time; a listed row (it has an `id`) keeps its first one. */
+function expiry(): Reviver {
+  const firstSeen = new Map<string, string>();
+  return (key, value) => {
+    if (key === "expires_at" && typeof value === "string") return timeFromNow(EXPIRE_MS);
+    const row = value as { id?: unknown; expires_at?: unknown } | null;
+    if (typeof row?.id !== "string" || typeof row.expires_at !== "string") return value;
+    const kept = firstSeen.get(row.id) ?? row.expires_at;
+    firstSeen.set(row.id, kept);
+    return { ...row, expires_at: kept };
+  };
+}
 
 /** The scenario goes in front of the whole list, so handlers added to the list later are covered too. */
 export function applyScenario(scenario: Scenario, handlers: RequestHandler[]): RequestHandler[] {
   if (scenario === "normal") return handlers;
   const known = handlers.filter((h) => !isCatchAll(h));
+  const field = scenario === "expire" ? expiry() : stale;
   const answer = async ({ request }: { request: Request }) => {
     // Returning nothing hands the request on to the list, which ends in the 501 catch-all.
     if (scenario === "slow") return void (await delay(SLOW_MS));
     if (scenario !== "fail") {
       const res = await getResponse(handlers, request.clone());
-      return res && rewrite(res, FIELDS[scenario]);
+      return res && rewrite(res, field);
     }
     const { pathname } = new URL(request.url);
     if (!/^\/api(\/|$)/.test(pathname)) return;
