@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, develop]
   workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"   # weekly full run: dependency advisories (cargo deny, pnpm audit) even without changes
 
 permissions:
   contents: read
@@ -50,7 +52,7 @@ jobs:
           set -eo pipefail   # a crash fails this job (and so the PR); it never leaves outputs empty
           # Run the scope script from the base ref so a PR cannot edit its own gate (a PR that edits scripts/ or
           # workflows is a full run anyway). Falls back to the head copy only while the base has none.
-          git show origin/develop:scripts/ci-scope.py > "$RUNNER_TEMP/ci-scope.py" 2>/dev/null || cp scripts/ci-scope.py "$RUNNER_TEMP/ci-scope.py"
+          git show origin/develop:scripts/ci-scope.py > "$RUNNER_TEMP/ci-scope.py" || { echo "::error::scripts/ci-scope.py is missing on develop; the PR can't decide its own checks"; exit 1; }
           if [ "$EVENT" = pull_request ] && [ "$BASE" = develop ]; then
             python3 "$RUNNER_TEMP/ci-scope.py" "origin/$BASE" | tee -a "$GITHUB_OUTPUT"
           else
@@ -81,7 +83,7 @@ jobs:
         run: cargo clippy $PKGS --all-targets -- -D warnings
       - if: hashFiles('crates/broker/Cargo.toml') != ''
         name: gated broker crate is lint-clean (no live calls)
-        run: cargo clippy -p bazaar-broker --features live-trading -- -D warnings
+        run: cargo clippy -p bazaar-broker --features live-trading --all-targets -- -D warnings
 
   test:
     needs: changes
@@ -98,7 +100,7 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - if: hashFiles('Cargo.toml') != ''
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with: { tool: "cargo-nextest,cargo-llvm-cov" }
       - if: hashFiles('Cargo.toml') != '' && needs.changes.outputs.full != 'yes'
         name: tests on changed crates and their dependents (coverage gate runs on the full run)
@@ -111,6 +113,9 @@ jobs:
       - if: hashFiles('Cargo.toml') != '' && needs.changes.outputs.full != 'yes'
         env: { PKGS: "${{ needs.changes.outputs.packages }}" }
         run: cargo test --doc $PKGS
+      - if: hashFiles('crates/broker/Cargo.toml') != ''
+        name: tests behind the live-trading feature (fakes only; CI has no broker keys, so nothing can trade)
+        run: cargo nextest run -p bazaar-broker --features live-trading --no-tests=pass
 
   web:
     needs: changes
@@ -168,7 +173,7 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - if: hashFiles('Cargo.toml') != ''
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with: { tool: cargo-nextest }
       - if: hashFiles('Cargo.toml') != ''
         run: cargo nextest run --workspace --no-tests=pass
@@ -190,7 +195,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: hashFiles('Cargo.lock') != ''
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
 
   # Permanent guard (not a bypass): the steps run only once the generated API
   # schema (web/src/api/schema.d.ts) is committed. The guard checks that file
@@ -219,3 +224,46 @@ jobs:
           pnpm -C web install --frozen-lockfile
           pnpm -C web gen:api
           git diff --exit-code -- web/src/api/schema.d.ts
+
+  # The kit's own tests (guards, hooks, merge rules). Runs when a PR changes the kit, its settings or CI, and on
+  # every push (AUD-C-3). A PR that changes CI itself always runs it (.github/ is in the list).
+  kit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - id: need
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          set -eo pipefail
+          if [ "$EVENT" != pull_request ]; then echo "run=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "origin/$BASE...HEAD" | grep -qE '^(\.claude/|\.agents/(team\.md|stack\.json|templates/)|\.github/|justfile$|install\.(py|sh)$|AGENT-SETTINGS\.md$|CLAUDE\.md$|\.mcp\.json$)'; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.need.outputs.run == 'yes'
+        run: |
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          python3 .claude/kit/tests/test_kit.py
+
+  # One check for branch protection and `just merge-check` (AUD-C-11, AUD-E-8): green only when every job above
+  # finished as success or was skipped by the scope decision. A failed, cancelled or missing job makes it red.
+  ci-ok:
+    if: always()
+    needs: [pr-title, changes, lint, test, web, secrets-scan, deny, openapi-drift, kit]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          bad = {k: v.get("result") for k, v in json.loads(os.environ["RESULTS"]).items()
+                 if v.get("result") not in ("success", "skipped")}
+          print("all jobs passed or were skipped by scope" if not bad else f"not passed: {bad}")
+          sys.exit(1 if bad else 0)
+          PY

@@ -25,7 +25,6 @@
       "Bash(pnpm -C web build:*)",
       "Bash(pnpm -C web audit:*)",
       "Bash(pnpm -C web install --frozen-lockfile:*)",
-      "Bash(pnpm -s -C web:*)",
       "Bash(node --version:*)",
       "Bash(just:*)",
       "Bash(rg:*)",
@@ -42,8 +41,7 @@
       "Bash(gh pr:*)",
       "Read(./.env.example)",
       "Edit(./.agents/reviews/**)",
-      "Write(./.agents/reviews/**)",
-      "Bash(pnpm:*)"
+      "Write(./.agents/reviews/**)"
     ],
     "deny": [
       "Bash(*bazaar-cli*history-checkpoint accept-current*)",
@@ -80,7 +78,20 @@
       "Bash(gh repo delete:*)",
       "Bash(git push --no-verify:*)",
       "Bash(gh pr merge:*)",
-      "Bash(gh auth token:*)"
+      "Bash(gh auth token:*)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.development)",
+      "Read(**/.env.test)",
+      "Read(**/.env.staging)",
+      "Read(**/.env.production)",
+      "Read(**/.envrc)",
+      "Read(./data/**)",
+      "Edit(./data/**)",
+      "Write(./data/**)",
+      "Edit(**/.env)",
+      "Write(**/.env)"
     ],
     "ask": [
       "Bash(just promote:*)",
@@ -106,32 +117,25 @@
       "Write(./.claude/settings.local.json)",
       "Write(./.claude/hooks/**)",
       "Write(./.claude/kit/**)",
-      "Write(./.claude/agents/**)"
+      "Write(./.claude/agents/**)",
+      "Bash(just *promote*)",
+      "Bash(*kit.py promote*)",
+      "Bash(just *protect-branches*)",
+      "Bash(just *set-secret*)",
+      "Edit(./CLAUDE.md)",
+      "Write(./CLAUDE.md)",
+      "Edit(./.mcp.json)",
+      "Write(./.mcp.json)",
+      "Edit(./.claude/skills/**)",
+      "Write(./.claude/skills/**)",
+      "Edit(./.github/**)",
+      "Write(./.github/**)"
     ]
   },
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-secrets.sh"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/branch-guard.sh",
-            "timeout": 60
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|Task",
+        "matcher": "Agent|Task|SendMessage",
         "hooks": [
           {
             "type": "command",
@@ -141,7 +145,7 @@
         ]
       },
       {
-        "matcher": "Read",
+        "matcher": "Read|Bash",
         "hooks": [
           {
             "type": "command",
@@ -150,11 +154,41 @@
         ]
       },
       {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/kit/git_guard.py\" tools; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-secrets.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/branch-guard.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 60
+          }
+        ]
+      },
+      {
         "matcher": "Agent|Task|SendMessage",
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/slice-ready.sh",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/slice-ready.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
             "timeout": 30
           }
         ]
@@ -164,7 +198,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/queue-guard.sh",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/queue-guard.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
             "timeout": 30
           }
         ]
@@ -174,8 +208,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/git_guard.py launch",
-            "timeout": 15
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/kit/git_guard.py launch; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
+            "timeout": 30
           }
         ]
       }

@@ -36,3 +36,50 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-11-30 owner (to the manager, reported by the manager; RG-218-2): "There is no limit on agents. Only heavy builds queue." The owner-rules wording is owner question Q2 (holds nothing until answered), in its own change; PR 218 no longer touches owner-rules.md. After #218 merges, app start, instrument import or `just db-check` upgrade the owner's DB irreversibly: agents do not run db-check until the owner ticks the backup on the board.
 - 2026-11-30 owner answered Q2: The line limiting Rust builds is gone from your rules file. Should I save that removal to the project? -> new upgrade will take care of limiting rust builds, so dont worry about now, go ahead and merge it with other rust changes, dont create a small PR, and build rust again
 - 2026-11-30 owner answered Q3: A team tool bug stops demo mode part 2 from picking up the tester's tests. How should we get past it? -> Fix the tool first; I'll continue tomorrow
+- 2026-12-03 owner answered Q4: May this kit upgrade be merged even though it is about 18,000 lines, far over the 500-line limit? -> Yes, for generated kit upgrades only (cap exemption)
+- 2026-12-03 owner answered Q5: This upgrade has had 4 review rounds, one over the limit of 3; may it go ahead without another round? -> Yes, allow a fifth round limit exception: go ahead without another review round
+- 2026-11-30 owner answered Q4: In the next upgrade, how strictly should your approval be tied to the thing you are approving? -> One reply, one request: a plain yes counts only once, for the question asked just before it
+- 2026-12-01 PR 220 kit upgrade 5 (owner): after being told both reviews blocked it and the main risks (forgeable approval proof, secret-file gaps), owner said "lets merge the 220, and export new kit", merged it on GitHub (df9a459) and said "merged to develop". Replaces the earlier "do not merge". Review verdicts unchanged (security BLOCK, code REQUEST CHANGES); findings go to the next kit upgrade.
+- 2026-12-01 owner answered Q5: Your project is public on GitHub, so anyone can read your code and team records. What should we do? -> Keep it public until the project is complete, then make it private
+- 2026-12-01 owner answered Q6: Should I now lock your main branches on GitHub, so changes need a pull request that passes the automatic checks? -> Yes, lock both main branches; merge into them only through pull requests
+- 2026-12-01 owner answered Q7: Your release branch isn't on GitHub yet, so it couldn't be locked. Should I put it there now? -> Skip the release branch for now
+- 2026-12-01 owner answered Q8: With their tests added, the next two steps are too big for one review. How should we handle this? -> Keep the 400-line limit and split into smaller steps
+- 2026-12-01 owner answered Q9: The team tool still can't add the tester's tests to either next step. How should we get past this? -> Put the fix in the larger upgrade; 45b and S10-2b wait until it is installed
+- 2026-12-04 owner answered Q15: The tool upgrade can't pass its own merge checks cleanly. How should it get merged? -> Another review round first
+- 2026-12-04 owner answered Q16: May the tool upgrade go up to review round 5, one more than you allowed before? -> No further review
+- 2026-12-04 owner answered Q17: With no further review, will you merge the tool upgrade yourself on GitHub once all its checks pass? -> Yes, the owner merges it himself on GitHub once checks pass
+- 2026-12-04 owner answered Q18: Your records update now clashes with the upgrade, and nearly all of it is already in. May I close it instead of merging? -> Yes, close PR 223; carry its missing log lines into the next records update
+- 2026-12-01 owner answered Q10: Should I combine the tests by hand this once for the two waiting steps, instead of waiting for your upgrade? -> Yes, combine tests by hand this once for 45b and S10-2b
+- 2026-12-01 owner answered Q11: The paper-account safety change is too big for the pre-review check. May its written notes follow in a separate pull request? -> Yes: the 2b code goes to review now; the F10 feature notes follow in a separate pull request right after, this once
+- 2026-12-01 owner answered Q12: A tool bug now stops the finished safety change from merging, although it passed its checks. How should we get past it? -> Wait for the tool upgrade; continue after it in a new session
+- 2026-12-04 owner answered Q19: Two tool faults still block the event-checks change, though all its tests pass. Will you merge it yourself on GitHub? -> Yes, merged it himself on GitHub
+- 2026-12-04 owner answered Q10: Should I combine the tests by hand this once for the two waiting steps, instead of waiting for your upgrade? -> yes
+- 2026-12-04 owner answered Q20: May I merge the small update to the tool that installs helpers in your automated checks? -> yes
+- 2026-12-04 owner answered Q22: May I merge the small update to the tool that prepares your release notes and version numbers? -> yes
+- 2026-12-04 owner answered Q23: May I merge the small update to the tool that checks your app's outside building blocks for known risks? -> yes
+- 2026-12-04 owner answered Q21: A safety rule protecting your trading records also blocks a same-named folder in the app's code. How should we fix it? -> Rename the code folder; the data protection rule stays unchanged
+- 2026-12-04 LIVE: demo values folder is web/src/demo/samples/ (was web/src/demo/data/, blocked by the owner-data read rule, which stays). Owner Q21; name by tech lead.
+- 2026-12-04 owner answered Q24: Do you approve the updated app plan, so a developer can continue the practice screens with the renamed folder? -> yes
+- 2026-12-04 owner answered Q25: Two saved sets of tests confuse the system. May I give the old, replaced set a new name, keeping everything in it? -> Rename the old replaced test branch; nothing deleted
+- 2026-12-04 owner answered Q26: May we let team members use their report tool, so their final reports reach me again? -> Allow the report tool
+- 2026-12-04 owner answered Q30: May we use the updated plan for the demo screens, with added detail for the failure and delay examples? -> Approve the updated demo screen plan
+- 2026-12-04 owner answered Q27: May we use the updated plan for the demo screens, with added detail for the failure and delay examples? -> Approve the updated demo screen plan
+- 2026-12-04 owner answered Q28: May we use the updated practice-account plan, which adds two more checks on choosing the current practice session? -> Approve the updated practice-account plan
+- 2026-12-04 owner answered Q29: Our own pre-submission check reads the wrong plan for the practice account; may we repair that team tool now? -> Repair the pre-pr plan lookup now
+- 2026-12-04 owner answered Q31: All planning papers are ready and raise many overlapping questions for you; shall I have them merged into one short list? -> Merge the research questions into one short list
+- 2026-12-04 owner answered Q33: May we use the updated plan for the demo screens, which adds a rule that demo figures respect your safety limits? -> 1 - approve the updated plan
+- 2026-12-04 owner answered Q34: Do you approve the updated plan for the demo screens, as you just chose? -> yes
+- 2026-12-04 owner answered Q35: The first demo screen change has passed the limit of three review rounds. Allow round 4? -> yes
+- 2026-12-04 owner answered Q36: Do you approve the new demo plan, which blocks approving out-of-date previews and stops approval expiry times moving later? -> yes
+- 2026-12-04 owner answered Q37: In demo mode, one invented order preview shows an oversized order as allowed. Merge the first demo change before fixing it? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q38: Do you approve the same demo plan under its second name, so the next demo part can start? -> yes
+- 2026-12-04 owner answered Q40: Merge the demo change although it shows an oversized order as allowed and hides one idea's weak-evidence warning? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q39: The merge check needs your exact words on that demo preview point. Merge the first demo change before fixing it? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q41: Merge the first demo change now, although its preview shows one oversized order as allowed, and fix that next? -> 1 - Accept the risk
+- 2026-12-04 owner answered Q32: Should year one prove the app follows its rules, judged against a simple index fund, where doing no trade is fine? -> 1 - yes, keep it: year one proves the app follows its rules, then compare with index funds, Nifty 50 growth and mutual funds; a weaker strategy that passes its tests is shown with an honest comparison and watched.
+- 2026-12-04 BZ-LIVE-S45c (tech lead): ship PR 233 as approved at 1c9e431 (AC-454 base, 457, 461, 465) after the tester's tests review of the two waiting-only edits; no split (it would remove reviewed AC-461 code and re-add it). The stale-preview block and non-sliding expiry (RISK-231-1, CR-231-1, c396b95) become AC-467, first commit of 45e, with the F13 scenarios record; branches feat/LIVE-s45c-scenarios-split and -startup-notices are kept unused. Plan: .agents/plans/LIVE-and-base-webapp.md.
+- 2026-12-04 owner answered Q43: Do you approve the updated demo plan, which merges the demo scenarios change as reviewed and moves two small fixes later? -> yes
+- 2026-12-04 owner answered Q42: A safety guard stopped an edit during a team-tool fix, so it is paused. How should we proceed? -> 1 - owner checks the two newer commits and sends them himself; then re-review
+- 2026-12-04 owner answered Q44: The merge check files the same demo plan under a second name. Do you approve it under that name too? -> yes
+- 2026-12-04 owner answered Q45: The team tool does not count its own test file as tests, so reviews of its fix cannot be saved. Correct that setting? -> 1: yes, add the team tool's test folder to the list of test files
+- 2026-12-04 owner answered Q46: The demo ideas change needs review round 4, one over our limit of three. Allow round 4 and merge? -> yes
