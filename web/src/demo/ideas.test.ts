@@ -22,15 +22,10 @@ const paise = (s: string) => {
 };
 
 describe("demo ideas and previews", () => {
-  it("demo_dataset_covers_every_state", async () => {
+  it("demo_dataset_covers_every_state, and each preview names its rules", async () => {
     const rows = await all();
-    expect(rows.map((r) => r.idea.symbol)).toEqual([
-      "RELIANCE",
-      "HDFCBANK",
-      "INFY",
-      "HINDUNILVR",
-      "MARUTI",
-    ]);
+    const symbols = rows.map((r) => r.idea.symbol).join();
+    expect(symbols).toBe("RELIANCE,HDFCBANK,INFY,HINDUNILVR,MARUTI");
     expect(new Set(rows.map((r) => r.idea.id)).size).toBe(5);
     expect(new Set(rows.map((r) => r.p.approval_id)).size).toBe(5);
     expect(rows.some((r) => r.p.gate.verdict === "allow" && !r.idea.low_evidence)).toBe(true);
@@ -40,7 +35,9 @@ describe("demo ideas and previews", () => {
       const refused = idea.data_delayed || idea.low_evidence;
       expect(p.gate.verdict, idea.symbol).toBe(refused ? "block" : "allow");
       expect(p.gate.reasons.length, idea.symbol).toBeGreaterThan(0);
-      if (idea.data_delayed) expect(p.gate.reasons.join(" ")).toMatch(/delayed/);
+      const reasons = p.gate.reasons.join(" ");
+      if (idea.data_delayed) expect(reasons).toMatch(/Data freshness \(G15\).*delayed/);
+      else if (!refused) expect(reasons).toMatch(/no safety rules are run.*G02.*G14/);
     }
   });
 
@@ -51,25 +48,6 @@ describe("demo ideas and previews", () => {
       expect(p.low_evidence, idea.symbol).toBe(true);
       expect(p.gate.verdict, idea.symbol).toBe("block");
       expect(p.gate.reasons.join(" "), idea.symbol).toMatch(/Evidence bar \(G01\).*typed reason/);
-    }
-  });
-
-  it("demo_preview_names_its_rules: a delayed block names G15; an allow says no rule is run", async () => {
-    for (const { idea, p } of await all()) {
-      const reasons = p.gate.reasons.join(" ");
-      if (idea.data_delayed) expect(reasons, idea.symbol).toMatch(/Data freshness \(G15\)/);
-      else if (p.gate.verdict === "allow")
-        expect(reasons, idea.symbol).toMatch(/no safety rules are run.*G02.*G14/);
-    }
-  });
-
-  it("demo_delayed_preview_shows_old_data: its as_of is 20 minutes old, the others are now", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(NOW);
-    for (const { idea, p } of await all()) {
-      expect(Date.parse(p.as_of), idea.symbol).toBe(NOW - (idea.data_delayed ? 20 * 60_000 : 0));
-      // The window runs from the request, so a delayed preview is not shown as expired.
-      expect(Date.parse(p.expires_at), idea.symbol).toBe(NOW + approvalTtlMs());
     }
   });
 
@@ -90,32 +68,30 @@ describe("demo ideas and previews", () => {
     }
   });
 
-  it("demo times are stamped when the answer is made; the window is approval_ttl_secs", async () => {
+  it("demo_delayed_preview_shows_old_data; times are per answer, TTL is the config's", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     for (const at of [NOW, NOW + 3_600_000]) {
       vi.setSystemTime(at);
-      const list = await get("/api/v1/ideas");
-      const p = await preview(list.ideas[0].id);
-      expect([Date.parse(list.as_of), Date.parse(p.as_of), Date.parse(p.expires_at)]).toEqual([
-        at,
-        at,
-        at + approvalTtlMs(),
-      ]);
-      expect(Date.parse(p.expires_at) - Date.parse(p.as_of)).toBe(approvalTtlMs());
-      expect(p.expires_at).toMatch(/\+05:30$/);
+      expect(Date.parse((await get("/api/v1/ideas")).as_of)).toBe(at);
+      for (const { idea, p } of await all()) {
+        const age = idea.data_delayed ? 20 * 60_000 : 0;
+        expect(Date.parse(p.as_of), idea.symbol).toBe(at - age);
+        // The window runs from the request, so a delayed preview is not shown as expired.
+        expect(Date.parse(p.expires_at), idea.symbol).toBe(at + approvalTtlMs());
+        if (!age) expect(Date.parse(p.expires_at) - Date.parse(p.as_of)).toBe(approvalTtlMs());
+        expect(p.expires_at).toMatch(/\+05:30$/);
+      }
     }
   });
 
-  it.each(["idea-1", "nope", "constructor", "__proto__", "demo-reliance%20"])(
-    "an unknown idea id (%s) is a 404 not_found that echoes nothing and carries no figures",
-    async (id) => {
-      const res = await call("POST", `/api/v1/ideas/${id}/paper-preview`);
-      expect(res.status).toBe(404);
-      expect(res.body).toMatchObject({ status: 404, code: "not_found" });
-      expect(res.body).not.toHaveProperty("order");
-      expect(JSON.stringify(res.body)).not.toContain(id);
-    },
-  );
+  const UNKNOWN = ["idea-1", "nope", "constructor", "__proto__", "demo-reliance%20"];
+  it.each(UNKNOWN)("unknown idea id %s: a bare 404 not_found, no echo", async (id) => {
+    const res = await call("POST", `/api/v1/ideas/${id}/paper-preview`);
+    expect(res.status).toBe(404);
+    expect(res.body).toMatchObject({ status: 404, code: "not_found" });
+    expect(res.body).not.toHaveProperty("order");
+    expect(JSON.stringify(res.body)).not.toContain(id);
+  });
 
   it("demo_limits_count_the_charges_buffer: small charges still reserve the configured floor", () => {
     const limits = riskLimits();

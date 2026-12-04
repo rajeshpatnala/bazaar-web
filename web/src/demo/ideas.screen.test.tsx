@@ -16,25 +16,17 @@ async function review(symbol: string) {
   return { dialog, approve };
 }
 
-it("ac466 the delayed idea's dialog says why and keeps Approve disabled", async () => {
-  const { dialog, approve } = await review("HDFCBANK");
+it.each([
+  ["HDFCBANK", "Buy", false, /delayed/],
+  ["INFY", "Sell", true, /Evidence bar \(G01\)/],
+  ["MARUTI", "Buy", false, null],
+])("ac466 the %s (%s) dialog shows its evidence and verdict", async (symbol, side, low, rule) => {
+  const { dialog, approve } = await review(symbol);
+  expect(text(dialog)).toContain(`${symbol} (${side})`);
+  if (low) expect(within(dialog).getByText("Low evidence")).toBeVisible();
+  else expect(within(dialog).queryByText("Low evidence")).toBeNull();
+  if (!rule) return waitFor(() => void expect(approve).toBeEnabled());
   expect(text(dialog)).toContain("not passed");
-  expect(within(dialog).getByRole("listitem")).toHaveTextContent(/delayed/);
+  expect(within(dialog).getByRole("listitem")).toHaveTextContent(rule);
   expect(approve).toBeDisabled();
-});
-
-it("ac466 the low-evidence idea's dialog shows its label, names G01 and keeps Approve disabled", async () => {
-  const { dialog, approve } = await review("INFY");
-  expect(within(dialog).getByText("Low evidence")).toBeVisible();
-  expect(text(dialog)).toContain("INFY (Sell)");
-  expect(text(dialog)).toContain("not passed");
-  expect(within(dialog).getByRole("listitem")).toHaveTextContent(/Evidence bar \(G01\)/);
-  expect(approve).toBeDisabled();
-});
-
-it("ac466 an idea with enough evidence has no low-evidence label in its dialog", async () => {
-  const { dialog, approve } = await review("MARUTI");
-  expect(within(dialog).queryByText("Low evidence")).toBeNull();
-  expect(text(dialog)).toContain("MARUTI (Buy)");
-  await waitFor(() => expect(approve).toBeEnabled());
 });
