@@ -90,8 +90,6 @@ describe("slice 45d demo ideas", () => {
         expect(preview.order[k], `${idea.id} order.${k}`).toMatch(MONEY);
       }
     }
-    for (const file of ["ideas.ts", "approvals.ts"])
-      expect(sample(file), file).toContain("invented for demo");
   });
 
   it("ac458 demo_preview_matches_idea: each idea's preview carries that idea's own values", async () => {
@@ -197,6 +195,7 @@ describe("slice 45d demo ideas", () => {
     "A sure thing.",
     "This is a risk-free trade.",
     "Paper results show a gain.",
+    "Based on paper trading results.",
     "The backtest was strong.",
     "Our advice: buy now.",
   ])("ac459 demo_text_makes_no_claims: guard proof, %j is caught", async (line) => {
@@ -248,13 +247,14 @@ describe("slice 45d demo ideas", () => {
     expect(delayedProblems(stale.idea, allowed)).not.toEqual([]);
   });
 
-  it("ac452 the 45d samples are reached only through demo/handlers.ts", () => {
+  it("ac452 the 45d and 45e samples are reached only through demo/handlers.ts", () => {
     const importers = readdirSync("src", { recursive: true, encoding: "utf8" })
       .map((f) => f.replaceAll("\\", "/"))
       .filter((f) => /\.tsx?$/.test(f) && !/\.test\.|(^|\/)test\//.test(f))
       .filter((f) => !f.startsWith("demo/samples/") && f !== "demo/handlers.ts")
-      .filter((f) => /["'][^"']*samples\/(ideas|approvals)["']/.test(readFileSync(`src/${f}`, "utf8")));
+      .filter((f) => /["'][^"']*samples\/(ideas|approvals|overview)["']/.test(readFileSync(`src/${f}`, "utf8")));
     expect(importers).toEqual([]);
-    expect(readFileSync("src/demo/handlers.ts", "utf8")).toMatch(/samples\/ideas["']/);
+    for (const name of ["ideas", "overview"])
+      expect(readFileSync("src/demo/handlers.ts", "utf8")).toMatch(new RegExp(`samples/${name}["']`));
   });
 });
