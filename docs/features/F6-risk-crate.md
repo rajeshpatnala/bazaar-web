@@ -3,42 +3,42 @@
 Status: building (slices 0 to 10b done (10b in review); slice 11 next). Plan: `.agents/plans/F6-risk-crate.md`. Owner area: `crates/risk`, `config/risk.toml`.
 Summary: deterministic DecisionGate, sizing, portfolio and behaviour rules, override engine in `crates/risk`; keys in `risk.toml`.
 Decisions: owner 2026-11-19 (G08 = 2 losses, until end of session; max 3 positions; G17/G18/G19 approved; G14 cap 25%; No-rows loosenable only within `[hard_limits]` ceilings; sizing equity capped at starting cash); fail closed by type; gate classifies Entry/Exit/StopMove; one override-level table; `GatedIntent` mintable only in `gate.rs`; config hash = sha256 of file text. Skill G-table updated first (own commit) so reviewers check against it.
-Known limits: G12, readiness bar, real audit/baseline/journal deferred; in-memory baseline loosens on restart until F10; inputs for G01/G06/G07/G15/X01/X03 reject until F3/F9/F10; every key not owner-decided is `owner-to-confirm, unverified`; file-level `verified_on` (2026-11-18) not bumped.
+Known limits: G12, readiness bar, real audit/baseline/journal deferred; in-memory baseline loosens on restart until F10; inputs for G01/G06/G07/G15/X01/X03 reject until F3/F9/F10; keys not owner-decided earlier were owner confirmed 2026-12-06 (Q60-Q70); file-level `verified_on` (2026-11-18) not bumped.
 F10 handoff: snapshot built only from the journal (journal read failure = no snapshot = no order); G10 entry zone from the stored recommendation, not the request; gate re-run and expiry at approval via `evaluated_at` and config hash.
 Deferred (slice 9, slice 11 / F10): `user_approval` bound to the intent digest; `live_trading_compiled` from build info (`cfg!`), not request data; auto-mode unlock inputs from the journal/evidence store; gate computes `notional_price = max(intent, live)` once for `size` and `g16`, and never calls `size` when `is_sizable` is false (option entries rejected until options sizing exists); F10 builds `orders_today`, `orders_last_minute`, `kill_switch` into the snapshot. Owner to confirm: kill switch lets reduce-only exits through (default behaviour per skill).
 Slice 10b (audit sink): `audit.rs` has `AuditRecord` (rule ids, reason, note, config hash, intent digest, time from `Clock`), the `AuditSink` trait (`Ok(())` = acknowledged) and `write_acknowledged`, which returns an `AuditReceipt` (private constructor) only after the sink acknowledges; a sink error is returned, never swallowed. Slice 11b must require the receipt before minting a `GatedIntent` and test the ordering. The real sink is F10.
 Deferred (slice 10 review): the override count update belongs to F10 (journal) and single use to slice 11b: the gate must bind the verdict with `GateVerdict::bound_to(IntentDigest::of(intent))`, write and acknowledge the audit record, and bump the count before the next `evaluate` (11b test: a sink that bumps the count makes a second override on the same intent fail; serialise evaluate, audit write and count update; RISK-55-4, SEC-55-3, CR-55-3). Rules that fail on a missing input must use `RuleResult::input_missing` (G05 does; slice 8 G07 and the rest must), or the override engine would treat them as real breaches (RISK-55-1).
-Deferred: RISK-52-6 G05 return-series freshness (series end date within N sessions of `as_of`) belongs to the slice 11/F10 input contract; RISK-52-7 done in slice 1c (`[hard_limits] min_correlation_window_days` = 20, unverified, owner to confirm; loader refuses `exposure.correlation_window_days` below it); RISK-49-2 (same as RISK-50-1; G11 already uses the worst of live and intent price); RISK-51-11 (slice 11 gate carry-over: build `OptionKind` only via `from_instrument`; never call `size` when `is_sizable` is false; compute `notional_price = max(intent, live)` once for `size` and `g16`; `live_trading_compiled` from build info and `user_approval` bound to the intent digest; tests for each); RISK-50-1 gate passes one worst-case reference price to size, G02, G10, G11 (slices 5, 11); RISK-50-2 gate derives `overridden` from an accepted override in the same verdict, calls `size` itself, and F9 computes cost for the final qty (slices 10, 11); RISK-50-3 slices 8/9 reject above cash/margin and G16 notional and test a sized order passes, G14 counts a same-symbol position (slices 5, 8, 9); first-15-minute rule; broker order-rate figure and the new hard ceilings (G04b 3, override caps, orders/min) stay Owner actions until confirmed; slice 1 values (`[hard_limits]` G05/G04a/override/orders-per-minute ceilings, `max_orders_per_minute` 10 (owner set 4 on 2026-11-20), charges floor 20) are placeholders, unverified, owner to confirm.
+Deferred: RISK-52-6 G05 return-series freshness (series end date within N sessions of `as_of`) belongs to the slice 11/F10 input contract; RISK-52-7 done in slice 1c (`[hard_limits] min_correlation_window_days` = 20, owner confirmed 2026-12-06; loader refuses `exposure.correlation_window_days` below it); RISK-49-2 (same as RISK-50-1; G11 already uses the worst of live and intent price); RISK-51-11 (slice 11 gate carry-over: build `OptionKind` only via `from_instrument`; never call `size` when `is_sizable` is false; compute `notional_price = max(intent, live)` once for `size` and `g16`; `live_trading_compiled` from build info and `user_approval` bound to the intent digest; tests for each); RISK-50-1 gate passes one worst-case reference price to size, G02, G10, G11 (slices 5, 11); RISK-50-2 gate derives `overridden` from an accepted override in the same verdict, calls `size` itself, and F9 computes cost for the final qty (slices 10, 11); RISK-50-3 slices 8/9 reject above cash/margin and G16 notional and test a sized order passes, G14 counts a same-symbol position (slices 5, 8, 9); first-15-minute rule; broker order-rate figure and the new hard ceilings (G04b 3, override caps, orders/min) stay Owner actions until confirmed; slice 1 values (`[hard_limits]` G05/G04a/override/orders-per-minute ceilings, `max_orders_per_minute` 10 (owner set 4 on 2026-11-20), charges floor 20) were placeholders at that slice; the shipped values were owner confirmed 2026-12-06 (the charges floor, now 60, is still a stand-in and orders per minute has no cited source).
 
 ## Slice 0 config keys: loader bounds (inclusive; load error outside)
 
 | Key | Default | Bound | Status |
 |---|---|---|---|
 | `limits.max_open_positions` (G04a) | 3 | 1..=20 | owner 2026-11-19 |
-| `limits.max_total_open_risk_pct` (G04b) | 3 | (0,100], <= ceiling | unverified |
+| `limits.max_total_open_risk_pct` (G04b) | 3 | (0,100], <= ceiling | owner confirmed 2026-12-06 |
 | `limits.max_weekly_loss_pct` (G19) | 6 | (0,100], <= ceiling, >= daily limit | owner 2026-11-19 |
 | `limits.max_position_value_pct` (G14) | 25 | (0,100] | owner 2026-11-19 |
 | `limits.on_daily_loss` (G03) | lockout_entries | enum, one value | existing policy |
-| `hard_limits.max_total_open_risk_pct` / `max_weekly_loss_pct` | 3 / 6 | (0,100] | unverified / owner |
-| `exposure.max_sector_pct` (G05) | 30 | (0,100] | unverified |
-| `exposure.max_correlated_positions` | 2 | 1..=10 | unverified |
-| `exposure.correlation_threshold` | 0.7 | (0,1] | unverified |
-| `exposure.correlation_window_days` | 60 | 20..=250, >= `hard_limits.min_correlation_window_days` | unverified |
+| `hard_limits.max_total_open_risk_pct` / `max_weekly_loss_pct` | 3 / 6 | (0,100] | owner confirmed 2026-12-06 / owner 2026-11-19 |
+| `exposure.max_sector_pct` (G05) | 30 | (0,100] | owner confirmed 2026-12-06 |
+| `exposure.max_correlated_positions` | 2 | 1..=10 | owner confirmed 2026-12-06 |
+| `exposure.correlation_threshold` | 0.7 | (0,1] | owner confirmed 2026-12-06 |
+| `exposure.correlation_window_days` | 60 | 20..=250, >= `hard_limits.min_correlation_window_days` | owner confirmed 2026-12-06 |
 | `behaviour.cooloff_after_losses` (G08) | 2 | 1..=10, <= `hard_limits.max_cooloff_after_losses` (2) | owner 2026-11-19 |
-| `behaviour.cooloff_until` | end_of_session | enum, one value | unverified |
-| `behaviour.allow_stop_widening` (G09), `allow_averaging_down` (G11) | false | `true` refused | unverified |
-| `behaviour.entry_zone_tolerance_bps` (G10) | 0 | 0..=50, <= `hard_limits.max_entry_zone_tolerance_bps` (0) | unverified |
+| `behaviour.cooloff_until` | end_of_session | enum, one value | owner confirmed 2026-12-06 |
+| `behaviour.allow_stop_widening` (G09), `allow_averaging_down` (G11) | false | `true` refused | owner confirmed 2026-12-06 |
+| `behaviour.entry_zone_tolerance_bps` (G10) | 0 | 0..=50, <= `hard_limits.max_entry_zone_tolerance_bps` (0) | owner confirmed 2026-12-06 |
 | `behaviour.reentry_lockout_minutes` (G17) | 60 | 1..=480, >= `hard_limits.min_reentry_lockout_minutes` (60) | owner 2026-11-19 |
 | `behaviour.max_new_entries_per_day` (G18) | 3 | 1..=20, <= `hard_limits.max_new_entries_per_day` (3) | owner 2026-11-19 |
 | `hard_limits.max_cooloff_after_losses`, `max_new_entries_per_day`, `min_reentry_lockout_minutes`, `max_entry_zone_tolerance_bps` | 2, 3, 60, 0 | same ranges as the key they bound | ceilings equal defaults; changing one needs an ADR and the owner |
 
-## Slice 1 config keys (inclusive bounds; load error outside; all unverified unless noted)
+## Slice 1 config keys (inclusive bounds; load error outside; all owner confirmed 2026-12-06 unless noted)
 
 | Key | Default | Bound |
 |---|---|---|
 | `hard_limits.max_position_value_pct` (G14 ceiling) | 25 (owner) | (0,100]; limit <= ceiling |
 | `hard_limits.max_sector_pct` (G05), `max_open_positions` (G04a) | 30, 3 | (0,100], 1..=20; limit <= ceiling |
-| `limits.max_orders_per_minute` / `hard_limits.max_orders_per_minute` (G16) | 4 / 4 (owner-chosen 2026-11-20) | 1..=600; no cited broker source: owner action |
+| `limits.max_orders_per_minute` / `hard_limits.max_orders_per_minute` (G16) | 4 / 4 (owner-chosen 2026-11-20, owner confirmed 2026-12-06) | 1..=600; no cited broker source: owner action |
 | `hard_limits.max_override_per_day` / `max_override_per_week` | 1 / 3 | 1..=10 / 1..=50 |
 | `override.max_per_day` / `max_per_week` | 1 / 3 | same ranges, <= ceiling, week >= day |
 | `override.size_factor` | 0.5 | 0 < x <= 1 |
@@ -46,7 +46,7 @@ Deferred: RISK-52-6 G05 return-series freshness (series end date within N sessio
 | `gate.evidence.min_oos_trades` (G01) | 30 | 1..=100000, >= `hard_limits.min_oos_trades` |
 | `hard_limits.max_ban_list_age_hours` / `max_quote_age_secs` / `max_snapshot_age_secs` | 24 / 5 / 10 | 1..=48 / 1..=60 / 1..=300; limit <= ceiling |
 | `hard_limits.latest_expiry_day_no_new_after_ist` | 13:30 | 09:15..=15:30 (also bounds `events.expiry_day_no_new_after_ist`); limit <= ceiling |
-| `hard_limits.min_correlation_window_days` (slice 1c) | 20 | 20..=250 | unverified |
+| `hard_limits.min_correlation_window_days` (slice 1c) | 20 | 20..=250 | owner confirmed 2026-12-06 |
 | `hard_limits.min_confirm_delay_secs` / `max_size_factor` / `min_oos_trades` | 10 / 0.5 / 30 | 1..=300 / (0,1] / 1..=100000; limit >= floor, <= ceiling |
 | `gate.evidence.min_profit_factor`, `min_expectancy_r` | 1.3, 0.1 | >= 1, > 0; `require_walk_forward_pass = false` refused |
 | `events.block_ban_list`, `block_results_days`, `block_policy_days` | true | `false` refused |
@@ -56,10 +56,10 @@ Deferred: RISK-52-6 G05 return-series freshness (series end date within N sessio
 | `data.max_snapshot_age_secs` (RG-F6-15, own key) | 10 | 1..=300 |
 | `options.allow_naked_short` (G13) | false | `true` refused |
 | `limits.max_orders_per_day` / `max_notional_per_order_inr` (G16) + ceilings | 12 / 25000 | 1..=1000 / > 0; limit <= ceiling |
-| `limits.min_charges_slippage_buffer` | 60 (rupees) | > 0; placeholder, derive from charges.toml with the F9 cost model; meaning (BZ-522, owner 2026-11-23): sizing assumes at least this much cost, allowance = `max(cost, floor)`; it never refuses a cheap order; floor <= 0 fails closed |
+| `limits.min_charges_slippage_buffer` | 60 (rupees) | > 0; stand-in (owner confirmed 2026-12-06), derive from charges.toml with the F9 cost model; meaning (BZ-522, owner 2026-11-23): sizing assumes at least this much cost, allowance = `max(cost, floor)`; it never refuses a cheap order; floor <= 0 fails closed |
 | `limits.cap_equity_at_starting_cash` | true | `false` refused (owner Q2) |
 
-Slice 1b `[hard_limits]` (unverified, owner to confirm): `max_ban_list_age_hours` 24, `max_quote_age_secs` 5, `max_snapshot_age_secs` 10, `latest_expiry_day_no_new_after_ist` 13:30, `min_confirm_delay_secs` 10, `max_size_factor` 0.5, `min_oos_trades` floor 30 (equals the G01 default), `min_correlation_window_days` floor 20 (added in 1c). A higher floor such as 40 is the owner's call (20 matches the loader minimum on purpose). Deferred: symlink and canonical-path check for `events_file` belongs to the events loader (F3/F10).
+Slice 1b `[hard_limits]` (owner confirmed 2026-12-06): `max_ban_list_age_hours` 24, `max_quote_age_secs` 5, `max_snapshot_age_secs` 10, `latest_expiry_day_no_new_after_ist` 13:30, `min_confirm_delay_secs` 10, `max_size_factor` 0.5, `min_oos_trades` floor 30 (equals the G01 default), `min_correlation_window_days` floor 20 (added in 1c). A higher floor such as 40 is the owner's call (20 matches the loader minimum on purpose). Deferred: symlink and canonical-path check for `events_file` belongs to the events loader (F3/F10).
 
 Ceilings for G05 and G04a sit at their defaults; changing any `[hard_limits]` value needs an ADR and the owner.
 Test fixture `fixtures/config/risk.toml` gained the same sections with synthetic values.
@@ -132,3 +132,7 @@ Test fixture `fixtures/config/risk.toml` gained the same sections with synthetic
 - Round 2 (PR 63): the reversal test now asserts exactly {G08, G17}; X03 failed because the fixture's margin need was worked out for the order qty, not the 20 share entry part, and G05 because the held ABC had no mark (CR-63-5). The gap-down comment states the equity base (lower of start + realised and mark-to-market, capped at starting cash; CR-63-6). The day-cap boundary uses a journal-shaped snapshot: Rs 2,912 passes, Rs 2,913 blocks (RISK-63-3). G08 "to session end": still paused four hours later, released next session when the snapshot's counter is reset; the gate itself holds no day state (RISK-63-2).
 - G08 "to session end" in the replay only pins that the gate holds no day state (the snapshot's counter decides). Deferred: the session-end reset belongs in the F10 journal test.
 - Owner item: G03 cap base is current equity (lower-of, Q2); blocks at Rs 2,913 of 1,00,000; confirm vs day-opening equity.
+
+## History
+
+- 2026-12-06: owner confirmed the risk limits (Q60-Q70); comments in `config/risk.toml` and statuses here updated, no value, key or ceiling changed. This supersedes earlier "unverified" notes on config values. Still open: `max_orders_per_minute` has no broker/SEBI source; `min_charges_slippage_buffer` is a stand-in to derive from `charges.toml`; behaviour questions marked "owner to confirm" in these notes (not config values) are not covered. A settings screen with explanations is a roadmap request (Q69).
