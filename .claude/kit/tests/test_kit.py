@@ -2244,6 +2244,167 @@ class SliceChecklistTests(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+class SliceReadyOpenPrTests(Base):
+    """BZ-595: a sliced plan's branch without a slice number goes on while its PR is open (AC-7, AC-8), and a docs/
+    file named in a brief is not read as a branch (AC-9). The plan OK and owner holds still refuse (AC-10)."""
+
+    BRANCH = "chore/F1-confirm-risk-limits"
+    SLICED = "its plan has slices; name one"
+
+    def setUp(self):
+        super().setUp()
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.r.write(".agents/plans/F2.md", "# F2\n\n## Acceptance criteria\n- AC-1: x\n")
+        self.r.git("remote", "add", "origin", "https://github.com/example/app.git")
+        self.bin = pathlib.Path(tempfile.mkdtemp(prefix="kit-fake-gh-"))
+        self.addCleanup(shutil.rmtree, self.bin, True)
+
+    def fake_gh(self, body: str) -> dict:
+        f = self.bin / "gh"
+        f.write_text(f'#!/bin/sh\necho "$@" >> "{self.bin}/calls"\n{body}\n')
+        f.chmod(0o755)
+        return {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+    def prs(self, *rows) -> dict:
+        return self.fake_gh(f"echo '{json.dumps(list(rows))}'")
+
+    def pr(self, **kw) -> dict:
+        return {"number": 12, "headRefName": self.BRANCH, "isCrossRepository": False, **kw}
+
+    def ready(self, env: dict) -> tuple:
+        return self.r.kit("slice-ready", "--branch", self.BRANCH, agent_env=env)
+
+    def hook(self, prompt: str, env: dict = None, tool: str = "Agent") -> tuple:
+        hook = REPO / ".claude" / "hooks" / "slice-ready.sh"
+        if not hook.exists():
+            self.skipTest("hooks not in this copy")
+        ti = {"subagent_type": "dev-core", "prompt": prompt} if tool == "Agent" else {"to": "dev-core", "message": prompt}
+        r = subprocess.run(["bash", str(hook)], input=json.dumps({"tool_name": tool, "tool_input": ti}),
+                           capture_output=True, text=True,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir), **(env or self.prs())))
+        return r.returncode, r.stderr
+
+    def test_open_pr_makes_a_branch_without_a_slice_ready(self):  # AC-7
+        rc, out = self.ready(self.prs(self.pr()))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slice-ready F1: ready (PR #12 is open", out)
+        asked = (self.bin / "calls").read_text()
+        self.assertIn(f"pr list --head {self.BRANCH} --state open", asked)
+        rc, err = self.hook(f"Fix round on {self.BRANCH}.", self.prs(self.pr()))
+        self.assertEqual(rc, 0, err)
+
+    def test_open_pr_still_waits_for_an_owner_question(self):  # AC-7, AC-10
+        for holds in ("F1", "F1-s1"):
+            with self.subTest(holds=holds):
+                (self.r.dir / ".agents" / "owner-questions.md").unlink(missing_ok=True)
+                self.r.kit("ask-owner", "--holds", holds, "-", stdin=GOOD_Q)
+                rc, out = self.ready(self.prs(self.pr()))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("slice-ready F1: HELD - it waits for the owner's answer to", out)
+
+    def test_open_pr_still_needs_the_owners_plan_ok(self):  # AC-7, AC-10
+        self.r.set(r"plan \(before developers start\)", "yes")
+        rc, out = self.ready(self.prs(self.pr()))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("slice-ready F1: HELD - the owner hasn't approved the plan yet", out)
+
+    def test_without_a_readable_open_pr_the_sliced_plan_is_refused(self):  # AC-8
+        good = json.dumps([self.pr()])
+        cases = {
+            "no open PR": "echo '[]'",
+            "gh error": f"echo '{good}'; exit 1",
+            "not json": "echo boom",
+            "not a list": f"echo '{json.dumps(self.pr())}'",
+            "not a PR": "echo '[12]'",
+            "fork PR": f"echo '{json.dumps([self.pr(isCrossRepository=True)])}'",
+            "fork unknown": f"echo '{json.dumps([{'number': 12, 'headRefName': self.BRANCH}])}'",
+            "another branch": f"echo '{json.dumps([self.pr(headRefName='chore/F1-other')])}'",
+            "no number": f"echo '{json.dumps([self.pr(number=None)])}'",
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                rc, out = self.ready(self.fake_gh(body))
+                self.assertEqual(rc, 1, out)
+                self.assertIn(self.SLICED, out)
+        rc, err = self.hook(f"Fix round on {self.BRANCH}.")
+        self.assertEqual(rc, 2, err)
+        self.assertIn(self.SLICED, err)
+
+    def test_no_remote_keeps_the_refusal(self):  # AC-8
+        self.r.git("remote", "remove", "origin")
+        rc, out = self.ready(self.prs(self.pr()))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(self.SLICED, out)
+
+    def test_missing_gh_keeps_the_refusal(self):  # AC-8
+        (self.bin / "git").symlink_to(shutil.which("git"))
+        rc, out = self.ready({"PATH": str(self.bin)})
+        self.assertEqual(rc, 1, out)
+        self.assertIn(self.SLICED, out)
+
+    def test_a_hung_gh_is_cut_off_inside_the_hooks_time(self):  # AC-8
+        start = dt.datetime.now()
+        rc, out = self.ready(self.fake_gh(f"exec sleep 25"))
+        self.assertLess((dt.datetime.now() - start).total_seconds(), 20)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(self.SLICED, out)
+
+    def test_the_hook_refuses_when_its_own_time_runs_out(self):  # AC-8: a killed hook would let the launch through
+        rc, err = self.hook("run `just plan F2`")
+        self.assertEqual(rc, 0, err)
+        rc, err = self.hook("run `just plan F2`", dict(self.prs(), KIT_SLICE_HOOK_SECONDS="0"))
+        self.assertEqual(rc, 2, err)
+        self.assertIn("ran out of time", err)
+
+    def test_slice_ready_without_a_branch_never_asks_for_a_pr(self):  # AC-8
+        rc, out = self.r.kit("slice-ready", "F1", agent_env=self.prs(self.pr()))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(self.SLICED, out)
+        self.assertFalse((self.bin / "calls").exists())
+        rc, err = self.hook(f"`just plan F1`, branch {self.BRANCH}", self.prs(self.pr()))
+        self.assertEqual(rc, 2, err)
+        self.assertIn(self.SLICED, err)
+
+    def test_a_hyphenated_id_is_not_made_ready_by_its_pr(self):  # AC-10: "BZ-595" reads as "BZ", maybe another plan
+        self.r.write(".agents/plans/BZ-205-other.md", PLAN_AC)
+        b = "fix/BZ-595-guard"
+        rc, out = self.r.kit("slice-ready", "--branch", b, agent_env=self.prs(self.pr(headRefName=b)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(self.SLICED, out)
+
+    def test_a_docs_file_in_a_brief_is_not_a_branch(self):  # AC-9
+        self.r.write("docs/F1-notes.md", "x\n")
+        self.r.write(".agents/plans/features.md", PLAN_AC)  # docs/features/... used to be read as "docs/features"
+        for path in ("docs/F1-notes.md", "docs/features/F1-thing.md"):
+            with self.subTest(path):
+                rc, err = self.hook(f"`just plan F2`; read {path}.")
+                self.assertEqual(rc, 0, err)
+        self.r.write("docs/runbook.md", "x\n")
+        rc, err = self.hook("Follow docs/runbook.md\nFeature: F1")  # the path no longer hides the Feature line
+        self.assertEqual(rc, 2, err)
+        self.assertIn("slice-ready F1: NOT READY", err)
+        rc, err = self.hook("Follow docs/runbook.md")  # a file alone names no work
+        self.assertEqual(rc, 2, err)
+        self.assertIn("names its work", err)
+        rc, err = self.hook("see docs/F1-notes.md", tool="SendMessage")
+        self.assertEqual(rc, 0, err)
+
+    def test_a_docs_branch_is_still_checked(self):  # AC-9
+        def refused(name):
+            rc, err = self.hook(f"`just plan F2`; branch {name}")
+            self.assertEqual(rc, 2, err)
+            self.assertIn("slice-ready F1: NOT READY", err)
+        refused("docs/F1-notes")  # no such file
+        (self.r.dir / "docs" / "F1-dir").mkdir()
+        refused("docs/F1-dir")  # a folder is not a file
+        self.r.write("docs/F1-local.md", "x\n")
+        self.r.git("branch", "docs/F1-local.md")
+        refused("docs/F1-local.md")  # a file and a branch of that name
+        self.r.write("docs/F1-remote.md", "x\n")
+        self.r.git("update-ref", "refs/remotes/origin/docs/F1-remote.md", "HEAD")
+        refused("docs/F1-remote.md")
+
+
 class PrePrTests(Base):
     """The developer's one-call check before the PR: FIX FIRST blocks, PASS is recorded, merge-check requires it."""
 
