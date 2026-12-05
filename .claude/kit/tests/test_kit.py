@@ -2284,6 +2284,47 @@ class SliceReadyOpenPrTests(Base):
                            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(self.r.dir), **(env or self.prs())))
         return r.returncode, r.stderr
 
+    def ok_plan(self, fid: str):
+        self.assertEqual(self.r.ask_ok("plan", fid)[0], 0)
+        self.r.owner_says(f"Yes, the {fid} plan is approved.", asked=f"Can the team start on the {fid} plan?")
+        rc, out = self.r.kit("owner-ok", "plan", fid, "--quote", f"Yes, the {fid} plan is approved")
+        self.assertEqual(rc, 0, out)
+
+    def ready_with_pr(self, branch: str) -> tuple:
+        return self.r.kit("slice-ready", "--branch", branch, agent_env=self.prs(self.pr(headRefName=branch)))
+
+    def test_an_open_pr_branch_of_a_longer_plan_id_needs_that_plans_ok(self):  # SEC-244-2
+        self.r.write(".agents/plans/F10.md", PLAN_AC)
+        self.r.write(".agents/plans/F10-slice10.md", PLAN_AC)
+        self.r.set(r"plan \(before developers start\)", "yes")
+        self.ok_plan("F10")
+        b = "feat/F10-slice10-event-checks"
+        rc, out = self.ready_with_pr(b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("slice-ready F10-slice10: HELD - the owner hasn't approved the plan yet", out)
+        self.ok_plan("F10-slice10")
+        rc, out = self.ready_with_pr(b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slice-ready F10-slice10: ready (PR #12 is open", out)
+        self.r.kit("ask-owner", "--holds", "F10", "-", stdin=GOOD_Q)  # the parent id's hold still counts
+        rc, out = self.ready_with_pr(b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("slice-ready F10-slice10: HELD - it waits for the owner's answer to", out)
+
+    def test_an_open_pr_branch_takes_the_only_plan_starting_with_its_id(self):  # SEC-244-2
+        self.r.write(".agents/plans/LIVE-and-base-webapp.md", PLAN_AC)
+        b = "chore/LIVE-confirm-limits"
+        rc, out = self.ready_with_pr(b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slice-ready LIVE-and-base-webapp: ready (PR #12 is open", out)
+        self.r.write(".agents/plans/LIVE-broker.md", PLAN_AC)
+        rc, out = self.ready_with_pr(b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("2 plans start with LIVE", out)
+        rc, out = self.ready_with_pr("chore/LIVE-broker-limits")  # the whole id settles it
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slice-ready LIVE-broker: ready", out)
+
     def test_open_pr_makes_a_branch_without_a_slice_ready(self):  # AC-7
         rc, out = self.ready(self.prs(self.pr()))
         self.assertEqual(rc, 0, out)

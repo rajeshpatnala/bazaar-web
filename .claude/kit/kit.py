@@ -5247,6 +5247,22 @@ def branch_open_pr(branch: str):
     return None
 
 
+def branch_own_plan(branch: str, fid: str) -> tuple:
+    """(plan id, problem) for a branch without a slice number, tied to a plan as `branch_plan` does: the plan whose
+    whole id the name starts with (the longest: feat/F10-slice10-x is F10-slice10's, not F10's), else the only plan
+    starting with the branch's feature id."""
+    rest = branch.split("/", 1)[-1].lower()
+    plans = [p.stem for p in plan_stems()]
+    named = [s for s in plans if s.lower() == fid.lower() or rest == s.lower() or rest.startswith(s.lower() + "-")]
+    if named:
+        return max(named, key=len), ""
+    pre = [s for s in plans if s.lower().startswith(fid.lower() + "-")]
+    if len(pre) > 1:
+        return "", (f"{len(pre)} plans start with {fid} ({', '.join(pre[:4])}): name the branch with the plan's whole "
+                    f"id, e.g. {branch.split('/', 1)[0]}/{pre[0]}-...")
+    return (pre[0] if pre else fid), ""
+
+
 def slice_ready_cmd(argv: list) -> int:
     """The manager's check before launching a developer on a slice. Exit 0 = ready; 1 = back to the tech lead."""
     pr_branch = ""  # a branch without a slice number: an open PR on it stands in for naming a slice (BZ-595)
@@ -5275,6 +5291,10 @@ def slice_ready_cmd(argv: list) -> int:
             if pr is None:
                 print(f"slice-ready {feature}: NOT READY - its plan has slices; name one: `just slice-ready {feature} "
                       "--slice <n>` (a branch: feat/<plan id>-s<n>-...)")
+                return 1
+            feature, why = branch_own_plan(pr_branch, feature)  # the OK and holds below are that plan's
+            if why:
+                print(f"slice-ready {pr_branch}: NOT READY - {why}")
                 return 1
         if approval_required("plan") and plan_path(feature) and not owner_oks("plan", feature):
             print(f"slice-ready {feature}: HELD - the owner hasn't approved the plan yet (team.md Approvals: plan = yes). "
