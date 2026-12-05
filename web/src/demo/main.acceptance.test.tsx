@@ -32,7 +32,7 @@ const record = ({ request }: { request: Request }) => {
   requests.push(request.url);
 };
 const page = () => document.body.textContent ?? "";
-const appRendered = () => page().includes(DISCLAIMER);
+const appRendered = () => document.querySelector(".shell") !== null; // the disclaimer is also on the start-up texts (AC-461)
 const settle = () => new Promise((r) => setTimeout(r, 100)); // lets a wrong extra start or render show up
 
 // Fresh module imports per test: leave room so a failing wait reports its own message.
@@ -71,6 +71,7 @@ describe("slice 45a start-up", () => {
   it("ac460 demo_never_starts_mock_worker: both flags start only the demo worker, which errors on unhandled", async () => {
     await boot({ dev: true, demo: "1", mock: "1" });
     await vi.waitFor(() => expect(appRendered()).toBe(true), { timeout: 5_000 });
+    expect(page()).toContain(DISCLAIMER);
     await settle();
     expect(h.setupWorker).toHaveBeenCalledTimes(1);
     expect(h.setupWorker.mock.calls[0]!.length).toBeGreaterThan(0); // built with the demo handlers
@@ -88,9 +89,11 @@ describe("slice 45a start-up", () => {
     await vi.waitFor(() => expect(h.demoStart).toHaveBeenCalled(), { timeout: 5_000 });
     await settle();
     expect(appRendered()).toBe(false);
+    expect(page()).toContain(DISCLAIMER); // AC-461
     expect(requests).toEqual([]);
     started();
     await vi.waitFor(() => expect(appRendered()).toBe(true), { timeout: 5_000 });
+    expect(page()).toContain(DISCLAIMER);
   });
 
   it.each([
@@ -108,6 +111,7 @@ describe("slice 45a start-up", () => {
     await vi.waitFor(() => expect(page()).toMatch(/demo mode failed/i), { timeout: 5_000 });
     await settle();
     expect(appRendered()).toBe(false);
+    expect(page()).toContain(DISCLAIMER); // AC-461
     expect(document.querySelector("nav")).toBeNull();
     expect(document.querySelector("button")).toBeNull();
     expect(requests).toEqual([]);
@@ -117,6 +121,7 @@ describe("slice 45a start-up", () => {
   it("ac460 mock_worker_needs_dev: outside DEV neither worker starts, even with both flags", async () => {
     await boot({ dev: false, demo: "1", mock: "1" });
     await vi.waitFor(() => expect(appRendered()).toBe(true), { timeout: 5_000 });
+    expect(page()).toContain(DISCLAIMER);
     await settle();
     expect(h.mockStart).not.toHaveBeenCalled();
     expect(h.setupWorker).not.toHaveBeenCalled();
@@ -127,6 +132,7 @@ describe("slice 45a start-up", () => {
   it("ac460 dev:mock still starts the mock worker, and only it", async () => {
     await boot({ dev: true, mock: "1" });
     await vi.waitFor(() => expect(appRendered()).toBe(true), { timeout: 5_000 });
+    expect(page()).toContain(DISCLAIMER);
     await settle();
     expect(h.mockStart).toHaveBeenCalledTimes(1);
     expect(h.setupWorker).not.toHaveBeenCalled();
@@ -140,6 +146,7 @@ describe("slice 45a start-up", () => {
   ])("ac452 demo_disabled_outside_dev: %s starts no demo code", async (_name, flags) => {
     await boot(flags);
     await vi.waitFor(() => expect(appRendered()).toBe(true), { timeout: 5_000 });
+    expect(page()).toContain(DISCLAIMER);
     await settle();
     expect(h.setupWorker).not.toHaveBeenCalled();
     expect(h.demoStart).not.toHaveBeenCalled();

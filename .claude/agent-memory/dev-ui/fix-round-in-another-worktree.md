@@ -15,4 +15,11 @@ differ, or the push is rejected, stop and report to the manager.
 manager (hard rule 7: never work around a kit step). Continue only when the manager sends the fix list or says how to
 proceed.
 
+`just pre-pr` records its result under the local branch name it checks. From a differently named local branch,
+merge-check for the PR will not find it, so say so in the hand-back (seen 2026-12-04, PR 233).
+
+Splitting a PR that is over the size cap: `just pre-pr` says FIX FIRST for any criterion moved to the follow-up until
+the plan says where it ships. Ask for that plan edit before dispatch or report it; the follow-up stacked with
+`--after` cannot open its PR before the first one merges (seen 2026-12-04).
+
 **Why:** the guard is deliberate, so don't route around it. **How to apply:** fix rounds whose prompt names an existing worktree.

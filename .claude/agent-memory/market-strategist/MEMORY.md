@@ -1,0 +1,1 @@
+- [Daily strategist direction](project_daily_strategist.md) — everyday rule-based strategist; design in daily-strategist.md, re-ranked test order in trader-playbook.md
