@@ -83,3 +83,31 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-04 owner answered Q44: The merge check files the same demo plan under a second name. Do you approve it under that name too? -> yes
 - 2026-12-04 owner answered Q45: The team tool does not count its own test file as tests, so reviews of its fix cannot be saved. Correct that setting? -> 1: yes, add the team tool's test folder to the list of test files
 - 2026-12-04 owner answered Q46: The demo ideas change needs review round 4, one over our limit of three. Allow round 4 and merge? -> yes
+- 2026-12-04 owner answered Q48: To finish the team-tool fix, may the team follow its short plan: one small repair, one test you add, then re-reviews? -> yes
+- 2026-12-04 owner answered Q49: The last demo step's plan was tightened: demo approval rows come only from ideas the safety rules allow. Approve it? -> yes
+- 2026-12-04 owner answered Q50: The team tool filed your last yes under only one of the plan's two names. Approve the same unchanged plan again? -> yes
+- 2026-12-04 owner answered Q47: The team-tool fix, which the next paper trading step waits on, needs hands-on work from you. Finish it now or park it? -> Finish the team-tool fix now
+- 2026-12-04 tech lead (LIVE 45e, AC-467 with AC-362): under ?demo=stale every preview gets verdict `block` with reasons exactly ["Data freshness (G15): the price data is delayed."], the same string as the delayed idea's own demo preview; no plan change (AC-467 says one reason saying the data is delayed).
+- 2026-12-05 owner answered Q51: The last demo step is slightly over the size limit for one change. Allow a bigger change this once, or split the step? -> Allow a bigger change this once
+- 2026-12-05 owner answered Q52: The team-tool fix changed after three review rounds, the normal limit. Allow review round 4? -> yes
+- 2026-12-05 owner answered Q53: The team-tool fix passed both reviews and all tests, but it changes the team's own checking tool. May it be merged? -> yes
+- 2026-12-05 owner answered Q54: The last demo step is built but too big for one automatic check. Raise that check's size limit once, or split the step? -> Raise the one-call review size limit to 75000 once, set back after the merge (owner changes it)
+- 2026-12-05 owner answered Q55: The practice-account plan gained one note, saying a demo-screen rule does not apply to this part. Approve the updated plan? -> yes
+- 2026-12-05 owner answered Q56: The demo step's small fixes pushed it just over the raised size limit. Raise the limit once more, to 80000? -> Raised envelope_max_diff_chars (owner changed it himself, 1 lakh)
+- 2026-12-05 owner answered Q57: One very low security point in the practice account is planned for a later part. May this part be merged without fixing it now? -> Accept the risk
+- 2026-12-05 owner answered Q58: The team tool could not read your last reply, so may this practice account part be merged without the small fix? -> 1
+- 2026-12-05 owner answered Q59: A leftover side copy on your computer is falsely holding the demo screen change, so how should we clear it? -> 1
+- 2026-12-05 owner answered Q60: What is the most you want at risk across all open trades together, on the 1,00,000 rupee practice account? -> Keep 3% total open risk
+- 2026-12-05 owner answered Q61: What is the largest single order the practice account should allow? -> Keep 25,000 rupees as the largest single order
+- 2026-12-05 owner answered Q62: How many orders in total, buying and selling, should be allowed in one day? -> Keep 12 orders per day
+- 2026-12-05 owner answered Q63: How much of the account may sit in one industry, such as banks or software, at the same time? -> Keep 30% per industry
+- 2026-12-05 owner answered Q64: How many open trades may be in shares whose prices tend to move together? -> Keep at most 2 similar shares
+- 2026-12-05 owner answered Q65: How often may you deliberately override a warning and take the trade anyway, at half the normal size? -> Keep one override a day and three a week, at half size
+- 2026-12-05 owner answered Q66: If your practice account grows, should trade sizes grow with it, or stay based on the starting 1,00,000 rupees? -> Trade sizes stay based on the starting amount
+- 2026-12-05 owner answered Q67: If the price has already moved past the suggested buying range, should the app still allow that trade? -> Keep the buying range strict
+- 2026-12-06 owner answered Q68: After two losing trades trigger the pause on new trades, how long should the pause last? -> Pause new trades until market close after two losses
+- 2026-12-06 owner answered Q69: Shall I keep the remaining smaller safety settings as they are today? -> Keep all remaining safety settings; also add a UI to change them with better explanations and an example (roadmap)
+- 2026-12-06 owner answered Q70: How proven must a strategy be on past data before the app may suggest trades from it? -> Keep the current strategy evidence bar
+- 2026-12-06 owner answered Q71: If pressing the emergency stop fails, may the pinned stop bar show a short "Engage failed" warning? -> Yes: the pinned stop bar shows a short Engage failed warning
+- 2026-12-06 owner answered Q72: What should be the highest settings ever allowed for how long a trade approval lasts and how far price may move? -> Tighten the F10 ceilings to approval 900 s (15 min) and quote drift 100 bps (1%)
+- 2026-12-06 owner answered Q73: Shall we go through the nine daily strategist design questions now? -> Strategist questions later; move on to the local copy

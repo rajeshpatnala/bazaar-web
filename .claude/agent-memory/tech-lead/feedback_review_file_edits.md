@@ -14,7 +14,9 @@ No kit command writes a tech-lead decision cell (kit 202612022000): on PRs 225/2
 `just approve <pr> --feature BZ --note "..."` instead. Caveat: `just triage <F> --ref pr-N` deletes the approval while a
 row still "needs tech lead", and a wrong "fix now (auto)" on a security row keeps merge-check blocked until its reviewer re-saves.
 
-Still blocked on 2026-12-04 (kit 202612022000): the guard (git_guard.py ~1990) checks every `-` arg, even after the recipe name.
+Still no decision-cell writer on 2026-12-06 (PR 241, kit 202612022000; triage only writes auto cells): pre-approval
+decisions go to the manager as text for the fix brief.
+Still blocked on 2026-12-05 (PR 239, `just backlog LIVE --set TS-239-1 high`) (first seen kit 202612022000): the guard (git_guard.py ~1990) checks every `-` arg, even after the recipe name.
 
 No kit command lets the tech lead write a decision cell: this is a kit gap. Do not edit reviewer files (no hand-written
 cell for a reviewer to stamp later; that was done on PR 232, SEC-232-4 and CR-232-4, and the manager rejected it in

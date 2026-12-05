@@ -12,6 +12,9 @@ risk". On 2026-12-04 Q37 (RISK-231-1, PR 231) was answered "okay approved 1": th
 the row stayed open. No kit command writes the decision cell; a hand edit adds "reviews saved by the kit" FAIL until
 the reviewer re-saves. I restored the exact bytes (cmp with `.saved/`).
 
+2026-12-05 Q57 (SEC-240-1, PR 240): "I accept the risk" also fails: kit.py `owner_cleared` fullmatches
+`accept (the |this |that )?risks?` after `_said_norm`, so a leading "I" breaks it (kit regex too strict; reported).
+
 **Why:** the kit deliberately ignores agent-written answers (AUD-A-7); I must not work around it.
 **How to apply:** before editing a decision to `accepted: owner Q<n>`, check the Q file's owner words are a bare
 option or "accept the risk"; if not, tell the manager to re-ask. After a valid answer, the edit still needs the
