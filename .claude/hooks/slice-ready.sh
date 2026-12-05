@@ -7,8 +7,20 @@
 input=$(cat)
 root="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 INPUT="$input" ROOT="$root" python3 - <<'PY'
-import json, os, pathlib, re, subprocess, sys, time
+import functools, json, os, pathlib, re, subprocess, sys, time
+# everything below ends before the hook's own 30 s timeout: a killed hook would not stop the launch. The variable can
+# only shorten the time.
+end = time.monotonic() + min(22.0, float(os.environ.get("KIT_SLICE_HOOK_SECONDS") or 22))
 root = pathlib.Path(os.environ["ROOT"])
+def run_in_time(cmd, **kw):
+    """The command, given only the time left; none left = the launch is stopped."""
+    try:
+        return subprocess.run(cmd, cwd=root, capture_output=True, text=True,
+                              timeout=max(0.0, end - time.monotonic()), **kw)
+    except subprocess.TimeoutExpired:
+        print("slice check ran out of time; nothing was launched or sent. Name less work in one brief, or try again.",
+              file=sys.stderr)
+        sys.exit(2)
 try:
     data = json.loads(os.environ.get("INPUT") or "{}")
 except ValueError:
@@ -33,15 +45,20 @@ for m in re.finditer(r"just\s+plan\b([^\n`;|&]*)", prompt):
                  and re.fullmatch(r"[A-Za-z][\w-]*", w)), "")
     if feat:
         targets.append([feat] + (["--slice", sl.strip(".,:")] if sl else []))
+@functools.lru_cache(maxsize=None)
+def branch_names():
+    """Local and fetched branch names, listed once; None when git can't tell."""
+    g = run_in_time(["git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])
+    if g.returncode != 0:
+        return None
+    return {x.split("/", 2 if x.startswith("refs/heads/") else 3)[-1] for x in g.stdout.split()}
 def is_docs_file(name, path):
     """A docs/ file of this checkout that no branch is named after (BZ-595). Can't tell = not skipped."""
     docs, f = (root / "docs").resolve(), (root / path).resolve()
     if not (path.startswith("docs/") and docs in f.parents and f.is_file()):
         return False
-    g = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"],
-                       cwd=root, capture_output=True, text=True)
-    refs = {x.split("/", 2 if x.startswith("refs/heads/") else 3)[-1] for x in g.stdout.split()}
-    return g.returncode == 0 and not refs & {name, path}
+    names = branch_names()
+    return names is not None and not names & {name, path}
 for b in re.finditer(r"\b((?:feat|fix|refactor|perf|test|chore|docs|ci|build)/[A-Za-z][\w.-]*\w)", prompt):
     path = re.compile(r"[\w./-]*").match(prompt, b.start()).group(0).rstrip("./-")  # docs/features/F1-x.md whole
     if not is_docs_file(b.group(1), path):
@@ -57,21 +74,12 @@ if not targets:
           "(feat/F12-s3-...) or a `Feature: F12` line. Nothing was launched.", file=sys.stderr)
     sys.exit(2)
 seen, r = set(), None
-# all checks together end before the hook's own 30 s timeout: a killed hook would not stop the launch. The variable
-# can only shorten the time.
-end = time.monotonic() + min(22.0, float(os.environ.get("KIT_SLICE_HOOK_SECONDS") or 22))
 for args in targets:
     if tuple(args) in seen:
         continue
     seen.add(tuple(args))
-    try:
-        r = subprocess.run([sys.executable, str(root / ".claude" / "kit" / "kit.py"), "slice-ready", *args],
-                           cwd=root, capture_output=True, text=True, env=dict(os.environ, KIT_ROOT=str(root)),
-                           timeout=max(0.0, end - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        print("slice check ran out of time; nothing was launched or sent. Name less work in one brief, or try again.",
-              file=sys.stderr)
-        sys.exit(2)
+    r = run_in_time([sys.executable, str(root / ".claude" / "kit" / "kit.py"), "slice-ready", *args],
+                    env=dict(os.environ, KIT_ROOT=str(root)))
     if r.returncode != 0:
         break
 if r.returncode == 0:

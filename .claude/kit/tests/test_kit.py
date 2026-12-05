@@ -2356,6 +2356,30 @@ class SliceReadyOpenPrTests(Base):
         self.assertEqual(rc, 2, err)
         self.assertIn("ran out of time", err)
 
+    def test_the_docs_check_is_inside_the_hooks_time(self):  # SEC-244-1: a hung git stops the launch
+        self.r.write("docs/runbook.md", "x\n")
+        self.r.write("docs/other.md", "x\n")
+        prompt = "`just plan F2`; read docs/runbook.md and docs/other.md"
+        env = dict(self.prs(), KIT_SLICE_HOOK_SECONDS="3")
+        real = shutil.which("git")
+
+        def fake_git(listing):
+            f = self.bin / "git"
+            f.write_text(f'#!/bin/sh\nif [ "$1" = for-each-ref ]; then echo x >> "{self.bin}/listed"; {listing}; fi\n'
+                         f'exec "{real}" "$@"\n')
+            f.chmod(0o755)
+
+        fake_git(f'exec "{real}" "$@"')
+        rc, err = self.hook(prompt, env)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((self.bin / "listed").read_text().count("x"), 1)  # the refs are listed once
+        fake_git("exec sleep 25")
+        start = dt.datetime.now()
+        rc, err = self.hook(prompt, env)
+        self.assertLess((dt.datetime.now() - start).total_seconds(), 15)
+        self.assertEqual(rc, 2, err)
+        self.assertIn("ran out of time", err)
+
     def test_slice_ready_without_a_branch_never_asks_for_a_pr(self):  # AC-8
         rc, out = self.r.kit("slice-ready", "F1", agent_env=self.prs(self.pr()))
         self.assertEqual(rc, 1, out)
