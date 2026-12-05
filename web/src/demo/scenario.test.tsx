@@ -58,7 +58,7 @@ it("demo_stale_preview_is_blocked", async () => {
   }
 });
 
-it("demo_expire_does_not_slide: the same preview read again 60 s later gets a fresh 15 s", async () => {
+it("demo_expire_each_preview_answer_gets_own_window: the same preview read again 60 s later gets a fresh 15 s", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: 0 });
   try {
     server.resetHandlers(...applyScenario("expire", demoHandlers));

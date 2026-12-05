@@ -8,8 +8,9 @@ import { istAt } from "./time";
 const APPROVAL_TTL_MS = 300_000;
 
 /**
- * The invented pending orders, oldest first: one 30 s from expiry and one fresh. A listed row can be approved without
- * seeing a verdict, so each takes its symbol, side and quantity from a demo idea whose preview is allowed.
+ * The invented pending orders, oldest first: one 30 s from expiry and one fresh. A listed row is shown without its
+ * verdict, so each takes its symbol, side and quantity from a demo idea whose preview is allowed; approving a row
+ * always opens the review dialog first (AC-362).
  */
 const listed = [
   { id: "000000000000000000000000000000a2", ideaId: "demo-hindunilvr", ageMs: 270_000 },

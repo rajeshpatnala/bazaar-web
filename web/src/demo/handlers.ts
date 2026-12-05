@@ -50,7 +50,7 @@ export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  // No screen route answers from the shared mocks: their approve answer claims a record.
+  // No shared mock handler is used: the shared approve answer claims a record, and demo figures live in `samples/`.
   http.get("/api/v1/overview", () => HttpResponse.json<Overview>(demoOverview())),
   http.get("/api/v1/ideas", () => HttpResponse.json<IdeasResponse>(demoIdeas())),
   http.post("/api/v1/ideas/:id/paper-preview", ({ params }) => preview(String(params.id))),

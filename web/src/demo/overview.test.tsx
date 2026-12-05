@@ -102,6 +102,8 @@ const BANNED: [string, RegExp][] = [
   ["fetch", /\bfetch\b/],
   ["XMLHttpRequest", /XMLHttpRequest/],
   ["WebSocket", /WebSocket/],
+  ["sendBeacon", /\bsendBeacon\b/],
+  ["EventSource", /\bEventSource\b/],
   ["import.meta.glob", /import\.meta\.glob/],
   ["data folder", /\bdata\//],
   ["absolute URL", /\b(https?|wss?):\/\/|["'`]\/\/\w/],
@@ -134,6 +136,8 @@ describe("every demo sample file", () => {
 
   it.each([
     'await fetch("/x")',
+    'navigator.sendBeacon("/api/x")',
+    'new EventSource("/api/x")',
     "new XMLHttpRequest()",
     "new WebSocket(u)",
     'import.meta.glob("./*")',

@@ -52,6 +52,10 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - Mock data only; no real recommendations; no server routes, WS, charts, dark theme or live-mode UI.
 
 ## Deferred
+- RISK-239-1 (LIVE slice 37, approvals list UI): a listed row is shown without its verdict; approving it must always open the review dialog first (AC-362).
+- RISK-239-2 (backlog, when AC-364 reaches the demo): every demo preview answers `approval_id` `demo-preview-1`, and under `?demo=expire` each answer gets its own 15 s window; then either issue a new `approval_id` per preview answer or keep the first expiry per `approval_id`.
+- RISK-239-3 (LIVE slice 37, AC-371): demo approve answers the generic `rejected` for an expired listed row instead of the `approval_expired` Problem; include the listed expired row a2 (`000000000000000000000000000000a2`) in `demo_approve_names_refusal_rule`.
+- RISK-239-4 (LIVE slices 37a/38a, when positions get demo data): make the demo overview's `open_positions` 1 and `day_pnl` -420.00 consistent with the demo positions (the route answers 501 `not_in_demo` today).
 - LIVE slice 43 (before slice 33): RISK-196-1 and RISK-196-4, server engage count; a stale release gets 409 and Confirm is disabled when the count moved.
 - DONE (LIVE slice 44, part a): reason input on Engage (500-byte cap), RISK-196-3 resend tests, RISK-196-5 unsaved-engage wording.
 - SEC-208-1 (Rust, separate slice): remove the reason value from the engage log line in `crates/server/src/routes/killswitch.rs`; the stored history already holds it.

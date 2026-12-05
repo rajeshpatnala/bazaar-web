@@ -358,6 +358,8 @@ describe("slice 45b demo data sources", () => {
       ["fetch", /\bfetch\b/],
       ["XMLHttpRequest", /XMLHttpRequest/],
       ["WebSocket", /WebSocket/],
+      ["sendBeacon", /\bsendBeacon\b/],
+      ["EventSource", /\bEventSource\b/],
       ["import.meta.glob", /import\.meta\.glob/],
       [
         "a path into data/",
@@ -383,6 +385,8 @@ describe("slice 45b demo data sources", () => {
       'import fs from "node:fs";',
       'const x = await import("../../api/client");',
       'fetch("/api/v1/ideas");',
+      'navigator.sendBeacon("/api/x");',
+      'new EventSource("/api/x");',
       "new XMLHttpRequest();",
       'new WebSocket("/ws");',
       'import.meta.glob("./*.json");',
