@@ -14,5 +14,8 @@ LIVE ...` reports HELD even when `LIVE-and-base-webapp` is ready.
 **Why:** 2026-12-04, slice 45b looked HELD under `LIVE` while the full id was ready; my Q21 rename edit then voided it.
 slice-ready checks the OK BEFORE the checklist lines, so after any edit (including `slice-checklist --write`) it
 cannot confirm the answers; check by hand that every answer cites an AC inside "## Acceptance criteria" (2026-12-04).
-**How to apply:** use the full plan id in kit commands; batch plan edits, and tell the manager each edit needs a
+But earlier-blocker (B-*) lines are found by the review folder id (`LIVE`): `slice-checklist`/`slice-ready
+LIVE-and-base-webapp` list none and can say ready while `LIVE` is NOT READY (2026-12-04, 45e). Run checklist commands
+with `LIVE`.
+**How to apply:** use the full plan id for owner-OK lookups, `LIVE` for checklist lines; batch plan edits, and tell the manager each edit needs a
 fresh owner plan OK. Never record the OK yourself.
