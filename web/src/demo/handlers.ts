@@ -7,10 +7,11 @@ import { http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
 import type { IdeasResponse } from "../features/ideas/types";
 import type { ApprovalResult } from "../features/orders/types";
-import { accountHandlers } from "../mocks/account";
+import type { Overview } from "../features/overview/types";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
 import { demoApprovals, demoPreview } from "./samples/approvals";
 import { demoIdeas } from "./samples/ideas";
+import { demoOverview } from "./samples/overview";
 import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
 
 type S = components["schemas"];
@@ -49,8 +50,8 @@ export const demoHandlers: RequestHandler[] = [
   http.get("/api/v1/status", () =>
     HttpResponse.json<S["StatusDto"]>({ ...statusFixture, server_time: new Date().toISOString(), alarms: demoAlarms() }),
   ),
-  // Not used: ideasHandlers (only GET ideas) and ordersHandlers (only POST paper-preview and POST approve, whose
-  // answer claims a record). The next three handlers answer all three routes.
+  // No shared mock handler is used: the shared approve answer claims a record, and demo figures live in `samples/`.
+  http.get("/api/v1/overview", () => HttpResponse.json<Overview>(demoOverview())),
   http.get("/api/v1/ideas", () => HttpResponse.json<IdeasResponse>(demoIdeas())),
   http.post("/api/v1/ideas/:id/paper-preview", ({ params }) => preview(String(params.id))),
   http.post("/api/v1/approvals/:id/approve", () => HttpResponse.json<ApprovalResult>(demoApproveAnswer)),
@@ -59,7 +60,6 @@ export const demoHandlers: RequestHandler[] = [
   http.post("/api/v1/killswitch/engage", async ({ request }) => kill(demoEngage(await request.text()))),
   http.post("/api/v1/killswitch/release", async ({ request }) => kill(demoRelease(await request.text()))),
   http.get("/api/v1/alarms", () => HttpResponse.json<S["AlarmDto"][]>(demoAlarms())),
-  ...accountHandlers,
   // Keep last: the first matching handler wins.
   ...["/api", "/api/*", "/auth", "/auth/*"].map((path) => http.all(path, notInDemo)),
 ];

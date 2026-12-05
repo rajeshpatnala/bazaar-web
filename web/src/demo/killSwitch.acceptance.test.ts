@@ -2,6 +2,8 @@
 // (`crates/server/src/routes/killswitch.rs`) and keeps its state in module memory only.
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { safetyHandlers } from "../mocks/safety";
+import { server } from "../mocks/server";
 import { PHRASE } from "./test/demo";
 import { engage, expectKeepsState, expectProblem, loadDemo, OFF, on, release, send, state } from "./test/killSwitch";
 
@@ -14,6 +16,11 @@ afterEach(() => {
 describe("slice 45b demo kill switch", () => {
   it("ac458 demo_kill_switch_keeps_state", async () => {
     await expectKeepsState();
+  });
+
+  it("ac464 guard proof: the stateless mock, a switch that forgets, fails the keep-state check", async () => {
+    server.resetHandlers(...safetyHandlers);
+    await expect(expectKeepsState()).rejects.toThrow();
   });
 
   it.each(["", "   ", "\t \n"])(
