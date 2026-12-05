@@ -43,3 +43,33 @@ it("demo_fail_keeps_session_route", async () => {
   expect(res.status).toBe(200);
   expect(await res.json()).toMatchObject({ mode: "paper" });
 });
+
+it("demo_stale_preview_is_blocked", async () => {
+  server.resetHandlers(...demoHandlers);
+  const delayed = await (await call("/api/v1/ideas/demo-hdfcbank/paper-preview", "POST")).json();
+  expect(delayed.gate.reasons).toEqual([expect.stringMatching(/G15.*data is delayed/)]);
+  server.resetHandlers(...applyScenario("stale", demoHandlers));
+  const { ideas } = await (await call("/api/v1/ideas")).json();
+  expect(ideas.length).toBeGreaterThan(0);
+  // Allowed, low-evidence and delayed ideas alike.
+  for (const { id } of ideas) {
+    const { gate } = await (await call(`/api/v1/ideas/${id}/paper-preview`, "POST")).json();
+    expect(gate, id).toEqual({ verdict: "block", reasons: delayed.gate.reasons });
+  }
+});
+
+it("demo_expire_each_preview_answer_gets_own_window: the same preview read again 60 s later gets a fresh 15 s", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 0 });
+  try {
+    server.resetHandlers(...applyScenario("expire", demoHandlers));
+    const expiry = async () => {
+      const res = await call("/api/v1/ideas/demo-reliance/paper-preview", "POST");
+      return Date.parse((await res.json()).expires_at);
+    };
+    expect(await expiry()).toBe(15_000);
+    vi.setSystemTime(60_000);
+    expect(await expiry()).toBe(75_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});

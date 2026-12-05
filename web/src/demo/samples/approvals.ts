@@ -4,18 +4,32 @@ import type { PaperPreview } from "../../features/orders/types";
 import { demoIdeaList } from "./ideas";
 import { istAt } from "./time";
 
-const startedAt = Date.now();
+/** As `approval_ttl_secs` in config/risk.toml. */
+const APPROVAL_TTL_MS = 300_000;
 
-/** One invented pending approval; its times are computed once, when the demo module loads. */
-export const demoApprovals = (): components["schemas"]["ApprovalListDto"] => ({
-  approvals: [
-    {
-      ...{ id: "000000000000000000000000000000a1", symbol: "RELIANCE", side: "buy", qty: 8 },
-      created_at: istAt(-30_000, startedAt),
-      expires_at: istAt(270_000, startedAt),
-    },
-  ],
-});
+/**
+ * The invented pending orders, oldest first: one 30 s from expiry and one fresh. A listed row is shown without its
+ * verdict, so each takes its symbol, side and quantity from a demo idea whose preview is allowed; approving a row
+ * always opens the review dialog first (AC-362).
+ */
+const listed = [
+  { id: "000000000000000000000000000000a2", ideaId: "demo-hindunilvr", ageMs: 270_000 },
+  { id: "000000000000000000000000000000a1", ideaId: "demo-reliance", ageMs: 30_000 },
+];
+
+let firstReadAt: number | undefined;
+
+/** Times are stamped at the first read and kept, so a re-read list still runs out. A reload starts again. */
+export function demoApprovals(): components["schemas"]["ApprovalListDto"] {
+  const from = (firstReadAt ??= Date.now());
+  return {
+    approvals: listed.map(({ id, ideaId, ageMs }) => {
+      const { symbol, side, quantity: qty } = demoIdeaList.find((i) => i.id === ideaId)!;
+      const expires_at = istAt(APPROVAL_TTL_MS - ageMs, from);
+      return { id, symbol, side, qty, created_at: istAt(-ageMs, from), expires_at };
+    }),
+  };
+}
 
 /** What a preview adds to its idea: fixed per idea id, never computed. `total` is the order value without charges. */
 const previewFigures = new Map<string, { approval_id: string; charges: string; total: string }>([
@@ -25,9 +39,6 @@ const previewFigures = new Map<string, { approval_id: string; charges: string; t
   ["demo-hindunilvr", { approval_id: "demo-preview-4", charges: "32.60", total: "24000.00" }], // invented for demo
   ["demo-maruti", { approval_id: "demo-preview-5", charges: "34.20", total: "24400.00" }], // invented for demo
 ]);
-
-/** As `approval_ttl_secs` in config/risk.toml. */
-const PREVIEW_TTL_MS = 300_000;
 
 /** How old the prices of a data-delayed idea's preview are. */
 const DELAYED_AGE_MS = 20 * 60_000;
@@ -57,7 +68,7 @@ export function demoPreview(ideaId: string): PaperPreview | undefined {
     as_of: istAt(idea.data_delayed ? -DELAYED_AGE_MS : 0, now),
     version: 1,
     gate: demoGate(idea),
-    expires_at: istAt(PREVIEW_TTL_MS, now),
+    expires_at: istAt(APPROVAL_TTL_MS, now),
     order: { symbol, side, quantity, entry, stop, max_loss, charges, total },
     low_evidence,
   };

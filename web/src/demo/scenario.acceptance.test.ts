@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { server } from "../mocks/server";
 import { demoHandlers } from "./handlers";
 import { applyScenario, parseScenario } from "./scenario";
+import { DELAYED } from "./test/demo";
 
 const SCENARIOS = ["normal", "slow", "fail", "stale", "expire"] as const;
 type Scenario = (typeof SCENARIOS)[number];
@@ -157,8 +158,16 @@ describe("slice 45c scenarios", () => {
       expect(values(body, "data_delayed").length, path).toBe(values(plain, "data_delayed").length);
       // The preview's own expiry is built per request, so it is left out of the comparison.
       const rewritten = ["as_of", "data_delayed", "expires_at"];
-      expect(strip(body, rewritten), path).toEqual(strip(plain, rewritten));
+      // AC-467: a preview's gate is rewritten too, to a block with exactly the delayed reason.
+      const isPreview = path.endsWith("/paper-preview");
+      if (isPreview) expect(body.gate, path).toEqual({ verdict: "block", reasons: [DELAYED] });
+      const expected = isPreview ? { ...plain, gate: body.gate } : plain;
+      expect(strip(body, rewritten), path).toEqual(strip(expected, rewritten));
     }
+    // AC-467: that one reason is what the delayed idea's own preview (HDFCBANK) says in normal mode.
+    use("normal");
+    const delayed = await json("POST", "/api/v1/ideas/demo-hdfcbank/paper-preview");
+    expect(delayed.gate.reasons).toEqual([DELAYED]);
   });
 
   it("ac454 demo_scenarios_shape_responses: expire sets preview expiry 15 s after the current time", async () => {

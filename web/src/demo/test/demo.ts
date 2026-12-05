@@ -6,6 +6,9 @@ import { server } from "../../mocks/server";
 export const NOW = Date.parse("2031-03-04T05:06:07Z");
 export const PHRASE = "RELEASE KILL SWITCH"; // config/risk.toml kill_switch_release_phrase
 
+/** The only reason of a stale preview: what the delayed idea's own preview says in normal mode (AC-467). */
+export const DELAYED = "Data freshness (G15): the price data is delayed.";
+
 export type Json = Record<string, any>;
 
 export async function call(method: "GET" | "POST", path: string, body?: unknown) {
