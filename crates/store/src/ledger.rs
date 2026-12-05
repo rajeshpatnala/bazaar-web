@@ -9,6 +9,7 @@ use bazaar_core::ports::{
 };
 use chrono::{DateTime, NaiveDate};
 use rust_decimal::Decimal;
+use serde::Deserialize;
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
@@ -56,13 +57,37 @@ async fn ledger_tail(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<u64
     u64::try_from(id).map_err(|_| RepoError::Corrupt)
 }
 
-/// `(session, event, audit_seq, audit kind, audit payload)`; no audit row: the last two `None`.
-type SessionEvent = (i64, String, Option<i64>, Option<String>, Option<String>);
+/// `(id, session, event, audit_seq, audit kind, audit payload)`; no audit row: the last two
+/// `None`.
+type SessionEvent = (
+    i64,
+    i64,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
 
-/// True only when `payload` is a JSON object whose `epoch` is the integer `session`.
+/// The audit payload field that names the session. A derived struct refuses a repeated key.
+#[derive(Deserialize)]
+struct NamedSession {
+    epoch: i64,
+}
+
+/// True only when `payload` is a JSON object whose one `epoch` is the integer `session`.
 fn names_session(payload: &str, session: i64) -> bool {
-    serde_json::from_str::<serde_json::Value>(payload)
-        .is_ok_and(|v| v.get("epoch").and_then(serde_json::Value::as_i64) == Some(session))
+    // A derived struct would also read an array, so only an object gets through.
+    payload.trim_start().starts_with('{')
+        && serde_json::from_str::<NamedSession>(payload).is_ok_and(|p| p.epoch == session)
+}
+
+/// Session numbers from one `ledger_session_events` read; both 0 on an empty ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sessions {
+    /// Session of the event with the highest event id: never by time or session number.
+    active: i64,
+    /// Highest session number over events and ledger.
+    highest: i64,
 }
 
 /// Checks session events against the ledger and audit log on the caller's transaction, for
@@ -70,12 +95,12 @@ fn names_session(payload: &str, session: i64) -> bool {
 /// `opened` event; no event may name another session. An event's `audit_seq` must link the
 /// `paper_reset` row naming its session; only NULL (the 0010 backfill) is exempt. Any
 /// `resumed` is refused until slice 8, which must require an earlier `opened`. Else `Corrupt`.
-/// Returns one row per epoch and per event (bounded by the session count, not the line count);
+/// Reads one row per epoch and per event (bounded by the session count, not the line count);
 /// SQLite still visits every ledger line to group them.
 async fn ledger_session_events(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-) -> Result<(), RepoError> {
-    let epochs: Vec<(i64, bool)> = sqlx::query_as(
+) -> Result<Sessions, RepoError> {
+    let epochs: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT epoch, MAX(kind = ?) FROM paper_ledger GROUP BY epoch ORDER BY epoch",
     )
     .bind(LEDGER_OPENING_KIND)
@@ -83,7 +108,7 @@ async fn ledger_session_events(
     .await
     .map_err(|e| map_err(&e))?;
     let events: Vec<SessionEvent> = sqlx::query_as(
-        "SELECT e.session, e.event, e.audit_seq, a.kind, a.payload \
+        "SELECT e.id, e.session, e.event, e.audit_seq, a.kind, a.payload \
          FROM paper_session_events e LEFT JOIN audit_log a ON a.seq = e.audit_seq \
          ORDER BY e.session, e.id",
     )
@@ -91,19 +116,26 @@ async fn ledger_session_events(
     .await
     .map_err(|e| map_err(&e))?;
     // With every event an `opened`, equal lists mean exactly one per epoch.
-    let one_each = events.iter().map(|e| e.0).eq(epochs.iter().map(|e| e.0));
-    let all_opened = epochs.iter().all(|&(_, has_opening)| has_opening);
-    let each_ok = events.iter().all(|(session, event, link, kind, payload)| {
-        event == "opened"
-            && (link.is_none()
-                || (kind.as_deref() == Some(PAPER_RESET_AUDIT_KIND)
-                    && payload
-                        .as_deref()
-                        .is_some_and(|p| names_session(p, *session))))
-    });
-    (one_each && all_opened && each_ok)
-        .then_some(())
-        .ok_or(RepoError::Corrupt)
+    let one_each = events.iter().map(|e| e.1).eq(epochs.iter().map(|e| e.0));
+    let all_opened = epochs.iter().all(|&(_, has_opening)| has_opening == 1);
+    let each_ok = events
+        .iter()
+        .all(|(_, session, event, link, kind, payload)| {
+            event == "opened"
+                && (link.is_none()
+                    || (kind.as_deref() == Some(PAPER_RESET_AUDIT_KIND)
+                        && payload
+                            .as_deref()
+                            .is_some_and(|p| names_session(p, *session))))
+        });
+    if !(one_each && all_opened && each_ok) {
+        return Err(RepoError::Corrupt);
+    }
+    let numbers = events.iter().map(|e| e.1).chain(epochs.iter().map(|e| e.0));
+    Ok(Sessions {
+        active: events.iter().max_by_key(|e| e.0).map_or(0, |e| e.1),
+        highest: numbers.max().unwrap_or(0),
+    })
 }
 
 fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
@@ -145,15 +177,10 @@ impl SqliteStore {
             return Err(RepoError::Other);
         }
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
-        ledger_session_events(&mut tx).await?;
-        // Appends go to the current epoch only; only `ledger_new_epoch` raises it. An empty table
-        // reads as 0, which `check` never lets an entry carry. A stale or jumped epoch is a
-        // `Conflict` and nothing is stored.
-        let max: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(epoch), 0) FROM paper_ledger")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| map_err(&e))?;
-        if entries.iter().any(|e| i64::from(e.epoch) != max) {
+        // Appends go to the active session only. An empty ledger reads as 0, which `check` never
+        // lets an entry carry. Any other session is a `Conflict` and nothing is stored.
+        let active = ledger_session_events(&mut tx).await?.active;
+        if entries.iter().any(|e| i64::from(e.epoch) != active) {
             return Err(RepoError::Conflict);
         }
         for e in entries {
@@ -162,14 +189,15 @@ impl SqliteStore {
         tx.commit().await.map_err(|e| map_err(&e))
     }
 
-    /// Entries of the highest epoch, in insertion order.
+    /// Entries of the active session (the latest event id's), in insertion order.
     pub async fn ledger_current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
-        ledger_session_events(&mut tx).await?;
+        let active = ledger_session_events(&mut tx).await?.active;
         let rows = sqlx::query(
             "SELECT epoch, kind, amount, ref_id, ts_ist FROM paper_ledger \
-             WHERE epoch = (SELECT MAX(epoch) FROM paper_ledger) ORDER BY id",
+             WHERE epoch = ? ORDER BY id",
         )
+        .bind(active)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| map_err(&e))?;
@@ -216,10 +244,10 @@ impl SqliteStore {
 
     /// Audited reset: the opening line of epoch `opening.epoch`, the audit row and the
     /// session's `opened` event (linked to that row, timed by the line) in ONE transaction.
-    /// `opening.epoch` must be the current max + 1, else `Conflict` (a racing second reset
-    /// loses). The ledger tail must still be `expected_tail` inside this transaction, else
-    /// `Conflict` (a line landed after the caller's decision). On any error nothing is stored.
-    /// Old entries stay.
+    /// `opening.epoch` must be the highest session number (events and ledger, not the active
+    /// one) + 1, else `Conflict` (a racing second reset loses). The ledger tail must still be
+    /// `expected_tail` inside this transaction, else `Conflict` (a line landed after the
+    /// caller's decision). On any error nothing is stored. Old entries stay.
     pub async fn ledger_new_epoch(
         &self,
         opening: &LedgerEntry,
@@ -232,15 +260,11 @@ impl SqliteStore {
             return Err(RepoError::Other);
         }
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
-        ledger_session_events(&mut tx).await?;
+        let highest = ledger_session_events(&mut tx).await?.highest;
         if ledger_tail(&mut tx).await? != expected_tail {
             return Err(RepoError::Conflict);
         }
-        let max: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(epoch), 0) FROM paper_ledger")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| map_err(&e))?;
-        if i64::from(opening.epoch) != max.checked_add(1).ok_or(RepoError::Other)? {
+        if i64::from(opening.epoch) != highest.checked_add(1).ok_or(RepoError::Other)? {
             return Err(RepoError::Conflict);
         }
         bind(opening)
@@ -268,6 +292,7 @@ impl SqliteStore {
 mod tests {
     use super::*;
     use crate::audit::{test_chain, test_draft, test_reset_draft};
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     fn entry(epoch: u32, kind: &str, amt: &str, r: Option<u128>) -> LedgerEntry {
         LedgerEntry {
@@ -444,6 +469,42 @@ mod tests {
             );
         }
         assert_eq!((line_count(&s).await, audit_count(&s).await), (1, 1));
+    }
+
+    /// AC-17: both reads of the check come from the caller's snapshot. A second session committed
+    /// through the pool after the first read must not show on the same transaction.
+    #[tokio::test]
+    async fn session_check_reads_only_the_callers_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let mut s = SqliteStore::open(&path).await.unwrap();
+        // The app's pool has one connection; a second lets a write land beside the open read.
+        s.pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+        let (one, two) = (
+            entry(1, "opening", "5", None),
+            entry(2, "opening", "9", None),
+        );
+        s.ledger_new_epoch(&one, 0, &test_reset_draft(1), test_chain)
+            .await
+            .unwrap();
+        let mut tx = s.pool.begin().await.unwrap();
+        let first = ledger_session_events(&mut tx).await;
+        let only_one = Sessions {
+            active: 1,
+            highest: 1,
+        };
+        assert_eq!(first, Ok(only_one));
+        s.ledger_new_epoch(&two, 1, &test_reset_draft(2), test_chain)
+            .await
+            .unwrap();
+        assert_eq!(ledger_session_events(&mut tx).await, first);
+        tx.commit().await.unwrap();
+        // The second session really was committed.
+        assert_eq!(s.ledger_current_epoch().await, Ok(vec![two]));
     }
 
     /// TS-176-2: a failing INSERT on either side stores neither the epoch line nor the audit row.

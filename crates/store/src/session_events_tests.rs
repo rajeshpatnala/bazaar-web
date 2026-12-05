@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use bazaar_core::ports::{LedgerEntry, RepoError};
+use bazaar_core::ports::{LedgerEntry, PaperLedgerRepo, RepoError};
 use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -183,7 +183,7 @@ async fn migration_0010_upgrades_two_epoch_file_without_touching_rows() {
         refused(&s.pool, sql, "is append-only").await;
     }
     assert_eq!(ledger_bytes(&s.pool).await, rows);
-    // A linked event takes the id after the backfill.
+    // Schema only: this raw `resumed` row links no audit row, so the store reader refuses it.
     sqlx::query(
         "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
          VALUES (2, 'resumed', 't', 'a', 1)",
@@ -496,4 +496,73 @@ async fn fresh_db_restarts_after_first_open() {
     assert_eq!(s.ledger_current_epoch().await.unwrap(), [opening(1)]);
     assert_eq!(events(&s.pool).await, stored);
     assert_eq!(counts(&s).await, (1, 1, 1));
+}
+
+/// A session with its opening line, `paper_reset` row and linked `opened` event, written by raw
+/// SQL so that event ids need not follow session numbers.
+async fn raw_session(s: &SqliteStore, line: &LedgerEntry, event_ts: &str) {
+    let mut tx = s.pool.begin().await.unwrap();
+    let draft = test_reset_draft(line.epoch);
+    let seq = append_in_tx(&mut tx, &draft, test_chain).await.unwrap();
+    sqlx::query(
+        "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, 'opening', ?, ?)",
+    )
+    .bind(line.epoch)
+    .bind(line.amount.to_string())
+    .bind(&line.ts_ist_rfc3339)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+         VALUES (?, 'opened', ?, 'a', ?)",
+    )
+    .bind(line.epoch)
+    .bind(event_ts)
+    .bind(i64::try_from(seq).unwrap())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// AC-15: P#1 holds the latest event id, with an earlier `ts_ist` than P#2's and a lower
+/// session number, so both `MAX(epoch)` and time order would pick P#2.
+#[tokio::test]
+async fn active_session_is_latest_event_id() {
+    let s = SqliteStore::open_in_memory().await.unwrap();
+    let cash = |epoch, rupees: i64| LedgerEntry {
+        amount: Decimal::from(rupees),
+        ..opening(epoch)
+    };
+    let (one, two) = (cash(1, 40_000), cash(2, 100_000));
+    raw_session(&s, &two, "2026-03-05T09:00:00+05:30").await;
+    raw_session(&s, &one, "2026-03-02T09:00:00+05:30").await;
+    let read = PaperLedgerRepo::current_epoch(&s).await;
+    assert_eq!(read, Ok(vec![one.clone()]));
+
+    let charge = |epoch| LedgerEntry {
+        kind: "charge".into(),
+        amount: Decimal::NEGATIVE_ONE,
+        ..opening(epoch)
+    };
+    for batch in [vec![charge(2)], vec![charge(1), charge(2)]] {
+        let wrote = PaperLedgerRepo::append_many(&s, batch).await;
+        assert_eq!(wrote, Err(RepoError::Conflict));
+    }
+    assert_eq!(counts(&s).await, (2, 2, 2));
+    s.ledger_append(&charge(1)).await.unwrap();
+    assert_eq!(s.ledger_current_epoch().await, Ok(vec![one, charge(1)]));
+
+    // The next session follows the highest number, not the active one.
+    let (two, three) = (test_reset_draft(2), test_reset_draft(3));
+    let reused = s.ledger_new_epoch(&opening(2), 3, &two, test_chain).await;
+    assert_eq!(reused, Err(RepoError::Conflict));
+    assert_eq!(counts(&s).await, (3, 2, 2));
+    let next = s.ledger_new_epoch(&opening(3), 3, &three, test_chain).await;
+    assert_eq!(next, Ok(3));
+    assert_eq!(s.ledger_current_epoch().await, Ok(vec![opening(3)]));
+    let stale = s.ledger_append(&charge(1)).await;
+    assert_eq!(stale, Err(RepoError::Conflict));
+    assert_eq!(counts(&s).await, (4, 3, 3));
 }
