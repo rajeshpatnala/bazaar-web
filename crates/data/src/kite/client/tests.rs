@@ -379,6 +379,15 @@ fn slow_client(base: &str) -> KiteClient {
     KiteClient::build(&config, Scheme::LoopbackHttp).unwrap()
 }
 
+/// Paused time jumps to the next timer while real socket I/O is pending, so these tests never
+/// let a call reach the socket: the first slot is used up on the limiter directly, and every
+/// call under test must stop at the limiter. The mock server proves nothing was sent.
+async fn used_up(base: &str) -> KiteClient {
+    let client = slow_client(base);
+    client.limiter.acquire(Bucket::Default).await.unwrap();
+    client
+}
+
 const OK: &str = r#"{"status":"success","data":[7]}"#;
 
 #[derive(Clone, Default)]
@@ -394,22 +403,30 @@ impl Write for LogBuf {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ac34_acquire_runs_before_send() {
     let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
-    let client = slow_client(&server.uri());
-    assert_eq!(call(&client).await, Ok(vec![7]));
-    // The second call must wait about a second for its slot: nothing is sent meanwhile.
-    let second = tokio::time::timeout(Duration::from_millis(300), call(&client)).await;
-    assert!(second.is_err(), "the second call did not wait for a slot");
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let client = used_up(&server.uri()).await;
+    // The call must wait about a second for its slot: nothing is sent meanwhile.
+    let waiting = {
+        let client = client.clone();
+        tokio::spawn(async move { call(&client).await })
+    };
+    // Give a call that skipped the limiter real time to reach the socket, without moving the
+    // paused clock (no await on a timer here).
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!waiting.is_finished(), "the call did not wait for a slot");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    waiting.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ac34_busy_sends_nothing_and_clones_share_one_budget() {
     let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
-    let client = slow_client(&server.uri());
-    assert_eq!(call(&client).await, Ok(vec![7]));
+    let client = used_up(&server.uri()).await;
     let waiter = {
         let client = client.clone();
         tokio::spawn(async move { call(&client).await })
@@ -427,13 +444,12 @@ async fn ac34_busy_sends_nothing_and_clones_share_one_budget() {
     let refused = call(&client.clone()).await;
     drop(guard);
     assert_eq!(refused, Err(KiteError::Busy));
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    // The cancelled waiter never sends.
+    assert!(server.received_requests().await.unwrap().is_empty());
+    // The cancelled waiter never sends, even after its slot has passed.
     waiter.abort();
     let _ = waiter.await;
-    // Wait past the cancelled call's slot: it must still not have sent.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert!(server.received_requests().await.unwrap().is_empty());
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("kite call refused"), "{text}");
     let lower = text.to_lowercase();
