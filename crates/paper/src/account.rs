@@ -601,7 +601,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(two, 2);
-        assert_eq!(a.balances().await.unwrap().epoch, Some(2), "reset makes P#2 active");
+        assert_eq!(
+            a.balances().await.unwrap().epoch,
+            Some(2),
+            "reset makes P#2 active"
+        );
         repo.forge_event(1);
         let b = a.balances().await.unwrap();
         assert_eq!((b.epoch, b.cash), (Some(1), d("39999")));
@@ -622,7 +626,10 @@ mod tests {
         assert_eq!((repo.lines(0).len(), repo.lines(1).len()), counts);
         let after = a.apply_fill(&fill(true, 300, "100")).await.unwrap();
         assert_eq!((after.epoch, after.cash), (Some(1), d("9998")));
-        assert_eq!((repo.lines(0).len(), repo.lines(1).len()), (counts.0 + 2, counts.1));
+        assert_eq!(
+            (repo.lines(0).len(), repo.lines(1).len()),
+            (counts.0 + 2, counts.1)
+        );
     }
 
     #[tokio::test]

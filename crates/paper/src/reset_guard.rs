@@ -364,8 +364,7 @@ mod tests {
                 let (lines, events) = (self.0.lines.lock().unwrap(), self.0.events.lock().unwrap());
                 crate::session_fake::next_id(lines.iter(), &events)
             };
-            if expected_tail != self.0.lines.lock().unwrap().len() as u64 || opening.epoch != next
-            {
+            if expected_tail != self.0.lines.lock().unwrap().len() as u64 || opening.epoch != next {
                 return Err(RepoError::Conflict);
             }
             let epoch = opening.epoch;
@@ -483,7 +482,11 @@ mod tests {
             self.fake.push(1, "charge", "-60000", MON);
             self.fake.push(2, "opening", "100000", TUE);
             let repo = Shared(self.fake.clone());
-            assert_eq!(repo.current_epoch().await.unwrap().len(), 1, "P#2 is active");
+            assert_eq!(
+                repo.current_epoch().await.unwrap().len(),
+                1,
+                "P#2 is active"
+            );
             self.fake.forge_event(1);
             let held = repo.current_epoch().await.unwrap();
             assert_eq!(held.len(), 2, "P#1: opening and charge");
@@ -496,7 +499,10 @@ mod tests {
                 ref_id: None,
                 ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
             };
-            assert_eq!(repo.append_many(vec![line(2)]).await, Err(RepoError::Conflict));
+            assert_eq!(
+                repo.append_many(vec![line(2)]).await,
+                Err(RepoError::Conflict)
+            );
             let mixed = repo.append_many(vec![line(1), line(2)]).await;
             assert_eq!(mixed, Err(RepoError::Conflict));
             assert_eq!(self.fake.snapshot(), before);
@@ -516,7 +522,11 @@ mod tests {
             let mut three = line(3);
             three.kind = "opening".into();
             assert_eq!(repo.new_epoch(three, tail, audit, chain).await, Ok(3));
-            assert_eq!(repo.current_epoch().await.unwrap().len(), 1, "P#3 now active");
+            assert_eq!(
+                repo.current_epoch().await.unwrap().len(),
+                1,
+                "P#3 now active"
+            );
         }
         async fn passes(&self) {
             let tail = self.fake.lines.lock().unwrap().len() as u64;
