@@ -22,7 +22,7 @@ pub(crate) fn current<'a>(
 /// An append must be wholly for the active session, else `Conflict` (the caller writes nothing).
 pub(crate) fn check_append(events: &[u32], es: &[LedgerEntry]) -> Result<(), RepoError> {
     let a = active(events);
-    if es.is_empty() || es.iter().any(|e| e.epoch != a) {
+    if a == 0 || es.is_empty() || es.iter().any(|e| e.epoch != a) {
         return Err(RepoError::Conflict);
     }
     Ok(())
