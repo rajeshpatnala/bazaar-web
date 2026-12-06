@@ -1,3 +1,5 @@
+> HISTORICAL / SUPERSEDED: kept as a record only (PR 200 review nits, followed up in HUMAN-200-FOLLOWUP; the script deletion is SEC-200-4); do not act on it. Use just status and just next.
+
 # Handoff: F10 after slice 9c (2026-11-25)
 
 Start the new session with `just status`, then `just next`.
