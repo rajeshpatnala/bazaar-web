@@ -46,7 +46,7 @@ fn fold(i: u32, from: NaiveDate, to: NaiveDate) -> FoldRow {
 
 fn pooled() -> Pooled {
     Pooled {
-        trades: 48,
+        trades: 24, // the sum of the two base folds (SEC-264-1)
         net_before_charges: dec("6000.00"),
         net_after_charges: dec("4800.00"),
         profit_factor: Some(dec("1.45")),
@@ -129,6 +129,7 @@ fn ac8_the_other_enum_values_are_accepted() {
     i.cost_basis = CostBasis::Approximate;
     i.instrument_basis = InstrumentBasis::Approximate;
     i.charges = ChargesRange::NoneLevied;
+    i.pooled.trades = 0; // none levied means no trades (SEC-264-1)
     let r = BacktestRunRecord::new(i, &clock()).unwrap();
     assert_eq!(r.cost_basis(), CostBasis::Approximate);
     assert_eq!(r.instrument_basis(), InstrumentBasis::Approximate);
@@ -213,6 +214,7 @@ fn ac9_one_day_range_is_allowed() {
     i.data_from = d(2024, 1, 1);
     i.data_to = d(2024, 1, 1);
     i.folds = vec![fold(0, d(2024, 1, 1), d(2024, 1, 1))];
+    i.pooled.trades = 12;
     assert!(BacktestRunRecord::new(i, &clock()).is_ok());
 }
 
@@ -251,11 +253,15 @@ fn ac9_params_text_at_cap_is_ok_and_one_over_names_params_text() {
 fn ac9_folds_at_cap_is_ok_and_one_over_names_folds() {
     let many = |n: usize| -> Vec<FoldRow> {
         (0..n)
-            .map(|k| fold(u32::try_from(k).unwrap(), d(2024, 1, 1), d(2024, 1, 2)))
+            .map(|k| {
+                let from = d(2024, 1, 1) + chrono::Days::new(2 * k as u64); // disjoint windows
+                fold(u32::try_from(k).unwrap(), from, from + chrono::Days::new(1))
+            })
             .collect()
     };
     let mut ok = base();
     ok.folds = many(MAX_FOLDS);
+    ok.pooled.trades = 12 * u32::try_from(MAX_FOLDS).unwrap();
     assert!(BacktestRunRecord::new(ok, &clock()).is_ok());
     let mut over = base();
     over.folds = many(MAX_FOLDS + 1);
@@ -266,6 +272,7 @@ fn ac9_folds_at_cap_is_ok_and_one_over_names_folds() {
 fn ac9_pass_with_zero_folds_names_verdict() {
     let mut i = base();
     i.folds = vec![];
+    i.pooled.trades = 0;
     i.verdict = Verdict::Pass { basis: "x".into() };
     refused_naming(i, "verdict");
 }
@@ -498,4 +505,80 @@ fn over_cap_params_text_is_not_echoed_in_the_error() {
     let e = BacktestRunRecord::new(i, &clock()).unwrap_err();
     assert!(!e.to_string().contains("SECRETPARAMS"));
     assert!(e.to_string().len() < 200);
+}
+
+// ---- fix round SEC-264-1..3 ------------------------------------------------------------------
+
+#[test]
+fn pass_with_negative_net_refused() {
+    for net in ["-0.01", "0"] {
+        let mut i = base();
+        i.pooled.net_after_charges = dec(net);
+        refused_naming(i, "verdict");
+    }
+    // A Fail may carry a negative net.
+    let mut i = base();
+    i.pooled.net_after_charges = dec("-5");
+    i.verdict = Verdict::Fail {
+        reasons: vec!["net < 0".into()],
+    };
+    assert!(BacktestRunRecord::new(i, &clock()).is_ok());
+}
+
+#[test]
+fn pooled_trades_must_equal_fold_sum() {
+    let mut i = base();
+    i.pooled.trades = 25; // folds sum to 24
+    refused_naming(i, "pooled");
+}
+
+#[test]
+fn none_levied_with_trades_refused() {
+    let mut i = base();
+    i.pooled.trades = 24;
+    i.charges = ChargesRange::NoneLevied;
+    refused_naming(i, "charges");
+}
+
+#[test]
+fn approximate_bases_may_still_pass() {
+    let mut i = base();
+    i.pooled.trades = 24;
+    i.cost_basis = CostBasis::Approximate;
+    i.instrument_basis = InstrumentBasis::Approximate;
+    assert!(BacktestRunRecord::new(i, &clock()).is_ok());
+}
+
+#[test]
+fn overlapping_folds_refused() {
+    for (a_to, b_from) in [
+        (d(2024, 6, 28), d(2024, 6, 28)),
+        (d(2024, 6, 28), d(2024, 6, 1)),
+    ] {
+        let mut i = base();
+        i.pooled.trades = 24;
+        i.folds = vec![
+            fold(0, d(2024, 1, 1), a_to),
+            fold(1, b_from, d(2024, 12, 31)),
+        ];
+        refused_naming(i, "folds");
+    }
+}
+
+#[test]
+fn label_with_newline_refused() {
+    let mut i = base();
+    i.strategy_id = "orb\nx".into();
+    refused_naming(i, "strategy_id");
+    let mut i = base();
+    i.universe = "nifty\t50".into();
+    refused_naming(i, "universe");
+    let mut i = base();
+    i.params_text = "k=1\0".into();
+    refused_naming(i, "params_text");
+    let mut i = base();
+    i.verdict = Verdict::Pass {
+        basis: "a\r\nb".into(),
+    };
+    refused_naming(i, "verdict");
 }

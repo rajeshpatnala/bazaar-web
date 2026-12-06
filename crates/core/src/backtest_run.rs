@@ -223,6 +223,9 @@ fn label(s: &str, field: &'static str) -> Result<(), RunRecordError> {
     if s.len() > MAX_LABEL_LEN {
         return Err(RunRecordError::new(field, "too long"));
     }
+    if s.chars().any(char::is_control) {
+        return Err(RunRecordError::new(field, "control character"));
+    }
     Ok(())
 }
 
@@ -259,6 +262,9 @@ impl BacktestRunRecord {
         if input.params_text.trim().is_empty() {
             return Err(RunRecordError::new("params_text", "missing"));
         }
+        if input.params_text.chars().any(char::is_control) {
+            return Err(RunRecordError::new("params_text", "control character"));
+        }
         if input.params_text.len() > MAX_PARAMS_TEXT_LEN {
             return Err(RunRecordError::new("params_text", "over the length cap"));
         }
@@ -287,6 +293,12 @@ impl BacktestRunRecord {
                 "indexes not strictly increasing",
             ));
         }
+        if input.folds.windows(2).any(|w| w[0].oos_to >= w[1].oos_from) {
+            return Err(RunRecordError::new(
+                "folds",
+                "windows overlap or out of order",
+            ));
+        }
         if input.kind == RunKind::Plain && input.verdict != Verdict::NotAssessed {
             return Err(RunRecordError::new(
                 "verdict",
@@ -301,12 +313,33 @@ impl BacktestRunRecord {
                 return Err(RunRecordError::new("folds", "fold outside the data range"));
             }
         }
+        if input.kind == RunKind::WalkForward {
+            let sum = input
+                .folds
+                .iter()
+                .try_fold(0_u32, |a, f| a.checked_add(f.trades));
+            if sum != Some(input.pooled.trades) {
+                return Err(RunRecordError::new(
+                    "pooled",
+                    "trades differ from the fold sum",
+                ));
+            }
+        }
+        if input.charges == ChargesRange::NoneLevied && input.pooled.trades > 0 {
+            return Err(RunRecordError::new(
+                "charges",
+                "none levied but trades exist",
+            ));
+        }
         match &input.verdict {
             Verdict::NotAssessed => {}
             Verdict::Pass { basis } => {
                 label(basis, "verdict")?;
                 if input.folds.is_empty() {
                     return Err(RunRecordError::new("verdict", "pass needs folds"));
+                }
+                if input.pooled.net_after_charges <= Decimal::ZERO {
+                    return Err(RunRecordError::new("verdict", "pass needs positive net"));
                 }
             }
             Verdict::Fail { reasons } => {
