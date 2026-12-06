@@ -1,0 +1,283 @@
+//! LIVE slice 43a (AC-431, AC-435): `engage_count` on GET, the actor step `release_if`, and the
+//! engage log line without the reason. In-process router over a temp store and the real pipeline.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    body::Body,
+    http::{Request, Response, header},
+};
+use bazaar_cli::compose::{Ports, UnknownCost, build_pipeline, open_store};
+use bazaar_core::{
+    calendar::MarketCalendar,
+    config::{CalendarConfig, load},
+    ports::KillSwitchRepo,
+    testutil::FakeClock,
+};
+use bazaar_execution::{
+    fills::RecordingExecutor,
+    killswitch::ReleaseError,
+    pipeline::{PipelineError, PipelineHandle},
+};
+use bazaar_server::{
+    runtime::{LedgerPnl, NoBaseline, ProdBase, UnavailableQuotes},
+    state::{KillSwitchRead, KillSwitchReading, ReadFuture},
+};
+use bazaar_store::SqliteStore;
+use chrono::TimeZone;
+use common::{HOST, ORIGIN, TestApp, body_json};
+use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+
+const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
+const PHRASE: &str = "RELEASE KILL SWITCH";
+const ENGAGE: &str = "/api/v1/killswitch/engage";
+const AUDIT_SQL: &str = "SELECT COUNT(*) FROM audit_log WHERE kind LIKE 'kill_switch%'";
+
+struct StoreRead(SqliteStore);
+impl KillSwitchRead for StoreRead {
+    fn read(&self) -> ReadFuture<'_> {
+        Box::pin(async move {
+            let engaged = self.0.is_engaged().await.unwrap_or(true);
+            KillSwitchReading {
+                engaged,
+                reason: None,
+                readable: true,
+                latched: false,
+            }
+        })
+    }
+}
+
+struct Rig {
+    app: TestApp,
+    handle: PipelineHandle,
+    cookie: String,
+    csrf: String,
+    db: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+fn calendar() -> MarketCalendar {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    MarketCalendar::from_config(&load::<CalendarConfig>(std::path::Path::new(dir)).unwrap())
+}
+
+/// A fresh process: new store, new pipeline, new kill switch (so a new boot id).
+async fn rig() -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let clock = Arc::new(FakeClock::at(
+        chrono_tz::Asia::Kolkata
+            .with_ymd_and_hms(2026, 11, 19, 11, 0, 0)
+            .unwrap(),
+    ));
+    let store = open_store(&db).await.unwrap();
+    let ports = Ports {
+        executor: RecordingExecutor::default(),
+        pnl: LedgerPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        quotes: UnavailableQuotes,
+        base: ProdBase,
+        clock: clock.clone(),
+        calendar: calendar(),
+        baseline: Arc::new(NoBaseline),
+        cost: Arc::new(UnknownCost),
+    };
+    let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
+    pipe.reload().await.unwrap();
+    let handle = pipe.spawn();
+    let port: Arc<dyn KillSwitchRead> = Arc::new(StoreRead(store));
+    let h2 = handle.clone();
+    let app = TestApp::with_state(false, |s| s.with_pipeline(h2, port));
+    let cookie = app.login().await;
+    let me = body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
+    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
+    Rig {
+        app,
+        handle,
+        cookie,
+        csrf,
+        db,
+        _dir: dir,
+    }
+}
+
+impl Rig {
+    async fn post(&self, path: &str, body: &str) -> Response<Body> {
+        self.app
+            .send(
+                Request::post(path)
+                    .header(header::HOST, HOST)
+                    .header(header::ORIGIN, ORIGIN)
+                    .header(header::COOKIE, &self.cookie)
+                    .header("x-csrf-token", &self.csrf)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+    }
+
+    async fn get(&self) -> serde_json::Value {
+        body_json(self.app.get("/api/v1/killswitch", Some(&self.cookie)).await).await
+    }
+
+    async fn count_now(&self) -> String {
+        self.get().await["engage_count"]
+            .as_str()
+            .expect("GET /api/v1/killswitch must return engage_count as a string")
+            .to_owned()
+    }
+
+    async fn rows(&self, sql: &str) -> i64 {
+        let mut c = SqliteConnectOptions::new()
+            .filename(&self.db)
+            .read_only(true)
+            .connect()
+            .await
+            .unwrap();
+        // Test-only SQL written in this file.
+        let r: (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+        r.0
+    }
+
+    async fn engage(&self, reason: &str) {
+        let res = self
+            .post(ENGAGE, &serde_json::json!({ "reason": reason }).to_string())
+            .await;
+        assert_eq!(res.status(), 200);
+    }
+}
+
+/// AC-431: GET returns an opaque string; every engage (also a repeat, which writes no row)
+/// changes it; a plain read does not.
+#[tokio::test]
+async fn get_returns_engage_count_and_repeat_engage_changes_it_without_a_row() {
+    let r = rig().await;
+    let c0 = r.count_now().await;
+    r.engage("manual stop").await;
+    let c1 = r.count_now().await;
+    assert_ne!(c0, c1);
+    assert_eq!(c1, r.count_now().await, "a read must not change the count");
+    r.engage("manual stop again").await;
+    let c2 = r.count_now().await;
+    assert_ne!(c1, c2, "repeat engage must change engage_count");
+    assert_eq!(r.rows("SELECT COUNT(*) FROM kill_switch_events").await, 1);
+}
+
+/// AC-431: a count changed since the read releases nothing and answers `CountChanged`.
+#[tokio::test]
+async fn release_if_changed_count_releases_nothing() {
+    let r = rig().await;
+    r.engage("first").await;
+    let seen = r.count_now().await;
+    r.engage("second, after the read").await;
+    let audit_before = r.rows(AUDIT_SQL).await;
+
+    let res = r.handle.release_if(&seen, "session", PHRASE).await;
+    assert!(
+        matches!(res, Err(PipelineError::CountChanged)),
+        "expected CountChanged, got {res:?}"
+    );
+    assert_eq!(r.get().await["engaged"], true, "must stay engaged");
+    assert_eq!(r.rows(AUDIT_SQL).await, audit_before, "nothing may be written");
+
+    // The current value releases (compare and release agree).
+    let now = r.count_now().await;
+    r.handle.release_if(&now, "session", PHRASE).await.unwrap();
+    assert_eq!(r.get().await["engaged"], false);
+}
+
+/// AC-431: the typed phrase is still checked on a matching count (WrongPhrase, not CountChanged).
+#[tokio::test]
+async fn release_if_matching_count_with_wrong_phrase_is_wrong_phrase() {
+    let r = rig().await;
+    r.engage("x").await;
+    let now = r.count_now().await;
+    let res = r.handle.release_if(&now, "session", "WRONG PHRASE!!").await;
+    assert!(
+        matches!(res, Err(PipelineError::Release(ReleaseError::WrongPhrase))),
+        "expected WrongPhrase, got {res:?}"
+    );
+    assert_eq!(r.get().await["engaged"], true);
+}
+
+/// AC-431: a value read from one process never matches another (restart), even with the same
+/// number of engages; nothing is released.
+#[tokio::test]
+async fn pre_restart_count_never_matches_release_if() {
+    let old = rig().await;
+    old.engage("x").await;
+    let stale = old.count_now().await;
+
+    let new = rig().await; // "restart": new boot id, same one engage
+    new.engage("x").await;
+    assert_ne!(stale, new.count_now().await);
+    let res = new.handle.release_if(&stale, "session", PHRASE).await;
+    assert!(
+        matches!(res, Err(PipelineError::CountChanged)),
+        "expected CountChanged, got {res:?}"
+    );
+    assert_eq!(new.get().await["engaged"], true);
+}
+
+#[derive(Clone, Default)]
+struct Buf(Arc<Mutex<Vec<u8>>>);
+impl io::Write for Buf {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
+    type Writer = Buf;
+    fn make_writer(&'a self) -> Buf {
+        self.clone()
+    }
+}
+
+/// AC-435: the engage log line has actor and `already_engaged` (and a length at most), never the
+/// reason; the stored row keeps the reason.
+#[tokio::test]
+async fn engage_log_has_no_reason() {
+    let r = rig().await;
+    let buf = Buf::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _g = tracing::subscriber::set_default(sub); // current-thread runtime: covers the route
+    r.engage("token=abc123").await;
+    r.engage("token=abc123 again").await;
+    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("kill switch engaged"), "engage line missing: {log}");
+    assert!(log.contains("already_engaged"), "{log}");
+    assert!(!log.contains("abc123"), "reason value leaked into the log: {log}");
+    assert!(!log.contains("token="), "reason value leaked into the log: {log}");
+    assert_eq!(
+        r.rows("SELECT COUNT(*) FROM kill_switch WHERE reason = 'token=abc123'")
+            .await,
+        1,
+        "stored reason must stay"
+    );
+    assert_eq!(
+        r.rows("SELECT COUNT(*) FROM audit_log WHERE payload LIKE '%token=abc123%'")
+            .await,
+        1,
+        "audit payload keeps the reason"
+    );
+}

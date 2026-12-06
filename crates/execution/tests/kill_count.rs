@@ -1,0 +1,95 @@
+//! LIVE slice 43a, AC-431: every engage counts, and the opaque `engage_count` carries a boot id
+//! so a value from before a restart never matches. Fake repo, no store, no clock reads.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use bazaar_core::{
+    clock::Clock,
+    ports::{AuditDraft, ChainFn, KillSwitchRepo, RepoError},
+};
+use bazaar_execution::killswitch::KillSwitch;
+use chrono::{DateTime, TimeZone};
+use chrono_tz::{Asia::Kolkata, Tz};
+
+const PHRASE: &str = "RELEASE KILL SWITCH";
+
+struct At;
+impl Clock for At {
+    fn now_ist(&self) -> DateTime<Tz> {
+        Kolkata.with_ymd_and_hms(2026, 11, 19, 10, 0, 0).unwrap()
+    }
+}
+
+#[derive(Default)]
+struct Mem {
+    engaged: AtomicBool,
+    sets: Mutex<u32>,
+}
+struct Repo(Arc<Mem>);
+impl KillSwitchRepo for Repo {
+    async fn is_engaged(&self) -> Result<bool, RepoError> {
+        Ok(self.0.engaged.load(Ordering::SeqCst))
+    }
+    async fn set(&self, e: bool, _r: &str, _a: AuditDraft, _c: ChainFn) -> Result<(), RepoError> {
+        *self.0.sets.lock().unwrap() += 1;
+        self.0.engaged.store(e, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn ks(m: &Arc<Mem>) -> KillSwitch<Repo> {
+    KillSwitch::new(Repo(m.clone()), Arc::new(At), PHRASE.into(), true).unwrap()
+}
+
+/// AC-431: button, repeat (no row), breaker, and a re-engage after a release all count.
+#[tokio::test]
+async fn repeat_and_breaker_engage_increment_count() {
+    let m = Arc::new(Mem::default());
+    let k = ks(&m);
+    let mut seen = HashSet::new();
+    seen.insert(k.engage_count());
+
+    k.engage("user", "manual").await.unwrap();
+    assert!(seen.insert(k.engage_count()), "first engage must count");
+    assert_eq!(*m.sets.lock().unwrap(), 1);
+
+    // Repeat engage of an engaged switch writes no row but still counts.
+    k.engage("user", "manual again").await.unwrap();
+    assert!(seen.insert(k.engage_count()), "repeat engage must count");
+    assert_eq!(*m.sets.lock().unwrap(), 1, "repeat engage wrote a row");
+
+    // Breaker / tripped-day re-engage uses the same entry point with the breaker actor.
+    k.engage("breaker", "daily loss limit").await.unwrap();
+    assert!(seen.insert(k.engage_count()), "breaker engage must count");
+
+    // Reading never changes it.
+    assert_eq!(k.engage_count(), k.engage_count());
+
+    k.release(PHRASE, "user").await.unwrap();
+    k.engage("user", "after release").await.unwrap();
+    assert!(seen.insert(k.engage_count()), "engage after release must count");
+}
+
+/// AC-431: same number of engages after a "restart" (new `KillSwitch`) still gives a value that
+/// differs, because the boot id differs.
+#[tokio::test]
+async fn pre_restart_count_never_matches() {
+    let m = Arc::new(Mem::default());
+    let before = ks(&m);
+    before.engage("user", "x").await.unwrap();
+    let old = before.engage_count();
+
+    let after = ks(&m); // restart: same persisted state, new process state
+    after.engage("user", "x").await.unwrap();
+    assert_ne!(old, after.engage_count(), "boot id missing from engage_count");
+    // Even before any engage after the restart.
+    assert_ne!(old, ks(&m).engage_count());
+}
