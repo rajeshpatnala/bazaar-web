@@ -367,6 +367,13 @@ fn kill_engage_callers_stay_in_actor() {
         let text = std::fs::read_to_string(&f).unwrap();
         // Only the code before the test module counts.
         let code = text.split("#[cfg(test)]").next().unwrap_or("");
+        // The one known false match: the backtest ledger's depositary-charge release, which is
+        // not the kill switch. Exempt only that exact call; every pattern stays.
+        let code = if f.ends_with("backtest/src/ledger.rs") {
+            code.replace("self.dp.release(token, date)", "")
+        } else {
+            code.to_string()
+        };
         if needles.iter().any(|n| code.contains(n)) {
             bad.push(f.display().to_string());
         }
