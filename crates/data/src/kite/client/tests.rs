@@ -368,3 +368,130 @@ async fn no_error_or_debug_text_shows_a_credential_or_the_body() {
     let text = format!("{credentials:?} {sent:?} {client:?}");
     assert!(!text.contains("zzz"), "{text}");
 }
+
+/// A client whose default bucket allows one call a second and queues one waiter.
+fn slow_client(base: &str) -> KiteClient {
+    let config = KiteSection {
+        default_per_sec: 1,
+        max_queued_requests: 1,
+        ..local(base)
+    };
+    KiteClient::build(&config, Scheme::LoopbackHttp).unwrap()
+}
+
+/// Paused time jumps to the next timer while real socket I/O is pending, so these tests never
+/// let a call reach the socket: the first slot is used up on the limiter directly, and every
+/// call under test must stop at the limiter. The mock server proves nothing was sent.
+async fn used_up(base: &str) -> KiteClient {
+    let client = slow_client(base);
+    client.limiter.acquire(Bucket::Default).await.unwrap();
+    client
+}
+
+const OK: &str = r#"{"status":"success","data":[7]}"#;
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for LogBuf {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ac34_acquire_runs_before_send() {
+    let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
+    let client = used_up(&server.uri()).await;
+    // The call must wait about a second for its slot: nothing is sent meanwhile.
+    let waiting = {
+        let client = client.clone();
+        tokio::spawn(async move { call(&client).await })
+    };
+    // Give a call that skipped the limiter real time to reach the socket, without moving the
+    // paused clock (no await on a timer here).
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!waiting.is_finished(), "the call did not wait for a slot");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    waiting.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ac34_busy_sends_nothing_and_clones_share_one_budget() {
+    let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
+    let client = used_up(&server.uri()).await;
+    let waiter = {
+        let client = client.clone();
+        tokio::spawn(async move { call(&client).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The queue (one place) is full: a clone is refused at once and sends nothing.
+    let logs = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let refused = call(&client.clone()).await;
+    drop(guard);
+    assert_eq!(refused, Err(KiteError::Busy));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    // The cancelled waiter never sends, even after its slot has passed.
+    waiter.abort();
+    let _ = waiter.await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("kite call refused"), "{text}");
+    let lower = text.to_lowercase();
+    for secret in ["zzz", "authorization", "access_token", "?"] {
+        assert!(!lower.contains(secret), "{secret}: {text}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn historical_call_waits_in_historical_bucket() {
+    let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
+    let config = KiteSection {
+        historical_per_sec: 1,
+        default_per_sec: 1000,
+        ..local(&server.uri())
+    };
+    let client = KiteClient::build(&config, Scheme::LoopbackHttp).unwrap();
+    client.limiter.acquire(Bucket::Historical).await.unwrap();
+    let waiting = {
+        let (client, key, token) = (
+            client.clone(),
+            Secret::new(KEY.into()),
+            Secret::new(TOKEN.into()),
+        );
+        tokio::spawn(async move {
+            let credentials = KiteCredentials {
+                api_key: &key,
+                access_token: &token,
+            };
+            client
+                .get_bytes("/instruments/historical/1/day", &[], credentials)
+                .await
+        })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!waiting.is_finished(), "historical call skipped its bucket");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let start = tokio::time::Instant::now();
+    client.limiter.acquire(Bucket::Default).await.unwrap();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    waiting.abort();
+}

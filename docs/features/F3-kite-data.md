@@ -28,12 +28,22 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 ## Known limits
 - `config/data.toml` `kite.*` is owner confirmed (2026-11-22). The other values were written from memory without network access; only the keys still in `unverified` (`nse.*` keys, `staleness`, `history`) need the owner's check against the NSE docs before the first real fetch. The ban list URL is the least certain.
 - The staleness `ban_list_max_age_hours` is not yet cross-checked against `risk.toml` `hard_limits.max_ban_list_age_hours` (add where the scanner consumes it, BZ-409/519).
-- `KiteClient` has no rate limiter or retry yet (BZ-405b); do not wire it to real fetches before that. Its mock-server constructor exists only in `data`'s own tests. `POST` (token exchange, margins) is added by the slice that needs it, as a fixed endpoint list, never a free path.
+- `KiteClient` paces every call (shared limiter, historical and default buckets, bounded wait queue per bucket; a full queue is refused with `KiteError::Busy` and nothing is sent) (BZ-405b part a). It has no retry yet (3b); do not wire it to real fetches before that. The new `[kite]` keys are engineering defaults, not Kite facts. Its mock-server constructor exists only in `data`'s own tests. `POST` (token exchange, margins) is added by the slice that needs it, as a fixed endpoint list, never a free path.
 
 ## Deferred
 - BZ-411 (WebSocket ticks, optional).
+- QUAN-254-2: quote endpoints paced in their own bucket at a sourced `quote_per_sec`: defer: slice 8 (quote_paths_use_their_own_bucket, quote_bucket_paced_at_configured_rate).
+- RISK-254-1: gate and exit quote reads in their own lane, never queued behind bulk calls: defer: slice 8 (quote_read_not_queued_behind_bulk_calls).
+- RISK-254-2: a Busy, rate-limited or over-timeout quote read maps to Unknown and blocks the gate naming the rule: defer: slice 8 (kite_busy_or_rate_limited_quote_blocks_gate_g15).
+- AC-31 client-level proof under the AC names: defer: slice 3c (ac31_paces_calls_to_config_rate, ac31_clones_share_one_budget).
+- AC-31 every retry attempt waits for a slot: defer: slice 3b (ac31_every_retry_attempt_waits_for_a_slot).
+- AC-32 bounded retry and backoff: defer: slice 3b (ac32_retries_429_then_gives_up, ac32_retry_after_over_cap_gives_up, ac32_login_required_not_retried).
+- AC-33 non-GET never retried, `retry_decision`, CR-186-2 closed: defer: slice 3b (ac33_non_get_never_retried).
+- AC-35 attempt number in the retry and refusal logs (CR-254-5): defer: slice 3b (busy_refusal_log_has_attempt_number, ac35_retry_log_has_no_secret).
+- AC-36 retry-cap, backoff-cap and no-retry guard proofs, and CR-186-2 removed from Deferred: defer: slice 3b (ac32_backoff_doubles_and_is_capped_without_jitter, ac33_non_get_never_retried).
 - CR-186-2 (nit, next slice): note on `a_failed_call_is_not_repeated` that it pins behaviour, not the `retry::never()` setting.
 
 ## History
 - 2026-11-21: BZ-404 contracts.
 - 2026-11-25: BZ-405a Kite HTTP client base.
+- 2026-12-06: BZ-405b part a: rate limiter and bounded queue (`KiteError::Busy`), four new `[kite]` keys; retry follows in 3b.
