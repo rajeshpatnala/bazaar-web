@@ -303,6 +303,10 @@ ui-dev:
 app-dev:
     pnpm -C web dev:mock
 
+# UI only in the browser on invented DEMO data (VITE_DEMO=1, no server, nothing real); humans only, starts a dev server
+demo-dev:
+    pnpm -C web dev:demo
+
 # one screenshot of a route for T1 evidence (agents may run it): starts its own dev server on a spare port, waits,
 # saves the picture to `out`, stops the server. e.g. just ui-shot /settings 360
 ui-shot route="/" width="1440" out="web/.shots/shot.png":
