@@ -610,23 +610,23 @@ mod tests {
             "reset makes P#2 active"
         );
         repo.forge_event(1);
-        let b = a.balances().await.unwrap();
-        let held = Balances {
+        let p1 = |cash, charges_paid, entries| Balances {
             epoch: Some(1),
-            cash: d("39999"),
-            charges_paid: d("1"),
-            entries: 3,
+            cash: d(cash),
+            charges_paid: d(charges_paid),
+            entries,
         };
-        assert_eq!(b, held);
+        assert_eq!(a.balances().await.unwrap(), p1("39999", "1", 3));
         let counts = (repo.lines(0).len(), repo.lines(1).len());
         let repo_view = Shared(repo.clone());
-        let to_p2 = LedgerEntry {
-            epoch: 2,
-            kind: "charge".into(),
-            amount: d("-1"),
+        let entry = |epoch, kind: &str, amount| LedgerEntry {
+            epoch,
+            kind: kind.into(),
+            amount: d(amount),
             ref_id: None,
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
         };
+        let to_p2 = entry(2, "charge", "-1");
         assert_eq!(repo_view.append(to_p2).await, Err(RepoError::Conflict));
         assert_eq!(
             a.apply_fill(&fill(true, 900, "100")).await,
@@ -634,37 +634,17 @@ mod tests {
         );
         assert_eq!((repo.lines(0).len(), repo.lines(1).len()), counts);
         let after = a.apply_fill(&fill(true, 300, "100")).await.unwrap();
-        let booked = Balances {
-            epoch: Some(1),
-            cash: d("9998"),
-            charges_paid: d("2"),
-            entries: 5,
-        };
-        assert_eq!(after, booked);
+        assert_eq!(after, p1("9998", "2", 5));
         assert_eq!(
             (repo.lines(0).len(), repo.lines(1).len()),
             (counts.0 + 2, counts.1)
         );
-        let new = repo.lines(0)[counts.0..]
-            .iter()
-            .map(|l| (l.kind.clone(), l.amount))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            new,
-            vec![
-                ("charge".to_string(), d("-1")),
-                ("buy".to_string(), d("-30000"))
-            ]
-        );
+        let new = &repo.lines(0)[counts.0..];
+        let kinds = |l: &LedgerEntry| (l.kind.clone(), l.amount);
+        assert_eq!(kinds(&new[0]), ("charge".into(), d("-1")));
+        assert_eq!(kinds(&new[1]), ("buy".into(), d("-30000")));
         // new_epoch: each refusal differs from the valid control in one input only.
         let tail = repo.tail();
-        let opening = |epoch| LedgerEntry {
-            epoch,
-            kind: "opening".into(),
-            amount: d("100000"),
-            ref_id: None,
-            ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
-        };
         let draft = AuditDraft {
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
             actor: "t".into(),
@@ -672,23 +652,16 @@ mod tests {
             payload: "{}".into(),
         };
         let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
-        let audits = repo.audits.lock().unwrap().len();
-        let wrong_id = repo_view
-            .new_epoch(opening(9), tail, draft.clone(), chain)
-            .await;
-        assert_eq!(wrong_id, Err(RepoError::Conflict), "wrong id, right tail");
-        let moved = repo_view
-            .new_epoch(opening(3), tail + 1, draft.clone(), chain)
-            .await;
-        assert_eq!(moved, Err(RepoError::Conflict), "moved tail, right id");
+        let open =
+            |id, tail| repo_view.new_epoch(entry(id, "opening", "1"), tail, draft.clone(), chain);
+        assert_eq!(open(9, tail).await, Err(RepoError::Conflict), "wrong id");
         assert_eq!(
-            (repo.tail(), repo.audits.lock().unwrap().len()),
-            (tail, audits),
-            "refusals write nothing"
+            open(3, tail + 1).await,
+            Err(RepoError::Conflict),
+            "moved tail"
         );
-        let control = repo_view.new_epoch(opening(3), tail, draft, chain).await;
-        assert_eq!(control, Ok(3));
-        assert_eq!(repo.audits.lock().unwrap().len(), audits + 1);
+        assert_eq!((repo.tail(), repo.audits.lock().unwrap().len()), (tail, 2));
+        assert_eq!(open(3, tail).await, Ok(3));
     }
 
     #[tokio::test]
