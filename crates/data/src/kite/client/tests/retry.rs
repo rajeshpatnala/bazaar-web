@@ -139,8 +139,14 @@ async fn ac31_paces_calls_to_config_rate() {
             assert_eq!(get(&client).await, Ok(vec![1]));
         }
         let took = secs(start);
-        assert!(took >= 2.0, "six GETs at 2/s finished in {took}s: not paced");
-        assert!(took <= 8.0, "six GETs at 2/s took {took}s: paced too slowly");
+        assert!(
+            took >= 2.0,
+            "six GETs at 2/s finished in {took}s: not paced"
+        );
+        assert!(
+            took <= 8.0,
+            "six GETs at 2/s took {took}s: paced too slowly"
+        );
 
         // The historical bucket is separate and takes its own rate from config: with
         // historical 1/s and default 1000/s, twenty default GETs must not be held by the
@@ -634,7 +640,10 @@ async fn ac32_a_refused_connection_is_retried_then_transport_is_returned() {
         let got = get(&client_of(&config)).await;
         assert_eq!(got, Err(KiteError::Transport));
         // Two retries back off 50 + 100 ms at least: a refusal is not answered at once.
-        assert!(secs(start) >= 0.15, "Transport was not retried with backoff");
+        assert!(
+            secs(start) >= 0.15,
+            "Transport was not retried with backoff"
+        );
     })
     .await;
 }
@@ -672,7 +681,10 @@ async fn ac32_backoff_doubles_and_is_capped_without_jitter() {
         // Capped: 100 + 200 + 200 + 200 = 700 ms at least (a sleep never ends early).
         // Uncapped doubling would wait 100 + 200 + 400 + 800 = 1500 ms.
         let took = secs(start);
-        assert!(took >= 0.7, "backoff took {took}s: shorter than the doubling");
+        assert!(
+            took >= 0.7,
+            "backoff took {took}s: shorter than the doubling"
+        );
         assert!(took < 1.5, "backoff took {took}s: the cap was not applied");
     })
     .await;
@@ -713,7 +725,8 @@ async fn ac32_hostile_retry_after_values_never_panic_or_exceed_the_caps() {
             " 2 ",
         ];
         for value in values {
-            let server = serve(ResponseTemplate::new(429).insert_header("Retry-After", value)).await;
+            let server =
+                serve(ResponseTemplate::new(429).insert_header("Retry-After", value)).await;
             let mut config = cfg(&server.uri());
             config.max_retries = 2;
             config.retry_base_ms = 50;
@@ -722,9 +735,16 @@ async fn ac32_hostile_retry_after_values_never_panic_or_exceed_the_caps() {
             let got = get(&client_of(&config)).await;
             assert_eq!(got, Err(KiteError::RateLimited), "Retry-After {value:?}");
             let sent = received(&server).await;
-            assert!((1..=3).contains(&sent), "Retry-After {value:?}: {sent} requests");
+            assert!(
+                (1..=3).contains(&sent),
+                "Retry-After {value:?}: {sent} requests"
+            );
             // Two retries of at most 1 s each, plus slack (3x).
-            assert!(secs(start) < 6.0, "Retry-After {value:?} waited {}s", secs(start));
+            assert!(
+                secs(start) < 6.0,
+                "Retry-After {value:?} waited {}s",
+                secs(start)
+            );
         }
         // Above retry_max_ms: gives up at once, one request, no wait.
         let server = serve(ResponseTemplate::new(429).insert_header("Retry-After", "3600")).await;
@@ -764,7 +784,11 @@ fn assert_clean(text: &str, what: &str, extra: &[String]) {
         "localhost",
         "http://",
     ];
-    for leak in fixed.iter().copied().chain(extra.iter().map(String::as_str)) {
+    for leak in fixed
+        .iter()
+        .copied()
+        .chain(extra.iter().map(String::as_str))
+    {
         assert!(
             !lower.contains(&leak.to_lowercase()),
             "{what} leaks {leak}: {text}"
