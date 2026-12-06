@@ -598,3 +598,270 @@ async fn ac35_retry_log_has_no_secret() {
         );
     }
 }
+
+// ---- Transport, backoff, caps, hostile Retry-After and the remaining log cases ----------
+
+/// A 127.0.0.1 port nobody listens on: bind, note the port, drop the listener.
+async fn closed_base() -> (String, u16) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    (format!("http://127.0.0.1:{port}"), port)
+}
+
+/// A listener that accepts and at once drops every connection, counting accepts on the
+/// SERVER side. The client sees a failed connection, i.e. `Transport`.
+async fn drop_connections() -> (String, Arc<Mutex<usize>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(Mutex::new(0_usize));
+    let counter = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            *counter.lock().unwrap() += 1;
+            drop(socket);
+        }
+    });
+    (base, accepted)
+}
+
+#[tokio::test]
+async fn ac32_a_refused_connection_is_retried_then_transport_is_returned() {
+    within_30s(async {
+        let mut config = cfg(&closed_base().await.0);
+        config.max_retries = 2;
+        let start = Instant::now();
+        let got = get(&client_of(&config)).await;
+        assert_eq!(got, Err(KiteError::Transport));
+        // Two retries back off 50 + 100 ms at least: a refusal is not answered at once.
+        assert!(secs(start) >= 0.15, "Transport was not retried with backoff");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac32_a_dropped_connection_gives_one_plus_max_retries_attempts() {
+    within_30s(async {
+        let (base, accepted) = drop_connections().await;
+        let mut config = cfg(&base);
+        config.max_retries = 2;
+        let got = get(&client_of(&config)).await;
+        assert_eq!(got, Err(KiteError::Transport));
+        assert_eq!(*accepted.lock().unwrap(), 3, "1 + max_retries attempts");
+
+        let (base, accepted) = drop_connections().await;
+        let mut config = cfg(&base);
+        config.max_retries = 0;
+        assert_eq!(get(&client_of(&config)).await, Err(KiteError::Transport));
+        assert_eq!(*accepted.lock().unwrap(), 1, "max_retries = 0 retried");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac32_backoff_doubles_and_is_capped_without_jitter() {
+    within_30s(async {
+        let server = serve(ResponseTemplate::new(503)).await;
+        let mut config = cfg(&server.uri());
+        config.max_retries = 4;
+        config.retry_base_ms = 100;
+        config.retry_max_ms = 200;
+        let start = Instant::now();
+        let _failed = get(&client_of(&config)).await.unwrap_err();
+        assert_eq!(received(&server).await, 5);
+        // Capped: 100 + 200 + 200 + 200 = 700 ms at least (a sleep never ends early).
+        // Uncapped doubling would wait 100 + 200 + 400 + 800 = 1500 ms.
+        let took = secs(start);
+        assert!(took >= 0.7, "backoff took {took}s: shorter than the doubling");
+        assert!(took < 1.5, "backoff took {took}s: the cap was not applied");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac32_max_retries_five_sends_exactly_six_requests() {
+    within_30s(async {
+        let server = serve(ResponseTemplate::new(500)).await;
+        let mut config = cfg(&server.uri());
+        config.max_retries = 5;
+        config.retry_base_ms = 50;
+        config.retry_max_ms = 100;
+        let got = get(&client_of(&config)).await;
+        assert!(
+            matches!(got, Err(KiteError::Upstream { status: 500, .. })),
+            "{got:?}"
+        );
+        assert_eq!(received(&server).await, 6);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac32_hostile_retry_after_values_never_panic_or_exceed_the_caps() {
+    within_30s(async {
+        // Whole seconds only; anything else is not a usable wait. Whatever the client does with
+        // each value, it stays inside max_retries + 1 requests and never waits longer than
+        // retry_max_ms per retry.
+        let values = [
+            "0",
+            "-1",
+            "Wed, 21 Oct 2026 07:28:00 GMT",
+            "99999999999999999999",
+            "3600",
+            "1.5",
+            "",
+            " 2 ",
+        ];
+        for value in values {
+            let server = serve(ResponseTemplate::new(429).insert_header("Retry-After", value)).await;
+            let mut config = cfg(&server.uri());
+            config.max_retries = 2;
+            config.retry_base_ms = 50;
+            config.retry_max_ms = 1000;
+            let start = Instant::now();
+            let got = get(&client_of(&config)).await;
+            assert_eq!(got, Err(KiteError::RateLimited), "Retry-After {value:?}");
+            let sent = received(&server).await;
+            assert!((1..=3).contains(&sent), "Retry-After {value:?}: {sent} requests");
+            // Two retries of at most 1 s each, plus slack (3x).
+            assert!(secs(start) < 6.0, "Retry-After {value:?} waited {}s", secs(start));
+        }
+        // Above retry_max_ms: gives up at once, one request, no wait.
+        let server = serve(ResponseTemplate::new(429).insert_header("Retry-After", "3600")).await;
+        let mut config = cfg(&server.uri());
+        config.retry_max_ms = 1000;
+        let start = Instant::now();
+        assert_eq!(get(&client_of(&config)).await, Err(KiteError::RateLimited));
+        assert_eq!(received(&server).await, 1);
+        assert!(secs(start) < 0.9, "gave up only after {}s", secs(start));
+    })
+    .await;
+}
+
+fn capture_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(capture.clone())
+        .with_ansi(false)
+        .finish();
+    (capture, tracing::subscriber::set_default(subscriber))
+}
+
+/// Nothing secret or identifying in `text`: key, token, query, header, body, host, address,
+/// scheme, and any `extra` (the port).
+fn assert_clean(text: &str, what: &str, extra: &[String]) {
+    let lower = text.to_lowercase();
+    let fixed = [
+        KEY,
+        TOKEN,
+        "QUERYLEAK",
+        "tradingsymbol",
+        "BODYLEAK",
+        "HEADERLEAK",
+        "authorization",
+        "token ",
+        "127.0.0.1",
+        "localhost",
+        "http://",
+    ];
+    for leak in fixed.iter().copied().chain(extra.iter().map(String::as_str)) {
+        assert!(
+            !lower.contains(&leak.to_lowercase()),
+            "{what} leaks {leak}: {text}"
+        );
+    }
+}
+
+async fn failing_get(client: &KiteClient) -> KiteError {
+    let (api_key, access_token) = (Secret::new(KEY.into()), Secret::new(TOKEN.into()));
+    let credentials = KiteCredentials {
+        api_key: &api_key,
+        access_token: &access_token,
+    };
+    client
+        .get_json::<Vec<u32>>("/x", &[("tradingsymbol", "QUERYLEAK")], credentials)
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn ac35_transport_and_timeout_logs_and_errors_have_no_secret() {
+    let (capture, _guard) = capture_logs();
+    within_30s(async {
+        // Transport: a refused connection, retried once.
+        let (base, port) = closed_base().await;
+        let mut config = cfg(&base);
+        config.max_retries = 1;
+        let error = failing_get(&client_of(&config)).await;
+        assert_eq!(error, KiteError::Transport);
+        assert_clean(
+            &format!("{error} {error:?}"),
+            "Transport error text",
+            &[port.to_string()],
+        );
+
+        // Timeout: the mock holds the answer past a 1 s request timeout.
+        let server = serve(
+            ResponseTemplate::new(200)
+                .insert_header("X-Leak", "HEADERLEAK")
+                .set_body_string(OK_BODY)
+                .set_delay(Duration::from_secs(4)),
+        )
+        .await;
+        let mut config = cfg(&server.uri());
+        config.connect_timeout_secs = 1;
+        config.request_timeout_secs = 1;
+        config.max_retries = 1;
+        let error = failing_get(&client_of(&config)).await;
+        assert_eq!(error, KiteError::Timeout);
+        let mock_port = server.uri().rsplit(':').next().unwrap().to_owned();
+        assert_clean(
+            &format!("{error} {error:?}"),
+            "Timeout error text",
+            &[mock_port.clone()],
+        );
+        let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let lower = log.to_lowercase();
+        assert!(lower.contains("attempt"), "retries not logged: {log:?}");
+        assert!(
+            lower.contains("transport") && lower.contains("timeout"),
+            "each failure category must be logged by name: {log:?}"
+        );
+        assert_clean(&log, "log", &[port.to_string(), mock_port]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac35_busy_refusal_log_has_no_secret() {
+    let (capture, _guard) = capture_logs();
+    within_30s(async {
+        let server = serve(ResponseTemplate::new(200).set_body_string(OK_BODY)).await;
+        let mut config = cfg(&server.uri());
+        config.default_per_sec = 1;
+        config.max_queued_requests = 1;
+        let client = client_of(&config);
+        let first = spawn_get(&client);
+        let_callers_queue().await;
+        let waiting = spawn_get(&client);
+        let_callers_queue().await;
+        let error = failing_get(&client).await;
+        assert_eq!(error, KiteError::Busy);
+        let mock_port = server.uri().rsplit(':').next().unwrap().to_owned();
+        assert_clean(
+            &format!("{error} {error:?}"),
+            "Busy error text",
+            &[mock_port.clone()],
+        );
+        first.await.unwrap().unwrap();
+        waiting.await.unwrap().unwrap();
+        let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let lower = log.to_lowercase();
+        assert!(
+            lower.contains("busy") && lower.contains("attempt"),
+            "the refusal must be logged with category and attempt number: {log:?}"
+        );
+        assert_clean(&log, "log", &[mock_port]);
+    })
+    .await;
+}
