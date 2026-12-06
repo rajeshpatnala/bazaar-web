@@ -301,5 +301,9 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, KiteError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cloned_ref_to_slice_refs
+)]
 mod tests;

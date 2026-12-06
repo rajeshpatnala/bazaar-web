@@ -52,11 +52,13 @@
 /* Demo mode only: banner and disclaimer are pinned as one block, above the scrim, and dialogs keep clear of both. */
 .demo-foot { position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; }
 .demo-foot > .disclaimer { position: static; }
-.demo-banner { margin: 0; padding: 0.4rem 1rem; text-align: center; font: 600 0.85rem var(--font-ui); color: var(--ink); background: var(--amber-bg); border-top: 2px solid var(--amber); overflow-wrap: anywhere; }
+.demo-banner { margin: 0; padding: 0.4rem 1rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 0.75rem; text-align: center; font: 600 0.85rem var(--font-ui); color: var(--ink); background: var(--amber-bg); border-top: 2px solid var(--amber); overflow-wrap: anywhere; }
 .demo-banner p { margin: 0; }
+.demo-banner > p:not([role]) { flex-basis: 100%; }
 .demo-banner select { font: inherit; }
-:root:has(.demo-foot) { scroll-padding-bottom: 9rem; }
-body:has(.demo-foot) .ui-backdrop { padding-bottom: 9rem; }
+/* Room for the pinned block at 360 px: banner text, the scenario select and the unknown-scenario note, plus the disclaimer. */
+:root:has(.demo-foot) { --demo-foot-room: 11rem; scroll-padding-bottom: var(--demo-foot-room); }
+body:has(.demo-foot) .ui-backdrop { padding-bottom: var(--demo-foot-room); }
 body:has(.demo-foot) .ui-backdrop > .ui-modal { max-height: 100%; }
 body:has(.demo-foot) .shell-main { padding-bottom: 13rem; }
 .safety-alarm-checking { border: 1px solid var(--amber); border-radius: var(--radius); padding: 0.5rem 1.25rem; margin: 0.5rem 0 1rem; background: var(--amber-bg); font: 0.95rem var(--font-ui); }

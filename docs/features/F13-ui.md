@@ -42,6 +42,7 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 
 ## Demo mode scenarios (LIVE slices 45c, 45e)
 - `?demo=` or the banner's "Demo scenario" select: `normal`; `slow` (each answer 3 s late); `fail` (503 `demo_unavailable` on known `/api` routes except `GET /api/v1/auth/me`, unknown routes stay 501); `stale` (every `as_of` 20 minutes old, `data_delayed` true, every paper preview blocked as delayed); `expire` (a preview expires 15 s after it is answered, a listed approval 15 s after the first answer with its id).
+- Demo isolation (LIVE slice 49): MSW's `onUnhandledFrame` lets through only same-origin Vite dev sockets (`isViteDevSocket`: root path, same host, matching ws/wss); every other socket, `/api` and `/auth` included, errors. The owner checks HMR and reload in a browser at BZ-590.
 - Any other, empty or repeated value shows normal with "Unknown demo scenario: showing normal". The select changes the URL and reloads, which resets all demo state; nothing is stored in the browser.
 
 ## Disclaimer wording

@@ -1,6 +1,6 @@
 /**
- * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Approve, the kill switch and
- * the alarm answer from demo code. All figures are invented.
+ * Demo answers: a list of its own, built from the mock fixtures (which stay as they are). Ideas, the paper preview,
+ * approve, the kill switch and the alarm answer from demo code. All figures are invented.
  * The last handlers answer every other `/api` and `/auth` request, so none can leave the browser.
  */
 import { http, HttpResponse, type RequestHandler } from "msw";
