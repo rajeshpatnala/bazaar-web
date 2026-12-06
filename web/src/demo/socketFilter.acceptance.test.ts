@@ -50,12 +50,16 @@ describe("slice 49 demo socket filter", () => {
     const options = start.mock.calls[0]![0] as { onUnhandledFrame: unknown };
     // A blanket "bypass" or "warn" would let every socket through; a blanket "error" would break Vite HMR.
     expect(typeof options.onUnhandledFrame).toBe("function");
-    const handle = options.onUnhandledFrame as (frame: unknown, print: { warning(): void; error(): void }) => void;
+    // msw's real callback shape: one argument with the frame and the default strategies.
+    const handle = options.onUnhandledFrame as (a: {
+      frame: unknown;
+      defaults: { warn(): void; error(): void };
+    }) => void;
     const outcome = (url: string) => {
-      const print = { warning: vi.fn(), error: vi.fn() };
+      const print = { warn: vi.fn(), error: vi.fn() };
       let threw = false;
       try {
-        handle({ url: new URL(url) }, print);
+        handle({ frame: { protocol: "ws", data: { connection: { url: new URL(url) } } }, defaults: print });
       } catch {
         threw = true;
       }

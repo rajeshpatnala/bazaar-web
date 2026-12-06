@@ -9,3 +9,19 @@ export function startMode(env: DemoFlags): "demo" | "mock" | "none" {
   if (demoEnabled(env)) return "demo";
   return env.DEV && env.VITE_MOCK_API === "1" ? "mock" : "none";
 }
+
+/**
+ * The one socket demo mode lets through unhandled: Vite's own dev socket (HMR), same origin, root path.
+ * Everything else, `/api` and `/auth` included, is refused. Pure, so it is tested alone; it imports no msw.
+ */
+export function isViteDevSocket(url: string | URL, pageOrigin: string): boolean {
+  try {
+    const page = new URL(pageOrigin);
+    if (page.protocol !== "http:" && page.protocol !== "https:") return false;
+    const u = new URL(url);
+    if (u.protocol !== (page.protocol === "https:" ? "wss:" : "ws:")) return false;
+    return u.username === "" && u.password === "" && u.host === page.host && u.pathname === "/";
+  } catch {
+    return false;
+  }
+}

@@ -27,12 +27,12 @@ describe("slice 49 one checker", () => {
     );
   });
 
-  it.each([
+  it.each<[object, string]>([
     [{ capital: 100000 }, "a number for money"],
     [{ day_pnl: "-420" }, "money without 2 decimals"],
     [{ rows: [{ margin: 12.5 }] }, "an unknown number"],
     [{ rows: [{ cash_left: "12.5" }] }, "numeric text without 2 decimals"],
-  ])("ac493 demo_money_checker_shown_failing: refuses %j (%s)", (bad) => {
+  ])("ac493 demo_money_checker_shown_failing: refuses %j (%s)", (bad: object) => {
     expect(moneyProblems(bad).length).toBeGreaterThan(0);
   });
 

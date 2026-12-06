@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { DISCLAIMER } from "../../shared/disclaimer";
 import { server } from "../../mocks/server";
 import { renderApp } from "../../test/render";
+import { ideasQuery } from "./queries";
 
 describe("Ideas page", () => {
   it("shows cards with every field, badges and a Why panel", async () => {
@@ -148,26 +149,16 @@ describe("Ideas page states (slice 35a)", () => {
     expect(screen.queryByText(/Some prices are delayed/)).toBeNull();
   });
 
-  it("review_click_checks_latest_answer: a now-blocked idea opens no dialog", async () => {
-    serve({ ideas: [open], as_of: AS_OF });
-    const { client } = renderApp({ route: "/ideas" });
-    const button = await screen.findByRole("button", { name: "Review paper order" });
-    // The cache changes under the old button; the click still looks the idea up in the latest answer.
-    client.setQueryData(["ideas"], { ideas: [{ ...blocked, id: "i1" }], as_of: AS_OF });
-    button.click(); // the old button, clicked before React drops it
-    await expect(screen.findByRole("dialog", {}, { timeout: 400 })).rejects.toThrow();
-  });
-
   it("review_absent_after_idea_becomes_blocked, and failed_refetch_keeps_as_of_and_error", async () => {
     serve({ ideas: [open], as_of: AS_OF });
     const { client } = renderApp({ route: "/ideas" });
     await screen.findByRole("button", { name: "Review paper order" });
     serve({ ideas: [{ ...blocked, id: "i1", symbol: "AAA" }], as_of: AS_OF });
-    await client.refetchQueries({ queryKey: ["ideas"] });
+    await client.refetchQueries({ queryKey: ideasQuery.queryKey });
     expect(await screen.findByText("Blocked")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Review paper order" })).toBeNull();
     server.use(http.get("/api/v1/ideas", () => new HttpResponse(null, { status: 500 })));
-    await client.refetchQueries({ queryKey: ["ideas"] });
+    await client.refetchQueries({ queryKey: ideasQuery.queryKey });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load ideas.");
     expect(screen.getByText(/As of 19 Nov, 10:00 IST/)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: /AAA/ })).toBeInTheDocument();

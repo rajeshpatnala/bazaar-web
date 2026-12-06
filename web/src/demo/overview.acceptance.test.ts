@@ -3,15 +3,16 @@
 // demo dataset (AC-458, 464). No blocked idea or unknown figure yet (slice 35). Everything is read through the demo handlers.
 // The checkers return a list of problems, so each one is also shown failing on a broken copy (AC-464).
 import { readdirSync, readFileSync } from "node:fs";
-import { posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   allBodies,
   approvalTtlMs,
   isText,
   limitProblems,
+  moneyProblems,
   present,
   previewProblems,
+  sourceProblems,
 } from "./test/checkers";
 import { call, get, type Json, loadDemo, NOW } from "./test/demo";
 
@@ -41,41 +42,6 @@ function stateProblems({ ideas, overview, approvals, alarms, now }: States): str
   if (!left.some((ms) => ms >= 120_000)) out.push("no plain pending approval");
   if (alarms.length !== 1) out.push(`expected one alarm, got ${alarms.length}`);
   return out;
-}
-
-const MONEY = /^-?\d+\.\d{2}$/;
-const MONEY_KEYS = new Set([
-  "capital",
-  "day_pnl",
-  "entry",
-  "stop",
-  "target",
-  "max_loss",
-  "charges",
-  "total",
-]);
-/** The only JSON numbers a demo body may hold: counts, versions and a Problem's status. */
-const COUNT_KEYS = new Set([
-  "quantity",
-  "qty",
-  "open_positions",
-  "ideas_today",
-  "version",
-  "status",
-]);
-function moneyProblems(value: unknown, path = "$", key = ""): string[] {
-  if (MONEY_KEYS.has(key) && value !== null && !(typeof value === "string" && MONEY.test(value)))
-    return [`${path}: money must be a 2-decimal string, got ${JSON.stringify(value)}`];
-  if (typeof value === "number")
-    return COUNT_KEYS.has(key) ? [] : [`${path}: a number under "${key}"`];
-  if (typeof value === "string")
-    return /^-?\d+(\.\d+)?$/.test(value) && !MONEY.test(value) && key !== "version"
-      ? [`${path}: numeric text without 2 decimals: ${value}`]
-      : [];
-  if (typeof value !== "object" || value === null) return [];
-  return Object.entries(value).flatMap(([k, v]) =>
-    moneyProblems(v, `${path}.${k}`, Array.isArray(value) ? key : k),
-  );
 }
 
 const states = (b: Record<string, any>): States => ({
@@ -343,38 +309,11 @@ describe("slice 45b demo data sources", () => {
     );
   const read = (f: string) => readFileSync(`${dir}/${f}`, "utf8");
 
-  /** Only API types, the `web/src/mocks` fixtures and other demo modules; no way to any outside source. */
-  function sourceProblems(file: string, source: string): string[] {
-    const out: string[] = [];
-    const imports =
-      /(?:^|\n)\s*(?:import|export)\s+(type\s+)?(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']/g;
-    for (const m of source.matchAll(imports)) {
-      const spec = (m[2] ?? m[3])!;
-      const target = spec.startsWith(".") ? posix.join(dir, posix.dirname(file), spec) : spec;
-      const apiType = !!m[1] && /^src\/(api\/schema|features\/[\w-]+\/types)$/.test(target);
-      if (!apiType && !/^src\/(mocks|demo)\//.test(target)) out.push(`import ${spec}`);
-    }
-    const banned: [string, RegExp][] = [
-      ["fetch", /\bfetch\b/],
-      ["XMLHttpRequest", /XMLHttpRequest/],
-      ["WebSocket", /WebSocket/],
-      ["sendBeacon", /\bsendBeacon\b/],
-      ["EventSource", /\bEventSource\b/],
-      ["import.meta.glob", /import\.meta\.glob/],
-      [
-        "a path into data/",
-        /["'`]data\/|["'`](\.{1,2}\/)+(\.\.\/)data\/|\bdata\/[\w./-]*\.(json|csv|zip|parquet|db|sqlite)\b/,
-      ],
-      ["an absolute URL", /(https?|wss?):\/\//i],
-    ];
-    return [...out, ...banned.filter(([, re]) => re.test(source)).map(([name]) => name)];
-  }
-
   it("ac464 demo_data_has_no_outside_source", () => {
     expect(files()).toEqual(
       expect.arrayContaining(["ideas.ts", "overview.ts", "approvals.ts", "safety.ts"]),
     );
-    for (const f of files()) expect(sourceProblems(f, read(f)), f).toEqual([]);
+    for (const f of files()) expect(sourceProblems(`demo/samples/${f}`, read(f)), f).toEqual([]);
   });
 
   it("ac464 the source check reports each outside source", () => {
@@ -393,11 +332,11 @@ describe("slice 45b demo data sources", () => {
       'const p = "data/bhavcopy.csv";',
       'const u = "https://example.invalid/x";',
     ]) {
-      expect(sourceProblems("ideas.ts", bad), bad).not.toEqual([]);
+      expect(sourceProblems("demo/samples/ideas.ts", bad), bad).not.toEqual([]);
     }
     const fine =
       'import type { Idea } from "../../features/ideas/types";\nimport { ideasFixture } from "../../mocks/ideas";';
-    expect(sourceProblems("ideas.ts", fine)).toEqual([]);
+    expect(sourceProblems("demo/samples/ideas.ts", fine)).toEqual([]);
   });
 
   it('ac458 files holding money values say "invented for demo"', () => {
