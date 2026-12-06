@@ -1,5 +1,5 @@
 - [Findings table pipes](feedback_findings_table_pipes.md) — an unescaped `|` in a findings cell breaks the row (counts as open); use words or `\|`
 - [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set blocked; verify-fixes refuses SEC
 - [Verdict gate](feedback_verdict_gate.md) — merge-check needs exact APPROVE/PASS (APPROVE WITH MINORS fails since 12-03); deferring doesn't clear verdicts
-- [Plan OK hash](feedback_plan_ok_hash.md) — plan OK voided by any plan edit; use full plan id (LIVE-and-base-webapp), short id misses legacy OK
+- [Plan OK hash](feedback_plan_ok_hash.md) — plan OK voided by any plan edit; full plan id for OKs; `LIVE` for checklist B-lines
 - [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails
