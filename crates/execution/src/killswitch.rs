@@ -400,8 +400,10 @@ mod tests {
         let old = k.engage_count();
         r.fail_write.store(true, SeqCst);
         assert!(k.engage("user", "x").await.is_err());
-        let res = k.release_if(&old, PHRASE, "user").await;
-        assert_eq!(res, Err(ReleaseError::CountChanged));
+        assert_eq!(
+            k.release_if(&old, PHRASE, "u").await,
+            Err(ReleaseError::CountChanged)
+        );
         assert!(r.rows.lock().unwrap().is_empty());
         assert_eq!(k.admits(false).await, Err(ExecError::KillSwitch));
     }
