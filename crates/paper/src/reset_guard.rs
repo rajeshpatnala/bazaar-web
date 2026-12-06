@@ -238,6 +238,8 @@ mod tests {
         audits: Mutex<Vec<AuditRow>>,
         /// `AuditRepo::append` fails while set (the audit-first ordering test).
         fail_append: Mutex<bool>,
+        /// Another writer lands an audit row and a ledger line while the reset's audit append runs.
+        race_in_append: Mutex<bool>,
         calls: Mutex<Vec<&'static str>>,
         fail: Mutex<Option<&'static str>>,
         hang: Mutex<Option<&'static str>>,
@@ -376,12 +378,12 @@ mod tests {
             }
             let epoch = opening.epoch;
             // Audit first: a failure stores no line and no event.
-            AuditRepo::append(self, audit, chain).await?;
+            let own = AuditRepo::append(self, audit, chain).await?;
             let mut lines = self.0.lines.lock().unwrap();
             let mut events = self.0.events.lock().unwrap();
             let next = crate::session_fake::next_id(lines.iter(), &events);
             if expected_tail != lines.len() as u64 || opening.epoch != next {
-                self.0.audits.lock().unwrap().pop();
+                self.0.audits.lock().unwrap().retain(|r| r.seq != own.seq);
                 return Err(RepoError::Conflict);
             }
             events.push(epoch);
@@ -403,6 +405,23 @@ mod tests {
                 hash: [0; 32],
             };
             g.push(row.clone());
+            if *self.0.race_in_append.lock().unwrap() {
+                // A second writer: its audit row lands after ours, then a ledger line.
+                let seq = g.len() as u64 + 1;
+                g.push(AuditRow {
+                    seq,
+                    draft: AuditDraft {
+                        ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
+                        actor: "other".into(),
+                        kind: "note".into(),
+                        payload: "{}".into(),
+                    },
+                    prev_hash: [0; 32],
+                    hash: [0; 32],
+                });
+                drop(g);
+                self.0.push(1, "charge", "1", TUE);
+            }
             Ok(row)
         }
         async fn read_all(&self) -> Result<Vec<AuditRow>, RepoError> {
@@ -814,6 +833,31 @@ mod tests {
         r.refuses(ResetRule::BookNotFlat).await;
         *r.fake.book.lock().unwrap() = None;
         r.refuses(ResetRule::OpenLots).await;
+    }
+
+    /// RISK-246-5: a late `Conflict` withdraws only the reset's own audit row (by its seq), not
+    /// whichever row is last: a row from before and a row from another writer stay.
+    #[tokio::test]
+    async fn a_late_conflict_withdraws_only_its_own_audit_row() {
+        let r = Rig::new();
+        r.fake.audits.lock().unwrap().push(AuditRow {
+            seq: 1,
+            draft: AuditDraft {
+                ts_ist_rfc3339: format!("{TUE}T09:00:00+05:30"),
+                actor: "earlier".into(),
+                kind: "note".into(),
+                payload: "{}".into(),
+            },
+            prev_hash: [0; 32],
+            hash: [0; 32],
+        });
+        *r.fake.race_in_append.lock().unwrap() = true;
+        let conflict = AccountError::Ledger(RepoError::Conflict);
+        assert_eq!(r.reset().await, Err(conflict));
+        let (_, audits) = r.fake.snapshot();
+        let actors: Vec<&str> = audits.iter().map(|a| a.draft.actor.as_str()).collect();
+        assert_eq!(actors, ["earlier", "other"], "the reset's own row is gone");
+        assert!(audits.iter().all(|a| a.draft.kind != "paper_reset"));
     }
 
     #[tokio::test]
