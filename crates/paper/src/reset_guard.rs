@@ -368,9 +368,10 @@ mod tests {
                 return Err(RepoError::Conflict);
             }
             let epoch = opening.epoch;
+            // Audit first: a failure stores no line and no event.
+            AuditRepo::append(self, audit, chain).await?;
             self.0.events.lock().unwrap().push(epoch);
             self.0.lines.lock().unwrap().push(opening);
-            AuditRepo::append(self, audit, chain).await?;
             Ok(epoch)
         }
     }

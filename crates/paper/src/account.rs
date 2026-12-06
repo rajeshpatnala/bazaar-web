@@ -452,7 +452,10 @@ mod tests {
             // Lock order everywhere in this fake: epochs, then events.
             let mut g = self.0.epochs.lock().unwrap();
             crate::session_fake::check_append(&self.0.events.lock().unwrap(), &es)?;
-            let idx = usize::try_from(es[0].epoch - 1).unwrap();
+            let idx = usize::try_from(es[0].epoch)
+                .ok()
+                .and_then(|e| e.checked_sub(1));
+            let idx = idx.ok_or(RepoError::Conflict)?;
             g.get_mut(idx).ok_or(RepoError::Conflict)?.extend(es);
             Ok(())
         }

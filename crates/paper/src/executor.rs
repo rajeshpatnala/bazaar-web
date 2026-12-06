@@ -495,14 +495,15 @@ mod tests {
         async fn new_epoch(
             &self,
             o: LedgerEntry,
-            _: u64,
+            expected_tail: u64,
             _: bazaar_core::ports::AuditDraft,
             _: bazaar_core::ports::ChainFn,
         ) -> Result<u32, RepoError> {
             let mut g = lock(&self.epochs);
             let mut events = lock(&self.events);
             let n = crate::session_fake::next_id(g.iter().flatten(), &events);
-            if o.epoch != n || usize::try_from(n).unwrap() != g.len() + 1 {
+            let tail = g.iter().flatten().count() as u64;
+            if expected_tail != tail || o.epoch != n || usize::try_from(n).unwrap() != g.len() + 1 {
                 return Err(RepoError::Conflict);
             }
             g.push(vec![o]);
