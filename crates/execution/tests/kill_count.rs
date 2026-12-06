@@ -132,7 +132,7 @@ async fn failed_engage_write_still_counts() {
     assert_ne!(
         before,
         k.engage_count(),
-        "count bumped only after a good write"
+        "failed engage write did not bump count"
     );
     assert!(k.latch_flag().load(Ordering::SeqCst));
 }

@@ -1809,6 +1809,7 @@ mod tests {
         let eng = tokio::spawn(async move { h2.set_kill_switch(true, "u", "z").await });
         rel.await.unwrap().unwrap();
         eng.await.unwrap().unwrap();
+        assert_ne!(v, h.engage_count(), "engage landed after the release began");
         assert!(h.kill_switch_latched());
         assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
     }
