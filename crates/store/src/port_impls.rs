@@ -5,12 +5,12 @@
 //! caller's RFC 3339 IST string (the store reads no clock); a store approval of `expired` has
 //! no port meaning and reads as `Corrupt`.
 
-use bazaar_core::ports::{
-    ApprovalDecision, ApprovalRepo, AuditDraft, AuditRepo, AuditRow, ChainFn, KillSwitchRepo,
-    InstrumentHistoryRepo, InstrumentSnapshot, LedgerEntry, LedgerSince, OrderRecord, OrderRepo,
-    PaperLedgerRepo, RepoError,
-};
 use bazaar_core::instrument::Exchange;
+use bazaar_core::ports::{
+    ApprovalDecision, ApprovalRepo, AuditDraft, AuditRepo, AuditRow, ChainFn,
+    InstrumentHistoryRepo, InstrumentSnapshot, KillSwitchRepo, LedgerEntry, LedgerSince,
+    OrderRecord, OrderRepo, PaperLedgerRepo, RepoError,
+};
 use chrono::{DateTime, NaiveDate};
 use rust_decimal::Decimal;
 use sqlx::Row;
