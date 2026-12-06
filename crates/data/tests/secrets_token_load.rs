@@ -33,7 +33,8 @@ const TOKEN: &str = "TOKSENTINEL-load-77e1";
 
 /// Every "load must refuse" case, as (label, expected error, setup that leaves a dir `d`).
 type Setup = Box<dyn Fn(&Env)>;
-fn refused_cases() -> Vec<(&'static str, TokenError, Setup)> {
+/// (label, expected error, expected logged `rule=`, setup)
+fn refused_cases() -> Vec<(&'static str, TokenError, &'static str, Setup)> {
     let c = TokenError::Corrupt;
     let u = TokenError::Unavailable;
     let w = |body: Vec<u8>| -> Setup {
@@ -43,43 +44,42 @@ fn refused_cases() -> Vec<(&'static str, TokenError, Setup)> {
     };
     let json = |s: &'static str| w(s.as_bytes().to_vec());
     vec![
-        ("bad_json", c, json("not json at all")),
-        ("truncated", c, json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1","expires_a"#)),
-        ("empty_file", c, json("")),
-        ("version_0", c, json(r#"{"version":0,"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
-        ("version_2", c, json(r#"{"version":2,"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
-        ("blank_token", c, json(r#"{"version":1,"access_token":"   ","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
-        ("bad_expires_at", c, json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1","expires_at":"tomorrow"}"#)),
-        ("missing_expires_at", c, json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1"}"#)),
-        ("missing_version", c, json(r#"{"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
-        ("missing_access_token", c, json(r#"{"version":1,"expires_at":"2026-12-07T06:00:00+05:30"}"#)),
-        (
-            "over_4_kib",
-            c,
+        ("bad_json", c, "bad_json", json("not json at all")),
+        ("truncated", c, "bad_json", json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1","expires_a"#)),
+        ("empty_file", c, "bad_json", json("")),
+        ("version_0", c, "version", json(r#"{"version":0,"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("version_2", c, "version", json(r#"{"version":2,"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("blank_token", c, "blank_token", json(r#"{"version":1,"access_token":"   ","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("bad_expires_at", c, "bad_expires_at", json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1","expires_at":"tomorrow"}"#)),
+        ("missing_expires_at", c, "missing_field", json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1"}"#)),
+        ("missing_version", c, "missing_field", json(r#"{"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("missing_access_token", c, "missing_field", json(r#"{"version":1,"expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("over_4_kib",
+            c, "too_large",
             w({
                 let mut b = token_json(&"x".repeat(4200), EXPIRY_TEXT);
                 b.push(b'\n');
                 b
             }),
         ),
-        ("wide_file_0644", u, Box::new(|e: &Env| {
+        ("wide_file_0644", u, "file_mode", Box::new(|e: &Env| {
             put(&e.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o644);
         })),
-        ("wide_file_0660", u, Box::new(|e: &Env| {
+        ("wide_file_0660", u, "file_mode", Box::new(|e: &Env| {
             put(&e.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o660);
         })),
-        ("wide_dir_0755", u, Box::new(|e: &Env| {
+        ("wide_dir_0755", u, "dir_mode", Box::new(|e: &Env| {
             put(&e.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
             chmod(&e.dir, 0o755);
         })),
-        ("symlink_to_good_file", u, Box::new(|e: &Env| {
+        ("symlink_to_good_file", u, "symlink", Box::new(|e: &Env| {
             let t = put(e.tmp.path(), "elsewhere", &token_json(TOKEN, EXPIRY_TEXT), 0o600);
             symlink(t, e.dir.join(TOKEN_FILE)).unwrap();
         })),
-        ("symlink_dangling", u, Box::new(|e: &Env| {
+        ("symlink_dangling", u, "symlink", Box::new(|e: &Env| {
             symlink(e.tmp.path().join("nowhere"), e.dir.join(TOKEN_FILE)).unwrap();
         })),
-        ("token_is_a_directory", u, Box::new(|e: &Env| {
+        ("token_is_a_directory", u, "not_regular", Box::new(|e: &Env| {
             fs::create_dir(e.dir.join(TOKEN_FILE)).unwrap();
         })),
     ]
@@ -97,7 +97,7 @@ async fn ac43_no_file_is_none() {
 
 #[tokio::test]
 async fn ac43_corrupt_token_file_is_error_not_repaired() {
-    for (label, want, setup) in refused_cases().into_iter().filter(|(l, _, _)| {
+    for (label, want, _rule, setup) in refused_cases().into_iter().filter(|(l, _, _, _)| {
         !l.starts_with("wide_") && !l.starts_with("symlink") && *l != "token_is_a_directory"
     }) {
         let env = fresh();
@@ -169,7 +169,7 @@ async fn ac43_symlink_token_is_error() {
 
 #[tokio::test]
 async fn ac43_load_never_mutates() {
-    for (label, _want, setup) in refused_cases() {
+    for (label, _want, _rule, setup) in refused_cases() {
         let env = fresh();
         setup(&env);
         let dir_mode = mode_of(&env.dir);
@@ -238,4 +238,80 @@ fn ac44_store_source_has_no_wall_clock() {
     for banned in ["SystemTime", "Utc::now", "Local::now", "Instant::now", "SystemClock"] {
         assert!(!code.contains(banned), "secrets.rs reads the wall clock via {banned}");
     }
+}
+
+/// T12: every refusal is logged once with the file and the rule that refused it, so a wrong
+/// rule (version_2 refused as bad_json) fails here even though the category is the same.
+#[tokio::test]
+async fn ac43_every_refusal_names_its_rule_in_the_log() {
+    for (label, want, rule, setup) in refused_cases() {
+        let env = fresh();
+        setup(&env);
+        let (sink, _g) = capture_logs();
+        let got = store(&env.dir).load().await;
+        assert_eq!(got.err(), Some(want), "case {label}");
+        assert_one_rule(&sink, rule, label);
+        let text = sink.text();
+        assert!(!text.contains("TOKSENTINEL"), "case {label}: token in log: {text}");
+        chmod(&env.dir, 0o700);
+    }
+    if modes_enforced() {
+        let env = fresh();
+        put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o000);
+        let (sink, _g) = capture_logs();
+        assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Unavailable));
+        assert_one_rule(&sink, "io", "unreadable 0000");
+        chmod(&env.dir.join(TOKEN_FILE), 0o600);
+    }
+    // not UTF-8 (A3): Corrupt, rule not_utf8
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, b"\xff\xfe{\"version\":1}", 0o600);
+    let (sink, _g) = capture_logs();
+    assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Corrupt));
+    assert_one_rule(&sink, "not_utf8", "non-utf8");
+}
+
+/// T13 positive controls: narrower-than-0600/0700 modes load (ruling 5c); owner-exec, setuid,
+/// setgid and sticky on the file are refused.
+#[tokio::test]
+async fn ac43_narrow_modes_load_and_owner_exec_refused() {
+    let env = fresh();
+    let p = put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o400);
+    let t = store(&env.dir).load().await.unwrap().expect("0400 token file must load");
+    assert_eq!(t.secret().expose(), TOKEN);
+    assert_eq!(mode_of(&p), 0o400, "load must not chmod");
+
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+    chmod(&env.dir, 0o500);
+    let r = store(&env.dir).load().await;
+    chmod(&env.dir, 0o700);
+    assert!(r.unwrap().is_some(), "0500 dir must load");
+
+    for mode in [0o700, 0o4600, 0o2600, 0o1600] {
+        let env = fresh();
+        put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), mode);
+        let (sink, _g) = capture_logs();
+        assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Unavailable), "file {mode:o}");
+        assert_one_rule(&sink, "file_mode", &format!("file {mode:o}"));
+    }
+}
+
+/// A2: any valid RFC 3339 offset is accepted and normalised to IST. A3: unknown field ignored.
+#[tokio::test]
+async fn ac43_expiry_offset_normalised_and_extra_field_ignored() {
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, &token_json(TOKEN, "2026-12-07T00:30:00Z"), 0o600);
+    let t = store(&env.dir).load().await.unwrap().unwrap();
+    assert_eq!(t.expires_at(), expiry(), "Z value is the same instant");
+    assert_eq!(t.expires_at().timezone(), chrono_tz::Asia::Kolkata, "normalised to IST");
+
+    put(
+        &env.dir,
+        TOKEN_FILE,
+        format!(r#"{{"version":1,"access_token":"{TOKEN}","expires_at":"{EXPIRY_TEXT}","extra":"ignored"}}"#).as_bytes(),
+        0o600,
+    );
+    let t = store(&env.dir).load().await.unwrap().expect("unknown field tolerated");
+    assert_eq!(t.secret().expose(), TOKEN);
 }

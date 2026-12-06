@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
@@ -158,4 +159,59 @@ pub fn under_umask(mask: &str, test_name: &str, body: impl FnOnce()) {
         String::from_utf8_lossy(&out.stdout).contains("1 passed"),
         "child under umask {mask} ran no test (name wrong?)"
     );
+}
+
+/// In-memory log sink for `tracing_subscriber::fmt` (the log-capture tests).
+#[derive(Clone, Default)]
+pub struct Sink(pub Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
+    type Writer = Sink;
+    fn make_writer(&'a self) -> Sink {
+        self.clone()
+    }
+}
+
+impl Sink {
+    /// Captured log text with double quotes removed, so `rule="x"` and `rule=x` both read `rule=x`.
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap().replace('"', "")
+    }
+    /// Lines that carry a `rule=` field (one per refusal).
+    pub fn rule_lines(&self) -> Vec<String> {
+        self.text().lines().filter(|l| l.contains("rule=")).map(str::to_owned).collect()
+    }
+}
+
+/// Capture every tracing event on this thread until the guard drops. Use with a current-thread
+/// runtime (`#[tokio::test]` default) so awaited work logs on this thread.
+pub fn capture_logs() -> (Sink, tracing::subscriber::DefaultGuard) {
+    let sink = Sink::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(sink.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (sink.clone(), tracing::subscriber::set_default(sub))
+}
+
+/// Assert the log holds exactly one rule line, naming file `kite_token` and rule `rule`.
+pub fn assert_one_rule(sink: &Sink, rule: &str, ctx: &str) {
+    let lines = sink.rule_lines();
+    assert_eq!(lines.len(), 1, "{ctx}: want exactly one rule line, got {lines:?}");
+    assert!(lines[0].contains("file=kite_token"), "{ctx}: file not named: {}", lines[0]);
+    let want = format!("rule={rule}");
+    let rest = lines[0].split(&want).nth(1);
+    let exact = rest.is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    assert!(exact, "{ctx}: want {want}: {}", lines[0]);
 }

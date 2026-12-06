@@ -12,7 +12,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bazaar_core::ports::{TokenError, TokenStore};
 use bazaar_core::secret::{AccessToken, Secret};
@@ -109,6 +109,8 @@ fn body_of_temp_born_0600() {
     let dir = env.dir.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = Arc::clone(&stop);
+    let seen_n = Arc::new(AtomicUsize::new(0));
+    let seen_n2 = Arc::clone(&seen_n);
     let watcher = std::thread::spawn(move || {
         let mut seen = Vec::new();
         while !stop2.load(Ordering::SeqCst) {
@@ -117,6 +119,7 @@ fn body_of_temp_born_0600() {
                     if e.file_name() != TOKEN_FILE {
                         if let Ok(m) = fs::symlink_metadata(e.path()) {
                             seen.push(m.permissions().mode() & 0o777);
+                            seen_n2.fetch_add(1, Ordering::SeqCst);
                         }
                     }
                 }
@@ -126,11 +129,15 @@ fn body_of_temp_born_0600() {
     });
     let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let s = store(&env.dir);
-    for i in 0..300 {
+    // at least 300 saves, then keep going (capped) until the watcher has caught a temp
+    let mut i = 0;
+    while i < 300 || (seen_n.load(Ordering::SeqCst) == 0 && i < 20_000) {
         rt.block_on(s.save(&tok(&format!("TOKSENTINEL-t{i}"), expiry()))).unwrap();
+        i += 1;
     }
     stop.store(true, Ordering::SeqCst);
     let seen = watcher.join().unwrap();
+    assert!(!seen.is_empty(), "watcher never saw a temp in {i} saves: the test proved nothing");
     assert!(seen.iter().all(|m| *m == 0o600), "temp seen with modes {seen:o?}");
 }
 
@@ -188,6 +195,21 @@ async fn ac42_stale_temp_file_does_not_leak_mode() {
 async fn ac42_two_saves_never_mix() {
     let env = fresh();
     let s = Arc::new(store(&env.dir));
+    never_mix(&env, Arc::clone(&s), Arc::clone(&s)).await;
+}
+
+/// Ruling 6: the save lock is process-wide, so two store instances on one dir never mix either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ac42_two_instances_same_dir_never_mix() {
+    let env = fresh();
+    let (a, b) = (Arc::new(store(&env.dir)), Arc::new(store(&env.dir)));
+    never_mix(&env, a, b).await;
+}
+
+async fn never_mix(env: &Env, store_a: Arc<FileTokenStore>, store_b: Arc<FileTokenStore>) {
+    let s = Arc::clone(&store_a);
+    // the file must exist before the reader starts, so it cannot read nothing for lack of a file
+    s.save(&tok("TOKSENTINEL-AAAAAAAAAAAAAAAA", ist(2026, 12, 7, 6, 0, 0))).await.unwrap();
     let exp_a = ist(2026, 12, 7, 6, 0, 0);
     let exp_b = ist(2026, 12, 8, 6, 0, 0);
     let (tok_a, tok_b) = ("TOKSENTINEL-AAAAAAAAAAAAAAAA", "TOKSENTINEL-BBBBBBBBBBBBBBBBBBBBBBBB");
@@ -211,8 +233,7 @@ async fn ac42_two_saves_never_mix() {
     });
 
     let mut hs = Vec::new();
-    for (t, e) in [(tok_a, exp_a), (tok_b, exp_b)] {
-        let s = Arc::clone(&s);
+    for (t, e, s) in [(tok_a, exp_a, store_a), (tok_b, exp_b, store_b)] {
         hs.push(tokio::spawn(async move {
             for _ in 0..50 {
                 s.save(&tok(t, e)).await.unwrap();
@@ -223,10 +244,87 @@ async fn ac42_two_saves_never_mix() {
         h.await.unwrap();
     }
     stop.store(true, Ordering::SeqCst);
-    reader.await.unwrap();
+    let reads = reader.await.unwrap();
+    assert!(reads > 0, "reader never read the token: the test proved nothing");
 
     let back = s.load().await.unwrap().unwrap();
     let pair = (back.secret().expose().to_owned(), back.expires_at());
     assert!(pair == (tok_a.to_owned(), exp_a) || pair == (tok_b.to_owned(), exp_b), "{pair:?}");
     assert_eq!(names(&env.dir), vec![TOKEN_FILE.to_owned()], "no temp left");
+}
+
+#[test]
+fn ac42_temp_name_is_fixed() {
+    assert_eq!(TEMP_FILE, "kite_token.tmp", "ruling 4: fixed temp name, taken only under the save lock");
+}
+
+/// Ruling 5a: a planted symlink at `kite_token` is replaced by the rename; the target is untouched.
+#[tokio::test]
+async fn ac42_save_replaces_symlink_token_target_untouched() {
+    let env = fresh();
+    let target = put(env.tmp.path(), "elsewhere", b"PRECIOUS", 0o644);
+    let mtime = fs::metadata(&target).unwrap().modified().unwrap();
+    symlink(&target, env.dir.join(TOKEN_FILE)).unwrap();
+
+    let s = store(&env.dir);
+    s.save(&tok("TOKSENTINEL-d1", expiry())).await.unwrap();
+
+    assert_eq!(fs::read(&target).unwrap(), b"PRECIOUS", "write-through to the symlink target");
+    assert_eq!(mode_of(&target), 0o644);
+    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), mtime);
+    let f = env.dir.join(TOKEN_FILE);
+    assert!(fs::symlink_metadata(&f).unwrap().file_type().is_file(), "link replaced by a regular file");
+    assert_eq!(mode_of(&f), 0o600);
+    assert_eq!(names(&env.dir), vec![TOKEN_FILE.to_owned()]);
+    assert_eq!(s.load().await.unwrap().unwrap().secret().expose(), "TOKSENTINEL-d1");
+}
+
+/// Ruling 5a: token path is a directory: `Unavailable`, temp cleaned, directory untouched.
+#[tokio::test]
+async fn ac42_save_over_directory_token_refused_and_cleaned() {
+    let env = fresh();
+    let d = env.dir.join(TOKEN_FILE);
+    fs::create_dir(&d).unwrap();
+    put(&d, "inner", b"KEEP", 0o600);
+    let before = snapshot(&d);
+    let r = store(&env.dir).save(&tok("TOKSENTINEL-d2", expiry())).await;
+    assert_eq!(r.unwrap_err(), TokenError::Unavailable);
+    assert!(fs::symlink_metadata(&d).unwrap().is_dir(), "directory kept");
+    assert_eq!(snapshot(&d), before, "directory content untouched");
+    assert_eq!(names(&env.dir), vec![TOKEN_FILE.to_owned()], "temp must be cleaned up");
+}
+
+/// Ruling 4: a stale temp that is a directory is refused, nothing else is created.
+#[tokio::test]
+async fn ac42_stale_temp_directory_refused() {
+    let env = fresh();
+    fs::create_dir(env.dir.join(TEMP_FILE)).unwrap();
+    let r = store(&env.dir).save(&tok("TOKSENTINEL-d3", expiry())).await;
+    assert_eq!(r.unwrap_err(), TokenError::Unavailable);
+    assert!(!env.dir.join(TOKEN_FILE).exists(), "refused save must not create the token");
+    assert!(fs::symlink_metadata(env.dir.join(TEMP_FILE)).unwrap().is_dir());
+}
+
+/// T12 for save: refusals log one rule line naming the file; never the token.
+#[tokio::test]
+async fn ac42_save_refusals_name_their_rule_in_the_log() {
+    let env = fresh();
+    chmod(&env.dir, 0o755);
+    let (sink, g) = capture_logs();
+    assert_eq!(store(&env.dir).save(&tok("TOKSENTINEL-e1", expiry())).await.unwrap_err(), TokenError::Unavailable);
+    assert_one_rule(&sink, "dir_mode", "wide dir");
+    assert!(!sink.text().contains("TOKSENTINEL"));
+    drop(g);
+    chmod(&env.dir, 0o700);
+
+    if modes_enforced() {
+        let env = fresh();
+        chmod(&env.dir, 0o500);
+        let (sink, _g) = capture_logs();
+        let r = store(&env.dir).save(&tok("TOKSENTINEL-e2", expiry())).await;
+        chmod(&env.dir, 0o700);
+        assert_eq!(r.unwrap_err(), TokenError::Unavailable);
+        assert_one_rule(&sink, "io", "read-only dir");
+        assert!(!sink.text().contains("TOKSENTINEL"));
+    }
 }

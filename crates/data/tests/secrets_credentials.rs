@@ -125,3 +125,56 @@ fn ac41_symlink_credential_refused() {
     assert_eq!(err.kind(), K::Symlink, "{err}");
     assert_eq!(snapshot(&env.dir).len(), 2, "target dir untouched");
 }
+
+/// Ruling 8: a root runner silently skips every mode test; in CI that must fail instead.
+#[test]
+fn ci_modes_enforced() {
+    if std::env::var_os("CI").is_some() {
+        assert!(modes_enforced(), "CI runs as root or on a filesystem that ignores modes: mode tests would be skipped");
+    }
+}
+
+/// T1-T4 additions: creds dir missing, key file 0000 (unreadable), 0700 (owner-exec) refused,
+/// 0400 accepted, dir 0500 accepted.
+#[test]
+fn ac41_missing_dir_unreadable_exec_and_narrow_modes() {
+    let env = fresh();
+    let ghost = env.tmp.path().join("ghost");
+    let err = read_credentials(&ghost).expect_err("missing dir must refuse");
+    assert_eq!(err.kind(), K::Missing, "{err}");
+    assert_eq!(err.file(), KEY_FILE, "{err}");
+    assert!(!ghost.exists(), "must not create the directory");
+
+    // A5: a regular file where the directory should be: refused, naming a credential file
+    let plain = put(env.tmp.path(), "plain_file", b"x\n", 0o600);
+    let err = read_credentials(&plain).expect_err("a file where the dir should be must refuse");
+    assert!(err.file() == KEY_FILE || err.file() == SECRET_FILE, "names a credential file: {err}");
+
+    // owner-exec on a credential file is refused (ruling 5c)
+    let env = fresh();
+    good_pair(&env);
+    chmod(&env.dir.join(KEY_FILE), 0o700);
+    refused(&env, K::FileMode, KEY_FILE);
+
+    // 0400 file and 0500 dir are accepted
+    let env = fresh();
+    good_pair(&env);
+    chmod(&env.dir.join(KEY_FILE), 0o400);
+    chmod(&env.dir.join(SECRET_FILE), 0o400);
+    chmod(&env.dir, 0o500);
+    let r = read_credentials(&env.dir);
+    chmod(&env.dir, 0o700);
+    let c = r.expect("0400 files in a 0500 dir must load");
+    assert_eq!(c.api_key().expose(), KEY);
+
+    // unreadable 0000 file: refused (not a mode refusal; the read itself fails), no secret shown
+    if modes_enforced() {
+        let env = fresh();
+        good_pair(&env);
+        chmod(&env.dir.join(KEY_FILE), 0o000);
+        let err = read_credentials(&env.dir).expect_err("0000 file must refuse");
+        assert_eq!(err.file(), KEY_FILE, "{err}");
+        assert!(!format!("{err} | {err:?}").contains(KEY));
+        chmod(&env.dir.join(KEY_FILE), 0o600);
+    }
+}
