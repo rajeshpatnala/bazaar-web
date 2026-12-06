@@ -428,3 +428,74 @@ fn ac10_port_doc_says_no_row_means_no_evidence() {
         .to_lowercase();
     assert!(src.contains("no row = no evidence"), "doc line missing");
 }
+
+// ---- developer additions (pre-pr review) ----------------------------------------------------
+
+#[test]
+fn label_and_reason_caps_name_their_field() {
+    use bazaar_core::backtest_run::{MAX_LABEL_LEN, MAX_REASONS};
+    let mut ok = base();
+    ok.strategy_id = "x".repeat(MAX_LABEL_LEN);
+    assert!(BacktestRunRecord::new(ok, &clock()).is_ok());
+    let mut i = base();
+    i.strategy_id = "x".repeat(MAX_LABEL_LEN + 1);
+    refused_naming(i, "strategy_id");
+    let mut i = base();
+    i.universe = "x".repeat(MAX_LABEL_LEN + 1);
+    refused_naming(i, "universe");
+    let mut i = base();
+    i.verdict = Verdict::Fail {
+        reasons: vec!["r".into(); MAX_REASONS + 1],
+    };
+    refused_naming(i, "verdict");
+    let mut i = base();
+    i.verdict = Verdict::Fail {
+        reasons: vec!["ok".into(), " ".into()],
+    };
+    refused_naming(i, "verdict");
+}
+
+#[test]
+fn plain_run_with_an_assessed_verdict_names_verdict() {
+    let mut i = base();
+    i.kind = RunKind::Plain;
+    i.folds = vec![];
+    i.verdict = Verdict::Fail {
+        reasons: vec!["x".into()],
+    };
+    refused_naming(i, "verdict");
+}
+
+#[test]
+fn duplicate_or_out_of_order_fold_index_names_folds() {
+    for (a, b) in [(1, 1), (2, 1)] {
+        let mut i = base();
+        i.folds = vec![
+            fold(a, d(2024, 1, 1), d(2024, 2, 1)),
+            fold(b, d(2024, 3, 1), d(2024, 4, 1)),
+        ];
+        refused_naming(i, "folds");
+    }
+}
+
+#[test]
+fn from_stored_keeps_the_stored_time_and_validates_like_new() {
+    let at = Kolkata.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
+    let r = BacktestRunRecord::from_stored(base(), at).unwrap();
+    assert_eq!(r.created_at(), at);
+    let mut bad = base();
+    bad.universe = String::new();
+    assert_eq!(
+        BacktestRunRecord::from_stored(bad, at).unwrap_err().field(),
+        "universe"
+    );
+}
+
+#[test]
+fn over_cap_params_text_is_not_echoed_in_the_error() {
+    let mut i = base();
+    i.params_text = "SECRETPARAMS".repeat(MAX_PARAMS_TEXT_LEN);
+    let e = BacktestRunRecord::new(i, &clock()).unwrap_err();
+    assert!(!e.to_string().contains("SECRETPARAMS"));
+    assert!(e.to_string().len() < 200);
+}
