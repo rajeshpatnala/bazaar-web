@@ -314,17 +314,9 @@ impl BacktestRunRecord {
                 return Err(RunRecordError::new("folds", "fold outside the data range"));
             }
         }
-        if input.kind == RunKind::WalkForward {
-            let sum = input
-                .folds
-                .iter()
-                .try_fold(0_u32, |a, f| a.checked_add(f.trades));
-            if sum != Some(input.pooled.trades) {
-                return Err(RunRecordError::new(
-                    "pooled",
-                    "trades differ from the fold sum",
-                ));
-            }
+        let fold_sum: u64 = input.folds.iter().map(|f| u64::from(f.trades)).sum();
+        if input.kind == RunKind::WalkForward && fold_sum != u64::from(input.pooled.trades) {
+            return Err(RunRecordError::new("pooled", "trades differ from fold sum"));
         }
         if input.charges == ChargesRange::NoneLevied && input.pooled.trades > 0 {
             return Err(RunRecordError::new(
