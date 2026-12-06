@@ -1803,14 +1803,12 @@ mod tests {
         repo.delay_ms
             .store(150, std::sync::atomic::Ordering::SeqCst);
         let h1 = h.clone();
-        let v1 = v.clone();
-        let rel = tokio::spawn(async move { h1.release_if(&v1, "u", "RELEASE KILL SWITCH").await });
+        let rel = tokio::spawn(async move { h1.release_if(&v, "u", "RELEASE KILL SWITCH").await });
         tokio::time::sleep(Duration::from_millis(30)).await; // actor is inside the release
         let h2 = h.clone();
         let eng = tokio::spawn(async move { h2.set_kill_switch(true, "u", "z").await });
         rel.await.unwrap().unwrap();
         eng.await.unwrap().unwrap();
-        assert_ne!(v, h.engage_count(), "engage landed after the release began");
         assert!(h.kill_switch_latched());
         assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
     }

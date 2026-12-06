@@ -258,9 +258,7 @@ where
         KillSwitchInitError::PhraseTooShort => {
             ExecError::InvalidInput("kill switch release phrase too short")
         }
-        KillSwitchInitError::NoRandomness => ExecError::InvalidInput(
-            "startup: the OS random source (getrandom) is unavailable for the kill switch boot id",
-        ),
+        KillSwitchInitError::NoRandomness => ExecError::InvalidInput("OS random source missing"),
     })?;
     let breaker = DailyLossBreaker::new(
         ports.pnl,
