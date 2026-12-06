@@ -85,11 +85,8 @@ fn ac35_loader_rejects_a_missing_key() {
     let full = keys(3, 500, 8000, 64);
     for key in KEYS {
         let prefix = format!("{key} ");
-        let text: String = full
-            .lines()
-            .filter(|l| !l.starts_with(&prefix))
-            .map(|l| format!("{l}\n"))
-            .collect();
+        let kept: Vec<&str> = full.lines().filter(|l| !l.starts_with(&prefix)).collect();
+        let text = kept.join("\n");
         assert!(!ok(&text), "missing {key} must be rejected");
     }
 }
