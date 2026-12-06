@@ -232,6 +232,9 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         lines: Mutex<Vec<LedgerEntry>>,
+        /// Session of each `opened` event in event order; the last is active. `push_at` adds
+        /// one when a session's first line lands; `forge_event` adds one by hand.
+        events: Mutex<Vec<u32>>,
         audits: Mutex<Vec<AuditRow>>,
         calls: Mutex<Vec<&'static str>>,
         fail: Mutex<Option<&'static str>>,
@@ -269,7 +272,15 @@ mod tests {
         fn push(&self, epoch: u32, kind: &str, amount: &str, date: &str) {
             self.push_at(epoch, kind, amount, &format!("{date}T10:00:00+05:30"));
         }
+        /// Test hook: an event for an existing session (the forged lower-active case).
+        fn forge_event(&self, session: u32) {
+            self.events.lock().unwrap().push(session);
+        }
         fn push_at(&self, epoch: u32, kind: &str, amount: &str, ts: &str) {
+            let new_session = !self.lines.lock().unwrap().iter().any(|l| l.epoch == epoch);
+            if new_session {
+                self.forge_event(epoch);
+            }
             self.lines.lock().unwrap().push(LedgerEntry {
                 epoch,
                 kind: kind.into(),
@@ -298,6 +309,11 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn fake_active_session_follows_latest_event() {
+        Rig::new().follows_latest_event().await;
+    }
+
     /// The guard's deadline in these tests.
     const TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -309,6 +325,7 @@ mod tests {
             self.append_many(vec![e]).await
         }
         async fn append_many(&self, es: Vec<LedgerEntry>) -> Result<(), RepoError> {
+            crate::session_fake::check_append(&self.0.events.lock().unwrap(), &es)?;
             self.0.lines.lock().unwrap().extend(es);
             Ok(())
         }
@@ -320,12 +337,8 @@ mod tests {
                 self.0.read("current_epoch").await?;
             }
             let lines = self.0.lines.lock().unwrap();
-            let max = lines.iter().map(|l| l.epoch).max();
-            Ok(lines
-                .iter()
-                .filter(|l| Some(l.epoch) == max)
-                .cloned()
-                .collect())
+            let events = self.0.events.lock().unwrap();
+            Ok(crate::session_fake::current(lines.iter(), &events))
         }
         async fn lines_since(&self, day: NaiveDate) -> Result<LedgerSince, RepoError> {
             // Rows and tail are one snapshot, taken before anything lands "during" the read.
@@ -347,10 +360,16 @@ mod tests {
             audit: AuditDraft,
             chain: ChainFn,
         ) -> Result<u32, RepoError> {
-            if expected_tail != self.0.lines.lock().unwrap().len() as u64 {
+            let next = {
+                let (lines, events) = (self.0.lines.lock().unwrap(), self.0.events.lock().unwrap());
+                crate::session_fake::next_id(lines.iter(), &events)
+            };
+            if expected_tail != self.0.lines.lock().unwrap().len() as u64 || opening.epoch != next
+            {
                 return Err(RepoError::Conflict);
             }
             let epoch = opening.epoch;
+            self.0.events.lock().unwrap().push(epoch);
             self.0.lines.lock().unwrap().push(opening);
             AuditRepo::append(self, audit, chain).await?;
             Ok(epoch)
@@ -458,6 +477,46 @@ mod tests {
             let before = self.fake.snapshot();
             assert_eq!(self.reset().await, Err(AccountError::ResetRefused(rule)));
             assert_eq!(self.fake.snapshot(), before);
+        }
+        /// AC-46 / AC-15: P#2 has the highest epoch, P#1 the latest event.
+        async fn follows_latest_event(&self) {
+            self.fake.push(1, "charge", "-60000", MON);
+            self.fake.push(2, "opening", "100000", TUE);
+            let repo = Shared(self.fake.clone());
+            assert_eq!(repo.current_epoch().await.unwrap().len(), 1, "P#2 is active");
+            self.fake.forge_event(1);
+            let held = repo.current_epoch().await.unwrap();
+            assert_eq!(held.len(), 2, "P#1: opening and charge");
+            assert!(held.iter().all(|e| e.epoch == 1));
+            let before = self.fake.snapshot();
+            let line = |epoch| LedgerEntry {
+                epoch,
+                kind: "charge".into(),
+                amount: Decimal::from(-1),
+                ref_id: None,
+                ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
+            };
+            assert_eq!(repo.append_many(vec![line(2)]).await, Err(RepoError::Conflict));
+            let mixed = repo.append_many(vec![line(1), line(2)]).await;
+            assert_eq!(mixed, Err(RepoError::Conflict));
+            assert_eq!(self.fake.snapshot(), before);
+            let audit = AuditDraft {
+                ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
+                actor: "t".into(),
+                kind: "paper_reset".into(),
+                payload: "{}".into(),
+            };
+            let tail = before.0.len() as u64;
+            let chain: ChainFn = |p, _, _| *p;
+            let mut opening = line(2);
+            opening.kind = "opening".into();
+            let again = repo.new_epoch(opening, tail, audit.clone(), chain).await;
+            assert_eq!(again, Err(RepoError::Conflict), "id must be max + 1");
+            assert_eq!(self.fake.snapshot(), before);
+            let mut three = line(3);
+            three.kind = "opening".into();
+            assert_eq!(repo.new_epoch(three, tail, audit, chain).await, Ok(3));
+            assert_eq!(repo.current_epoch().await.unwrap().len(), 1, "P#3 now active");
         }
         async fn passes(&self) {
             let tail = self.fake.lines.lock().unwrap().len() as u64;

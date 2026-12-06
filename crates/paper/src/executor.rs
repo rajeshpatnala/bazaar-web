@@ -453,21 +453,38 @@ mod tests {
     use bazaar_execution::audit::verify_chain;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Epoch groups in creation order plus the session events (last = active): the rule of
+    /// `SqliteStore` after 2b2, via `session_fake`.
     #[derive(Default, Clone)]
-    struct Ledger(Arc<Mutex<Vec<Vec<LedgerEntry>>>>);
+    struct Ledger {
+        epochs: Arc<Mutex<Vec<Vec<LedgerEntry>>>>,
+        events: Arc<Mutex<Vec<u32>>>,
+    }
+    impl Ledger {
+        /// Test hook: an event for an existing session (the forged lower-active case).
+        fn forge_event(&self, session: u32) {
+            lock(&self.events).push(session);
+        }
+    }
     impl PaperLedgerRepo for Ledger {
         async fn append(&self, e: LedgerEntry) -> Result<(), RepoError> {
             self.append_many(vec![e]).await
         }
         async fn append_many(&self, es: Vec<LedgerEntry>) -> Result<(), RepoError> {
-            lock(&self.0)
-                .last_mut()
+            crate::session_fake::check_append(&lock(&self.events), &es)?;
+            let idx = usize::try_from(es[0].epoch - 1).map_err(|_| RepoError::Conflict)?;
+            lock(&self.epochs)
+                .get_mut(idx)
                 .ok_or(RepoError::Conflict)?
                 .extend(es);
             Ok(())
         }
         async fn current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
-            Ok(lock(&self.0).last().cloned().unwrap_or_default())
+            let g = lock(&self.epochs);
+            Ok(crate::session_fake::current(
+                g.iter().flatten(),
+                &lock(&self.events),
+            ))
         }
         async fn lines_since(
             &self,
@@ -482,9 +499,15 @@ mod tests {
             _: bazaar_core::ports::AuditDraft,
             _: bazaar_core::ports::ChainFn,
         ) -> Result<u32, RepoError> {
-            let mut g = lock(&self.0);
+            let mut g = lock(&self.epochs);
+            let mut events = lock(&self.events);
+            let n = crate::session_fake::next_id(g.iter().flatten(), &events);
+            if o.epoch != n || usize::try_from(n).unwrap() != g.len() + 1 {
+                return Err(RepoError::Conflict);
+            }
             g.push(vec![o]);
-            Ok(u32::try_from(g.len()).unwrap())
+            events.push(n);
+            Ok(n)
         }
     }
 
@@ -619,7 +642,59 @@ mod tests {
     }
 
     fn cnt(r: &Rig) -> usize {
-        lock(&r.ledger.0).last().unwrap().len()
+        lock(&r.ledger.epochs).last().unwrap().len()
+    }
+
+    fn line(epoch: u32, kind: &str, amount: &str) -> LedgerEntry {
+        LedgerEntry {
+            epoch,
+            kind: kind.into(),
+            amount: d(amount),
+            ref_id: None,
+            ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
+        }
+    }
+
+    fn sizes(l: &Ledger) -> (usize, usize) {
+        let g = lock(&l.epochs);
+        (g[0].len(), g[1].len())
+    }
+
+    /// AC-46 / AC-15: P#2 has the highest epoch, P#1 the latest event: reads follow P#1, an
+    /// append to P#2 is `Conflict` and writes nothing, a wrong new id is `Conflict`.
+    #[tokio::test]
+    async fn fake_active_session_follows_latest_event() {
+        let r = rig("100000").await;
+        let l = &r.ledger;
+        l.append(line(1, "charge", "-60000")).await.unwrap();
+        let draft = AuditDraft {
+            ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
+            actor: "t".into(),
+            kind: "paper_reset".into(),
+            payload: "{}".into(),
+        };
+        let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+        let wrong = l
+            .new_epoch(line(5, "opening", "100000"), 0, draft.clone(), chain)
+            .await;
+        assert_eq!(wrong, Err(RepoError::Conflict));
+        let two = l
+            .new_epoch(line(2, "opening", "100000"), 0, draft, chain)
+            .await;
+        assert_eq!(two, Ok(2));
+        assert_eq!(l.current_epoch().await.unwrap().len(), 1, "P#2 active");
+        l.forge_event(1);
+        let held = l.current_epoch().await.unwrap();
+        assert_eq!(held.len(), 2, "P#1 is active: opening and charge");
+        assert!(held.iter().all(|e| e.epoch == 1));
+        let before = sizes(l);
+        let refused = l.append(line(2, "charge", "-1")).await;
+        assert_eq!(refused, Err(RepoError::Conflict));
+        let mixed = l
+            .append_many(vec![line(1, "charge", "-1"), line(2, "charge", "-1")])
+            .await;
+        assert_eq!(mixed, Err(RepoError::Conflict));
+        assert_eq!(sizes(l), before);
     }
 
     async fn tick_at(r: &Rig, price: &str, vol: u64, s: u32) -> TickOutcome {
