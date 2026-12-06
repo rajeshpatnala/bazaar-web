@@ -295,10 +295,7 @@ impl BacktestRunRecord {
             ));
         }
         if input.folds.windows(2).any(|w| w[0].oos_to >= w[1].oos_from) {
-            return Err(RunRecordError::new(
-                "folds",
-                "windows overlap or out of order",
-            ));
+            return Err(RunRecordError::new("folds", "windows overlap"));
         }
         if input.kind == RunKind::Plain && input.verdict != Verdict::NotAssessed {
             return Err(RunRecordError::new(
@@ -319,10 +316,7 @@ impl BacktestRunRecord {
             return Err(RunRecordError::new("pooled", "trades differ from fold sum"));
         }
         if input.charges == ChargesRange::NoneLevied && input.pooled.trades > 0 {
-            return Err(RunRecordError::new(
-                "charges",
-                "none levied but trades exist",
-            ));
+            return Err(RunRecordError::new("charges", "none levied, has trades"));
         }
         match &input.verdict {
             Verdict::NotAssessed => {}
