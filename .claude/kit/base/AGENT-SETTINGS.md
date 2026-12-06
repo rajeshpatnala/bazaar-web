@@ -127,6 +127,10 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 | `work_mode` | `worktrees` | `worktrees`: developers run in parallel, each in its own git worktree. `in-place`: one developer at a time in your checkout, for repos where worktrees fail. `just preflight` recommends one; switch with `just work-mode in-place` |
 | `max_review_rounds` | 3 | Fix-and-recheck rounds before the manager asks you; merge-check refuses a PR past it until you OK the extra rounds (the manager asks for "up to round N"; `just owner-ok rounds <pr> --quote "<your reply>"`); `-` = no limit |
 | `max_slice_changed_lines` | 500 | Largest piece of work one developer gets |
+| `risky_slice_max_lines` | 300 | Lower limit for a slice marked live path or touching money/live-trading paths (the safety reviewers' paths); owner, 2026-12-06 |
+| `approve_with_minors` | `pass` | `pass`: "APPROVE WITH MINORS" (PASS / SIGN-OFF WITH MINORS) counts as approving; its open minor points go to the backlog. Security and safety points still block. `block`: as before |
+| `light_rounds_count` | `no` | `no`: a review round that re-checked only docs, tests, nothing, or only nit/minor points doesn't count toward `max_review_rounds`. `yes`: every round counts |
+| `lead_approves_low_risk` | `yes` | `yes`: low-risk changes are the tech lead's to approve after review: docs, dev shortcuts, package version updates, and CI-only changes once the security review passed. Money, risk, security, live trading, rule files, new dependencies and plans stay yours. Nothing merges automatically |
 | `small_max_files` | 3 | Work touching at most this many files in one area is size S: no plan, one developer, gate only |
 | `checkpoint_commits` | `yes` | Developers commit on their feature branch each time the gate passes, so "undo that step" is a `git revert`, not another agent run |
 | `reuse_roles` | `tech-lead, architect` (+ the kit's consulting agents) | agent names, comma-separated | Agents the manager continues instead of relaunching; a hook blocks the first fresh launch within `reuse_window_minutes` (90) and names the warm agent |
@@ -185,7 +189,10 @@ Check what a PR will get: `just review-plan <pr>`.
 | `worktree_build_copy` | `target` | folder names, comma-separated, or `-` | Build folders a new worktree gets as an instant, space-free copy of the main checkout's before its first build (APFS on a Mac, reflink on Linux; elsewhere nothing happens). Only `target`, `node_modules` or `dist` |
 | `worktree_idle_hours` | 2 | number | Automatic worktree cleanup only removes a worktree unused for this many hours; locked ones and ones git can't read are always kept |
 | `early_start` | `yes` | `yes`, `no` | A slice may start while the slice it builds on is in review, once that one passed its pre-PR check; it opens its PR only after that slice merged and `just catch-up` moved it on top |
-| `parallel_tests` | `on` | `on`, `off` | A tester writes the slice's acceptance tests from its criteria while the developer builds it; the developer takes them (`just take-tests`) and must pass them; about one extra tester run per slice |
+| `parallel_tests` | `off` | `on`, `off` | A tester writes the slice's acceptance tests from its criteria while the developer builds it; the developer takes them (`just take-tests`) and must pass them. Off when `tests_first` is `team` (never developer and tester at the same time; owner, 2026-12-06) |
+| `tests_first` | `team` | `team`, `off` | `team`: before a developer starts, the tester and the slice's reviewers build the tests together in one shared list (`just test-list`), each signs it, and only then is the developer launched (the launch hook checks). The developer's questions go to the same list; the same reviewers review the code once at the end (pass/fail) |
+| `owner_remind_idle_hours` | 24 | number | A question that holds back no work is mentioned to you at most this often (holding ones: `owner_remind_hours`) |
+| `offline_mode` | `approved-work` | `approved-work`, `off` | While you are away (`just offline on --until <when>`), the team keeps building slices of plans you approved, does research and merges what the tech lead may merge; it never answers for you, approves plans, changes rules, adds dependencies or takes money, risk or security decisions. `just offline summary` when you are back |
 
 ### Budget
 | Setting | Default | What it does |

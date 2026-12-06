@@ -37,6 +37,10 @@ rounds and the next step in your area: keep what you know instead of re-reading 
    re-check any file it lists, resolve a conflict keeping the merged slice's fixes, and tell the manager if a shared
    formula or interface changed under you. `just pre-pr` refuses until you have caught up.
 3. Ambiguous or conflicting with the rules? **Stop and return a question.** Don't guess contracts, data meaning or security.
+   Tests first (your brief says the slice's tests are agreed): run `just take-tests` first and build until they pass;
+   never weaken one. A question about a test or the list goes in the shared list: `just test-list add <id> --slice <n>
+   --as <you> --section question "<text>"`, then tell the manager in your hand-back. Your PR is behind the shared
+   branch: `just update-branch` (a merge, never a rebase).
 4. Implement within scope with **unit tests for every new behaviour and error path** (fakes only). A stop hook blocks you if
    production code changed without tests (`No-Tests: <reason>` trailer only for genuinely untestable changes).
    **Safety tests prove their guard:** for each test that guards a refusal, limit, auth check or fail-closed path,

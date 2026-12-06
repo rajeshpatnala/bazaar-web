@@ -1182,6 +1182,20 @@ def _script_recipe(script: str, rest: list) -> list:
     return words[:1]
 
 
+def just_own_opts(argv: list) -> list:
+    """The options just itself reads: those before the recipe name. After it, `--set` is the recipe's own argument
+    (`just backlog F10 --set X low`, 2026-12-06), which just hands to the recipe untouched."""
+    out, i = [], 1
+    while i < len(argv) and (argv[i].startswith("-") or re.match(r"^[A-Za-z_][\w-]*=", argv[i])):
+        if argv[i].startswith("-"):
+            o = argv[i].split("=", 1)[0]
+            out.append(argv[i])
+            i += 3 if o == "--set" else (2 if o in JUST_OPTS_WITH_ARG and "=" not in argv[i] else 1)
+        else:
+            i += 1
+    return out
+
+
 def recipe_of(argv: list) -> str:
     name = os.path.basename(argv[0]) if argv else ""
     if name == "just":
@@ -1204,7 +1218,7 @@ def recipe_of(argv: list) -> str:
 MAIN_ONLY = {"answered", "ask-owner", "set", "owner-ok", "agents-sync", "agents-settings", "new-agent", "work-mode",
              "budget-task", "records-pr", "promote", "setup-branches", "protect-branches", "export-kit", "kit-merge",
              "trust-start", "doctor-fix", "install", "ask-ok"}
-LEAD_ROLE = {"approve": ("tech-lead",), "verify-fixes": ("tech-lead",)}
+LEAD_ROLE = {"approve": ("tech-lead",), "verify-fixes": ("tech-lead",), "decide": ("tech-lead",)}
 MAIN_OR_LEAD = {"merge", "ship", "triage"}
 REVIEW_OWNERS = {"code": ("code-reviewer", "combined-reviewer"), "security": ("security-reviewer", "combined-reviewer"),
                  "tests": ("tester",)}
@@ -1250,6 +1264,21 @@ def role_problem(argv: Cmd, caller: str, is_main: bool, root: pathlib.Path) -> s
                 owners = (*owners, "combined-reviewer")
             if who not in owners:
                 return f"`{base}` is written by {', '.join(sorted(set(owners)))} only; each reviewer saves its own report"
+        if rec == "offline":
+            rest = list(argv[argv.index(rec) + 1:]) if rec in argv else list(argv[2:])
+            sub = next((a for a in rest if not a.startswith("-")), "status")
+            if sub in ("on", "off") and not is_main:
+                return "`offline on|off` is the manager's; agents only `just offline log \"<line>\"`"
+        if rec == "test-list":  # each signer writes and signs as itself only (2026-12-06)
+            rest = list(argv[argv.index(rec) + 1:]) if rec in argv else list(argv[2:])
+            sub = next((a for a in rest if not a.startswith("-")), "")
+            as_ = rest[rest.index("--as") + 1] if "--as" in rest and rest.index("--as") + 1 < len(rest) else ""
+            if sub in ("add", "sign") and (is_main or as_ != who):
+                return (f"`test-list {sub}` is written as yourself: `--as {who}`" if not is_main else
+                        f"`test-list {sub}` is the tester's, the reviewers' and the developer's; the manager opens the "
+                        "list and relays, it doesn't write or sign it")
+            if sub == "open" and not (is_main or who == "tech-lead"):
+                return "`test-list open` is run by the manager or the tech lead"
         if rec == "envelope" and "--save" in argv and not (is_main or who == "combined-reviewer"):
             return "`envelope --save` records the combined review; only the manager or the combined-reviewer runs it"
     return ""
@@ -1455,7 +1484,7 @@ WRITERS = {"tee", "cp", "mv", "install", "ln", "rm", "truncate", "touch", "chmod
            "vi", "vim", "nvim", "nano", "emacs", "code", "open", "xattr", "setfacl", "chflags", "mktemp", "curl", "wget"}
 EDIT_FLAGS = {"sed": ("-i", "--in-place", "-I"), "perl": ("-i", "-pi", "-i.bak"), "ruby": ("-i",), "gsed": ("-i",)}
 PATHISH = re.compile(r"team\.md|stack\.json|owner-(rules|questions|input)|settings(\.local)?\.json|\.claude/(hooks|kit|agents|"
-                     r"skills|projects|agent-memory)|justfile|AGENT-SETTINGS|CLAUDE\.md|\.git/|kit-(owner|review|ref)|"
+                     r"skills|projects|agent-memory)|justfile|AGENT-SETTINGS|CLAUDE\.md|\.git/|kit-(owner|review|ref|test)|"
                      r"hookspath|\.claude\.json|\.gitconfig|\.mcp\.json", re.I)
 
 
@@ -1991,7 +2020,7 @@ def queue_mode(data: dict, root: pathlib.Path, caller: str, is_main: bool) -> in
                                                                                "--working-directory", "--shell",
                                                                                "--shell-arg", "--set", "--dotenv-path",
                                                                                "--dotenv-filename", "-c", "--command")
-                                                           for o in c[1:] if o.startswith("-")):
+                                                           for o in just_own_opts(c)):
                     raise Blocked("just with another justfile, shell or command line - run the project's recipes as they are")
             if limit == "0" and recipe_of(c) not in OWNER_ONLY:
                 continue  # no build limit set
@@ -2128,7 +2157,7 @@ def launch_mode(data: dict, root: pathlib.Path, caller: str, is_main: bool) -> i
 SAFE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Bash", "Agent", "Task",
               "TodoWrite", "TodoRead", "WebSearch", "WebFetch", "SendMessage", "Skill", "ExitPlanMode", "EnterPlanMode",
               "AskUserQuestion", "TaskOutput", "BashOutput", "KillShell", "KillBash", "ToolSearch", "TaskCreate", "TaskGet",
-              "TaskList", "TaskUpdate", "TaskStop"}
+              "TaskList", "TaskUpdate", "TaskStop", "SubagentHandback"}  # handback: a sub-agent's report (2026-12-04)
 
 
 def tools_mode(data: dict, root: pathlib.Path) -> int:

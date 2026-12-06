@@ -49,6 +49,9 @@ pub enum KiteError {
     LoginRequired,
     #[error("kite rate limit reached")]
     RateLimited,
+    /// Too many callers already wait for a rate slot; nothing was sent.
+    #[error("kite client is busy: the wait queue is full")]
+    Busy,
     /// Redirects are never followed.
     #[error("kite answered with a redirect (status {status})")]
     Redirect { status: u16 },

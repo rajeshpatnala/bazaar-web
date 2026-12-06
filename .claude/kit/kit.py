@@ -26,6 +26,13 @@
   kit.py review-plan --files a,b [--kind feat] [--feature F1]   before dispatch: reviews these files will need
   kit.py triage <feature> [--ref pr-N|branch] [--dry-run]   apply the default triage decisions; list only what
                               needs the tech lead's judgment (disputes, conflicts, unclear fixes)
+  kit.py offline on --until <when> | off | log "<line>" | summary | status   the team keeps working on approved
+                              work while the owner is away (team.md offline_mode); summary on return
+  kit.py update-branch        in a PR's checkout: merge the shared branch's new work in (no rebase); then gate, push
+  kit.py test-list open|add|sign|status <F> --slice <n> [--as <agent>] ...   tests first: the slice's shared test
+                              list, built and signed by the tester and the reviewers before the developer starts
+  kit.py decide <pr> | --branch <b> <id> [<id>...] "<decision>"   tech lead: write the decision cell (fix now |
+                              defer: slice <n> (<test>) | defer: backlog | reject: <reason> | accepted: owner Q<n>)
   kit.py envelope <pr> | --branch <b> | --diff <base>..<head> [--feature ID] [--dry-run]
                               small PRs: review by one tool-free Claude call (all required reviews in one
                               "envelope") instead of launching reviewer agents; writes the normal findings files
@@ -1062,6 +1069,29 @@ def size_split(stats: list) -> tuple:
     return counted, sum(n for n, _ in g), [p for _, p in g], sum(n for n, _ in docs)
 
 
+def slice_cap(paths=(), live: bool = False) -> tuple:
+    """(cap, why) for one slice/PR: team.md max_slice_changed_lines, or the lower risky_slice_max_lines (owner,
+    2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests."""
+    cap = int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
+    risky = int((team_setting("risky_slice_max_lines", "300") or "300").replace(",", "") or 300)
+    hit = [p for p in paths if matches(p, safety_globs()) and not matches(p, test_globs_all())]
+    if risky < cap and (live or hit):
+        return risky, ("live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})")
+    return cap, ""
+
+
+def tester_files(head: str, base: str) -> set:
+    """Test files the tester's branch for this slice brought in (they don't count toward the developer's size cap)."""
+    try:
+        tb, why = tests_branch(head)
+    except Exception:  # noqa: BLE001 - no tester branch can be told: count everything
+        return set()
+    if why or not tb:
+        return set()
+    mb = git("merge-base", base, tb).strip()
+    return {f for f in changed_files(mb, tb) if is_test_file(f)} if mb else set()
+
+
 def size_note(stats: list) -> str:
     total = sum(a + d for a, d, _ in stats)
     counted, gl, gp, dl = size_split(stats)
@@ -1111,9 +1141,10 @@ def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> 
             and all(matches(p, LIGHT_GLOBS) and not never_light(p) for _, _, p in stats):
         return ["light"], [f"docs only ({len(stats)} files, {total} lines): no reviewer launch; tech lead reads the diff"]
     req, why = ["code"], [f"{size_note(stats)}, {src_lines} production"]
-    slice_cap = int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
-    if counted > slice_cap:
-        why.append(f"over the {slice_cap}-line slice cap: the plan should cut smaller slices next time (a flag, not a question)")
+    cap_n, cap_why = slice_cap([p for _, _, p in stats])
+    if counted > cap_n:
+        why.append(f"over the {cap_n}-line slice cap{' (' + cap_why + ')' if cap_why else ''}: the plan should cut "
+                   "smaller slices next time (a flag, not a question)")
     if sec_policy == "always" or sens or counted >= large:
         req.append("security")
         why.append("security: " + ("always" if sec_policy == "always" else f"sensitive files {', '.join(sens[:4])}" if sens else f">= {large} lines"))
@@ -1800,7 +1831,16 @@ def pre_pr_cmd(argv: list) -> int:
     stats = diff_stats(base, head)
     if not stats:
         sys.exit(f"pre-pr: no changes on {head} against {base}")
-    counted, cap = size_split(stats)[0], int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
+    theirs = tester_files(head, base)  # the tester's files are reviewed with the test list, not the developer's cap
+    counted = size_split([x for x in stats if x[2] not in theirs])[0]
+    plan_row = {}
+    try:
+        _p0 = plan_path(feature)
+        plan_row = (find_slice(_p0.read_text(errors="replace"), n) or {}) if (_p0 and n) else {}
+    except Exception:  # noqa: BLE001
+        plan_row = {}
+    live = any("live" in k and v.strip().lower().startswith("yes") for k, v in plan_row.items())
+    cap, cap_why = slice_cap([p for _, _, p in stats if p not in theirs], live)
     if stacked_on(head):
         print(f"pre-pr {head}: FIX FIRST - this slice was started early on {stacked_on(head)}; once that has merged run "
               "`just catch-up`, then `just pre-pr` again. Nothing was sent.")
@@ -1811,7 +1851,9 @@ def pre_pr_cmd(argv: list) -> int:
         return 1
     head_sha = sha_of(head)
     d = shared("reviews") / feature / review_ref(branch=head)
-    size_line = f"Size: {counted} counted lines (the same figure review-plan uses; cap {cap})."
+    size_line = (f"Size: {counted} counted lines (the same figure review-plan uses; cap {cap}"
+                 + (f", {cap_why}" if cap_why else "") + ")"
+                 + (f"; the tester's {len(theirs)} test file(s) not counted" if theirs else "") + ".")
     if counted > cap:
         print(f"pre-pr {head}: FIX FIRST - {size_line} Split the change before opening the PR; nothing was sent.")
         return 1
@@ -1833,6 +1875,11 @@ def pre_pr_cmd(argv: list) -> int:
             print(f"pre-pr {head}: FIX FIRST - no \"Acceptance criteria\" in {plan.name}, and the feature's plan gives "
                   "none either. Nothing was sent.")
             return 1
+    if n and acc:  # only this slice's criteria when the plan tells them apart (a split slice's siblings aren't "not met")
+        own_text = acc_plan.read_text(errors="replace") if acc_plan else text
+        mine, filtered = slice_acs(own_text, n)
+        if filtered:
+            acc = mine + f"\n(only slice {n}'s criteria; the plan's other criteria belong to other slices)"
     checks = table_rows(slice_checklist_text(text, n)) if n else []
     diff, gen_lines = git_diff_reviewable(base, head, 12, stats)
     max_chars = int(team_setting("envelope_max_diff_chars", "60000"))
@@ -1999,7 +2046,12 @@ def envelope_write(data: dict, covered: list, req: list, agents: dict, d_out: pa
         if lint:  # what triage and merge-check would misread is not written (AUD-E-15)
             print(f"envelope: {name} review not written ({'; '.join(lint[:3])}); launch {agents.get(name, name)} instead")
             return 1
-        f.write_text(set_review_meta(text, commit, round_no, old_text) if commit else text)
+        final = set_review_meta(text, commit, round_no, old_text) if commit else text
+        f.write_text(final)
+        review_stamp([f])  # saved by the kit, exactly as save-review does: no reviewer launch to re-save it (2026-12-06)
+        shadow = f.parent / ".saved" / f.name
+        shadow.parent.mkdir(parents=True, exist_ok=True)
+        shadow.write_text(final)
         n_open = len([x for x in rows if is_open(x)])
         summary.append(f"{name} {verdict} ({n_open} open)")
     missing = [x for x in covered if x not in {rv.get("name") for rv in data.get("reviews", [])}]
@@ -2763,6 +2815,12 @@ def is_last_slice(feature: str, head: str) -> bool:
     return re.sub(r"[^0-9A-Za-z]", "", n) == last
 
 
+def is_backlog_batch(head: str) -> bool:
+    """The feature's backlog batch PR (fix/F10-<text>-backlog-YYYY-MM-DD): it closes the backlog itself and has no
+    tester branch. Anything looser (no date, no feature id) keeps every gate."""
+    return bool(re.fullmatch(r"fix/F\d+-.+-backlog-\d{4}-\d{2}-\d{2}", head or ""))
+
+
 def backlog_checks(feature: str, head: str) -> list:
     """merge-check lines for the minor-points backlog: nothing may grow silently."""
     if team_setting("minor_policy", "backlog").lower() != "backlog" or not feature:
@@ -2774,7 +2832,9 @@ def backlog_checks(feature: str, head: str) -> list:
                 f"({', '.join(late[:5])}): the tech lead runs `just backlog {feature}`" if late else ""))
     if is_last_slice(feature, head) or re.search(r"(^|[-/])backlog($|-)", head):
         left = [x["id"] for x in backlog_open(feature)]
-        if is_last_slice(feature, head):
+        if is_backlog_batch(head):  # the batch closes the backlog: circular
+            res.append(("backlog closed before the last slice: skipped (backlog batch branch)", True, ""))
+        elif is_last_slice(feature, head):
             res.append(("backlog closed before the feature's last slice", not left,
                         f"{len(left)} minor point(s) still open ({', '.join(left[:6])}): fix them in one batch PR "
                         f"(`just fix-list --backlog {feature}`), or the tech lead marks each won't fix" if left else ""))
@@ -3458,9 +3518,15 @@ def worktree_clean(argv: list) -> int:
         if pathlib.Path(path).resolve() == pathlib.Path.cwd().resolve():
             kept.append(f"{name}: you are working in it")
             continue
+        stale_lock = False
         if path in LOCKED_WORKTREES:
-            kept.append(f"{name}: locked (git worktree lock)")
-            continue
+            # a lock left by an agent session long gone (2026-12-06: 23 trees piled up): with --old, once nobody has
+            # touched it for that long, it is unlocked like any other old tree; never with --auto
+            if old_h is None or auto or _idle_hours(path) < old_h:
+                kept.append(f"{name}: locked (git worktree lock)" + ("" if old_h is not None else
+                            "; `just worktree-clean --old --dry-run` lists old locked ones"))
+                continue
+            stale_lock = True
         unsaved = _unsaved(path)
         if unsaved is None:
             kept.append(f"{name}: git could not read it, so it is kept")
@@ -3484,10 +3550,16 @@ def worktree_clean(argv: list) -> int:
         else:
             kept.append(f"{name}: still in use ({ahead} commit(s) not merged{'' if on_branch else ', not on any branch'})")
             continue
+        if stale_lock:
+            why += f"; its lock is {int(_idle_hours(path))}h old"
         if dry:
             removed.append(f"{name} ({why})")
             continue
+        if stale_lock:
+            subprocess.run(["git", "worktree", "unlock", path], cwd=main_root(), capture_output=True)
         ok_, err = remove_worktree(path)
+        if stale_lock and not ok_:
+            subprocess.run(["git", "worktree", "lock", path], cwd=main_root(), capture_output=True)
         (removed.append(f"{name} ({why})") if ok_ else kept.append(f"{name}: not removed ({err})"))
     if not dry:
         subprocess.run(["git", "worktree", "prune"], cwd=main_root(), capture_output=True)
@@ -3781,7 +3853,10 @@ SETTING_CHOICES = {"work_mode": ["worktrees", "in-place"], "preload_mode": ["car
                    "pre_pr_check": ["required", "off"], "slice_checklist": ["required", "off"],
                    "minor_policy": ["backlog", "fix"], "recheck_one_call": ["yes", "no"],
                    "manager_restart": ["after-merge", "off"], "owner_wait": ["hold-dependent", "off"],
-                   "early_start": ["yes", "no"], "parallel_tests": ["on", "off"], "kit_auto_merge": ["yes", "no"]}
+                   "early_start": ["yes", "no"], "parallel_tests": ["on", "off"], "kit_auto_merge": ["yes", "no"],
+                   "tests_first": ["team", "off"], "approve_with_minors": ["pass", "block"],
+                   "light_rounds_count": ["no", "yes"], "lead_approves_low_risk": ["yes", "no"],
+                   "offline_mode": ["approved-work", "off"]}
 FREE_TEXT = {"build_jobs", "owner_rules_skip", "envelope_command", "reuse_roles", "integration_branch", "release_branch", "usd_per_million_tokens",
              "subagent_model", "security_block_severities", "records_extra_globs", "model_price_weights", "worktree_build_copy"}
 
@@ -3837,7 +3912,7 @@ AGENT_SETTABLE = {
     "command_output_max_chars", "compact_at_percent", "context_window", "early_start", "efficiency_review",
     "envelope_max_lines", "file_read_max_tokens", "heavy_builds_at_once", "manager_clear_at", "manager_restart",
     "max_output_tokens", "max_parallel_agents", "max_thinking_tokens", "min_slice_lines", "model_price_weights",
-    "owner_remind_hours", "parallel_tests", "per_day_tokens", "per_task_tokens", "preload_all_stack_skills",
+    "owner_remind_hours", "owner_remind_idle_hours", "per_day_tokens", "per_task_tokens", "preload_all_stack_skills",
     "preview_first", "read_whole_kb", "reuse_max_context", "reuse_max_steps", "reuse_roles", "reuse_window_minutes",
     "review_pack_max_diff_lines", "rustc_wrapper", "subagent_model", "tester_min_source_lines", "usd_per_million_tokens",
     "warn_percent", "work_mode", "worktree_build_copy"}
@@ -3977,9 +4052,100 @@ def records_pr(argv: list) -> int:
 
 
 def sync_base(argv: list) -> int:
+    """Bring the local integration branch up to the online one (fast-forward only). When it can't, say in plain words
+    what only the local copy has (2026-12-06), and with --backup-and-follow (the owner's OK first) keep those commits on
+    a backup branch, then move the local branch to the online one. Never a silent reset."""
+    integ, _ = branches()
+    if "--backup-and-follow" in argv:
+        return sync_base_follow(integ)
     msg = update_integration_checkout()
     print(msg)
-    return 0 if "updated" in msg and "not" not in msg else 1
+    if "updated" in msg and "not" not in msg:
+        return 0
+    if ref_exists(f"origin/{integ}") and ref_exists(integ):
+        print(sync_base_explain(integ))
+    return 1
+
+
+def update_branch(argv: list) -> int:
+    """Bring the shared branch's new work into the branch checked out here (a PR behind develop): fetch, then a merge
+    (never a rebase, so reviewed commits stay; merge-check accepts a clean merge of the integration branch). A
+    conflict is aborted and reported, nothing half-done is left (2026-12-06)."""
+    head = current_branch()
+    integ, rel = branches()
+    if head in (integ, rel, "HEAD", ""):
+        print(f"update-branch: run it in the PR's own checkout (here: {head or 'no branch'}); nothing changed")
+        return 1
+    if git("status", "--porcelain", "--untracked-files=no").strip():
+        print("update-branch: commit or set aside your changes first; nothing changed")
+        return 1
+    subprocess.run(["git", "fetch", "-q", "origin"], cwd=ROOT, capture_output=True)
+    src = f"origin/{integ}" if ref_exists(f"origin/{integ}") else integ
+    behind = git("rev-list", "--count", f"{head}..{src}").strip()
+    if behind in ("", "0"):
+        print(f"update-branch: {head} already has everything in {src}")
+        return 0
+    r = subprocess.run(["git", "merge", "--no-edit", "-m", f"merge {integ} into {head} (update-branch)", src], cwd=ROOT,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        files = git("diff", "--name-only", "--diff-filter=U").split()
+        subprocess.run(["git", "merge", "--abort"], cwd=ROOT, capture_output=True)
+        print(f"update-branch: {src} conflicts with {head} in {', '.join(files[:6]) or 'some files'}; nothing changed. "
+              "The developer resolves it (a merge, not a rebase) and says so in the hand-back.")
+        return 1
+    print(f"update-branch: {behind} commit(s) from {src} merged into {head}. Run `just gate`, then push; the reviews "
+          "still count (a clean merge of the shared branch)")
+    return 0
+
+
+def sync_base_explain(integ: str) -> str:
+    """Which local-only commits are already online in another form (a squash merge) and which exist only here."""
+    only = [l for l in git("log", "--format=%h %s", f"origin/{integ}..{integ}").splitlines() if l.strip()]
+    if not only:
+        return f"  local {integ} has nothing online lacks; the update was blocked by local file changes in its checkout"
+    cherry = {l[2:].strip()[:7]: l[0] for l in git("cherry", f"origin/{integ}", integ).splitlines() if len(l) > 2}
+    same = [l for l in only if cherry.get(l.split()[0][:7]) == "-"]
+    own = [l for l in only if l not in same]
+    out = [f"  Your local {integ} has {len(only)} commit(s) the online copy lacks:"]
+    if same:
+        out.append(f"   - {len(same)} are already online in another form (same changes): " + "; ".join(x[:70] for x in same[:4]))
+    if own:
+        out.append(f"   - {len(own)} exist ONLY on this computer: " + "; ".join(x[:70] for x in own[:4]))
+    out.append(f"  Safe fix (asks nobody else, loses nothing): `just sync-base --backup-and-follow` keeps them on a branch "
+               f"backup/{integ}-<date> and moves {integ} to the online copy. The owner runs it in their own terminal.")
+    return "\n".join(out)
+
+
+def sync_base_follow(integ: str) -> int:
+    if agent_shell():
+        print("sync-base --backup-and-follow moves the shared branch: the owner runs it in their own terminal. Nothing changed.")
+        return 1
+    if not (ref_exists(f"origin/{integ}") and ref_exists(integ)):
+        print(f"sync-base: no local and online {integ} to compare; nothing changed")
+        return 1
+    holder = None
+    wt = None
+    for line in git("worktree", "list", "--porcelain").splitlines() + [""]:
+        if line.startswith("worktree "):
+            wt = line[9:]
+        elif line == f"branch refs/heads/{integ}":
+            holder = wt
+    if holder and git_in(holder, "status", "--porcelain").strip():
+        print(f"sync-base: {holder} has uncommitted changes on {integ}; nothing changed. Save or set them aside first.")
+        return 1
+    backup = f"backup/{integ}-{dt.datetime.now():%Y%m%d-%H%M}"
+    if subprocess.run(["git", "branch", backup, integ], cwd=ROOT, capture_output=True).returncode != 0:
+        print(f"sync-base: could not make {backup}; nothing changed")
+        return 1
+    if holder:
+        r = subprocess.run(["git", "reset", "-q", "--keep", f"origin/{integ}"], cwd=holder, capture_output=True, text=True)
+    else:
+        r = subprocess.run(["git", "branch", "-f", integ, f"origin/{integ}"], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"sync-base: {integ} not moved ({(r.stderr or r.stdout).strip()[:100]}); the backup {backup} stays")
+        return 1
+    print(f"sync-base: local {integ} now matches the online copy; the commits only this computer had are on {backup}")
+    return 0
 
 
 def ship(argv: list) -> int:
@@ -4036,6 +4202,9 @@ def status_cmd(argv: list) -> int:
     dirty = [l for l in git("status", "--porcelain").splitlines() if l and not l[3:].startswith(".agents/")]
     print(f"checkout: {current_branch() or '?'}{' (uncommitted changes: ' + str(len(dirty)) + ')' if dirty else ''} | "
           f"integration {integ}, release {rel} | work mode {team_setting('work_mode', 'worktrees')}")
+    if offline_state():
+        print(f"OFFLINE MODE until {offline_state().get('until', '?')}: approved work and research only "
+              "(`just offline status` lists what may and may not be done)")
     left = agent_worktrees()
     if len(left) > 3:
         print(f"{len(left)} agent worktrees left in .claude/worktrees: `just worktree-clean` removes the ones no longer needed; `--old` also those untouched for a day")
@@ -4087,6 +4256,11 @@ def status_cmd(argv: list) -> int:
             for q in open_q[:5]))
     if board.exists():
         print(f"board: {len(rows)} rows ({', '.join(f'{k} {v}' for k, v in counts.items()) or 'empty'})")
+        nxt = [r_ for r_ in open_rows if r_.get("blocker / next step") or r_.get("next step")][:3]
+        if nxt:  # M9: three lines the owner sees first, to redirect early (plain words in the summary to them)
+            print("next 3 things (put these, in plain words, at the top of your summary to the owner):")
+            for r_ in nxt:
+                print(f"  {r_.get('id', '?')}: {(r_.get('blocker / next step') or r_.get('next step'))[:120]}")
         for r_ in open_rows[:8]:
             print("  - " + " | ".join(v for v in r_.values() if v)[:150])
         if len(open_rows) > 8:
@@ -4736,7 +4910,7 @@ def owner_cleared(decision: str, finding: str = "") -> bool:
         acc = q["meta"].get("accept", "")
         words = q_words(q["id"])
         return acc.isdigit() and bool(words) and (_picked(words) == int(acc) or
-                                                  bool(re.fullmatch(r"accept (the |this |that )?risks?", _said_norm(words))))
+                                                  _accepts_risk(words))
     return all(f"Q{i}" in closed and cleared_by(closed[f"Q{i}"]) for i in ids)
 
 
@@ -4986,8 +5160,13 @@ def plan_warnings(text: str) -> list:
     for r in rows:
         sid = next(iter(r.values()), "?")
         n = int((re.search(r"\d[\d,]*", r.get(key, "")) or [None])[0].replace(",", "")) if key and re.search(r"\d", r.get(key, "")) else 0
-        if n > cap:
-            out.append(f"slice {sid}: ~{n} lines > {cap} cap - split it (big PRs cost extra fix rounds)")
+        scope = next((v for k, v in r.items() if k.startswith("scope") or "files" in k), "")
+        live = any("live" in k and v.strip().lower().startswith("yes") for k, v in r.items())
+        rcap, rwhy = slice_cap([x.strip(" `") for x in re.split(r"[,;\s]+", scope) if "/" in x], live)
+        rcap = min(rcap, cap)
+        if n > rcap:
+            out.append(f"slice {sid}: ~{n} lines > {rcap} cap{' (' + rwhy + ')' if rwhy else ''} - split it "
+                       "(big PRs cost extra fix rounds)")
         elif n and floor and n < floor and len(rows) > 1:
             out.append(f"slice {sid}: ~{n} lines < {floor} - merge it with a neighbour (each PR pays its own reviews)")
     if plan_section(text, "Slices"):  # L plans only: M plans have Steps and no reject-if column
@@ -5103,7 +5282,7 @@ def slice_standard_checks() -> list:
             checks = [(r[0], r[1]) for r in table_rows(f.read_text(errors="replace")) if len(r) >= 2 and r[0]]
             break
     checks = checks or list(DEFAULT_SLICE_CHECKS)
-    if parallel_tests_on() and not any(c[0] == PARALLEL_TEST_CHECK[0] for c in checks):
+    if tester_tests_on() and not any(c[0] == PARALLEL_TEST_CHECK[0] for c in checks):
         checks.append(PARALLEL_TEST_CHECK)
     for base in dict.fromkeys([main_root(), ROOT]):
         f = base / SLICE_LEARNED
@@ -5149,6 +5328,36 @@ def find_slice(text: str, n: str):
     return next((r for r in plan_slices(text) if norm(next(iter(r.values()), "")) == norm(n)), None)
 
 
+def slice_acs(text: str, n: str) -> tuple:
+    """(criteria text, filtered) for one slice: the criteria tagged with it ("AC-31 (slice 3a): ...", "[s3a]") or
+    named in its slice row or its checklist. None found: the whole section, unfiltered (2026-12-06: briefs printed
+    ~20 other slices' criteria, and pre-pr marked a split slice's sibling criteria "not met")."""
+    acc = plan_section(text, "Acceptance criteria")
+    if not n or not acc:
+        return acc, False
+    norm = lambda x: re.sub(r"^s(lice)?", "", re.sub(r"[^0-9a-z]", "", x.lower()))
+    want = norm(n)
+    row = find_slice(text, n) or {}
+    named = set(AC_ID_RX.findall(" ".join(row.values()) + " " + slice_checklist_text(text, n)))
+    blocks, cur = [], []
+    for line in acc.splitlines():
+        if re.match(r"^\s*[-*]\s", line) and cur:
+            blocks.append(cur)
+            cur = []
+        cur.append(line)
+    if cur:
+        blocks.append(cur)
+    keep = []
+    for b in blocks:
+        head = b[0]
+        tags = [norm(t) for t in re.findall(r"(?:\(|\[)\s*(?:slices?\s*|s)([0-9][\w.-]*(?:\s*[,/]\s*[0-9][\w.-]*)*)\s*(?:\)|\])",
+                                           head, re.I) for t in re.split(r"[,/]", t)]
+        ids = set(AC_ID_RX.findall(head))
+        if want in tags or (ids & named):
+            keep.append("\n".join(b))
+    return ("\n".join(keep), True) if keep else (acc, False)
+
+
 def slice_checklist_text(text: str, n: str) -> str:
     m = re.search(rf"^##\s+(?:Slice|Step)\s+{re.escape(n)}\s+checklist[^\n]*\n(.*?)(?=^##\s|\Z)", text, re.S | re.M | re.I)
     return m.group(1) if m else ""
@@ -5175,7 +5384,13 @@ def slice_ready_problems(feature: str, n: str) -> list:
     problems = list(pm)
     need = slice_standard_checks() + slice_auto_checks(feature, row or {})
     missing = [cid for cid, _ in need if cid not in answered]
-    if missing:
+    if missing and approval_required("plan") and owner_oks("plan", feature):
+        # the owner approved this plan as it is: a line learned since then (`just checklist-learn`) must not force a
+        # plan edit, which would void the OK (2026-12-06). It goes to the developer as a note instead.
+        texts = dict(need)
+        problems.append("NOTE new checklist lines since the plan was approved (not blocking; give them to the developer "
+                        "with the brief): " + "; ".join(f"{c} {str(texts.get(c, ''))[:80]}" for c in missing[:12]))
+    elif missing:
         problems.append("lines missing from the checklist (new since it was written - add and answer them): " + ", ".join(missing[:12]))
     for cid, ans in answered.items():
         a = re.sub(r"[*_`]", "", ans).strip()
@@ -5264,10 +5479,19 @@ def branch_own_plan(branch: str, fid: str) -> tuple:
 
 
 def slice_ready_cmd(argv: list) -> int:
-    """The manager's check before launching a developer on a slice. Exit 0 = ready; 1 = back to the tech lead."""
+    """The manager's check before launching a developer on a slice. Exit 0 = ready; 1 = back to the tech lead.
+    --for dev (the launch hook, for a developer): with tests_first = team the agreed test list is needed too."""
+    for_dev = "--for" in argv and argv.index("--for") + 1 < len(argv) and argv[argv.index("--for") + 1] == "dev"
+    if "--for" in argv:
+        i = argv.index("--for")
+        argv = argv[:i] + argv[i + 2:]
+    fix_round = None
     pr_branch = ""  # a branch without a slice number: an open PR on it stands in for naming a slice (BZ-595)
     if argv[:1] == ["--branch"] and len(argv) > 1:  # the launch hook, from a brief that names only the branch
         b = argv[1]
+        # a fix round on a slice already in review: its PR passed the checklist and test checks when it started; the
+        # owner's plan OK and holds below still apply (2026-12-06)
+        fix_round = branch_open_pr(b) if classify(b)[0] and not b.lower().startswith("test/") else None
         p, sid, why = branch_plan(b)
         if why:
             print(f"slice-ready {b}: NOT READY - {why}")
@@ -5316,6 +5540,9 @@ def slice_ready_cmd(argv: list) -> int:
         print(f"slice-ready {feature} slice {n}: HELD - it waits for the owner's answer to {held_note(held)}. Carry on with "
               "other work; `just answered <Q> \"<answer>\"` frees it.")
         return 1
+    if fix_round is not None:
+        print(f"slice-ready {feature} slice {n}: ready (fix round: PR #{fix_round} is open; no owner hold, plan OK)")
+        return 0
     p = plan_path(feature)
     row = find_slice(p.read_text(errors="replace"), n) if p else None
     dep_problems, dep_notes = dependency_report(feature, n, row or {})
@@ -5326,15 +5553,27 @@ def slice_ready_cmd(argv: list) -> int:
         print(f"slice-ready {feature} slice {n}: not checked (team.md slice_checklist = off)" + "".join(f"\n  {x}" for x in dep_notes))
         return 0
     problems = slice_ready_problems(feature, n)
+    notes = [x[5:] for x in problems if x.startswith("NOTE ")]
+    problems = [x for x in problems if not x.startswith("NOTE ")]
+    dep_notes = list(dep_notes) + notes
+    if not problems and for_dev and tests_first_on():
+        problems += test_list_problems(feature, n)
     if not problems and dep_problems:
         print(f"slice-ready {feature} slice {n}: NOT YET - the checklist is complete, but " + "; ".join(dep_problems))
         return 1
     if not problems:
         print(f"slice-ready {feature} slice {n}: ready - every checklist line is an acceptance criterion or n/a with a reason"
               + "".join(f"\n  {x}" for x in dep_notes))
-        if parallel_tests_on():
+        if tests_first_on() and not for_dev:
+            print(f"  tests first: `just test-list open {feature} --slice {n}`, then launch the tester (`just test-brief "
+                  f"{feature} --slice {n}`) and the slice's reviewers together; the developer starts once `just test-list "
+                  f"status {feature} --slice {n}` says agreed")
+        elif parallel_tests_on():
             print(f"  tests alongside: launch a tester in the same message with `just test-brief {feature} --slice {n}` as its brief")
         return 0
+    if all(x.startswith("TESTS NOT AGREED") for x in problems):
+        print(f"slice-ready {feature} slice {n}: " + problems[0])
+        return 1
     print(f"slice-ready {feature} slice {n}: NOT READY - send it back to the tech lead:\n" + "\n".join(f"  - {x}" for x in problems))
     return 1
 
@@ -5396,6 +5635,12 @@ VERDICT_WORDS = {"code-review.md": "APPROVE | REQUEST CHANGES", "security.md": "
 VALID_VERDICTS = {"code-review": ("APPROVE", "REQUEST CHANGES", "CHANGES REQUESTED"),
                   "security": ("PASS", "FAIL", "BLOCK"), "tests": ("SIGN-OFF", "CHANGES NEEDED")}
 APPROVING = ("APPROVE", "PASS", "SIGN-OFF")
+# owner, 2026-12-06: "approve with minors" passes; its open minor/nit points go to the backlog (never safety ones)
+WITH_MINORS = {"code-review": "APPROVE WITH MINORS", "security": "PASS WITH MINORS", "tests": "SIGN-OFF WITH MINORS"}
+
+
+def minors_pass() -> bool:
+    return team_setting("approve_with_minors", "pass").strip().lower() in ("pass", "yes", "on")
 
 
 def verdict_kind(fname: str) -> str:
@@ -5410,13 +5655,16 @@ def verdict_problems(fname: str, text: str) -> list:
         return [f"{fname} has more than one `Verdict:` line; keep exactly one"]
     if not kind or not verdict:
         return []
-    if verdict in VALID_VERDICTS[kind]:
+    if verdict in VALID_VERDICTS[kind] or (minors_pass() and verdict == WITH_MINORS[kind]):
         return []
-    return [f"Verdict '{verdict}' is not valid for {fname}; use one of: {' | '.join(VALID_VERDICTS[kind])}"]
+    valid = VALID_VERDICTS[kind] + ((WITH_MINORS[kind],) if minors_pass() else ())
+    return [f"Verdict '{verdict}' is not valid for {fname}; use one of: {' | '.join(valid)}"]
 
 
 def approving_verdict(fname: str, verdict: str) -> bool:
     kind, verdict = verdict_kind(fname), clean_verdict(verdict)
+    if minors_pass() and verdict in set(WITH_MINORS.values()):
+        return True
     if kind:
         return verdict in APPROVING
     return verdict in APPROVING + tuple(w.upper() for d in domain_reviews() for w in d.get("pass", []))
@@ -5431,6 +5679,8 @@ def unresolved_rows(rows: list, fname: str = "") -> list:
         if r.get("severity") == "info" or dec.startswith(CLEARED) or \
                 (r.get("severity") == "nit" and not is_safety(fname, r) and nit_defers(fname)):
             continue
+        if minors_pass() and minor_to_backlog(fname, r, is_safety(fname, r)):
+            continue  # a minor that goes to the backlog never holds back an approving verdict (2026-12-06)
         if is_open(r):
             out.append(r.get("id", "?"))
     return out
@@ -5511,13 +5761,21 @@ def verify_by_missing(rows: list, commit: str) -> list:
         if not names:
             continue
         if added is None:  # lines the change adds to test files, comments aside: a removed line or a mention doesn't count
-            added, cur = [], ""
+            added, cur, inline = [], "", {}
             for line in git("diff", "--unified=0", f"{base_ref()}...{commit}").splitlines():
                 if line.startswith("+++ "):
                     cur = line[6:] if line.startswith("+++ b/") else ""
                 elif line.startswith("+") and cur and is_test_file(cur):
                     code = re.sub(r"^\+\s*(//|#(?![\[!])|/\*|\*).*$", "", line)  # Rust #[test] is code
                     added.append(code)
+                elif line.startswith("+") and cur.endswith(".rs") and re.search(r"\bfn\s+\w+", line):
+                    # an inline Rust test: a new `fn` inside the file's #[cfg(test)] module counts (2026-12-06)
+                    if cur not in inline:
+                        body = git("show", f"{commit}:{cur}")
+                        at = body.find("#[cfg(test)]")
+                        inline[cur] = body[at:] if at >= 0 else ""
+                    if inline[cur] and line[1:].strip() and line[1:].strip() in inline[cur]:
+                        added.append(line[1:])
         if not any(re.search(rf"(?<![\w]){re.escape(n.split('::')[-1])}(?![\w])", "\n".join(added)) for n in names):
             out.append(f"{r.get('id', '?')} ({names[0]})")
     return out
@@ -6471,15 +6729,45 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
     return res
 
 
+def light_rounds(text: str, fname: str = "") -> int:
+    """How many of a review file's later rounds re-checked a change that touched no production code: only docs,
+    tests, generated files or nothing (team.md light_rounds_count = no; owner 2026-12-06). Unknown commits count."""
+    if team_setting("light_rounds_count", "no").strip().lower() in ("yes", "on"):
+        return 0
+    meta = review_meta(text)
+    rounds = meta["rounds"]
+    sev = {r.get("id"): (r.get("severity", "").lower(), r) for r in findings_text(text)[1] if r.get("id")}
+    gen, n = generated_globs(), 0
+    for r in sorted((int(k) for k in rounds if str(k).isdigit())):
+        a, b = rounds.get(str(r - 1), ""), rounds.get(str(r), "")
+        if r < 2 or not (a and b and sha_of(a) and sha_of(b)):
+            continue
+        prod = [p for x, y, p in diff_stats(a, b) if x + y and not matches(p, gen) and not matches(p, test_globs_all())
+                and not (matches(p, LIGHT_GLOBS) and not never_light(p))]
+        # nit-only: every finding raised in the round before was a nit/minor/low outside security and safety
+        raised = [sev[i] for i, k in meta["first"].items() if str(k) == str(r - 1) and i in sev]
+        nit_only = bool(raised) and all(v in ("nit", "minor", "low", "info") and not is_safety(fname, row) for v, row in raised)
+        n += 0 if (prod and not nit_only) else 1
+    return n
+
+
 def rounds_check(d: pathlib.Path, names: list, ref: str, head: str, branch: str = "") -> list:
     """merge-check line: no more review rounds than team.md max_review_rounds, unless the owner OK'd this PR
     (2026-11-30; `-` or 0 = no limit)."""
     raw = team_setting("max_review_rounds", "-").strip()
     if not raw.isdigit() or int(raw) <= 0:
         return []
-    top = max([file_round((d / n).read_text(errors="replace")) for n in names if (d / n).exists()] or [0])
+    top, light = 0, 0
+    for n in names:
+        if (d / n).exists():
+            t = (d / n).read_text(errors="replace")
+            r, skip = file_round(t), light_rounds(t, n)
+            if r - skip > top - light or (r - skip == top - light and r > top):
+                top, light = r, skip
+    top -= light  # owner, 2026-12-06: a round that changed no production code (docs, tests, nothing) isn't counted
     if top <= int(raw):
-        return []
+        return [(f"review rounds within the limit ({top} counted, {light} docs/tests-only not counted)", True, "")] \
+            if light else []
     pr_no = ref[3:] if ref.startswith("pr-") else ""
     oid = pr_no or branch or head or ref
     allowed = [int(r["upto"]) for r in owner_oks("rounds", oid) if str(r.get("upto", "")).isdigit()]
@@ -6588,7 +6876,7 @@ def merge_check(argv: list, quiet: bool = False) -> int:
         results += tester_merge_checks(feature, head, h_sha, b_ref, [review_ref(branch=head)]) + gate_fail_checks(h_sha)
         results += record_checks(kind, feature, head, base_ref())
         st = diff_stats(b_ref, head)
-        results += kind_checks(kind, feature, st) + rule_change_checks(st, "", head, h_sha) + dependency_checks(feature, b_ref, head)
+        results += kind_checks(kind, feature, st) + rule_change_checks(st, "", head, h_sha, feature) + dependency_checks(feature, b_ref, head)
         results += plan_checks(kind, feature, st)
         # no PR means no CI, so the local gate is the only build check (require_ci_checks is about CI)
         results.append(("quality gate passed at branch head", gate_passed(head),
@@ -6647,7 +6935,7 @@ def merge_check(argv: list, quiet: bool = False) -> int:
                     results += gate_fail_checks(h_sha)
                     results += record_checks(kind, feature, h_ref, b_ref)
                     st = diff_stats(b_ref, h_ref)
-                    results += kind_checks(kind, feature, st) + rule_change_checks(st, str(info["number"]), head, h_sha) \
+                    results += kind_checks(kind, feature, st) + rule_change_checks(st, str(info["number"]), head, h_sha, feature) \
                         + dependency_checks(feature, b_ref, h_ref) + plan_checks(kind, feature, st)
         elif base == rel:
             same_repo = not info.get("isCrossRepository", True)
@@ -7432,6 +7720,74 @@ def verify_fixes(argv: list) -> int:
     return 0 if done and not refused and not missing else 1
 
 
+DECIDE_RX = re.compile(r"^(fix now|defer: backlog|defer: slice [\w.-]+ \([^()]+\)|reject: .{4,}|accepted: owner Q\d+.*|"
+                       r"defer: .*owner Q\d+.*)$", re.I)
+
+
+def decide_cmd(argv: list) -> int:
+    """Tech lead: write the decision cell of findings ("fix now", "defer: slice 3c (test_name)", "defer: backlog",
+    "reject: <reason>", "accepted: owner Q12") through the kit, so the file stays kit-saved and no reviewer launch is
+    needed to re-save it (2026-12-06). A security/safety finding takes only "fix now" or a decision naming an answered
+    owner question; merge-check still checks the owner's own words."""
+    ids = [a for a in argv[1:] if re.match(r"^[A-Z]+-[\w]+-\d+$", a)]
+    texts = [a for a in argv[1:] if not a.startswith("--") and a not in ids and not re.fullmatch(r"#?\d+", a)
+             and a not in (argv[argv.index(f) + 1] for f in ("--branch", "--feature") if f in argv)]
+    usage = 'decide <pr> | --branch <b> <id> [<id> ...] "<decision>"'
+    if not ids or len(texts) != 1:
+        sys.exit(f"usage: kit.py {usage}\n  decisions: fix now | defer: slice <n> (<test name>) | defer: backlog | "
+                 "reject: <reason> | accepted: owner Q<n>")
+    decision = re.sub(r"\s+", " ", texts[0]).strip()
+    if "|" in decision or not DECIDE_RX.match(decision):
+        sys.exit(f"kit: decision {decision!r} is not one of: fix now | defer: slice <n> (<test name>) | defer: backlog | "
+                 "reject: <reason> | accepted: owner Q<n>. Nothing was changed.")
+    feature, ref, *_ = pr_target(argv, usage)
+    d = review_dir(feature, ref)
+    done, refused = [], []
+    for f in sorted(d.glob("*.md")) if d.exists() else []:
+        if f.name == APPROVAL_FILE:
+            continue
+        text = f.read_text(errors="replace")
+        header = table_header(text)
+        _, rows = findings_text(text)
+        byid = {r.get("id"): r for r in rows}
+        if not set(ids) & set(byid):
+            continue
+        if not kit_written(f):  # never bless a hand edit by rewriting the file (AUD-A-11)
+            refused.append(f"{f.name} (written or changed by hand: its reviewer saves it again with `just save-review`)")
+            continue
+        col = header.index("tech-lead decision") if "tech-lead decision" in header else -1
+        if col < 0:
+            refused.append(f"{f.name} (no 'tech-lead decision' column)")
+            continue
+        lines, changed = text.splitlines(), False
+        for i, line in enumerate(lines):
+            cells = split_row(line)
+            rid = cells[0].strip() if cells else ""
+            if rid not in ids or len(cells) != len(header):
+                continue
+            r = byid[rid]
+            low = decision.lower()
+            if is_safety(f.name, r) and not low.startswith("fix now") and not re.search(r"\bowner Q\d+", decision, re.I):
+                refused.append(f"{rid} (security/safety: only fix now, or the owner's answered question by number)")
+                continue
+            if r.get("severity", "").lower() in ("blocker", "critical", "high") and low.startswith("defer: backlog"):
+                refused.append(f"{rid} ({r.get('severity')}: never to the backlog)")
+                continue
+            cells[col] = f" {decision} "
+            lines[i] = "|" + "|".join(cells) + "|"
+            done.append(rid)
+            changed = True
+        if changed:
+            f.write_text("\n".join(lines) + "\n")
+    missing = [i for i in ids if i not in done and not any(x.startswith(i + " ") for x in refused)]
+    if done and approval_path(feature, ref).exists():
+        approval_path(feature, ref).unlink()  # a changed decision withdraws an earlier approval, as triage does
+        print(f"decide {ref}: the earlier approval was withdrawn; end with `just approve`")
+    print(f"decide {ref}: {decision!r} written for {', '.join(done) or 'none'}"
+          + (f"; refused {', '.join(refused)}" if refused else "") + (f"; not found {', '.join(missing)}" if missing else ""))
+    return 0 if done and not refused and not missing else 1
+
+
 def deferred_open(feature: str) -> list:
     """(id, decision, file) of deferred findings of a feature that were never fixed."""
     out = []
@@ -7452,11 +7808,19 @@ def deferred_uncarried(feature: str, ref: str = "") -> list:
     kit's own PRs, reviewed under `kit`) carries its deferrals in a report named after it instead:
     `.agents/reports/<name>-*.md`, e.g. `.agents/reports/kit-upgrade-notes-2026-11-29.md`."""
     ref = ref or base_ref()
-    reports = ".agents/reports"
-    names = [n for n in git("ls-tree", "-r", "--name-only", ref, "--", FEATURE_DIR, reports).split()
-             if pathlib.Path(n).name.upper().startswith(feature.upper() + "-") and n.endswith(".md")]
+    reports, plans = ".agents/reports", ".agents/plans"
+    # a plan-id feature (LIVE) has no feature record: its plan carries the "defer: slice 3c (test)" rows (2026-12-06)
+    names = [n for n in git("ls-tree", "-r", "--name-only", ref, "--", FEATURE_DIR, reports, plans).split()
+             if (pathlib.Path(n).name.upper().startswith(feature.upper() + "-")
+                 or pathlib.Path(n).stem.upper() == feature.upper()) and n.endswith(".md")]
     record = "\n".join(git("show", f"{ref}:{n}") for n in names)  # only what is committed on the integration branch
-    return [x for x in deferred_open(feature) if not re.search(rf"(?<![\w-]){re.escape(x[0])}(?![\w-])", record)]
+
+    def test_landed(dec: str) -> bool:  # "defer: slice 3c (ac31_paces_calls)": the named test is on the branch
+        m = re.search(r"\(([A-Za-z_][\w:]{5,})\)\s*$", dec)
+        return bool(m) and subprocess.run(["git", "grep", "-q", "-w", "-F", m.group(1).split("::")[-1], ref, "--"],
+                                          cwd=ROOT, capture_output=True).returncode == 0
+    return [x for x in deferred_open(feature) if not re.search(rf"(?<![\w-]){re.escape(x[0])}(?![\w-])", record)
+            and not test_landed(x[1])]
 
 
 def deferred_cmd(argv: list) -> int:
@@ -7758,7 +8122,7 @@ def export_kit(argv: list) -> int:
 
 
 PR_CMDS = {"merge-check", "merge", "ship", "pr-wait", "review-plan", "review-pack", "envelope", "promote", "approve",
-           "review-wait", "fix-list", "fix-scope", "verify-fixes"}
+           "review-wait", "fix-list", "fix-scope", "verify-fixes", "decide"}
 VALUE_FLAGS = ("--branch", "--feature", "--title", "--diff", "--ref", "--files", "--timeout", "--out", "--after", "--holds")
 
 
@@ -7785,10 +8149,10 @@ def validate_args(cmd: str, rest: list) -> None:
 
 # Commands that change things and take few flags: any other flag is refused instead of being ignored (a `--help`
 # that was silently ignored once opened a real PR).
-STRICT_FLAGS = {"records-pr": {"--no-push"}, "milestone": {"--file"}, "sync-base": set(), "worktree-clean": {"--dry-run", "--auto", "--old"}, "notes-sync": {"--quiet"},
+STRICT_FLAGS = {"records-pr": {"--no-push"}, "milestone": {"--file"}, "sync-base": {"--backup-and-follow"}, "update-branch": set(), "worktree-clean": {"--dry-run", "--auto", "--old"}, "notes-sync": {"--quiet"},
                 "board-archive": set(), "collect-reviews": set(), "approve": {"--branch", "--feature", "--note"},
                 "ship": {"--branch", "--title", "--timeout", "--feature"}, "merge": {"--branch", "--title", "--feature"},
-                "promote": set(), "verify-fixes": {"--branch", "--feature"}, "triage": {"--ref", "--dry-run"},
+                "promote": set(), "verify-fixes": {"--branch", "--feature"}, "decide": {"--branch", "--feature"}, "triage": {"--ref", "--dry-run"},
                 "set": {"--list", "-l", "--owner-said"}, "bug-new": {"--feature", "--severity", "--reported-by"}}
 
 
@@ -7930,10 +8294,25 @@ NO_RX = re.compile(r"\b(no|not|nope|nah|don'?t|do not|never|stop|wait|hold|cance
                    r"cannot|shouldn'?t|but|unless|except|instead|rather|hmm|maybe|if)\b|n't\b|\?", re.I)
 
 
+# words an owner puts before a pick that change nothing ("okay approved 1", "I accept the risk"; 2026-12-06)
+PICK_FILLER = (r"(?:(?:ok(?:ay)?|yes|yep|yeah|sure|fine|i|we|go(?: with)?|pick(?:ed)?|choose|chose|approved?|"
+               r"select(?:ed)?|take|let'?s go with)[\s,]+)*")
+
+
 def _picked(text: str) -> int:
-    """The option number a reply picks when the whole message is just that ("2", "option 2", "b"); 0 otherwise."""
-    m = re.fullmatch(r"(?:option\s*)?([1-9]|[a-c])", _said_norm(text))
+    """The option number a reply picks when the whole message is just that ("2", "option 2", "b", "okay approved 1");
+    0 otherwise, and 0 whenever the reply also says no, not, but, a question... (AUD-A-8)."""
+    if NO_RX.search((text or "").replace("\u2019", "'")):
+        return 0
+    m = re.fullmatch(PICK_FILLER + r"(?:option\s*|choice\s*|#)?([1-9]|[a-c])", _said_norm(text))
     return 0 if not m else int(m.group(1)) if m.group(1).isdigit() else "abc".index(m.group(1)) + 1
+
+
+def _accepts_risk(text: str) -> bool:
+    """The reply is the owner accepting the risk in so many words ("accept the risk", "I accept the risk")."""
+    if NO_RX.search((text or "").replace("\u2019", "'")):
+        return False
+    return bool(re.fullmatch(PICK_FILLER + r"accept(?:ed)? (?:the |this |that )?risks?", _said_norm(text)))
 
 
 def _affirmative(text: str, yes_opts=()) -> bool:
@@ -8398,7 +8777,16 @@ def owner_oks(kind: str, oid: str) -> list:
     after the question and before the OK was noted, saying yes, used for nothing else), and a plan OK only while the
     plan is unchanged. Rows from before 2026-12-01 (not tied to a question) no longer count."""
     out = []
-    if kind == "plan" and _legacy_plan_ok(oid):
+    # one plan file, two names (LIVE and LIVE-and-base-webapp): an OK given under either counts for the other, still
+    # only while that same file is unchanged (2026-12-06)
+    target = plan_path(oid) if kind == "plan" else None
+    def same_plan(x) -> bool:  # OK ids are stored upper-case: find the plan whatever the case (Linux disks)
+        if not target or str(x).upper() == str(oid).upper():
+            return False
+        p = plan_path(str(x)) or next((q for q in target.parent.glob("*.md") if q.stem.upper() == str(x).upper()), None)
+        return p is not None and _same_file(p, target)
+    if kind == "plan" and (_legacy_plan_ok(oid) or (target is not None and target.stem.upper() != str(oid).upper()
+                                                    and _legacy_plan_ok(target.stem))):
         out.append({"kind": "plan", "id": oid, "legacy": True})
     f = common_dir() / OWNER_OKS
     for line in f.read_text(errors="replace").splitlines() if f.exists() else []:
@@ -8406,7 +8794,8 @@ def owner_oks(kind: str, oid: str) -> list:
             r = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(r, dict) or r.get("kind") != kind or str(r.get("id", "")) != _ok_key(kind, oid) or not r.get("q"):
+        if not isinstance(r, dict) or r.get("kind") != kind or not r.get("q") or \
+                (str(r.get("id", "")) != _ok_key(kind, oid) and not (kind == "plan" and same_plan(r.get("id", "")))):
             continue
         if kind == "plan" and (not r.get("plan") or r["plan"] != plan_hash(oid)):
             continue
@@ -8455,13 +8844,33 @@ def gated_files(stats: list) -> list:
     return [p for _, _, p in stats if matches(p, OWNER_GATED)]
 
 
-def rule_change_checks(stats: list, pr_no: str, head: str, h_sha: str) -> list:
+CI_GLOBS = [".github/workflows/**", ".github/actions/**"]
+
+
+def lead_approves_low_risk() -> bool:
+    """Owner, 2026-12-06: low-risk changes (docs, CI, dev shortcuts, minor/patch package updates) are approved by the
+    tech lead after review; money, risk, security, live trading, rule files and plans stay the owner's."""
+    return team_setting("lead_approves_low_risk", "no").strip().lower() in ("yes", "on")
+
+
+def rule_change_checks(stats: list, pr_no: str, head: str, h_sha: str, feature: str = "") -> list:
     """merge-check line: a PR that changes the team's rules has the owner's own OK for its current rule changes."""
     if team_setting("owner_ok_rule_changes", "yes").lower() in ("no", "off"):
         return []
     files = gated_files(stats)
     if not files:
         return []
+    if lead_approves_low_risk() and feature and all(matches(f, CI_GLOBS) for f in files):
+        # a CI-only rule change: the tech lead approves it once the security reviewer passed this very commit
+        ref = review_ref(pr=pr_no, branch=head)
+        sec = review_dir(feature, ref) / "security.md"
+        t = sec.read_text(errors="replace") if sec.exists() else ""
+        c = file_commit(t)
+        if t and kit_written(sec) and c and sha_of(c) == h_sha and approving_verdict(sec.name, findings_text(t)[0]):
+            return [("owner OK'd the rule changes", True, "CI-only change: the tech lead approves it (owner's low-risk "
+                     f"rule, 2026-12-06); security review passed at {h_sha[:9]}")]
+        return [("owner OK'd the rule changes", False, f"CI-only change ({', '.join(files[:3])}): the security reviewer "
+                 "passes it at this commit, then the tech lead approves it (no owner question needed)")]
     oks = owner_oks("pr", pr_no) if pr_no else owner_oks("branch", head)
     for r in oks:
         s = r.get("sha", "")
@@ -8848,32 +9257,128 @@ def waiting_cmd(argv: list) -> int:
     due = "--due" in argv
     if due:
         hours = int(re.sub(r"\D", "", team_setting("owner_remind_hours", "12")) or 12)
+        # a question that holds back no work is mentioned once a day (owner, 2026-12-06)
+        idle_hours = int(re.sub(r"\D", "", team_setting("owner_remind_idle_hours", "24")) or 24)
         now = dt.datetime.now()
         pick = []
         for q in open_q:
+            gap = hours if q["holds"] else max(hours, idle_hours)
             try:
                 last = dt.datetime.fromisoformat(q["meta"].get("reminded", q["meta"].get("asked", "")))
             except ValueError:
                 last = None
-            if last is None or (now - last).total_seconds() >= hours * 3600:
+            if last is None or (now - last).total_seconds() >= gap * 3600:
                 q["meta"]["reminded"] = now.isoformat(timespec="minutes")
                 pick.append(q)
         if pick:
             write_owner_questions(qs)
         open_q = pick
+    back = ("The team is in offline mode. If this message is the owner writing, they are back: open your reply with "
+            "`just offline summary` in plain words, then `just offline off`.") if "--hook" in argv and offline_state() else ""
     if not open_q:
-        if not due:
+        if back:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": back}}))
+        elif not due:
             print("waiting: no open questions for the owner")
         return 0
     lines = [f"- {q['id']} (asked {age_text(q['meta'].get('asked', ''))} ago): {q['text']} - holds "
              + (", ".join(q["holds"]) or "nothing") for q in open_q]
     if "--hook" in argv:
         msg = ("Questions still waiting on the owner. In this reply, remind them briefly in plain words (one line each, "
-               "what it holds back, never the ids or branch names), then go on with their message:\n" + "\n".join(lines))
+               "what it holds back, never the ids or branch names), then go on with their message:\n" + "\n".join(lines)
+               + (f"\n{back}" if back else ""))
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}))
+        return 0
+    if "--digest" in argv:  # session start: the small approvals in one list the owner can clear in one reply (M1)
+        small = [q for q in open_q if re.match(r"^(approve|allow|confirm|ok)\b", q["text"].strip().lower())]
+        rest = [q for q in open_q if q not in small]
+        if small:
+            print("Small approvals waiting (\"approve all\" clears them in one reply; to pick only some, the owner answers "
+                  "those one by one):")
+            for i, q in enumerate(small, 1):
+                print(f"  {i}. {q['text'][:140]} - holds {', '.join(q['holds']) or 'nothing'}")
+        if rest:
+            print("Decisions waiting (asked one at a time, as before):")
+            for q in rest:
+                print(f"  - {q['text'][:140]}")
+        print("Record each answer with `just answered <Q> \"<the owner's words>\"` as usual: an \"approve all\" reply "
+              "is quoted under every question it answers.")
         return 0
     print(f"waiting on the owner ({len(open_q)}):\n" + "\n".join("  " + l for l in lines))
     return 0
+
+
+# --- offline mode: the team keeps working while the owner is away (owner, 2026-12-06)
+
+OFFLINE_FILE = "offline.json"
+OFFLINE_LOG = "offline-log.md"
+OFFLINE_RULES = """While the owner is offline (team.md offline_mode = approved-work):
+  MAY: build, test, review and merge slices of plans the owner already approved (normal merge-check, tech lead
+       approves); research and exploration; low-risk changes the tech lead approves; clean up.
+  MAY NOT: approve a plan, record any owner answer or OK, change rules or settings, add a dependency, take any
+       money, risk, security or live-trading decision, or merge anything that needs the owner's OK.
+  A question for the owner: `just ask-owner ... --holds <that work>`, then carry on with everything else.
+  STOP (say so once in the log): budget OVER LIMIT, a money/risk/security decision blocks everything left, or
+       nothing unblocked is left.
+  After every hand-back: `just offline log "<one plain line: what finished>"`, then `just next` and continue."""
+
+
+def offline_state() -> dict:
+    f = shared(OFFLINE_FILE)
+    try:
+        d = json.loads(f.read_text()) if f.exists() else {}
+    except (OSError, ValueError):
+        d = {}
+    return d if isinstance(d, dict) and d.get("on") else {}
+
+
+def offline_cmd(argv: list) -> int:
+    """on --until <when> | off | log "<line>" | summary | status - offline mode (team.md offline_mode)."""
+    sub = argv[0] if argv else "status"
+    mode = team_setting("offline_mode", "off").strip().lower()
+    if sub == "on":
+        if mode in ("off", "no", "-"):
+            print("offline: team.md offline_mode is off (the owner turns it on); nothing changed")
+            return 1
+        until = argv[argv.index("--until") + 1] if "--until" in argv and argv.index("--until") + 1 < len(argv) else "?"
+        shared(OFFLINE_FILE).write_text(json.dumps({"on": True, "until": until, "since": dt.datetime.now().isoformat(
+            timespec="minutes")}) + "\n")
+        with shared(OFFLINE_LOG).open("a") as fh:
+            fh.write(f"\n## Offline {dt.datetime.now():%Y-%m-%d %H:%M} until {until}\n")
+        print(f"offline: on until {until}.\n{OFFLINE_RULES}\nKeep going with a self-paced loop (Claude Code /loop) so a "
+              "hand-back always leads to the next step; Claude Code and the computer must stay open.")
+        return 0
+    st = offline_state()
+    if sub == "log":
+        text = " ".join(a for a in argv[1:]).strip()
+        if not st or not text:
+            print("offline: not on, or nothing to log" if not st else "usage: kit.py offline log \"<one plain line>\"")
+            return 1
+        with shared(OFFLINE_LOG).open("a") as fh:
+            fh.write(f"- {dt.datetime.now():%H:%M} {text[:300]}\n")
+        return 0
+    if sub in ("summary", "off"):
+        if not st:
+            print("offline: not on")
+            return 0 if sub == "off" else 1
+        log = shared(OFFLINE_LOG).read_text(errors="replace") if shared(OFFLINE_LOG).exists() else ""
+        part = log[log.rfind("\n## Offline"):] if "\n## Offline" in log else log
+        done = [l[2:] for l in part.splitlines() if l.startswith("- ")]
+        open_q = [q for q in owner_questions() if q["open"]]
+        print(f"While you were away (since {st.get('since', '?')}):")
+        print("  Done:\n" + ("\n".join(f"   - {x}" for x in done[-15:]) or "   - nothing finished"))
+        print("  Needs you:\n" + ("\n".join(f"   - {q['text'][:120]} (holds {', '.join(q['holds']) or 'nothing'})"
+                                           for q in open_q[:8]) or "   - nothing"))
+        if sub == "off":
+            shared(OFFLINE_FILE).unlink()
+            print("offline: off")
+        return 0
+    if sub == "status":
+        print(f"offline: {'on until ' + st.get('until', '?') if st else 'off'} (team.md offline_mode = {mode})")
+        if st:
+            print(OFFLINE_RULES)
+        return 0
+    sys.exit("usage: kit.py offline on --until <when> | off | log \"<line>\" | summary | status")
 
 
 def owner_hold_checks(feature: str, head: str) -> list:
@@ -9128,8 +9633,10 @@ def tester_merge_checks(feature: str, head: str, h_sha: str, b_ref: str, refs: l
     """merge-check, with parallel tests on (AUD-E-19): the tester's tests for this slice are in the change, and a
     tester test the developer changed afterwards has a tests review at this commit (a weakened test isn't only shown
     to a model). The slice is read from the branch name and its plan, never from a --slice flag."""
-    if not parallel_tests_on() or not slice_of_branch(head):
+    if not tester_tests_on() or not slice_of_branch(head):
         return []
+    if is_backlog_batch(head):  # the batch has no tester branch
+        return [("tester's tests: skipped (backlog batch branch)", True, "")]
     tb, why = tests_branch(head)
     if why:
         return [("tester's tests are in the change", False, why)]
@@ -9139,8 +9646,13 @@ def tester_merge_checks(feature: str, head: str, h_sha: str, b_ref: str, refs: l
             "log", "--merges", "--format=%H %P", "--grep=^test: take the tester's tests from test/", f"{b_ref}..{h_sha}"), re.M)
         tip = m.group(2) if m else ""
         if not tip:
+            plan_f, sid, _ = branch_plan(head)
+            none = tester_no_new_tests(plan_f.stem, sid) if plan_f is not None and sid else ""
+            if none:  # recorded by the tester through the kit; no empty marker commit needed (2026-12-06)
+                return [("tester's tests are in the change", True, f"the tester recorded no new tests: {none[:80]}")]
             return [("tester's tests are in the change", False, f"no tester branch for {head} and no `just take-tests` merge "
-                     "in its history: the tester writes the slice's tests, the developer takes them")]
+                     "in its history: the tester writes the slice's tests, the developer takes them (or the tester "
+                     "records `just test-list sign <F> --slice <n> --as tester --no-new-tests \"<reason>\"`)")]
     if not is_ancestor(tip, h_sha):
         return [("tester's tests are in the change", False, f"{tb or tip[:9]} isn't in {head}: run `just take-tests`")]
     theirs = [f for f in changed_files(git("merge-base", b_ref, tip).strip(), tip) if is_test_file(f)]
@@ -9167,6 +9679,246 @@ def parallel_tests_on() -> bool:
 
 PARALLEL_TEST_CHECK = ("PT", "Names the tester's tests will call (functions, endpoints, screen labels) are written in an "
                              "acceptance criterion, so tests and code meet")
+
+
+# --- tests first, built by the tester and the reviewers together (owner, 2026-12-06)
+
+TEST_SIGNOFFS = "kit-test-signoffs.jsonl"
+REVIEW_AGENTS = {"code": "code-reviewer", "security": "security-reviewer", "tests": "tester"}
+
+
+def tests_first_on() -> bool:
+    return team_setting("tests_first", "off").strip().lower() in ("team", "on", "yes")
+
+
+def tester_tests_on() -> bool:
+    """A slice has tester-written tests the developer takes: tests alongside (parallel_tests) or tests first."""
+    return parallel_tests_on() or tests_first_on()
+
+
+def _norm_sid(n: str) -> str:
+    return re.sub(r"^s(lice)?", "", re.sub(r"[^0-9a-z]", "", str(n).lower()))
+
+
+def test_list_path(feature: str, n: str):
+    p = plan_path(feature)
+    return (main_root() / ".agents" / "handoffs" / f"{p.stem}-s{_norm_sid(n)}-tests.md") if p else None
+
+
+def tester_branch_for(feature: str, n: str) -> tuple:
+    """(the tester's branch for this slice, problem)."""
+    p = plan_path(feature)
+    if not p:
+        return "", f"no plan for {feature}"
+    found = []
+    for x in git("for-each-ref", "--format=%(refname:short)", "refs/heads").split():
+        if x.lower().startswith("test/"):
+            tp, ts, _ = branch_plan(x)
+            if tp is not None and _same_file(tp, p) and _norm_sid(ts) == _norm_sid(n):
+                found.append(x)
+    if len(found) > 1:
+        return "", f"two tester branches for slice {n}: {', '.join(found)} - keep one"
+    return (found[0] if found else ""), ""
+
+
+def test_list_signers(feature: str, n: str) -> list:
+    """Who signs the slice's tests: the tester, the code and security reviewers, every domain reviewer whose paths the
+    slice's scope touches, and the live-path reviewer for a live-path slice."""
+    p = plan_path(feature)
+    row = (find_slice(p.read_text(errors="replace"), n) or {}) if p else {}
+    scope = next((v for k, v in row.items() if k.startswith("scope") or "files" in k), "")
+    paths = [x.strip(" `") for x in re.split(r"[,;\s]+", scope) if "/" in x or "." in x]
+    who = ["tester", "code-reviewer", "security-reviewer"]
+    for d in domain_reviews():
+        if any(matches(x, d.get("globs", [])) or any(matches(g, [x]) or g.startswith(x.rstrip("*/"))
+                                                     for g in d.get("globs", [])) for x in paths):
+            who.append(d["agent"])
+    live = any("live" in k and v.strip().lower().startswith(("y", "true")) for k, v in row.items())
+    if live:
+        lp = live_path_review()
+        who.append(REVIEW_AGENTS.get(lp) or next((d["agent"] for d in domain_reviews() if d["name"] == lp), lp))
+    return list(dict.fromkeys(who))
+
+
+def _list_sha(f) -> str:
+    import hashlib
+    text = f.read_text(errors="replace") if f and f.exists() else ""
+    return hashlib.sha256(plan_section(text, "Must-test list").strip().encode()).hexdigest()[:16]
+
+
+def _signoffs(feature: str, n: str) -> list:
+    p = plan_path(feature)
+    f = common_dir() / TEST_SIGNOFFS
+    out = []
+    for line in f.read_text(errors="replace").splitlines() if f.exists() else []:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and p and str(r.get("plan", "")).lower() == p.stem.lower() \
+                and _norm_sid(r.get("slice", "")) == _norm_sid(n):
+            out.append(r)
+    return out
+
+
+def test_list_state(feature: str, n: str) -> tuple:
+    """(signed roles, missing roles, tests commit, list fingerprint). A sign-off holds only for the tests and the list
+    as they are now: a later test commit or list edit voids every earlier sign-off."""
+    f = test_list_path(feature, n)
+    tb, _ = tester_branch_for(feature, n)
+    tip = sha_of(tb) if tb else ""
+    ls = _list_sha(f)
+    latest = {}
+    for r in _signoffs(feature, n):
+        latest[r.get("role", "")] = r
+    signed = [role for role, r in latest.items() if r.get("list") == ls and (r.get("tests") or "") == tip]
+    need = test_list_signers(feature, n)
+    return signed, [x for x in need if x not in signed], tip, ls
+
+
+def test_list_problems(feature: str, n: str) -> list:
+    """Why the developer may not start yet (tests_first = team)."""
+    f = test_list_path(feature, n)
+    if not f or not f.exists():
+        return [f"TESTS NOT AGREED - no test list yet: `just test-list open {feature} --slice {n}`, then the tester and "
+                "the reviewers build it together"]
+    signed, missing, tip, _ = test_list_state(feature, n)
+    if missing:
+        return [f"TESTS NOT AGREED - waiting for sign-off from {', '.join(missing)} on the current list"
+                + (f" and tests ({tip[:9]})" if tip else " (no tester branch yet: the tester writes the tests, or signs "
+                   "with --no-new-tests \"<reason>\")")]
+    return []
+
+
+TEST_LIST_TEMPLATE = """# Tests for {plan} slice {n} (tests first: built together, then the developer starts)
+
+<!-- The kit writes this file (`just test-list add|sign`); edits by hand void nothing but count for nothing either.
+     Order: a reviewer drafts the must-test list from the plan; the tester writes the tests on
+     test/{plan}-s{n}-acceptance while every reviewer comments here; each signer signs the list and tests as they are.
+     A later test commit or list change voids the sign-offs. The developer starts only when all have signed, asks
+     questions here, and the same reviewers review the code once at the end (pass/fail). -->
+
+Signers: {signers}
+
+## Must-test list
+<!-- one line per test: what it proves -> the AC it covers. A refusal test asserts WHICH rule refused, not just that
+     something failed. -->
+
+## Discussion
+
+## Questions from the developer
+
+## Sign-offs
+"""
+
+
+def _append_section(f, section: str, text: str) -> None:
+    body = f.read_text(errors="replace")
+    m = re.search(rf"^##\s+{re.escape(section)}[^\n]*\n", body, re.M | re.I)
+    if not m:
+        body = body.rstrip("\n") + f"\n\n## {section}\n"
+        m = re.search(rf"^##\s+{re.escape(section)}[^\n]*\n", body, re.M | re.I)
+    nxt = re.search(r"^##\s", body[m.end():], re.M)
+    at = m.end() + (nxt.start() if nxt else len(body) - m.end())
+    chunk = body[m.end():at].rstrip("\n")
+    new = (chunk + "\n" if chunk.strip() else "") + text.rstrip("\n") + "\n\n"
+    f.write_text(body[:m.end()] + new + body[at:].lstrip("\n"))
+
+
+def test_list_cmd(argv: list) -> int:
+    """tests first (team.md tests_first = team): one shared test list per slice.
+    open <F> --slice <n>                                  manager/tech lead: create the slice's list file
+    add <F> --slice <n> --as <agent> [--section list|discussion|question|answer] "<text>" | -   write to it
+    sign <F> --slice <n> --as <agent> [--no-new-tests "<reason>"]   sign the list and tests as they are now
+    status <F> --slice <n>                                who signed, who is missing; 'agreed' = the developer may start"""
+    usage = ("usage: kit.py test-list open|add|sign|status <F> --slice <n> [--as <agent>] [--section list|discussion|"
+             "question|answer] [--no-new-tests \"<reason>\"] [\"<text>\" | -]")
+    if len(argv) < 2 or argv[0] not in ("open", "add", "sign", "status") or "--slice" not in argv:
+        sys.exit(usage)
+    sub, feature = argv[0], argv[1]
+    n = argv[argv.index("--slice") + 1]
+    p = plan_path(feature)
+    if not p:
+        sys.exit(f"kit: no plan for {feature}")
+    f = test_list_path(feature, n)
+    role = argv[argv.index("--as") + 1] if "--as" in argv and argv.index("--as") + 1 < len(argv) else ""
+    if sub == "open":
+        if f.exists():
+            print(f"test-list: {relpath(f)} is already open")
+            return 0
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(TEST_LIST_TEMPLATE.format(plan=p.stem, n=_norm_sid(n), signers=", ".join(test_list_signers(feature, n))))
+        print(f"test-list: opened {relpath(f)}. Launch the tester (`just test-brief {feature} --slice {n}`) and "
+              f"{', '.join(x for x in test_list_signers(feature, n) if x != 'tester')} together; each writes with "
+              f"`just test-list add {feature} --slice {n} --as <agent> ...` and signs with `just test-list sign ...`")
+        return 0
+    if sub == "status":
+        signed, missing, tip, _ = test_list_state(feature, n)
+        if not f.exists():
+            print(f"test-list {feature} slice {n}: not open (`just test-list open {feature} --slice {n}`)")
+            return 1
+        print(f"test-list {feature} slice {n}: " + ("AGREED - the developer may start" if not missing else
+              f"waiting for {', '.join(missing)}") + f" (tests {tip[:9] or 'none'}; signed: {', '.join(signed) or 'nobody'})")
+        return 0 if not missing else 1
+    if not f.exists():
+        sys.exit(f"kit: no test list for {feature} slice {n} yet (`just test-list open {feature} --slice {n}`)")
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", role or ""):
+        sys.exit("kit: --as <agent> names you (tester, security-reviewer, dev-data, ...)")
+    stamp = dt.datetime.now().isoformat(timespec="minutes")
+    if sub == "add":
+        section = argv[argv.index("--section") + 1] if "--section" in argv else "discussion"
+        names = {"list": "Must-test list", "discussion": "Discussion", "question": "Questions from the developer",
+                 "answer": "Questions from the developer"}
+        if section not in names:
+            sys.exit("kit: --section is list, discussion, question or answer")
+        skip = {argv.index(x) + 1 for x in ("--slice", "--as", "--section") if x in argv}
+        words = [a for i, a in enumerate(argv[2:], 2) if i not in skip and not a.startswith("--")]
+        text = sys.stdin.read() if words == ["-"] else " ".join(words)
+        if not text.strip():
+            sys.exit("kit: nothing to add (give the text, or - to read it from stdin)")
+        if section == "list":
+            _append_section(f, names[section], "\n".join(l if l.startswith(("-", "|", " ")) else f"- {l}"
+                                                         for l in text.strip().splitlines()) + f"\n  <!-- {role} {stamp} -->")
+        else:
+            tag = "A" if section == "answer" else ("Q" if section == "question" else "")
+            _append_section(f, names[section], f"- {tag + ' ' if tag else ''}[{role}, {stamp}] " + text.strip().replace("\n", "\n  "))
+        print(f"test-list: added to {names[section]} in {relpath(f)}"
+              + (" (the list changed: earlier sign-offs no longer hold)" if section == "list" else ""))
+        return 0
+    # sign
+    if role not in test_list_signers(feature, n):
+        sys.exit(f"kit: {role} doesn't sign this slice's tests (signers: {', '.join(test_list_signers(feature, n))})")
+    tb, why = tester_branch_for(feature, n)
+    if why:
+        sys.exit(f"kit: {why}")
+    tip = sha_of(tb) if tb else ""
+    reason = argv[argv.index("--no-new-tests") + 1] if "--no-new-tests" in argv and argv.index("--no-new-tests") + 1 < len(argv) else ""
+    if "--no-new-tests" in argv and (role != "tester" or len(reason.strip()) < 8 or tip):
+        sys.exit("kit: --no-new-tests is the tester's, needs a reason of a few words, and only when there is no tester branch")
+    if role == "tester" and not tip and not reason:
+        sys.exit(f"kit: no tester branch for slice {n} yet: commit the tests on test/{p.stem}-s{_norm_sid(n)}-acceptance, or "
+                 "sign with --no-new-tests \"<why the existing tests cover it>\"")
+    if not plan_section(f.read_text(errors="replace"), "Must-test list").strip().strip("<!-->").strip():
+        sys.exit("kit: the must-test list is empty; a reviewer drafts it first (`just test-list add ... --section list`)")
+    rec = {"plan": p.stem, "slice": _norm_sid(n), "role": role, "at": stamp, "tests": tip, "list": _list_sha(f)}
+    if reason:
+        rec["no_new_tests"] = reason.strip()
+    with (common_dir() / TEST_SIGNOFFS).open("a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+    _append_section(f, "Sign-offs", f"- {role} signed at {stamp}: tests {tip[:9] or 'none (' + reason.strip() + ')'}")
+    signed, missing, _, _ = test_list_state(feature, n)
+    print(f"test-list: {role} signed (tests {tip[:9] or 'none'}). " + ("AGREED - the developer may start." if not missing
+                                                                       else f"Still waiting for {', '.join(missing)}."))
+    return 0
+
+
+def tester_no_new_tests(feature: str, n: str) -> str:
+    """The tester's recorded 'no new tests' reason for this slice, while it still holds ('' otherwise)."""
+    tb, _ = tester_branch_for(feature, n)
+    for r in reversed(_signoffs(feature, n)):
+        if r.get("role") == "tester":
+            return r.get("no_new_tests", "") if not tb else ""
+    return ""
 
 
 def tests_branch(head: str) -> tuple:
@@ -9209,7 +9961,10 @@ def test_brief(argv: list) -> int:
     row = find_slice(text, n) or {}
     scope = next((v for k, v in row.items() if k.startswith("scope") or "files" in k), "")
     globs = (stack().get("test_check") or {}).get("test_globs") or []
-    print(f"Task: {feature} slice {n} - write its acceptance tests while the developer builds it (tests-first mode)\n"
+    together = tests_first_on()
+    print(f"Task: {feature} slice {n} - write its acceptance tests "
+          + ("BEFORE the developer starts, together with the reviewers (tests first)" if together else
+             "while the developer builds it (tests-first mode)") + "\n"
           f"Branch: `git switch -c test/{p.stem}-s{re.sub(r'^[sS]', '', n)}-acceptance {base_ref()}` in your worktree; commit "
           "there, never push\n"
           f"Scope: test files only ({', '.join(globs[:6]) or 'the project test folders'}); the slice's code lives in: {scope or '-'}\n"
@@ -9217,8 +9972,13 @@ def test_brief(argv: list) -> int:
           "criterion and failure path, named after it (AC-3 -> test name contains ac3). Use the names the criteria give; "
           "where a name isn't given, write the test against the plainest public name and list it under 'Names assumed'.\n"
           "The tests may fail or not compile until the developer's code exists: that is expected. Don't run the full gate.\n"
-          "Return: tester | tests-first | branch | tests added | names assumed\n\n"
-          "## Acceptance criteria\n" + (plan_section(text, "Acceptance criteria") or "(none in the plan)") + "\n\n"
+          + (f"Work in the shared list: `just test-list add {feature} --slice {n} --as tester --section list|discussion "
+             "\"...\"`; read the reviewers' comments there and answer them; when the list and the tests are settled, "
+             f"`just test-list sign {feature} --slice {n} --as tester` (no tests needed: `--no-new-tests \"<why>\"`). "
+             "Refusal tests assert which rule refused, not only that it failed.\n" if together else "")
+          + "Return: tester | tests-first | branch | tests added | names assumed\n\n"
+          "## Acceptance criteria" + (f" (slice {n} only)" if slice_acs(text, n)[1] else "") + "\n"
+          + (slice_acs(text, n)[0] or "(none in the plan)") + "\n\n"
           f"## Slice {n} checklist\n" + (slice_checklist_text(text, n).strip() or "(none)"))
     return 0
 
@@ -9263,7 +10023,7 @@ def take_tests(argv: list) -> int:
 def tester_tests_problems(feature: str, n: str, base: str, head: str) -> tuple:
     """(refusal, changed): refusal = the tester's branch exists but isn't taken; changed = tester-written test files
     the developer changed after taking them (shown to the pre-PR check)."""
-    if not parallel_tests_on():
+    if not tester_tests_on():
         return "", []
     tb, why = tests_branch(head)
     if why:
@@ -9538,7 +10298,7 @@ def _new_cmds() -> dict:
     return {"ask-check": ask_check, "backlog": backlog_cmd, "pre-pr": pre_pr_cmd, "slice-checklist": slice_checklist_cmd, "slice-ready": slice_ready_cmd, "checklist-learn": checklist_learn,
             "ask-owner": ask_owner, "answered": answered_cmd, "waiting": waiting_cmd, "catch-up": catch_up,
             "test-brief": test_brief, "take-tests": take_tests, "slot": slot_cmd, "owner-said": owner_said_hook,
-            "owner-ok": owner_ok_cmd, "git-hooks": git_hooks_cmd,
+            "owner-ok": owner_ok_cmd, "git-hooks": git_hooks_cmd, "decide": decide_cmd, "test-list": test_list_cmd, "update-branch": update_branch, "offline": offline_cmd,
             "trust-start": trust_start_cmd}
 
 

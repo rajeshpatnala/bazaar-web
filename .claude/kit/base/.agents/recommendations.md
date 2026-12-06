@@ -112,3 +112,40 @@ stack.json keys (kit-factory packs): a domain reviewer's `"envelope": false` and
 Restart Claude Code, run `just doctor` and `just kit-test`. Every review started from now on records its commit:
 PR 94's pending reviews must include the `Commit:` line that `just review-pack` prints (reviewers are told to).
 Add RISK-91-2 to the F9 feature record's Deferred list (`just deferred F9`).
+
+## 10. Lean-review trial: proposal for the next kit version (2026-12-06) - VERY IMPORTANT (owner)
+
+Status: trial running on slice 4 (LIVE). Results to be added after it: rounds per PR, what the must-test list caught
+vs what the later reviews found. Full notes: `.agents/handoffs/review-lean-trial.md`.
+
+Why: Some PR ( ~330 lines) needed 8 review rounds; the owner will not accept that cost.
+
+Owner's refined design (2026-12-06, latest wording wins over the numbered steps below): testers and reviewers BUILD the
+tests TOGETHER as a team, reviewing as they go (not tester-writes, then reviewer-reviews, then back to the tester). Only
+when all of them approve is the test set shared with the developer. The SAME agents stay available during development
+to answer the developer's questions. When the developer is ready, the same reviewers review the code and say pass or
+fail; the developer fixes; repeat. Goal: a fast path with few PR rounds.
+
+Proposed kit change (workflow, not a setting):
+1. Before code: a reviewer drafts a must-test list from the plan (refusal tests assert the rule that refused).
+2. The tester writes the tests together with the reviewers (in parallel with each other) and the list is agreed.
+3. Only then does the developer start, building against those tests. Never developer and tester in parallel.
+4. Reviewers check ONCE at the end; the tester's tests are reviewed on the first slice that adds them.
+5. Also proposed (owner approval needed): "APPROVE WITH MINORS" passes under the backlog policy; docs-only or nit-only
+   rounds do not count toward max_review_rounds; a lower line cap for sensitive-path slices.
+Kit gaps seen on the way: `just test-brief` prints criteria of other slices; `save-review` refuses plain APPROVE with an
+open nit while merge-check refuses APPROVE WITH MINORS; the security reviewer cannot write the must-test list file
+(write scope is security*.md only); an OK recorded under `plan:LIVE-AND-BASE-WEBAPP` is looked up as `plan:LIVE`.
+
+### 10b. numbers after slice 3b (2026-12-06, written as the owner asked)
+
+| | PR 254 (slice 3a, old way) | PR 256 (slice 3b, lean) |
+|---|---|---|
+| review rounds | 8 | 2 (round 2 = one comment fix, re-checked by the envelope) |
+| blockers / majors in round 1 | many over 8 rounds | 0 / 0 |
+| findings in round 1 | many | 6 (2 minor + 1 nit code, 1 minor + 2 nit quant, 1 nit security); 5 of 6 were already on the developer's own list |
+| fix rounds | 7 | 1 (SEC-256-1, a toml comment) |
+| tester before code | yes (3a) | NO: 3b was built before any tester branch existed; merge-check then demanded one; the tester added 0 tests, found 4 minor gaps |
+
+What this shows: small, sequenced slices with the developer self-checking (pre-pr, checklists) cut the rounds from 8 to 2. The tests-first list was NOT in play on 3b, so these numbers do not prove the list; they prove small slice + pre-pr + minor-to-backlog policy. The tests-first/collaborative design (slice 4, restarted by the owner in a new session) is still untested; the earlier slice 4 attempt found, before any code, 7 list changes by the tester and 1 medium (serde error text could echo a secret) by the security reviewer on the tests.
+Kit gaps seen on 3b: (1) merge-check demands a tester branch/`take-tests` even when the tester adds nothing; an empty marker commit had to be made; (2) the envelope's saved code-review is not stored by the kit and the manager cannot save it, so a fresh reviewer had to re-save (cost one launch); (3) `just test-brief` prints ~20 unrelated slices' criteria; (4) the slice-ready hook blocks SendMessage when the text names a branch or `--feature LIVE`, even for a fix round; (5) `just deferred LIVE` says 28 findings "not in the feature record" (will block `just promote`); (6) no kit shortcut to update a PR branch that is behind develop; (7) the manager cannot remove worktrees (guard blocks it) and the kit cleaner keeps locked or recent ones.

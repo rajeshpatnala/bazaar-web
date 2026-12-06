@@ -1,0 +1,4 @@
+Question: The last demo step is built but too big for one automatic check. Raise that check's size limit once, or split the step?
+1. Raise it once - you change one number in the team settings file, and change it back after the merge.
+2. Split it in two - no setting changes, but it means rework and delay, and splitting failed last time.
+Recommended: 1 - the finished work stays exactly as it is, and both reviews still happen.

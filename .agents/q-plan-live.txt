@@ -1,0 +1,4 @@
+Question: The tech lead filled in two checklist answers in the live-trading plan, which cancelled your earlier approval. Approve the plan again?
+1. Yes, approve again - both added lines are marked not applicable to the data-limits slice; nothing else changed.
+2. No, hold the plan - the data-limits slice stays stopped until you have looked at it.
+Recommended: 1 - the edit only records that two UI-screen checks do not apply here.

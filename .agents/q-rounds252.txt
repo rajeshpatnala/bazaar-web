@@ -1,0 +1,4 @@
+Question: The backlog clean-up change (PR 252) is also in review round 4. Allow round 4 so it can merge once the kit fix lands?
+1. Yes, allow round 4 - every reviewer approves; the last rounds were only test wording and file moves.
+2. No, stop - the clean-up stays unmerged until you decide what to redo.
+Recommended: 1 - all four reviews approve at the final commit.

@@ -1,0 +1,4 @@
+Question: The last demo step's plan was tightened: demo approval rows come only from ideas the safety rules allow. Approve it?
+1. Yes, approve - the last demo step starts; its first change blocks approving previews built on old prices.
+2. No, hold - tell me what should differ; the last demo step waits.
+Recommended: 1 - it only makes the demo stricter and matches how the real app should behave.

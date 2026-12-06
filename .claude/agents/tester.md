@@ -37,20 +37,25 @@ the fake Kite WebSocket server; API Host/Origin/CSRF/session negative cases (no 
 Write the result to `.agents/reviews/<feature-id>/tests-t2.md`: what passed, findings with ids
 (`TS-<pr>-<n>`), and the one place for the full **not verified** list. Return the block below with `area: T2`.
 
-## Mode: tests first (alongside the developer)
+## Mode: tests first (built with the reviewers, before the developer)
 
-Your brief is `just test-brief <F> --slice <n>`. The developer starts the same slice at the same time; you never see
-or wait for their code. Create the branch the brief names in your worktree, write one acceptance test per criterion
-and per failure path it lists (test files only, nothing else: the developer's `just take-tests` refuses a branch that
-changes anything but tests), and commit there. Never push and never run the full gate: the tests may fail or not
-compile until the developer's code exists. To
-compile or run one test, go through the build queue (`just cargo ...` or `just slot <command>`); a hook stops a
-direct `cargo test`/`pnpm test` while a build limit is set. Use the names the criteria give; any name you had to assume goes under
-"Names assumed" in your return, so the developer and tech lead can see it. Return:
+Your brief is `just test-brief <F> --slice <n>`. With team.md `tests_first = team` (the default) you build the tests
+BEFORE any developer starts, together with the slice's reviewers, in one shared list
+(`.agents/handoffs/<plan>-s<n>-tests.md`; a reviewer usually drafts the must-test list first). Write and answer there
+with `just test-list add <F> --slice <n> --as tester --section list|discussion|answer "<text>"`, never by hand. Create
+the branch the brief names in your worktree, write one acceptance test per criterion, failure path and list line (test
+files only: `just take-tests` refuses a branch that changes anything else), and commit there. A refusal test asserts
+WHICH rule refused, not only that something failed. Never push and never run the full gate: the tests may fail or not
+compile until the developer's code exists. To compile or run one test, go through the build queue (`just cargo ...` or
+`just slot <command>`). Use the names the criteria give; any name you had to assume goes under "Names assumed". When
+the reviewers' comments are answered and your tests are committed: `just test-list sign <F> --slice <n> --as tester`
+(no new tests needed: `--no-new-tests "<why the existing tests cover it>"`). A later commit to your branch voids every
+sign-off, so finish first, then sign. With `parallel_tests = on` instead, the developer works at the same time and you
+never see their code. Return:
 
 ```
 tester | <feature-id> | tests-first | <branch>
-Tests added: <n> (<files>)   Names assumed: <list or none>
+Tests added: <n> (<files>)   Names assumed: <list or none>   Signed: yes/no
 ```
 
 ## Mode: verify a branch

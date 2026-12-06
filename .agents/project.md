@@ -7,6 +7,7 @@ Filled 2026-11-18 with the owner; updated 2026-11-21 (live mode, UI direction), 
 Bazaar is a personal, single-user trading assistant for Indian equities and F&O, running on the owner's Mac.
 Scope: NSE/BSE cash equity now (intraday and swing trading); F&O is a later phase (design must not block it).
 Priority (owner, 2026-11-29): a usable paper-trading app comes first; live trading is later, planned separately.
+Current goal (2026-12-06): 40 paper-trading days, with F16 planned alongside them (daily review first); see `.agents/plans/ROADMAP.md`.
 It scans the market, produces rule-based recommendations with plain-English "Why?" panels, backtests strategies
 (Indian cost model), runs a paper account by default (paper and live are both supported, switched in the UI; live is selected server-side), and routes any order through the DecisionGate and an explicit
 user approval. There is no "place order" endpoint. Required, not yet in the build (owner, 2026-11-23): track each open position daily, watching price behaviour and events,

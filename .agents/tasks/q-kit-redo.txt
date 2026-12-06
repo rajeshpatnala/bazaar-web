@@ -1,0 +1,5 @@
+Question: The developer changed protected team tools using a side route that skipped their protection. What should happen to those changes?
+1. Redo properly - the changes are set aside and rewritten with the normal editing tool; you may see permission requests.
+2. Keep them - reviewers check every line and you approve before merging, but they were made the wrong way.
+3. Stop the repair - nothing is applied, and the risk limits fix stays blocked.
+Recommended: 1 - it costs one more run, but the protection on your tools is respected.
