@@ -1,3 +1,5 @@
+> HISTORICAL / SUPERSEDED: kept as a record only (PR 200 review CR-200-2, CR-200-3, SEC-200-2); do not act on it. Use just status and just next.
+
 # Handoff: F10 after slice 9c (2026-11-25)
 
 Start the new session with `just status`, then `just next`.
