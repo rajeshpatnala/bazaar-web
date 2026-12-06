@@ -112,13 +112,17 @@ async fn ac3_no_snapshot_at_or_before_from_returns_only_those_in_range() {
 #[tokio::test]
 async fn ac3_other_symbols_are_not_mixed_in_and_unknown_symbol_is_empty() {
     let dir = tempfile::tempdir().unwrap();
-    let store = seeded(&dir.path().join("h.db")).await;
-    let mut other = inst("0.05", 99);
-    other.tradingsymbol = "XYZ".to_owned();
-    store
-        .upsert_instruments(&[other], day(1, 10))
-        .await
-        .unwrap();
+    // Seed oldest first (the stale-import guard refuses an earlier date after a later one),
+    // with a second symbol XYZ imported alongside ABC on every date.
+    let store = SqliteStore::open(&dir.path().join("h.db")).await.unwrap();
+    for (d, lot) in [(day(1, 5), 5), (day(1, 10), 10), (day(1, 20), 20)] {
+        let mut other = inst("0.05", 99);
+        other.tradingsymbol = "XYZ".to_owned();
+        store
+            .upsert_instruments(&[inst("0.05", lot), other], d)
+            .await
+            .unwrap();
+    }
     let abc = store
         .snapshots_between(&Exchange::Nse, "ABC", day(1, 1), day(1, 31))
         .await
@@ -133,11 +137,24 @@ async fn ac3_other_symbols_are_not_mixed_in_and_unknown_symbol_is_empty() {
 }
 
 #[tokio::test]
+async fn ac3_symbol_with_quote_and_percent_characters_returns_no_foreign_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = seeded(&dir.path().join("h.db")).await;
+    for sym in ["A'BC", "ABC' OR '1'='1", "%", "AB%", "A_C", "ABC\"; --"] {
+        let got = store
+            .snapshots_between(&Exchange::Nse, sym, day(1, 1), day(1, 31))
+            .await
+            .unwrap();
+        assert!(got.is_empty(), "symbol {sym:?} returned rows");
+    }
+}
+
+#[tokio::test]
 async fn ac3_reimport_of_a_date_keeps_one_row_per_date() {
     let dir = tempfile::tempdir().unwrap();
     let store = seeded(&dir.path().join("h.db")).await;
     store
-        .upsert_instruments(&[inst("0.05", 77)], day(1, 10))
+        .upsert_instruments(&[inst("0.05", 77)], day(1, 20))
         .await
         .unwrap();
     let got = store
@@ -145,7 +162,7 @@ async fn ac3_reimport_of_a_date_keeps_one_row_per_date() {
         .await
         .unwrap();
     assert_eq!(dates(&got), vec![day(1, 5), day(1, 10), day(1, 20)]);
-    assert_eq!(got[1].instrument.lot_size, 77);
+    assert_eq!(got[2].instrument.lot_size, 77);
 }
 
 #[tokio::test]
