@@ -14,21 +14,23 @@ max_daily_loss_pct = "3"
 on_daily_loss = "lockout_entries"
 # F6 keys below: owner-decided 2026-11-19 (.agents/decisions.md): max_open_positions, max_position_value_pct,
 # max_weekly_loss_pct (G19). [execution] and [execution.paper_slippage_bps]: owner confirmed 2026-11-22.
-# Every other key in the sections below, including the [hard_limits] F10 ceilings: owner confirmed 2026-12-06
-# (.agents/decisions.md, Q60-Q70). Confirmations are recorded in comments because the loader refuses unknown
-# keys. A confirmation is an owner policy choice, not a cited source: no figure confirmed on 2026-12-06 is a
+# Per-key confirmations name their question and its date (.agents/decisions.md): Q60-Q67 on 2026-12-05,
+# Q68, Q70 and Q72 on 2026-12-06. Keys not asked individually are covered by the blanket answer Q69
+# (2026-12-06, "keep all remaining safety settings"). The F10 ceilings were tightened by the owner to 900 s
+# and 100 bps on 2026-12-06 (Q72). Confirmations are recorded in comments because the loader refuses unknown
+# keys. A confirmation is an owner policy choice, not a cited source: no figure confirmed in Q60-Q72 is a
 # broker or SEBI figure. max_orders_per_minute still has no broker/SEBI source, and
 # min_charges_slippage_buffer is still a stand-in to derive from charges.toml. The file-level verified_on
 # above is deliberately not bumped.
 max_open_positions = 3                  # G04a, Soft, owner decided 2026-11-19
-max_total_open_risk_pct = "3"           # G04b, Hard; owner confirmed 2026-12-06
+max_total_open_risk_pct = "3"           # G04b, Hard; owner confirmed 2026-12-05 (Q60)
 max_weekly_loss_pct = "6"               # G19, Hard; owner decided 2026-11-19
 max_position_value_pct = "25"           # G14, Soft; owner decided 2026-11-19
-max_orders_per_minute = 4               # G16; owner confirmed 2026-12-06; no broker/SEBI source cited
-max_orders_per_day = 12                 # G16; owner confirmed 2026-12-06
-max_notional_per_order_inr = "25000"    # G16, rupees; owner confirmed 2026-12-06
-min_charges_slippage_buffer = "60"      # rupees; owner confirmed 2026-12-06 as a stand-in; derive from charges.toml with the F9 cost model
-cap_equity_at_starting_cash = true      # sizing equity never rises above starting cash; owner confirmed 2026-12-06
+max_orders_per_minute = 4               # G16; owner confirmed 2026-12-06 (Q69, blanket); no broker/SEBI source cited
+max_orders_per_day = 12                 # G16; owner confirmed 2026-12-05 (Q62)
+max_notional_per_order_inr = "25000"    # G16, rupees; owner confirmed 2026-12-05 (Q61)
+min_charges_slippage_buffer = "60"      # rupees; owner confirmed 2026-12-06 (Q69, blanket) as a stand-in; derive from charges.toml with the F9 cost model
+cap_equity_at_starting_cash = true      # sizing equity never rises above starting cash; owner confirmed 2026-12-05 (Q66)
 
 # Ceilings: the loader refuses a [limits] value above its ceiling, but both sit in this owner-editable
 # file, so the loader cannot tell a raised ceiling from an original one. Never raise a ceiling
@@ -37,27 +39,27 @@ cap_equity_at_starting_cash = true      # sizing equity never rises above starti
 [hard_limits]
 max_risk_per_trade_pct = "1"
 max_daily_loss_pct = "3"
-max_total_open_risk_pct = "3"           # owner confirmed 2026-12-06
+max_total_open_risk_pct = "3"           # owner confirmed 2026-12-05 (Q60)
 max_weekly_loss_pct = "6"               # owner decided 2026-11-19
 # Ceilings for the No-row behaviour keys: the file cannot loosen them past these (owner 2026-11-19).
 # "max_" = the value may not exceed it; "min_" = the value may not go below it.
 max_cooloff_after_losses = 2            # owner decided 2026-11-19 (G08)
 max_new_entries_per_day = 3             # owner decided 2026-11-19 (G18)
 min_reentry_lockout_minutes = 60        # owner decided 2026-11-19 (G17)
-max_entry_zone_tolerance_bps = 0        # owner confirmed 2026-12-06 (G10)
+max_entry_zone_tolerance_bps = 0        # owner confirmed 2026-12-05 (Q67, G10)
 # Ceilings added with F6 slice 1 (owner answer to RISK-44-1, 2026-11-19).
 max_position_value_pct = "25"           # G14; owner decided 2026-11-19
-max_sector_pct = "30"                   # G05; owner confirmed 2026-12-06
-max_open_positions = 3                  # G04a; owner confirmed 2026-12-06
-max_orders_per_minute = 4               # G16; owner confirmed 2026-12-06; no broker/SEBI source (needs a cited source)
-max_orders_per_day = 12                 # G16; owner confirmed 2026-12-06
-max_notional_per_order_inr = "25000"    # G16, rupees; owner confirmed 2026-12-06
-max_override_per_day = 1                # owner confirmed 2026-12-06
-max_override_per_week = 3               # owner confirmed 2026-12-06
+max_sector_pct = "30"                   # G05; owner confirmed 2026-12-05 (Q63)
+max_open_positions = 3                  # G04a; owner confirmed 2026-12-06 (Q69, blanket)
+max_orders_per_minute = 4               # G16; owner confirmed 2026-12-06 (Q69, blanket); no broker/SEBI source (needs a cited source)
+max_orders_per_day = 12                 # G16; owner confirmed 2026-12-05 (Q62)
+max_notional_per_order_inr = "25000"    # G16, rupees; owner confirmed 2026-12-05 (Q61)
+max_override_per_day = 1                # owner confirmed 2026-12-05 (Q65)
+max_override_per_week = 3               # owner confirmed 2026-12-05 (Q65)
 # Added in F6 slice 1c (RISK-52-7). 20 equals the loader minimum on purpose; raising the floor
 # needs the owner and an ADR in DECISIONS.md.
-min_correlation_window_days = 20         # G05 floor; owner confirmed 2026-12-06
-# Added in F6 slice 1b; all at their defaults, owner confirmed 2026-12-06 (RISK-46-3, RISK-46-4).
+min_correlation_window_days = 20         # G05 floor; owner confirmed 2026-12-06 (Q69, blanket)
+# Added in F6 slice 1b; all at their defaults, owner confirmed 2026-12-06 (Q69, blanket; RISK-46-3, RISK-46-4).
 max_ban_list_age_hours = 24             # G06
 max_quote_age_secs = 5                  # G15
 max_snapshot_age_secs = 10
@@ -65,8 +67,8 @@ latest_expiry_day_no_new_after_ist = "13:30"   # G07
 min_confirm_delay_secs = 10             # override cooling delay may not go below this
 max_size_factor = "0.5"                 # an overridden trade may not be sized above this
 min_oos_trades = 30                     # G01 floor, equals the default; no loosening without the owner
-max_approval_ttl_secs = 3600               # F10 ceiling; owner confirmed 2026-12-06 (SEC-96-1); raise only with an ADR
-max_quote_drift_bps = 500               # F10 ceiling; owner confirmed 2026-12-06; raise only with an ADR
+max_approval_ttl_secs = 900             # F10 ceiling; owner set 2026-12-06 (Q72, closes SEC-96-1); raise only with an ADR
+max_quote_drift_bps = 100               # F10 ceiling; owner set 2026-12-06 (Q72); raise only with an ADR
 
 [execution]
 # source = "owner confirmed 2026-11-22", verified_on = "2026-11-22" for every key in this section and
@@ -89,7 +91,7 @@ equity_derivatives = 5
 currency = 2
 commodity = 5
 
-# G05 sector and correlation (Soft). All four: owner confirmed 2026-12-06.
+# G05 sector and correlation (Soft). max_sector_pct: owner confirmed 2026-12-05 (Q63); max_correlated_positions: 2026-12-05 (Q64); the other two: 2026-12-06 (Q69, blanket).
 [exposure]
 max_sector_pct = "30"
 max_correlated_positions = 2
@@ -99,14 +101,14 @@ correlation_window_days = 60
 # Behaviour guards (No rows; G09/G11 are Hard and the loader refuses true).
 [behaviour]
 cooloff_after_losses = 2                # G08, owner decided 2026-11-19
-cooloff_until = "end_of_session"        # G08, owner confirmed 2026-12-06
+cooloff_until = "end_of_session"        # G08, owner confirmed 2026-12-06 (Q68)
 allow_stop_widening = false             # G09, loader refuses true
 allow_averaging_down = false            # G11, loader refuses true
-entry_zone_tolerance_bps = 0            # G10, owner confirmed 2026-12-06
+entry_zone_tolerance_bps = 0            # G10, owner confirmed 2026-12-05 (Q67)
 reentry_lockout_minutes = 60            # G17, owner decided 2026-11-19
 max_new_entries_per_day = 3             # G18, owner decided 2026-11-19
 
-# F6 slice 1 keys, through [override]: owner confirmed 2026-12-06 (no figure below is from a broker or SEBI source).
+# F6 slice 1 keys, through [override]: owner confirmed 2026-12-06 (Q69, blanket; [gate.evidence] Q70; [override] max_per_day, max_per_week, size_factor Q65 on 2026-12-05; no figure below is from a broker or SEBI source).
 [options]
 allow_naked_short = false               # G13, loader refuses true
 
