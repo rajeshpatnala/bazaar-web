@@ -10,6 +10,8 @@ use bazaar_core::config::{DataConfig, parse_str};
 
 use super::*;
 
+mod retry;
+
 const KEY: &str = "KEY-zzz111";
 const TOKEN: &str = "TOKEN-zzz222";
 
