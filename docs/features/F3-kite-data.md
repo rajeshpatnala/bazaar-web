@@ -32,6 +32,8 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 
 ## Deferred
 - BZ-411 (WebSocket ticks, optional).
+- QUAN-254-2, RISK-254-1: quote bucket and own lane: defer: slice 8.
+- RISK-254-2: the adapter slice that feeds gate inputs maps `Busy`, `RateLimited` and a limiter wait past `io_timeout_secs` to Unknown (`kite_busy_or_rate_limited_quote_blocks_gate_g15`).
 - CR-186-2 (nit, next slice): note on `a_failed_call_is_not_repeated` that it pins behaviour, not the `retry::never()` setting.
 
 ## History

@@ -34,6 +34,9 @@ impl Bucket {
     }
 }
 
+/// Added to every interval (which is rounded up), so no 1 s window holds more than `rate` starts.
+const GUARD: Duration = Duration::from_millis(1);
+
 #[derive(Debug)]
 struct Lane {
     interval: Duration,
@@ -49,7 +52,8 @@ pub(super) struct Limiter {
     max_queued: usize,
 }
 
-/// Holds a waiting place; dropping it (a cancelled caller) frees the place.
+/// Holds a waiting place; dropping it (a cancelled caller) frees the place. Its reserved slot
+/// stays used, so a cancelled caller leaves a small gap in the pacing.
 struct Place<'a>(&'a Mutex<Lane>);
 
 impl Drop for Place<'_> {
@@ -77,7 +81,8 @@ impl Limiter {
         let now = Instant::now();
         let lane = |per_sec: u32| {
             Mutex::new(Lane {
-                interval: Duration::from_secs(1) / per_sec,
+                interval: Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(per_sec)))
+                    + GUARD,
                 next: now,
                 waiting: 0,
             })
@@ -89,9 +94,9 @@ impl Limiter {
         }))
     }
 
-    /// A cancelled caller frees its place, but its reserved slot stays used (a small gap).
     /// Wait for a slot. If `max_queued` callers already wait in this bucket, refuse at once
     /// with [`KiteError::Busy`]. Cancel-safe: a dropped caller frees its place and never sends.
+    /// A cancelled caller's reserved slot stays used (a small gap in the pacing).
     pub(super) async fn acquire(&self, bucket: Bucket) -> Result<(), KiteError> {
         let lane = match bucket {
             Bucket::Historical => &self.historical,

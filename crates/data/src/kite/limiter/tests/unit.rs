@@ -1,9 +1,5 @@
 use super::super::*;
 
-fn at_most(secs: u64) -> Duration {
-    Duration::from_secs(secs)
-}
-
 #[tokio::test(start_paused = true)]
 async fn slots_are_spaced_by_the_rate_per_bucket() {
     let limiter = Limiter::new(2, 10, 8).unwrap();
@@ -11,12 +7,12 @@ async fn slots_are_spaced_by_the_rate_per_bucket() {
     for _ in 0..3 {
         limiter.acquire(Bucket::Historical).await.unwrap();
     }
-    assert_eq!(start.elapsed(), Duration::from_millis(1000));
+    assert_eq!(start.elapsed(), Duration::from_millis(1002));
     let start = Instant::now();
     for _ in 0..11 {
         limiter.acquire(Bucket::Default).await.unwrap();
     }
-    assert_eq!(start.elapsed(), at_most(1));
+    assert_eq!(start.elapsed(), Duration::from_millis(1010));
 }
 
 #[tokio::test(start_paused = true)]
@@ -52,4 +48,24 @@ fn historical_paths_use_their_own_bucket() {
         Bucket::Historical
     );
     assert_eq!(Bucket::for_path("/instruments"), Bucket::Default);
+}
+
+#[tokio::test(start_paused = true)]
+async fn historical_rate_three_never_starts_four_calls_within_one_second() {
+    let limiter = Limiter::new(3, 10, 8).unwrap();
+    let start = Instant::now();
+    for _ in 0..4 {
+        limiter.acquire(Bucket::Historical).await.unwrap();
+    }
+    assert!(start.elapsed() > Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_rate_ten_never_starts_eleven_calls_within_one_second() {
+    let limiter = Limiter::new(3, 10, 16).unwrap();
+    let start = Instant::now();
+    for _ in 0..11 {
+        limiter.acquire(Bucket::Default).await.unwrap();
+    }
+    assert!(start.elapsed() > Duration::from_secs(1));
 }
