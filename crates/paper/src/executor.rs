@@ -675,12 +675,16 @@ mod tests {
             payload: "{}".into(),
         };
         let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+        let moved = l
+            .new_epoch(line(2, "opening", "1"), 9, draft.clone(), chain)
+            .await;
+        assert_eq!(moved, Err(RepoError::Conflict), "moved tail");
         let wrong = l
-            .new_epoch(line(5, "opening", "100000"), 0, draft.clone(), chain)
+            .new_epoch(line(5, "opening", "100000"), 2, draft.clone(), chain)
             .await;
         assert_eq!(wrong, Err(RepoError::Conflict));
         let two = l
-            .new_epoch(line(2, "opening", "100000"), 0, draft, chain)
+            .new_epoch(line(2, "opening", "100000"), 2, draft, chain)
             .await;
         assert_eq!(two, Ok(2));
         assert_eq!(l.current_epoch().await.unwrap().len(), 1, "P#2 active");
