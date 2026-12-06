@@ -281,3 +281,80 @@ async fn engage_log_has_no_reason() {
         "audit payload keeps the reason"
     );
 }
+
+/// AC-431: only the exact current value matches; every other shape is `CountChanged`, no panic.
+#[tokio::test]
+async fn release_if_other_values_release_nothing() {
+    let r = rig().await;
+    r.engage("x").await;
+    let cur = r.count_now().await;
+    let audit_before = r.rows(AUDIT_SQL).await;
+    let mut bad = vec![
+        String::new(),
+        format!("{cur} "),
+        format!(" {cur}"),
+        format!("{cur}0"),
+        "garbage".to_owned(),
+        "\u{0}".to_owned(),
+    ];
+    // boot id alone or count alone (split on any non-alphanumeric separator)
+    bad.extend(
+        cur.split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_owned),
+    );
+    for v in bad.into_iter().filter(|v| *v != cur) {
+        let res = r.handle.release_if(&v, "session", PHRASE).await;
+        assert!(
+            matches!(res, Err(PipelineError::CountChanged)),
+            "value {v:?}: expected CountChanged, got {res:?}"
+        );
+    }
+    assert_eq!(r.get().await["engaged"], true);
+    assert_eq!(r.rows(AUDIT_SQL).await, audit_before);
+}
+
+/// AC-431: matching value releases once; the same value afterwards writes nothing; after a new
+/// engage the old value no longer matches.
+#[tokio::test]
+async fn release_if_current_count_releases_once() {
+    let r = rig().await;
+    r.engage("x").await;
+    let v = r.count_now().await;
+    r.handle.release_if(&v, "session", PHRASE).await.unwrap();
+    assert_eq!(r.get().await["engaged"], false);
+    let audit_after = r.rows(AUDIT_SQL).await;
+    assert_eq!(audit_after, 2, "one engage row and one release row");
+    let _ = r.handle.release_if(&v, "session", PHRASE).await;
+    assert_eq!(r.rows(AUDIT_SQL).await, audit_after, "second release wrote a row");
+    r.engage("again").await;
+    let res = r.handle.release_if(&v, "session", PHRASE).await;
+    assert!(matches!(res, Err(PipelineError::CountChanged)), "{res:?}");
+    assert_eq!(r.get().await["engaged"], true);
+}
+
+/// AC-431: `engage_count` is behind the session (401, no count) and non-empty in both states.
+#[tokio::test]
+async fn engage_count_opaque_and_session_only() {
+    let r = rig().await;
+    let anon = r.app.get("/api/v1/killswitch", None).await;
+    assert_eq!(anon.status(), 401);
+    assert!(!String::from_utf8_lossy(&common::body_bytes(anon).await).contains("engage_count"));
+    assert!(!r.count_now().await.is_empty());
+    r.engage("x").await;
+    assert!(!r.count_now().await.is_empty());
+}
+
+/// AC-431: the route is unchanged in 43a: the old body (phrase only) still releases.
+#[tokio::test]
+async fn release_route_unchanged() {
+    let r = rig().await;
+    r.engage("x").await;
+    let res = r
+        .post(
+            "/api/v1/killswitch/release",
+            &serde_json::json!({ "phrase": PHRASE }).to_string(),
+        )
+        .await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(r.get().await["engaged"], false);
+}

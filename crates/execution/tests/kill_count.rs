@@ -93,3 +93,24 @@ async fn pre_restart_count_never_matches() {
     // Even before any engage after the restart.
     assert_ne!(old, ks(&m).engage_count());
 }
+
+struct FailingRepo;
+impl KillSwitchRepo for FailingRepo {
+    async fn is_engaged(&self) -> Result<bool, RepoError> {
+        Ok(false)
+    }
+    async fn set(&self, _e: bool, _r: &str, _a: AuditDraft, _c: ChainFn) -> Result<(), RepoError> {
+        Err(RepoError::Unavailable)
+    }
+}
+
+/// AC-431 (C1): a failed engage write still counts and still latches, so a value read before it
+/// can never release.
+#[tokio::test]
+async fn failed_engage_write_still_counts() {
+    let k = KillSwitch::new(FailingRepo, Arc::new(At), PHRASE.into(), true).unwrap();
+    let before = k.engage_count();
+    assert!(k.engage("user", "x").await.is_err());
+    assert_ne!(before, k.engage_count(), "count bumped only after a good write");
+    assert!(k.latch_flag().load(Ordering::SeqCst));
+}
