@@ -15,7 +15,7 @@ it("demo_approval_times_stay_fixed", async () => {
 
 it("demo_listed_approvals_come_from_sized_ideas (RISK-248-4)", async () => {
   const { demoIdeaList } = await import("./samples/ideas");
-  const { demoApprovals } = await import("./samples/approvals");
+  const { demoApprovals, demoPreview } = await import("./samples/approvals");
   const rows = demoApprovals().approvals;
   expect(rows.length).toBeGreaterThan(0);
   for (const r of rows) {
@@ -23,5 +23,6 @@ it("demo_listed_approvals_come_from_sized_ideas (RISK-248-4)", async () => {
     expect(idea, r.id).toBeDefined();
     expect(idea?.blocked ?? null, r.id).toBeNull();
     expect(idea?.quantity, r.id).toBe(r.qty);
+    expect(demoPreview(idea!.id)?.gate?.verdict, `${r.id} ${idea?.symbol}`).toBe("allow"); // CR-248-4
   }
 });
