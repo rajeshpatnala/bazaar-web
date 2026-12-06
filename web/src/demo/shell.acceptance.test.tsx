@@ -8,8 +8,7 @@ import { problemFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
 import { DISCLAIMER } from "../shared/disclaimer";
 
-const BANNER =
-  "DEMO DATA: invented figures. Not market data and not paper results. Nothing here reaches the app's server.";
+const BANNER = "DEMO DATA: invented figures. Not market data and not paper results. Nothing here reaches the app's server.";
 
 // Fresh module imports per test: leave room so a failing wait reports its own message.
 vi.setConfig({ testTimeout: 15_000 });
@@ -27,9 +26,7 @@ const demo = () => fresh({ dev: true, demo: "1" });
 const text = (el: Element) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
 /** The smallest elements holding the whole banner sentence, even if it is split over child elements. */
 function banners(): HTMLElement[] {
-  const all = [...document.body.querySelectorAll<HTMLElement>("*")].filter((e) =>
-    text(e).includes(BANNER),
-  );
+  const all = [...document.body.querySelectorAll<HTMLElement>("*")].filter((e) => text(e).includes(BANNER));
   return all.filter((e) => !all.some((o) => o !== e && e.contains(o)));
 }
 
@@ -50,14 +47,11 @@ async function expectBanner() {
 }
 
 describe("slice 45a DEMO banner", () => {
-  it.each(["/", "/ideas", "/scanner", "/anything/else"])(
-    "ac453 demo_banner_on_every_route: %s",
-    async (route) => {
-      const { renderApp } = await demo();
-      renderApp({ route });
-      await expectBanner();
-    },
-  );
+  it.each(["/", "/ideas", "/scanner", "/anything/else"])("ac453 demo_banner_on_every_route: %s", async (route) => {
+    const { renderApp } = await demo();
+    renderApp({ route });
+    await expectBanner();
+  });
 
   it("ac453 demo_banner_on_every_route: stays when every API call fails", async () => {
     server.use(http.all("/api/*", () => HttpResponse.error()));
@@ -68,9 +62,7 @@ describe("slice 45a DEMO banner", () => {
 
   it("ac453 demo_banner_on_every_route: stays on the session-ended screen", async () => {
     server.use(
-      http.get("/api/v1/auth/me", () =>
-        HttpResponse.json(problemFixture(401, "unauthenticated"), { status: 401 }),
-      ),
+      http.get("/api/v1/auth/me", () => HttpResponse.json(problemFixture(401, "unauthenticated"), { status: 401 })),
     );
     const { renderApp } = await demo();
     renderApp();

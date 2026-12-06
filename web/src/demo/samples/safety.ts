@@ -42,15 +42,9 @@ export const demoKillSwitch = (): S["KillSwitchDto"] => ({
   reason: engagedFor === null ? null : escapeControl(engagedFor),
 });
 
-export type KillAnswer =
-  { status: 200; body: S["KillSwitchDto"] } | { status: 400 | 403 | 422; body: S["Problem"] };
+export type KillAnswer = { status: 200; body: S["KillSwitchDto"] } | { status: 400 | 403 | 422; body: S["Problem"] };
 
-const refuse = (
-  status: 400 | 403 | 422,
-  code: string,
-  detail: string,
-  errors: S["FieldError"][] = [],
-): KillAnswer => ({
+const refuse = (status: 400 | 403 | 422, code: string, detail: string, errors: S["FieldError"][] = []): KillAnswer => ({
   status,
   body: { ...problemFixture(status, code), detail, errors },
 });
@@ -93,11 +87,7 @@ export function demoRelease(raw: string): KillAnswer {
   const phrase = field(raw, "phrase");
   if (typeof phrase !== "string") return phrase;
   if (phrase !== RELEASE_PHRASE) {
-    return refuse(
-      403,
-      "release_phrase_mismatch",
-      "The typed release phrase does not match. The kill switch is unchanged.",
-    );
+    return refuse(403, "release_phrase_mismatch", "The typed release phrase does not match. The kill switch is unchanged.");
   }
   engagedFor = null;
   return ok();

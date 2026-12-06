@@ -22,19 +22,13 @@ describe("Home overview", () => {
   });
 
   it("shows the data-delayed badge", async () => {
-    server.use(
-      http.get("/api/v1/overview", () =>
-        HttpResponse.json({ ...overviewFixture, data_delayed: true }),
-      ),
-    );
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, data_delayed: true })));
     renderApp({ route: "/" });
     expect(await screen.findByText("Data delayed")).toBeInTheDocument();
   });
 
   it("shows the first-class empty state when there are no ideas", async () => {
-    server.use(
-      http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ideas_today: 0 })),
-    );
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ideas_today: 0 })));
     renderApp({ route: "/" });
     expect(await screen.findByText("No high-quality setups today")).toBeInTheDocument();
   });
@@ -49,11 +43,7 @@ describe("Home overview", () => {
   });
 
   it("does not call a non-paper mode a practice account", async () => {
-    server.use(
-      http.get("/api/v1/overview", () =>
-        HttpResponse.json({ ...overviewFixture, execution_mode: "semi_auto" }),
-      ),
-    );
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, execution_mode: "semi_auto" })));
     renderApp({ route: "/" });
     const card = await screen.findByRole("region", { name: /Mode: semi_auto/ });
     expect(within(card).queryByText("PAPER")).toBeNull();
@@ -66,9 +56,7 @@ describe("Home overview", () => {
     ["an empty regime", { regime: "" }],
     ["a missing mode", { execution_mode: undefined }],
   ])("rejects %s", async (_name, patch) => {
-    server.use(
-      http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })),
-    );
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })));
     renderApp({ route: "/" });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the overview.");
   });
@@ -86,10 +74,7 @@ describe("Navigation", () => {
     expect(within(nav).getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
     await userEvent.click(within(nav).getByRole("link", { name: "Ideas" }));
     expect(await screen.findByText("Ideas to consider today")).toBeInTheDocument();
-    expect(within(nav).getByRole("link", { name: "Ideas" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(within(nav).getByRole("link", { name: "Ideas" })).toHaveAttribute("aria-current", "page");
     const card = await screen.findByRole("region", { name: /RELIANCE/ });
     await userEvent.click(within(card).getByRole("button", { name: "Review paper order" }));
     expect(await screen.findByRole("dialog", { name: "Review paper order" })).toBeInTheDocument();

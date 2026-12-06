@@ -12,9 +12,7 @@ describe("slice 45a guards", () => {
     expect(demoEnabled(env({ DEV: false }))).toBe(false);
     expect(demoEnabled(env({ DEV: true }))).toBe(false);
     for (const v of ["", "0", "true", "TRUE", "yes", "01", "1 ", " 1", "11", undefined]) {
-      expect(demoEnabled(env({ DEV: true, VITE_DEMO: v })), `VITE_DEMO=${JSON.stringify(v)}`).toBe(
-        false,
-      );
+      expect(demoEnabled(env({ DEV: true, VITE_DEMO: v })), `VITE_DEMO=${JSON.stringify(v)}`).toBe(false);
     }
   });
 
@@ -29,10 +27,7 @@ describe("slice 45a guards", () => {
     expect(startMode(env({ DEV: false, VITE_MOCK_API: "1", VITE_DEMO: "1" }))).toBe("none");
     expect(startMode(env({ DEV: true }))).toBe("none");
     for (const v of ["", "0", "true"]) {
-      expect(
-        startMode(env({ DEV: true, VITE_MOCK_API: v })),
-        `VITE_MOCK_API=${JSON.stringify(v)}`,
-      ).toBe("none");
+      expect(startMode(env({ DEV: true, VITE_MOCK_API: v })), `VITE_MOCK_API=${JSON.stringify(v)}`).toBe("none");
     }
     // A demo flag that is not exactly "1" does not hide the mock flag, and does not start demo.
     expect(startMode(env({ DEV: true, VITE_DEMO: "true", VITE_MOCK_API: "1" }))).toBe("mock");

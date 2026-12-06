@@ -35,9 +35,7 @@ describe("a crashing alarms banner", () => {
     expect(screen.getByRole("contentinfo")).toHaveTextContent(DISCLAIMER);
     const panel = screen.getByRole("region", { name: "Kill switch" });
     await userEvent.click(within(panel).getByRole("button", { name: "Engage kill switch" }));
-    await userEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "Engage now" }),
-    );
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Engage now" }));
     await waitFor(() => expect(posts).toBe(1));
   });
 });

@@ -3,8 +3,7 @@ import { createPortal } from "react-dom";
 import { demoEnabled } from "../../demo/enabled";
 import { Tag } from "./Tag";
 
-const FOCUSABLE =
-  'a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])';
 
 /** Open dialogs, oldest first. Only the last one, which is drawn on top, handles keys. */
 const stack: HTMLElement[] = [];
@@ -89,14 +88,7 @@ export function Modal({
   // In the body, so the last opened is drawn on top, wherever it was opened from (a pinned bar would trap it).
   return createPortal(
     <div className={anchorTop ? "ui-backdrop ui-backdrop-top" : "ui-backdrop"}>
-      <div
-        ref={ref}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="ui-modal"
-      >
+      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="ui-modal">
         {demoEnabled(import.meta.env) && <Tag tone="warn">DEMO</Tag>}
         <h2 id={titleId}>{title}</h2>
         {children}
