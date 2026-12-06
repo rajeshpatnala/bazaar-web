@@ -77,7 +77,7 @@ describe("slice 45a start-up", () => {
     expect(h.setupWorker.mock.calls[0]!.length).toBeGreaterThan(0); // built with the demo handlers
     expect(h.demoStart).toHaveBeenCalledTimes(1);
     // MSW 3 name for what AC-451 calls `onUnhandledRequest: "error"`.
-    expect(h.demoStart.mock.calls[0]![0]).toMatchObject({ onUnhandledFrame: "error" });
+    expect(h.demoStart.mock.calls[0]![0]).toMatchObject({ onUnhandledFrame: expect.any(Function) }); // slice 49: only Vite's socket passes, see socketFilter tests
     expect(h.mockStart).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(page()).toContain(BANNER), { timeout: 5_000 });
   });

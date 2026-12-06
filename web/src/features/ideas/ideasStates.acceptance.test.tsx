@@ -9,6 +9,7 @@ import { ideasFixture } from "../../mocks/ideas";
 import { server } from "../../mocks/server";
 import { DISCLAIMER } from "../../shared/disclaimer";
 import { renderApp } from "../../test/render";
+import { ideasQuery } from "./queries";
 
 type J = Record<string, unknown>;
 const AS_OF = "2026-11-19T10:00:00+05:30";
@@ -126,7 +127,7 @@ describe("slice 35a Review control (AC-352)", () => {
     const { client } = renderApp({ route: "/ideas" });
     expect(await screen.findByRole("button", { name: "Review paper order" })).toBeInTheDocument();
     serve(answer([open({ quantity: null, max_loss: null, blocked: { rule: "G05", reason: "Banned today." } })]));
-    await act(() => client.invalidateQueries({ queryKey: ["ideas"] })); // ASSUMED query key
+    await act(() => client.invalidateQueries({ queryKey: ideasQuery.queryKey }));
     expect(await screen.findByText("Blocked")).toBeInTheDocument();
     expect(reviewButtons()).toHaveLength(0);
   });
@@ -137,7 +138,7 @@ describe("slice 35a Review control (AC-352)", () => {
     expect(await screen.findByRole("heading", { level: 3, name: /INFY/ })).toBeInTheDocument();
     expect(reviewButtons()).toHaveLength(2);
     serve(answer([open()], { as_of: "2026-11-19T10:05:00+05:30" }));
-    await act(() => client.invalidateQueries({ queryKey: ["ideas"] }));
+    await act(() => client.invalidateQueries({ queryKey: ideasQuery.queryKey }));
     await waitFor(() => expect(screen.queryByRole("heading", { level: 3, name: /INFY/ })).toBeNull());
     expect(reviewButtons()).toHaveLength(1);
   });
@@ -151,7 +152,7 @@ describe("slice 35a Review control (AC-352)", () => {
     const button = await screen.findByRole("button", { name: "Review paper order" });
     // The latest answer lands and the click arrives in the same tick, before the screen redraws.
     act(() => {
-      client.setQueryData(["ideas"], latest); // ASSUMED query key
+      client.setQueryData(ideasQuery.queryKey, latest as never);
       fireEvent.click(button);
     });
     await waitFor(() => expect(reviewButtons()).toHaveLength(0));
@@ -172,7 +173,7 @@ describe("slice 35a Review control (AC-352)", () => {
     const { client } = renderApp({ route: "/ideas" });
     expect(await screen.findByText(/As of 19 Nov, 10:00 IST/)).toBeInTheDocument();
     serve({}, 500);
-    await act(() => client.refetchQueries({ queryKey: ["ideas"] }));
+    await act(() => client.refetchQueries({ queryKey: ideasQuery.queryKey }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load ideas.");
     expect(screen.getByText(/As of 19 Nov, 10:00 IST/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: /RELIANCE/ })).toBeInTheDocument();
