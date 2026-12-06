@@ -274,6 +274,20 @@ pub enum BacktestError {
     Overflow(&'static str),
     #[error("invalid input: {0}")]
     Invalid(String),
+    /// No instrument snapshot at or before `on`; today's row is never used for the past.
+    #[error("no instrument snapshot for {symbol} on {on} (first snapshot: {})", fmt_first(*first))]
+    NoInstrumentSnapshot {
+        symbol: String,
+        on: NaiveDate,
+        first: Option<NaiveDate>,
+    },
+    /// Snapshots that disagree on token, exchange or symbol, or repeat a date.
+    #[error("inconsistent instrument snapshots on {on}: {reason}")]
+    InconsistentSnapshots { on: NaiveDate, reason: String },
+}
+
+fn fmt_first(first: Option<NaiveDate>) -> String {
+    first.map_or_else(|| "none".to_owned(), |d| d.to_string())
 }
 
 mod opt_decimal {

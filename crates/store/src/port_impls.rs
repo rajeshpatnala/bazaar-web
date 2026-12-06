@@ -7,9 +7,13 @@
 
 use bazaar_core::ports::{
     ApprovalDecision, ApprovalRepo, AuditDraft, AuditRepo, AuditRow, ChainFn, KillSwitchRepo,
-    LedgerEntry, LedgerSince, OrderRecord, OrderRepo, PaperLedgerRepo, RepoError,
+    InstrumentHistoryRepo, InstrumentSnapshot, LedgerEntry, LedgerSince, OrderRecord, OrderRepo,
+    PaperLedgerRepo, RepoError,
 };
-use chrono::DateTime;
+use bazaar_core::instrument::Exchange;
+use chrono::{DateTime, NaiveDate};
+use rust_decimal::Decimal;
+use sqlx::Row;
 
 use crate::approvals::ApprovalDecision as StoreDecision;
 use crate::orders::{OrderRow, OrderTransition};
@@ -37,6 +41,53 @@ fn to_record(r: OrderRow) -> Result<OrderRecord, RepoError> {
         state: r.state,
         payload: r.payload,
     })
+}
+
+/// Bounded by range: the newest row at or before `?3` (else `?3` itself, so only later rows
+/// match) up to `?4`. Every value is a bind; nothing is formatted into the SQL.
+const SNAPSHOTS_BETWEEN: &str = "SELECT fetched_on, instrument_token, exchange_token, \
+    tradingsymbol, name, exchange, instrument_type, segment, expiry, strike, tick_size, lot_size \
+    FROM instrument_snapshots WHERE exchange = ?1 AND tradingsymbol = ?2 AND fetched_on <= ?4 \
+    AND fetched_on >= COALESCE((SELECT MAX(fetched_on) FROM instrument_snapshots \
+    WHERE exchange = ?1 AND tradingsymbol = ?2 AND fetched_on <= ?3), ?3) \
+    ORDER BY fetched_on";
+
+impl InstrumentHistoryRepo for SqliteStore {
+    async fn snapshots_between(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<InstrumentSnapshot>, RepoError> {
+        use crate::sqlite::{fmt_date, map_err, norm, parse_date, to_instrument};
+        if from > to {
+            return Err(RepoError::InvalidRange);
+        }
+        let rows = sqlx::query(SNAPSHOTS_BETWEEN)
+            .bind(exchange.as_str().to_owned())
+            .bind(norm(tradingsymbol))
+            .bind(fmt_date(from))
+            .bind(fmt_date(to))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| map_err(&e))?;
+        rows.iter()
+            .map(|row| {
+                let text: String = row.try_get("fetched_on").map_err(|e| map_err(&e))?;
+                let fetched_on = parse_date(&text)?;
+                let corrupt = |_: RepoError| RepoError::CorruptSnapshot(fetched_on);
+                let instrument = to_instrument(row).map_err(corrupt)?;
+                if instrument.tick_size <= Decimal::ZERO || instrument.lot_size == 0 {
+                    return Err(RepoError::CorruptSnapshot(fetched_on));
+                }
+                Ok(InstrumentSnapshot {
+                    fetched_on,
+                    instrument,
+                })
+            })
+            .collect()
+    }
 }
 
 impl AuditRepo for SqliteStore {

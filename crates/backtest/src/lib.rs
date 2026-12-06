@@ -11,6 +11,7 @@ pub mod engine;
 pub mod fill;
 pub mod foldvote;
 pub mod gate_policy;
+pub mod instrument_history;
 pub mod ledger;
 pub mod metrics;
 pub mod provenance;
@@ -19,6 +20,7 @@ pub mod walkforward;
 
 pub use config::{BacktestConfig, BacktestConfigError};
 pub use cost::{CostModel, DpLedger};
+pub use instrument_history::InstrumentHistory;
 pub use types::{
     BacktestError, ChargeBreakdown, EquityPoint, EvidenceLabel, Fill, FillKind, HistoryPolicy, Leg,
     LegInstrument, LegSide, OptionRight, Product, Provenance, SlippageClass, Trade,
