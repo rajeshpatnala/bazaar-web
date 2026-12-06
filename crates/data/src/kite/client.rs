@@ -2,6 +2,7 @@
 //! a timeout on every call and a cap on every body. Limits and hosts come from
 //! `data.toml [kite]`. Rate limiting and retry sit above this layer.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bazaar_core::config::KiteSection;
@@ -11,6 +12,7 @@ use reqwest::{Url, redirect, retry};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::limiter::{Bucket, Limiter};
 use super::{ApiErrorType, KiteError};
 
 /// The credential goes only to hosts under this domain. Not in config, so config cannot widen it.
@@ -31,13 +33,15 @@ enum Scheme {
     LoopbackHttp,
 }
 
-#[derive(Debug)]
+/// Clones share one connection pool and one rate budget.
+#[derive(Debug, Clone)]
 pub struct KiteClient {
     http: reqwest::Client,
     base: Url,
     allowed_hosts: Vec<String>,
     scheme: Scheme,
     max_bytes: u64,
+    limiter: Arc<Limiter>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +93,11 @@ impl KiteClient {
             allowed_hosts: config.allowed_hosts.clone(),
             scheme,
             max_bytes: config.max_response_bytes,
+            limiter: Limiter::new(
+                config.historical_per_sec,
+                config.default_per_sec,
+                config.max_queued_requests,
+            )?,
         };
         client.check_target(&client.base)?;
         if client.base.path() != "/"
@@ -144,10 +153,22 @@ impl KiteClient {
         query: &[(&str, &str)],
         credentials: KiteCredentials<'_>,
     ) -> Result<Vec<u8>, KiteError> {
+        let url = self.url(path, query)?;
+        let auth = authorization(credentials)?;
+        let bucket = Bucket::for_path(path);
+        // Wait for a rate slot; a full queue is refused here and nothing is sent.
+        if let Err(busy) = self.limiter.acquire(bucket).await {
+            tracing::warn!(
+                endpoint = bucket.label(),
+                category = "busy",
+                "kite call refused"
+            );
+            return Err(busy);
+        }
         let response = self
             .http
-            .get(self.url(path, query)?)
-            .header(AUTHORIZATION, authorization(credentials)?)
+            .get(url)
+            .header(AUTHORIZATION, auth)
             .send()
             .await
             .map_err(|e| transport_error(&e))?;

@@ -544,6 +544,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "wiremock",
 ]
 

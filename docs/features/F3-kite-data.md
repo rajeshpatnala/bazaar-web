@@ -28,7 +28,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 ## Known limits
 - `config/data.toml` `kite.*` is owner confirmed (2026-11-22). The other values were written from memory without network access; only the keys still in `unverified` (`nse.*` keys, `staleness`, `history`) need the owner's check against the NSE docs before the first real fetch. The ban list URL is the least certain.
 - The staleness `ban_list_max_age_hours` is not yet cross-checked against `risk.toml` `hard_limits.max_ban_list_age_hours` (add where the scanner consumes it, BZ-409/519).
-- `KiteClient` has no rate limiter or retry yet (BZ-405b); do not wire it to real fetches before that. Its mock-server constructor exists only in `data`'s own tests. `POST` (token exchange, margins) is added by the slice that needs it, as a fixed endpoint list, never a free path.
+- `KiteClient` paces every call (shared limiter, historical and default buckets, bounded wait queue per bucket; a full queue is refused with `KiteError::Busy` and nothing is sent) (BZ-405b part a). It has no retry yet (3b); do not wire it to real fetches before that. The new `[kite]` keys are engineering defaults, not Kite facts. Its mock-server constructor exists only in `data`'s own tests. `POST` (token exchange, margins) is added by the slice that needs it, as a fixed endpoint list, never a free path.
 
 ## Deferred
 - BZ-411 (WebSocket ticks, optional).
@@ -37,3 +37,4 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 ## History
 - 2026-11-21: BZ-404 contracts.
 - 2026-11-25: BZ-405a Kite HTTP client base.
+- 2026-12-06: BZ-405b part a: rate limiter and bounded queue (`KiteError::Busy`), four new `[kite]` keys; retry follows in 3b.

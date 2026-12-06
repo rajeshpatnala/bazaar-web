@@ -1,0 +1,55 @@
+use super::super::*;
+
+fn at_most(secs: u64) -> Duration {
+    Duration::from_secs(secs)
+}
+
+#[tokio::test(start_paused = true)]
+async fn slots_are_spaced_by_the_rate_per_bucket() {
+    let limiter = Limiter::new(2, 10, 8).unwrap();
+    let start = Instant::now();
+    for _ in 0..3 {
+        limiter.acquire(Bucket::Historical).await.unwrap();
+    }
+    assert_eq!(start.elapsed(), Duration::from_millis(1000));
+    let start = Instant::now();
+    for _ in 0..11 {
+        limiter.acquire(Bucket::Default).await.unwrap();
+    }
+    assert_eq!(start.elapsed(), at_most(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_queue_is_bounded_and_a_dropped_caller_frees_its_place() {
+    let limiter = Limiter::new(1, 1, 2).unwrap();
+    limiter.acquire(Bucket::Default).await.unwrap();
+    let waiters: Vec<_> = (0..2)
+        .map(|_| {
+            let limiter = Arc::clone(&limiter);
+            tokio::spawn(async move { limiter.acquire(Bucket::Default).await })
+        })
+        .collect();
+    tokio::task::yield_now().await;
+    assert_eq!(limiter.acquire(Bucket::Default).await, Err(KiteError::Busy));
+    // The other bucket is unaffected.
+    limiter.acquire(Bucket::Historical).await.unwrap();
+    waiters[0].abort();
+    tokio::task::yield_now().await;
+    assert!(limiter.acquire(Bucket::Default).await.is_ok());
+}
+
+#[test]
+fn zero_rate_or_queue_is_refused() {
+    assert!(Limiter::new(0, 1, 1).is_err());
+    assert!(Limiter::new(1, 0, 1).is_err());
+    assert!(Limiter::new(1, 1, 0).is_err());
+}
+
+#[test]
+fn historical_paths_use_their_own_bucket() {
+    assert_eq!(
+        Bucket::for_path("/instruments/historical/1/day"),
+        Bucket::Historical
+    );
+    assert_eq!(Bucket::for_path("/instruments"), Bucket::Default);
+}

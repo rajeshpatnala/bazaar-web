@@ -4,6 +4,7 @@
 
 mod client;
 mod error;
+mod limiter;
 
 pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
