@@ -1,0 +1,241 @@
+//! Slice 4 (BZ-406a1) AC-43/44: `FileTokenStore::load` (T4 token part, T11-T15, T19).
+//! Written from the must-test list before any developer code. Temp dirs only.
+//!
+//! Category mapping asserted here (proposed to the list, see LIVE-s4-test-notes.md): a file that
+//! cannot be trusted or read (symlink, wide mode, unreadable) is `Unavailable`; content that is
+//! read but wrong (bad JSON, version, blank token, bad expiry, missing field, over 4 KiB) is
+//! `Corrupt`.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::sync::Arc;
+
+use bazaar_core::ports::{TokenError, TokenStore};
+use bazaar_data::secrets::FileTokenStore;
+use chrono::Duration;
+use common::*;
+
+fn store_with(dir: &Path, clock: Arc<TestClock>) -> FileTokenStore {
+    FileTokenStore::new(dir.to_path_buf(), clock)
+}
+
+fn store(dir: &Path) -> FileTokenStore {
+    store_with(dir, Arc::new(TestClock::at(expiry() - Duration::hours(10))))
+}
+
+const TOKEN: &str = "TOKSENTINEL-load-77e1";
+
+/// Every "load must refuse" case, as (label, expected error, setup that leaves a dir `d`).
+type Setup = Box<dyn Fn(&Env)>;
+fn refused_cases() -> Vec<(&'static str, TokenError, Setup)> {
+    let c = TokenError::Corrupt;
+    let u = TokenError::Unavailable;
+    let w = |body: Vec<u8>| -> Setup {
+        Box::new(move |e: &Env| {
+            put(&e.dir, TOKEN_FILE, &body, 0o600);
+        })
+    };
+    let json = |s: &'static str| w(s.as_bytes().to_vec());
+    vec![
+        ("bad_json", c, json("not json at all")),
+        ("truncated", c, json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1","expires_a"#)),
+        ("empty_file", c, json("")),
+        ("version_0", c, json(r#"{"version":0,"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("version_2", c, json(r#"{"version":2,"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("blank_token", c, json(r#"{"version":1,"access_token":"   ","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("bad_expires_at", c, json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1","expires_at":"tomorrow"}"#)),
+        ("missing_expires_at", c, json(r#"{"version":1,"access_token":"TOKSENTINEL-load-77e1"}"#)),
+        ("missing_version", c, json(r#"{"access_token":"TOKSENTINEL-load-77e1","expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        ("missing_access_token", c, json(r#"{"version":1,"expires_at":"2026-12-07T06:00:00+05:30"}"#)),
+        (
+            "over_4_kib",
+            c,
+            w({
+                let mut b = token_json(&"x".repeat(4200), EXPIRY_TEXT);
+                b.push(b'\n');
+                b
+            }),
+        ),
+        ("wide_file_0644", u, Box::new(|e: &Env| {
+            put(&e.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o644);
+        })),
+        ("wide_file_0660", u, Box::new(|e: &Env| {
+            put(&e.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o660);
+        })),
+        ("wide_dir_0755", u, Box::new(|e: &Env| {
+            put(&e.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+            chmod(&e.dir, 0o755);
+        })),
+        ("symlink_to_good_file", u, Box::new(|e: &Env| {
+            let t = put(e.tmp.path(), "elsewhere", &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+            symlink(t, e.dir.join(TOKEN_FILE)).unwrap();
+        })),
+        ("symlink_dangling", u, Box::new(|e: &Env| {
+            symlink(e.tmp.path().join("nowhere"), e.dir.join(TOKEN_FILE)).unwrap();
+        })),
+        ("token_is_a_directory", u, Box::new(|e: &Env| {
+            fs::create_dir(e.dir.join(TOKEN_FILE)).unwrap();
+        })),
+    ]
+}
+
+#[tokio::test]
+async fn ac43_no_file_is_none() {
+    let env = fresh();
+    let before = snapshot(&env.dir);
+    assert!(store(&env.dir).load().await.unwrap().is_none());
+    assert_eq!(snapshot(&env.dir), before);
+    assert!(names(&env.dir).is_empty(), "load must create nothing");
+    assert_eq!(mode_of(&env.dir), 0o700);
+}
+
+#[tokio::test]
+async fn ac43_corrupt_token_file_is_error_not_repaired() {
+    for (label, want, setup) in refused_cases().into_iter().filter(|(l, _, _)| {
+        !l.starts_with("wide_") && !l.starts_with("symlink") && *l != "token_is_a_directory"
+    }) {
+        let env = fresh();
+        setup(&env);
+        let before = snapshot(&env.dir);
+        let got = store(&env.dir).load().await;
+        assert_eq!(got.err(), Some(want), "case {label}");
+        assert_eq!(snapshot(&env.dir), before, "case {label}: bytes, mtime or listing changed");
+    }
+    // unreadable (mode 0000 is narrower than 0600, so only the read itself fails)
+    if modes_enforced() {
+        let env = fresh();
+        put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o000);
+        let before = snapshot(&env.dir);
+        assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Unavailable), "unreadable");
+        assert_eq!(snapshot(&env.dir), before);
+        chmod(&env.dir.join(TOKEN_FILE), 0o600);
+    }
+}
+
+#[tokio::test]
+async fn ac43_wide_permissions_is_error() {
+    for (label, mode_target) in [("file 0644", 0o644), ("file 0660", 0o660), ("file 0604", 0o604)] {
+        let env = fresh();
+        let p = put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), mode_target);
+        let before = snapshot(&env.dir);
+        assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Unavailable), "{label}");
+        assert_eq!(mode_of(&p), mode_target, "{label}: load must not chmod");
+        assert_eq!(snapshot(&env.dir), before, "{label}: not rewritten");
+    }
+    for dir_mode in [0o750, 0o755, 0o770] {
+        let env = fresh();
+        put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+        chmod(&env.dir, dir_mode);
+        let before = snapshot(&env.dir);
+        assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Unavailable), "dir {dir_mode:o}");
+        assert_eq!(mode_of(&env.dir), dir_mode, "load must not chmod the dir");
+        assert_eq!(snapshot(&env.dir), before);
+        chmod(&env.dir, 0o700);
+    }
+}
+
+#[tokio::test]
+async fn ac43_symlink_token_is_error() {
+    // good symlink: refused, and the target (which holds a valid token) is untouched
+    let env = fresh();
+    let target = put(env.tmp.path(), "elsewhere", &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+    symlink(&target, env.dir.join(TOKEN_FILE)).unwrap();
+    let t_before = (fs::read(&target).unwrap(), fs::metadata(&target).unwrap().modified().unwrap());
+    let r = store(&env.dir).load().await;
+    assert_eq!(r.err(), Some(TokenError::Unavailable), "a symlink must be an error, not a token");
+    assert_eq!((fs::read(&target).unwrap(), fs::metadata(&target).unwrap().modified().unwrap()), t_before);
+    assert!(fs::symlink_metadata(env.dir.join(TOKEN_FILE)).unwrap().file_type().is_symlink(), "link kept");
+
+    // dangling symlink: an error, not "no token" (Ok(None))
+    let env = fresh();
+    symlink(env.tmp.path().join("nowhere"), env.dir.join(TOKEN_FILE)).unwrap();
+    assert_eq!(store(&env.dir).load().await.err(), Some(TokenError::Unavailable));
+
+    // the secrets directory is a symlink to a good directory holding a good token
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+    let link = env.tmp.path().join("secrets_link");
+    symlink(&env.dir, &link).unwrap();
+    let before = snapshot(&env.dir);
+    assert_eq!(store(&link).load().await.err(), Some(TokenError::Unavailable));
+    assert_eq!(snapshot(&env.dir), before);
+}
+
+#[tokio::test]
+async fn ac43_load_never_mutates() {
+    for (label, _want, setup) in refused_cases() {
+        let env = fresh();
+        setup(&env);
+        let dir_mode = mode_of(&env.dir);
+        let before = snapshot(&env.dir);
+        let s = store(&env.dir);
+        let _ = s.load().await; // outcome checked by the tests above; here only: no change
+        let _ = s.load().await; // twice: still nothing
+        assert_eq!(snapshot(&env.dir), before, "case {label}: dir listing/bytes/modes/mtimes changed");
+        assert_eq!(mode_of(&env.dir), dir_mode, "case {label}: dir mode changed");
+        chmod(&env.dir, 0o700);
+    }
+    // success path and expired path too
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+    let before = snapshot(&env.dir);
+    let clock = Arc::new(TestClock::at(expiry() + Duration::hours(1)));
+    assert!(store_with(&env.dir, clock).load().await.unwrap().is_none());
+    assert_eq!(snapshot(&env.dir), before, "expired token must stay on disk");
+}
+
+#[tokio::test]
+async fn ac44_expired_token_not_returned() {
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+    let before = snapshot(&env.dir);
+
+    // one second before: returned, every field equal
+    let clock = Arc::new(TestClock::at(expiry() - Duration::seconds(1)));
+    let s = store_with(&env.dir, Arc::clone(&clock));
+    let t = s.load().await.unwrap().expect("valid one second before expiry");
+    assert_eq!(t.secret().expose(), TOKEN);
+    assert_eq!(t.expires_at(), expiry());
+    assert!(clock.calls() >= 1, "the store must ask the injected Clock");
+
+    // at expiry and one second after: Ok(None), file still there
+    for delta in [0, 1, 3600] {
+        let clock = Arc::new(TestClock::at(expiry() + Duration::seconds(delta)));
+        let s = store_with(&env.dir, Arc::clone(&clock));
+        assert!(s.load().await.unwrap().is_none(), "expired at +{delta}s");
+        assert!(clock.calls() >= 1, "Clock not consulted at +{delta}s");
+        assert_eq!(snapshot(&env.dir), before, "expired token file must be left for clear");
+    }
+}
+
+#[tokio::test]
+async fn ac44_expiry_judged_each_load() {
+    let env = fresh();
+    put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o600);
+    let clock = Arc::new(TestClock::at(expiry() - Duration::minutes(5)));
+    let s = store_with(&env.dir, Arc::clone(&clock));
+    assert!(s.load().await.unwrap().is_some());
+    clock.set(expiry() + Duration::minutes(5));
+    assert!(s.load().await.unwrap().is_none(), "must not cache the earlier 'valid'");
+    clock.set(expiry() - Duration::minutes(5)); // clock stepped back
+    assert!(s.load().await.unwrap().is_some(), "must not cache the earlier 'expired'");
+    clock.set(expiry());
+    assert!(s.load().await.unwrap().is_none());
+}
+
+/// No wall-clock read in the store's own (non-test) source.
+#[test]
+fn ac44_store_source_has_no_wall_clock() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/secrets.rs");
+    let src = fs::read_to_string(path).expect("crates/data/src/secrets.rs must exist");
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    for banned in ["SystemTime", "Utc::now", "Local::now", "Instant::now", "SystemClock"] {
+        assert!(!code.contains(banned), "secrets.rs reads the wall clock via {banned}");
+    }
+}
