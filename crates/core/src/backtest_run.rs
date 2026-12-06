@@ -80,10 +80,10 @@ pub enum ChargesRange {
 pub enum Verdict {
     /// Not judged (plain runs).
     NotAssessed,
-    /// Every check held; `basis` says on what (e.g. "approximate charges, paper only").
+    /// Every check held; `basis` says on which charge rates (must equal the record's cost basis).
     Pass {
-        /// Non-empty statement of what the pass rests on.
-        basis: String,
+        /// What the pass rests on; `Approximate` reads "approximate charges, paper only".
+        basis: CostBasis,
     },
     /// At least one check failed; each reason names actual and required.
     Fail {
@@ -133,7 +133,8 @@ pub struct BacktestRunInput {
     pub strategy_version: u32,
     /// Canonical params text.
     pub params_text: String,
-    /// SHA-256 of the params text (64 lowercase hex).
+    /// SHA-256 of the params text (64 lowercase hex). Only the run assembler makes this
+    /// hash; the record checks its shape, not that it matches `params_text`.
     pub params_sha256: String,
     /// Plain or walk-forward.
     pub kind: RunKind,
@@ -334,7 +335,12 @@ impl BacktestRunRecord {
         match &input.verdict {
             Verdict::NotAssessed => {}
             Verdict::Pass { basis } => {
-                label(basis, "verdict")?;
+                if *basis != input.cost_basis {
+                    return Err(RunRecordError::new(
+                        "verdict",
+                        "pass basis differs from the cost basis",
+                    ));
+                }
                 if input.folds.is_empty() {
                     return Err(RunRecordError::new("verdict", "pass needs folds"));
                 }

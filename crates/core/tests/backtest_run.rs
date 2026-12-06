@@ -81,7 +81,7 @@ fn base() -> BacktestRunInput {
         ],
         pooled: pooled(),
         verdict: Verdict::Pass {
-            basis: "folds 2 >= 2".into(),
+            basis: CostBasis::Dated,
         },
     }
 }
@@ -273,16 +273,21 @@ fn ac9_pass_with_zero_folds_names_verdict() {
     let mut i = base();
     i.folds = vec![];
     i.pooled.trades = 0;
-    i.verdict = Verdict::Pass { basis: "x".into() };
+    i.verdict = Verdict::Pass {
+        basis: CostBasis::Dated,
+    };
     refused_naming(i, "verdict");
 }
 
 #[test]
-fn ac9_pass_with_empty_basis_names_verdict() {
+fn pass_basis_must_match_cost_basis() {
     let mut i = base();
     i.verdict = Verdict::Pass {
-        basis: String::new(),
+        basis: CostBasis::Approximate,
     };
+    refused_naming(i, "verdict");
+    let mut i = base();
+    i.cost_basis = CostBasis::Approximate;
     refused_naming(i, "verdict");
 }
 
@@ -546,6 +551,9 @@ fn approximate_bases_may_still_pass() {
     i.pooled.trades = 24;
     i.cost_basis = CostBasis::Approximate;
     i.instrument_basis = InstrumentBasis::Approximate;
+    i.verdict = Verdict::Pass {
+        basis: CostBasis::Approximate,
+    };
     assert!(BacktestRunRecord::new(i, &clock()).is_ok());
 }
 
@@ -577,8 +585,8 @@ fn label_with_newline_refused() {
     i.params_text = "k=1\0".into();
     refused_naming(i, "params_text");
     let mut i = base();
-    i.verdict = Verdict::Pass {
-        basis: "a\r\nb".into(),
+    i.verdict = Verdict::Fail {
+        reasons: vec!["a\r\nb".into()],
     };
     refused_naming(i, "verdict");
 }

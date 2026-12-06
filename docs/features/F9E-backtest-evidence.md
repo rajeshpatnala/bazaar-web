@@ -16,3 +16,4 @@ Charges before 2026-11-20 are today's rates (approximate); daily bars only.
 
 ## Deferred
 - 15-minute candidate view (defer: F17).
+- CR-264-1: defer: slice 15a (run_assembler_hashes_params_text)
