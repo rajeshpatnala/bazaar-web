@@ -6713,6 +6713,36 @@ class LeanReviewTests(GuardBase):
         self.r.set("approve_with_minors", "off")
         self.assertFalse(kit.minors_pass())
 
+    def test_missing_approve_with_minors_row_defaults_to_strict(self):
+        team = self.r.dir / ".agents" / "team.md"
+        team.write_text("\n".join(l for l in team.read_text().splitlines() if "approve_with_minors" not in l) + "\n")
+        kit = self.kitmod()
+        self.assertFalse(kit.minors_pass())
+        ok = [{"id": "CR-1-1", "severity": "minor", "status": "open", "tech-lead decision": "defer: backlog"}]
+        self.assertFalse(kit.review_approves("code-review.md", "APPROVE WITH MINORS", ok, []))
+
+    def test_review_approves_checks_kind_open_rows_and_setting(self):
+        def r(sev, dec="", status="open", i="CR-1-1"):
+            return {"id": i, "severity": sev, "status": status, "tech-lead decision": dec}
+        kit = self.kitmod()
+        ok = [r("minor", "defer: backlog")]
+        self.assertTrue(kit.review_approves("code-review.md", "APPROVE WITH MINORS", ok, []))
+        # (a) an open major under WITH MINORS fails (open_blockers reports it)
+        self.assertFalse(kit.review_approves("code-review.md", "APPROVE WITH MINORS", [r("major")], ["CR-1-1"]))
+        # (b) a minor with no triage decision fails
+        self.assertFalse(kit.review_approves("code-review.md", "APPROVE WITH MINORS", [r("minor")], []))
+        # (c) security PASS WITH MINORS passes with the setting on (a fixed point), fails when off
+        fixed = [r("minor", status="fixed")]
+        self.assertTrue(kit.review_approves("security.md", "PASS WITH MINORS", fixed, [], ("PASS",)))
+        # an open or deferred security-file minor is never set aside
+        self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", ok, [], ("PASS",)))
+        # (d) a wrong-kind verdict fails
+        self.assertFalse(kit.review_approves("code-review.md", "PASS WITH MINORS", ok, [], ("APPROVE",)))
+        self.assertFalse(kit.review_approves("security.md", "APPROVE WITH MINORS", fixed, [], ("PASS",)))
+        self.r.set("approve_with_minors", "block")
+        self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", fixed, [], ("PASS",)))
+        self.assertFalse(kit.review_approves("code-review.md", "APPROVE WITH MINORS", ok, []))
+
     # --- light rounds (A3)
     def test_a_round_that_rechecked_only_docs_does_not_count(self):
         self.r.review(self.b, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major")], rnd=1)

@@ -5640,7 +5640,7 @@ WITH_MINORS = {"code-review": "APPROVE WITH MINORS", "security": "PASS WITH MINO
 
 
 def minors_pass() -> bool:
-    return team_setting("approve_with_minors", "pass").strip().lower() in ("pass", "yes", "on")
+    return team_setting("approve_with_minors", "block").strip().lower() in ("pass", "yes", "on")
 
 
 def verdict_kind(fname: str) -> str:
@@ -5662,6 +5662,8 @@ def verdict_problems(fname: str, text: str) -> list:
 
 
 def approving_verdict(fname: str, verdict: str) -> bool:
+    """Does a saved file's verdict approve (any WITH MINORS word counts)? merge-check uses the stricter
+    review_approves, which also checks the verdict matches the review's kind and the open rows."""
     kind, verdict = verdict_kind(fname), clean_verdict(verdict)
     if minors_pass() and verdict in set(WITH_MINORS.values()):
         return True
@@ -5672,13 +5674,25 @@ def approving_verdict(fname: str, verdict: str) -> bool:
 
 def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: tuple = APPROVING) -> bool:
     """merge-check: the verdict approves when it is an approving word with no open blocker, or (approve_with_minors =
-    pass) a WITH MINORS verdict whose rows are only minors/nits already triaged (no unresolved_rows)."""
+    pass) a WITH MINORS verdict of this review's own kind whose rows are only minors/nits already triaged (no
+    unresolved_rows). Unlike approving_verdict (which judges a saved file by any WITH MINORS word), this is the
+    merge-check gate and checks the kind: code-review APPROVE WITH MINORS, security PASS WITH MINORS; a domain review
+    (no kind) takes "<its pass word> WITH MINORS"."""
     verdict = clean_verdict(verdict)
     if bad:
         return False
     if verdict in ok_words:
         return True
-    return minors_pass() and verdict in set(WITH_MINORS.values()) and not unresolved_rows(rows, fname)
+    kind = verdict_kind(fname)
+    own = {WITH_MINORS[kind]} if kind else {f"{w} WITH MINORS" for w in ok_words}
+    if not (minors_pass() and verdict in own) or unresolved_rows(rows, fname):
+        return False
+    for r in rows:  # every point needs a triage decision (or be fixed); a safety/security point is never set aside
+        if r.get("severity") == "info" or truly_fixed(r):
+            continue
+        if is_safety(fname, r) or not r.get("tech-lead decision", r.get("decision", "")).strip():
+            return False
+    return True
 
 
 def unresolved_rows(rows: list, fname: str = "") -> list:
