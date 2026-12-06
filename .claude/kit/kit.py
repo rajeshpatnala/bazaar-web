@@ -2764,8 +2764,9 @@ def is_last_slice(feature: str, head: str) -> bool:
 
 
 def is_backlog_batch(head: str) -> bool:
-    """The feature's backlog batch PR (fix/<id>-backlog-<slug>): it closes the backlog itself and has no tester branch."""
-    return bool(re.match(r"^fix/.+-backlog-", head or ""))
+    """The feature's backlog batch PR (fix/F10-<text>-backlog-YYYY-MM-DD): it closes the backlog itself and has no
+    tester branch. Anything looser (no date, no feature id) keeps every gate."""
+    return bool(re.fullmatch(r"fix/F\d+-.+-backlog-\d{4}-\d{2}-\d{2}", head or ""))
 
 
 def backlog_checks(feature: str, head: str) -> list:
@@ -2779,7 +2780,9 @@ def backlog_checks(feature: str, head: str) -> list:
                 f"({', '.join(late[:5])}): the tech lead runs `just backlog {feature}`" if late else ""))
     if is_last_slice(feature, head) or re.search(r"(^|[-/])backlog($|-)", head):
         left = [x["id"] for x in backlog_open(feature)]
-        if is_last_slice(feature, head) and not is_backlog_batch(head):  # the batch closes the backlog: circular
+        if is_backlog_batch(head):  # the batch closes the backlog: circular
+            res.append(("backlog closed before the last slice: skipped (backlog batch branch)", True, ""))
+        elif is_last_slice(feature, head):
             res.append(("backlog closed before the feature's last slice", not left,
                         f"{len(left)} minor point(s) still open ({', '.join(left[:6])}): fix them in one batch PR "
                         f"(`just fix-list --backlog {feature}`), or the tech lead marks each won't fix" if left else ""))
@@ -9133,8 +9136,10 @@ def tester_merge_checks(feature: str, head: str, h_sha: str, b_ref: str, refs: l
     """merge-check, with parallel tests on (AUD-E-19): the tester's tests for this slice are in the change, and a
     tester test the developer changed afterwards has a tests review at this commit (a weakened test isn't only shown
     to a model). The slice is read from the branch name and its plan, never from a --slice flag."""
-    if not parallel_tests_on() or not slice_of_branch(head) or is_backlog_batch(head):  # the batch has no tester branch
+    if not parallel_tests_on() or not slice_of_branch(head):
         return []
+    if is_backlog_batch(head):  # the batch has no tester branch
+        return [("tester's tests: skipped (backlog batch branch)", True, "")]
     tb, why = tests_branch(head)
     if why:
         return [("tester's tests are in the change", False, why)]
