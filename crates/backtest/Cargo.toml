@@ -1,0 +1,28 @@
+[package]
+name = "bazaar-backtest"
+description = "Event-driven backtester, cost model and walk-forward."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bazaar-core = { path = "../core" }
+bazaar-regime = { path = "../regime" }
+bazaar-risk = { path = "../risk" }
+bazaar-strategies = { path = "../strategies" }
+chrono.workspace = true
+chrono-tz.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

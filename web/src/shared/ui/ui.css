@@ -1,0 +1,62 @@
+/* Shared UI components. Colours come from tokens.css only. */
+.ui-card { background: var(--card); border: 1px solid var(--hairline); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.25rem 1.5rem; margin: 1rem 0; }
+.ui-tag { display: inline-block; font: 600 0.8rem var(--font-ui); padding: 0.15rem 0.7rem; border-radius: var(--radius-pill); border: 1px solid var(--hairline); color: var(--ink); background: var(--card); }
+.ui-tag-buy { color: var(--green); background: var(--green-bg); }
+.ui-tag-sell { color: var(--red); background: var(--red-bg); }
+.ui-tag-warn { color: var(--amber); background: var(--amber-bg); }
+.ui-btn { font: 600 0.95rem var(--font-ui); padding: 0.6rem 1.2rem; border-radius: var(--radius-pill); cursor: pointer; min-height: 2.5rem; }
+.ui-btn-primary { background: var(--green); color: var(--on-accent); border: 1px solid var(--green); }
+.ui-btn-ghost { background: transparent; color: var(--ink); border: 1px solid var(--hairline); }
+.ui-btn:disabled { opacity: 0.7; cursor: not-allowed; }
+.ui-btn:focus-visible, .ui-disclosure-btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.ui-disclosure-btn { background: none; border: 0; padding: 0.25rem 0; font: 0.9rem var(--font-ui); color: var(--green); text-decoration: underline; cursor: pointer; }
+.ui-disclosure-body { padding: 0.5rem 0; color: var(--ink); }
+.idea-figures { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1.5rem; font-family: var(--font-ui); }
+.idea-figures dt { color: var(--muted); }
+.idea-figures dd { margin: 0; }
+.dialog-actions { display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 1rem; }
+.shell-nav { display: flex; gap: 1rem; font-family: var(--font-ui); }
+.shell-nav a { color: var(--ink); padding: 0.25rem 0.1rem; text-decoration: none; border-bottom: 2px solid transparent; }
+.shell-nav a[aria-current="page"] { border-bottom-color: var(--green); font-weight: 600; }
+.shell-nav a:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.ui-money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ui-state { padding: 1.5rem; text-align: center; color: var(--muted); }
+.ui-state-title { font-size: 1.1rem; color: var(--ink); margin: 0 0 0.5rem; }
+.ui-state-error { color: var(--red); background: var(--red-bg); border-radius: var(--radius); }
+.ui-backdrop { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; padding: 1rem 1rem 6rem; z-index: 10; }
+.ui-modal { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.5rem; max-width: 520px; width: 100%; max-height: 90vh; overflow: auto; }
+.ui-backdrop-top { align-items: flex-start; }
+.ui-backdrop-top > .ui-modal { max-height: 100%; }
+/* Dialogs are drawn in the body, outside .shell-main, so the title size is set here. */
+.ui-modal h2 { margin-top: 0; font-size: 1.9rem; font-weight: 400; }
+@media (prefers-reduced-motion: no-preference) { .ui-btn { transition: background-color 0.15s; } }
+.safety-panel { display: contents; }
+.safety-bar, .safety-details { border: 1px solid var(--hairline); background: var(--card); font: 0.95rem var(--font-ui); overflow-wrap: anywhere; }
+/* Besides the disclaimer, the only pinned element (owner, 2026-11-28). Below the modal scrim (10). */
+.safety-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; margin-top: 0.5rem; padding: 0.4rem 0.75rem; border-radius: 12px; }
+.safety-bar-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; }
+.safety-bar p { margin: 0; }
+.safety-read-at { font-size: 0.8rem; }
+.safety-details { border-radius: var(--radius); margin: 0.25rem 0 1rem; padding: 0.75rem 1.25rem; }
+/* Two classes each, so the state colour beats the plain box above. */
+:is(.safety-bar, .safety-details).safety-engaged { background: var(--red-bg); border-color: var(--red); }
+:is(.safety-bar, .safety-details):is(.safety-checking, .safety-sending, .safety-unknown, .safety-unreadable) { background: var(--amber-bg); border-color: var(--amber); }
+.safety-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
+.safety-status { margin: 0; flex: 1 1 16rem; }
+.ui-btn.safety-stop { background: var(--red); border-color: var(--red); color: var(--on-accent); }
+.safety-reason { margin: 0.5rem 0 0; }
+.safety-reason-label { display: block; margin-top: 1rem; }
+.safety-input { display: block; width: 100%; margin-top: 0.25rem; padding: 0.5rem 0.75rem; font: 1rem var(--font-ui); color: var(--ink); background: var(--card); border: 1px solid var(--muted); border-radius: 8px; }
+.safety-alarms { border: 1px solid var(--red); border-radius: var(--radius); padding: 0.75rem 1.25rem; margin: 0.5rem 0 1rem; background: var(--red-bg); font: 0.95rem var(--font-ui); overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; }
+.safety-alarm-meta { font-size: 0.8rem; }
+/* Demo mode only: banner and disclaimer are pinned as one block, above the scrim, and dialogs keep clear of both. */
+.demo-foot { position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; }
+.demo-foot > .disclaimer { position: static; }
+.demo-banner { margin: 0; padding: 0.4rem 1rem; text-align: center; font: 600 0.85rem var(--font-ui); color: var(--ink); background: var(--amber-bg); border-top: 2px solid var(--amber); overflow-wrap: anywhere; }
+.demo-banner p { margin: 0; }
+.demo-banner select { font: inherit; }
+:root:has(.demo-foot) { scroll-padding-bottom: 9rem; }
+body:has(.demo-foot) .ui-backdrop { padding-bottom: 9rem; }
+body:has(.demo-foot) .ui-backdrop > .ui-modal { max-height: 100%; }
+body:has(.demo-foot) .shell-main { padding-bottom: 13rem; }
+.safety-alarm-checking { border: 1px solid var(--amber); border-radius: var(--radius); padding: 0.5rem 1.25rem; margin: 0.5rem 0 1rem; background: var(--amber-bg); font: 0.95rem var(--font-ui); }
