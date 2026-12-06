@@ -420,6 +420,8 @@ mod tests {
     #[derive(Default)]
     struct FakeRepo {
         epochs: StdMutex<Vec<Vec<LedgerEntry>>>,
+        /// Session of each `opened` event, in event order: the last one is active.
+        events: StdMutex<Vec<u32>>,
         fail_next: AtomicBool,
         fail_audit: AtomicBool,
         fail_read: AtomicBool,
@@ -433,6 +435,10 @@ mod tests {
         fn lines(&self, epoch_idx: usize) -> Vec<LedgerEntry> {
             self.epochs.lock().unwrap()[epoch_idx].clone()
         }
+        /// Test hook: an event for an existing session (the forged lower-active case).
+        fn forge_event(&self, session: u32) {
+            self.events.lock().unwrap().push(session);
+        }
     }
     struct Shared(Arc<FakeRepo>);
     impl PaperLedgerRepo for Shared {
@@ -443,22 +449,24 @@ mod tests {
             if self.0.fail_next.swap(false, Ordering::SeqCst) {
                 return Err(RepoError::Unavailable);
             }
+            // Lock order everywhere in this fake: epochs, then events.
             let mut g = self.0.epochs.lock().unwrap();
-            g.last_mut().ok_or(RepoError::Conflict)?.extend(es);
+            crate::session_fake::check_append(&self.0.events.lock().unwrap(), &es)?;
+            let idx = usize::try_from(es[0].epoch)
+                .ok()
+                .and_then(|e| e.checked_sub(1));
+            let idx = idx.ok_or(RepoError::Conflict)?;
+            g.get_mut(idx).ok_or(RepoError::Conflict)?.extend(es);
             Ok(())
         }
         async fn current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
             if self.0.fail_read.load(Ordering::SeqCst) {
                 return Err(RepoError::Unavailable);
             }
-            let snapshot = self
-                .0
-                .epochs
-                .lock()
-                .unwrap()
-                .last()
-                .cloned()
-                .unwrap_or_default();
+            let snapshot = crate::session_fake::current(
+                self.0.epochs.lock().unwrap().iter().flatten(),
+                &self.0.events.lock().unwrap(),
+            );
             // Like a real store: other tasks may run between this read and the caller's write.
             tokio::task::yield_now().await;
             Ok(snapshot)
@@ -475,15 +483,18 @@ mod tests {
         ) -> Result<u32, RepoError> {
             let tail = self.0.tail();
             let mut g = self.0.epochs.lock().unwrap();
-            let n = u32::try_from(g.len()).unwrap() + 1;
+            let mut events = self.0.events.lock().unwrap();
+            let n = crate::session_fake::next_id(g.iter().flatten(), &events);
             if expected_tail != tail
                 || opening.epoch != n
+                || usize::try_from(n).unwrap() != g.len() + 1
                 || self.0.fail_audit.load(Ordering::SeqCst)
             {
                 return Err(RepoError::Conflict);
             }
             self.0.audits.lock().unwrap().push(audit);
             g.push(vec![opening]);
+            events.push(n);
             Ok(n)
         }
     }
@@ -578,6 +589,79 @@ mod tests {
             product: "cnc".into(),
             held_qty: 1_000_000,
         }
+    }
+
+    /// AC-46 / AC-15: P#2 has the highest epoch but P#1 has the latest event. The read, the
+    /// funds check and the append all follow the event; fails if `MAX(epoch)` or line order
+    /// comes back in the fake.
+    #[tokio::test]
+    async fn fake_active_session_follows_latest_event() {
+        let (a, repo) = acct(Some(d("1")), "100000");
+        open(&a).await;
+        a.apply_fill(&fill(true, 600, "100")).await.unwrap(); // P#1 now holds 40,000
+        let two = a
+            .reset(&req(ResetReason::OwnerRequested), &Allow(repo.clone()))
+            .await
+            .unwrap();
+        assert_eq!(two, 2);
+        assert_eq!(
+            a.balances().await.unwrap().epoch,
+            Some(2),
+            "reset makes P#2 active"
+        );
+        repo.forge_event(1);
+        let p1 = |cash, charges_paid, entries| Balances {
+            epoch: Some(1),
+            cash: d(cash),
+            charges_paid: d(charges_paid),
+            entries,
+        };
+        assert_eq!(a.balances().await.unwrap(), p1("39999", "1", 3));
+        let counts = (repo.lines(0).len(), repo.lines(1).len());
+        let repo_view = Shared(repo.clone());
+        let entry = |epoch, kind: &str, amount| LedgerEntry {
+            epoch,
+            kind: kind.into(),
+            amount: d(amount),
+            ref_id: None,
+            ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+        };
+        let to_p2 = entry(2, "charge", "-1");
+        assert_eq!(repo_view.append(to_p2).await, Err(RepoError::Conflict));
+        assert_eq!(
+            a.apply_fill(&fill(true, 900, "100")).await,
+            Err(AccountError::InsufficientFunds)
+        );
+        assert_eq!((repo.lines(0).len(), repo.lines(1).len()), counts);
+        let after = a.apply_fill(&fill(true, 300, "100")).await.unwrap();
+        assert_eq!(after, p1("9998", "2", 5));
+        assert_eq!(
+            (repo.lines(0).len(), repo.lines(1).len()),
+            (counts.0 + 2, counts.1)
+        );
+        let new = &repo.lines(0)[counts.0..];
+        let kinds = |l: &LedgerEntry| (l.kind.clone(), l.amount);
+        assert_eq!(kinds(&new[0]), ("charge".into(), d("-1")));
+        assert_eq!(kinds(&new[1]), ("buy".into(), d("-30000")));
+        // new_epoch: each refusal differs from the valid control in one input only.
+        let tail = repo.tail();
+        let draft = AuditDraft {
+            ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+            actor: "t".into(),
+            kind: "paper_reset".into(),
+            payload: "{}".into(),
+        };
+        let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+        let open =
+            |id, tail| repo_view.new_epoch(entry(id, "opening", "1"), tail, draft.clone(), chain);
+        assert_eq!(open(9, tail).await, Err(RepoError::Conflict), "wrong id");
+        assert_eq!(
+            open(3, tail + 1).await,
+            Err(RepoError::Conflict),
+            "moved tail"
+        );
+        assert_eq!((repo.tail(), repo.audits.lock().unwrap().len()), (tail, 2));
+        assert_eq!(open(3, tail).await, Ok(3));
     }
 
     #[tokio::test]

@@ -16,5 +16,7 @@ pub mod executor;
 pub mod fill;
 pub mod pnl;
 pub mod reset_guard;
+#[cfg(test)]
+mod session_fake;
 pub mod squareoff;
 pub mod watch;
