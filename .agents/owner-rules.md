@@ -21,3 +21,5 @@ problem in one go. One line per rule, newest last, at most 20; merge or retire o
 - Consecutive slices in the same area go to the same developer while its context is under reuse_max_context (team.md); a fresh developer gets a handoff listing the earlier slices' major findings (owner, 2026-11-23).
     
 - No cap on how many agents work at once (developers, testers alongside, early starts): only heavy builds and tests wait in the kit's build queue, one at a time (team.md heavy_builds_at_once). Never hold an agent back to protect memory (owner, 2026-11-29).
+- Before opening a PR, the developer runs `just pre-pr` and clears every acceptance criterion that has no test; the PR is not opened with "FIX FIRST" open (owner, 2026-12-06).
+- When a review finding is deferred, the tech lead's decision names the exact slice and test (`defer: slice N (test_name)`); the manager copies that wording unchanged into the fix brief and the feature record (owner, 2026-12-06).

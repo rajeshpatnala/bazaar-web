@@ -13,4 +13,7 @@
 - [No recommendation notes](feedback_no_recommendation_notes.md) — don't load .agents recommendation notes into memory/context (2026-11-27)
 - [Kit edits stay on develop](project_kit_edits_stay_on_develop.md) — owner dropped syncing kit source (2026-11-28); warn before any kit install
 - [App work first](feedback_app_work_first.md) — owner: too much notes/kit upkeep, not enough development (2026-12-04)
+- [F16 after M1](project_f16_after_m1.md) — owner agreed 2026-12-06: roadmap first; F16 planned during the 40 paper days, daily review first
+- [Lean-review trial](project_lean_review_trial.md) — write recommendation with numbers AFTER SLICE 3b (owner). MUST READ before any slice: testers+reviewers build tests together, then developer, same agents on call; slice 4 restart pending; .agents/handoffs/review-lean-trial.md
 - [No report re-asks](feedback_no_report_reask.md) — agent ends without report: read its saved files, don't ask again (owner, 2026-12-04)
+- [Keep working when owner offline](feedback_keep_working_offline.md) — owner logs off: keep pulling roadmap items, don't stop for input (2026-12-06)
