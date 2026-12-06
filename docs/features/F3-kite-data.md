@@ -28,7 +28,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 ## Known limits
 - `config/data.toml` `kite.*` is owner confirmed (2026-11-22). The other values were written from memory without network access; only the keys still in `unverified` (`nse.*` keys, `staleness`, `history`) need the owner's check against the NSE docs before the first real fetch. The ban list URL is the least certain.
 - The staleness `ban_list_max_age_hours` is not yet cross-checked against `risk.toml` `hard_limits.max_ban_list_age_hours` (add where the scanner consumes it, BZ-409/519).
-- `KiteClient` paces every call (shared limiter, historical and default buckets, bounded wait queue per bucket; a full queue is refused with `KiteError::Busy` and nothing is sent) (BZ-405b part a). It has no retry yet (3b); do not wire it to real fetches before that. The new `[kite]` keys are engineering defaults, not Kite facts. Its mock-server constructor exists only in `data`'s own tests. `POST` (token exchange, margins) is added by the slice that needs it, as a fixed endpoint list, never a free path.
+- `KiteClient` paces every call (shared limiter, historical and default buckets, bounded wait queue per bucket; a full queue is refused with `KiteError::Busy` and nothing is sent) (BZ-405b part a). A failed `GET` is retried only when `kite::retry::retry_decision` says so (429, 500, 502-504, timeout, failed connection; never another 4xx, bad or oversize body, a non-GET, or a refusal by the client), at most `max_retries` times, waiting `retry_base_ms` doubling up to `retry_max_ms` with no jitter; a `Retry-After` in whole seconds replaces the wait when within `retry_max_ms`, else the call gives up; every attempt takes a limiter slot; logs carry endpoint label, attempt number and category only (BZ-405b part b). Test caveat: retry tests over a real socket use the real clock with 50 ms waits, because paused tokio time jumps to the request timeout while socket I/O is pending. The new `[kite]` keys are engineering defaults, not Kite facts. Its mock-server constructor exists only in `data`'s own tests. `POST` (token exchange, margins) is added by the slice that needs it, as a fixed endpoint list, never a free path.
 
 ## Deferred
 - BZ-411 (WebSocket ticks, optional).
@@ -42,8 +42,10 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - AC-35 attempt number in the retry and refusal logs (CR-254-5): defer: slice 3b (busy_refusal_log_has_attempt_number, ac35_retry_log_has_no_secret).
 - AC-36 retry-cap, backoff-cap and no-retry guard proofs, and CR-186-2 removed from Deferred: defer: slice 3b (ac32_backoff_doubles_and_is_capped_without_jitter, ac33_non_get_never_retried).
 - CR-186-2 (nit, next slice): note on `a_failed_call_is_not_repeated` that it pins behaviour, not the `retry::never()` setting.
+- QUAN-254-7: the client test proves the held historical call is sent once the slot frees: defer: slice 3c (ac31_paces_calls_to_config_rate).
 
 ## History
 - 2026-11-21: BZ-404 contracts.
 - 2026-11-25: BZ-405a Kite HTTP client base.
 - 2026-12-06: BZ-405b part a: rate limiter and bounded queue (`KiteError::Busy`), four new `[kite]` keys; retry follows in 3b.
+- 2026-12-06: BZ-405b part b: bounded retry of `GET` (`kite/retry.rs`), CR-186-2 closed (old `a_failed_call_is_not_repeated` replaced by the retry tests and `retry_decision` unit tests).

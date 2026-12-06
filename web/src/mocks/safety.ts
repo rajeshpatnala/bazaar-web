@@ -3,8 +3,18 @@ import type { components } from "../api/schema";
 
 type S = components["schemas"];
 
-export const killSwitchOff: S["KillSwitchDto"] = { engaged: false, readable: true, latched: false, reason: null };
-export const killSwitchOn: S["KillSwitchDto"] = { ...killSwitchOff, engaged: true, latched: true, reason: "manual stop" };
+export const killSwitchOff: S["KillSwitchDto"] = {
+  engaged: false,
+  readable: true,
+  latched: false,
+  reason: null,
+};
+export const killSwitchOn: S["KillSwitchDto"] = {
+  ...killSwitchOff,
+  engaged: true,
+  latched: true,
+  reason: "manual stop",
+};
 
 /** Stateless defaults: switch off, no alarms. Tests override per case. */
 export const safetyHandlers: RequestHandler[] = [

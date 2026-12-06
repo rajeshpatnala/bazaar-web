@@ -34,7 +34,11 @@ describe("Ideas page", () => {
   });
 
   it("shows the empty state", async () => {
-    server.use(http.get("/api/v1/ideas", () => HttpResponse.json({ ideas: [], as_of: "2026-11-19T10:00:00+05:30" })));
+    server.use(
+      http.get("/api/v1/ideas", () =>
+        HttpResponse.json({ ideas: [], as_of: "2026-11-19T10:00:00+05:30" }),
+      ),
+    );
     renderApp({ route: "/ideas" });
     expect(await screen.findByText("No high-quality setups today")).toBeInTheDocument();
   });
@@ -44,7 +48,11 @@ describe("Ideas page", () => {
     renderApp({ route: "/ideas" });
     expect(await screen.findByText("Loading ideas...")).toBeInTheDocument();
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load ideas.");
-    server.use(http.get("/api/v1/ideas", () => HttpResponse.json({ ideas: [], as_of: "2026-11-19T10:00:00+05:30" })));
+    server.use(
+      http.get("/api/v1/ideas", () =>
+        HttpResponse.json({ ideas: [], as_of: "2026-11-19T10:00:00+05:30" }),
+      ),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No high-quality setups today")).toBeInTheDocument();
   });
@@ -63,14 +71,29 @@ describe("Ideas page", () => {
 
 const AS_OF = "2026-11-19T10:00:00+05:30";
 const open = {
-  id: "i1", symbol: "AAA", side: "buy", entry: "100.00", stop: "95.00", target: "110.00", quantity: 4,
-  max_loss: "20.00", low_evidence: false, regime: "Sideways", data_delayed: false, why: ["Because."],
+  id: "i1",
+  symbol: "AAA",
+  side: "buy",
+  entry: "100.00",
+  stop: "95.00",
+  target: "110.00",
+  quantity: 4,
+  max_loss: "20.00",
+  low_evidence: false,
+  regime: "Sideways",
+  data_delayed: false,
+  why: ["Because."],
 };
 const blocked = {
-  ...open, id: "i2", symbol: "BBB", quantity: null, max_loss: null,
+  ...open,
+  id: "i2",
+  symbol: "BBB",
+  quantity: null,
+  max_loss: null,
   blocked: { rule: "G07", reason: "Results today <b>x</b>" },
 };
-const serve = (body: Record<string, unknown>) => server.use(http.get("/api/v1/ideas", () => HttpResponse.json(body)));
+const serve = (body: Record<string, unknown>) =>
+  server.use(http.get("/api/v1/ideas", () => HttpResponse.json(body)));
 
 describe("Ideas page states (slice 35a)", () => {
   it("blocked_idea_shows_no_size, blocked_idea_has_no_review", async () => {
@@ -104,7 +127,11 @@ describe("Ideas page states (slice 35a)", () => {
   });
 
   it("ideas_login_required_shown: no cards, no review, no empty state, reason as text", async () => {
-    serve({ ideas: [], as_of: AS_OF, unavailable: { code: "kite_login_required", reason: "Ended <a href=x>now</a>" } });
+    serve({
+      ideas: [],
+      as_of: AS_OF,
+      unavailable: { code: "kite_login_required", reason: "Ended <a href=x>now</a>" },
+    });
     renderApp({ route: "/ideas" });
     expect(await screen.findByText("Login required")).toBeInTheDocument();
     expect(screen.getByText("Log in to Kite again to see today's ideas.")).toBeInTheDocument();
@@ -124,7 +151,10 @@ describe("Ideas page states (slice 35a)", () => {
   });
 
   it.each([
-    ["cards listed", { ideas: [open], as_of: AS_OF, unavailable: { code: "no_scan", reason: "r" } }],
+    [
+      "cards listed",
+      { ideas: [open], as_of: AS_OF, unavailable: { code: "no_scan", reason: "r" } },
+    ],
     ["empty code", { ideas: [], as_of: AS_OF, unavailable: { code: "", reason: "r" } }],
     ["empty reason", { ideas: [], as_of: AS_OF, unavailable: { code: "no_scan", reason: "" } }],
   ])("ideas_unavailable_with_ideas_is_rejected: %s", async (_n, body) => {
@@ -136,7 +166,9 @@ describe("Ideas page states (slice 35a)", () => {
   it("ideas_stale_note_shown when any idea is delayed", async () => {
     serve({ ideas: [{ ...open, data_delayed: true }], as_of: AS_OF });
     renderApp({ route: "/ideas" });
-    expect(await screen.findByText("Some prices are delayed, so these figures may be out of date.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Some prices are delayed, so these figures may be out of date."),
+    ).toBeInTheDocument();
     expect(screen.getByText("Data delayed")).toBeInTheDocument();
     expect(screen.getByText(/As of 19 Nov, 10:00 IST/)).toBeInTheDocument();
   });

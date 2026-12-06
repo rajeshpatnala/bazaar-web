@@ -54,13 +54,24 @@ describe("demo approvals list", () => {
   });
 });
 
-const MONEY_KEYS = ["capital", "day_pnl", "entry", "stop", "target", "max_loss", "charges", "total"];
+const MONEY_KEYS = [
+  "capital",
+  "day_pnl",
+  "entry",
+  "stop",
+  "target",
+  "max_loss",
+  "charges",
+  "total",
+];
 const COUNT_KEYS = ["quantity", "qty", "open_positions", "ideas_today", "version"];
 
 /** Money must be a 2-decimal string. Any other number must be a known count, so a new money field cannot slip by. */
 function moneyProblems(v: unknown, key = "", at = "body"): string[] {
   if (MONEY_KEYS.includes(key))
-    return typeof v === "string" && /^-?\d+\.\d{2}$/.test(v) ? [] : [`${at}: not money: ${String(v)}`];
+    return typeof v === "string" && /^-?\d+\.\d{2}$/.test(v)
+      ? []
+      : [`${at}: not money: ${String(v)}`];
   if (typeof v === "number") return COUNT_KEYS.includes(key) ? [] : [`${at}: unknown number`];
   if (typeof v !== "object" || v === null) return [];
   return Object.entries(v).flatMap(([k, x]) =>
@@ -109,7 +120,8 @@ const BANNED: [string, RegExp][] = [
   ["absolute URL", /\b(https?|wss?):\/\/|["'`]\/\/\w/],
   ["computed import", /\b(import|require)\s*\((?!\s*["'])/],
 ];
-const IMPORT = /(\btype\b[^;"']*?)?(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']/g;
+const IMPORT =
+  /(\btype\b[^;"']*?)?(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']/g;
 
 /** What a sample file may not hold or import: API types by type only, mock fixtures and demo modules. */
 function sourceProblems(file: string, source: string): string[] {

@@ -10,7 +10,10 @@ const root = process.cwd();
 
 async function load(command: "serve" | "build", mode: string, demo: string) {
   vi.stubEnv("VITE_DEMO", demo);
-  return resolveConfig({ root, configFile: resolve(root, "vite.config.ts"), envDir: false, mode, logLevel: "silent" }, command);
+  return resolveConfig(
+    { root, configFile: resolve(root, "vite.config.ts"), envDir: false, mode, logLevel: "silent" },
+    command,
+  );
 }
 
 afterEach(() => {

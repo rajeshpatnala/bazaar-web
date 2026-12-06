@@ -47,22 +47,47 @@ const READS: [string, string][] = [
 const later = () => ({
   approvals: {
     approvals: [
-      { id: "a1", symbol: "INFY", side: "buy", qty: 3, created_at: "2031-01-01T10:00:00+05:30", expires_at: "2031-01-01T10:05:00+05:30" },
-      { id: "a2", symbol: "MARUTI", side: "sell", qty: 1, created_at: "2031-01-01T10:00:00+05:30", expires_at: "2031-01-01T10:00:20+05:30" },
+      {
+        id: "a1",
+        symbol: "INFY",
+        side: "buy",
+        qty: 3,
+        created_at: "2031-01-01T10:00:00+05:30",
+        expires_at: "2031-01-01T10:05:00+05:30",
+      },
+      {
+        id: "a2",
+        symbol: "MARUTI",
+        side: "sell",
+        qty: 1,
+        created_at: "2031-01-01T10:00:00+05:30",
+        expires_at: "2031-01-01T10:00:20+05:30",
+      },
     ],
   },
   nested: {
     as_of: "2031-01-01T10:00:00+05:30",
     data_delayed: false,
-    rows: [{ as_of: "2031-01-01T09:00:00+05:30", data_delayed: false, price: "10.00", since: "2031-01-01T08:00:00+05:30" }],
+    rows: [
+      {
+        as_of: "2031-01-01T09:00:00+05:30",
+        data_delayed: false,
+        price: "10.00",
+        since: "2031-01-01T08:00:00+05:30",
+      },
+    ],
     server_time: "2031-01-01T10:00:00+05:30",
   },
 });
 function laterHandlers(src = later()): RequestHandler[] {
   return [
     http.get("/api/v1/approvals", () => HttpResponse.json(src.approvals)),
-    http.get("/api/v1/later/:id", ({ params }) => HttpResponse.json({ ...src.nested, id: params.id })),
-    http.get("/api/v1/gone", () => HttpResponse.json({ status: 404, code: "not_found" }, { status: 404 })),
+    http.get("/api/v1/later/:id", ({ params }) =>
+      HttpResponse.json({ ...src.nested, id: params.id }),
+    ),
+    http.get("/api/v1/gone", () =>
+      HttpResponse.json({ status: 404, code: "not_found" }, { status: 404 }),
+    ),
     ...demoHandlers,
   ];
 }
@@ -124,7 +149,9 @@ describe("slice 45c scenarios", () => {
       const res = await call("GET", path);
       return { ms: performance.now() - t, status: res.status, body: await res.json() };
     };
-    const first = await Promise.all(["/api/v1/approvals", "/api/v1/auth/me", "/api/v1/gone"].map(timed));
+    const first = await Promise.all(
+      ["/api/v1/approvals", "/api/v1/auth/me", "/api/v1/gone"].map(timed),
+    );
     const again = await timed("/api/v1/approvals"); // each response, not only the first
     for (const r of [...first, again]) {
       expect(r.ms).toBeGreaterThanOrEqual(2_900);
@@ -221,7 +248,10 @@ describe("slice 45c scenarios", () => {
 
   it("ac465 demo_scenarios_cover_later_bodies: fail covers a handler added later", async () => {
     let ran = 0;
-    use("fail", [http.post("/api/v1/later/write", () => HttpResponse.json({ n: ++ran })), ...demoHandlers]);
+    use("fail", [
+      http.post("/api/v1/later/write", () => HttpResponse.json({ n: ++ran })),
+      ...demoHandlers,
+    ]);
     const res = await call("POST", "/api/v1/later/write");
     expect(res.status).toBe(503);
     expect((await res.json()).code).toBe("demo_unavailable");

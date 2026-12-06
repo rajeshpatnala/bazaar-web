@@ -59,7 +59,8 @@ export function ReviewOrderDialog({ ideaId, onClose }: { ideaId: string; onClose
   const err = approve.error;
   const definitive = approve.isError && !isAmbiguous(err); // the server answered: this draft is dead
   const stale = preview.fetchStatus !== "idle" || preview.isError; // a draft being replaced, or one we failed to replace
-  const canApprove = !!p && paper && allowed && !expired && !stale && !definitive && !approve.isPending;
+  const canApprove =
+    !!p && paper && allowed && !expired && !stale && !definitive && !approve.isPending;
   const needsRepreview = !!p && paper && (expired || !allowed || definitive);
 
   const repreview = () => {
@@ -69,7 +70,8 @@ export function ReviewOrderDialog({ ideaId, onClose }: { ideaId: string; onClose
   };
 
   const onApprove = () => {
-    if (expiresMs === null || Date.now() >= expiresMs) setNow(latestClock); // the screen may be behind the clock
+    if (expiresMs === null || Date.now() >= expiresMs)
+      setNow(latestClock); // the screen may be behind the clock
     else approve.mutate();
   };
 
@@ -81,10 +83,17 @@ export function ReviewOrderDialog({ ideaId, onClose }: { ideaId: string; onClose
         </p>
       )}
       {p && !paper && (
-        <ErrorView message={`This screen only handles practice orders. The server reports mode "${p.execution_mode}", so nothing can be approved here.`} />
+        <ErrorView
+          message={`This screen only handles practice orders. The server reports mode "${p.execution_mode}", so nothing can be approved here.`}
+        />
       )}
       {preview.isPending && <LoadingView label="Loading order details..." />}
-      {preview.isError && <ErrorView message="Could not load the order details." onRetry={() => void preview.refetch()} />}
+      {preview.isError && (
+        <ErrorView
+          message="Could not load the order details."
+          onRetry={() => void preview.refetch()}
+        />
+      )}
       {p && paper && (
         <>
           <dl className="idea-figures">
@@ -132,7 +141,9 @@ export function ReviewOrderDialog({ ideaId, onClose }: { ideaId: string; onClose
               ))}
             </ul>
           )}
-          {expired && <p role="alert">These figures have expired. Review them again before approving.</p>}
+          {expired && (
+            <p role="alert">These figures have expired. Review them again before approving.</p>
+          )}
         </>
       )}
       {approve.data && (
