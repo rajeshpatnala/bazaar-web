@@ -714,7 +714,12 @@ mod tests {
             actor: "test".into(),
         };
         let got = acct.reset(&req, &crate::account::RefuseAll).await;
-        assert!(got.is_err(), "refused reset");
+        assert_eq!(
+            got,
+            Err(crate::account::AccountError::ResetRefused(
+                crate::account::ResetRule::GuardUnavailable
+            ))
+        );
         assert_eq!(
             lock(&r.ledger.audits).len(),
             1,
