@@ -956,6 +956,13 @@ class FunctionTests(unittest.TestCase):
         cls.k = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.k)
 
+    def test_backlog_batch_name_shape(self):
+        ok = "fix/F10-execution-pipeline-s11-backlog-2026-12-06"
+        self.assertTrue(self.k.is_backlog_batch(ok))
+        for bad in ("fix/F10-s11-backlog-batch", "fix/x-s1-backlog-y-2026-12-06", "fix/F10-s2-plain",
+                    "feat/F10-s2-backlog-2026-12-06", ok + "-x", "fix/F10-backlog-2026-12-06"):
+            self.assertFalse(self.k.is_backlog_batch(bad), bad)
+
     @classmethod
     def tearDownClass(cls):
         cls.repo.close()
@@ -2632,6 +2639,20 @@ class BacklogTests(Base):
         rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "won't fix: cosmetic, owner Q1")
         self.assertEqual(rc, 0, out)
         self.assertNotRegex(self.mc(), r"FAIL backlog closed")
+
+    def test_backlog_batch_branch_skips_the_circular_and_tester_checks(self):
+        self.r.set("parallel_tests", "on")
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.write_backlog(since=str(__import__("datetime").date.today()))
+        names = (("fix/F1-s1-backlog-2026-12-06", False), ("feat/F1-s1-x2", True),
+                 ("fix/F1-s1-backlog-batch", True),  # no date
+                 ("fix/F1-s1-plain", True))
+        for i, (name, normal) in enumerate(names):
+            self.r.branch(name, {"src/b%d.rs" % i: "pub fn b() {}\n"})
+            out = self.mc(name)
+            self.assertEqual("backlog closed before the feature's last slice" in out, normal, (name, out))
+            self.assertEqual("tester's tests are in the change" in out, normal, (name, out))
+            self.assertEqual("skipped (backlog batch branch)" in out, not normal, (name, out))
 
     def test_backlog_item_without_a_date_is_overdue(self):  # AUD-E-20
         self.r.review(self.b, "code-review.md", "APPROVE", [row("CR-1-1", "minor", dec="defer: backlog (minor)")])

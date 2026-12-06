@@ -25,6 +25,7 @@ export function demoApprovals(): components["schemas"]["ApprovalListDto"] {
   return {
     approvals: listed.map(({ id, ideaId, ageMs }) => {
       const { symbol, side, quantity: qty } = demoIdeaList.find((i) => i.id === ideaId)!;
+      if (qty === null) throw new Error("a listed demo approval needs a sized idea");
       const expires_at = istAt(APPROVAL_TTL_MS - ageMs, from);
       return { id, symbol, side, qty, created_at: istAt(-ageMs, from), expires_at };
     }),
@@ -58,8 +59,9 @@ function demoGate({ data_delayed, low_evidence }: Idea): PaperPreview["gate"] {
 export function demoPreview(ideaId: string): PaperPreview | undefined {
   const idea = demoIdeaList.find((i) => i.id === ideaId);
   const figures = previewFigures.get(ideaId);
-  if (!idea || !figures) return undefined;
+  if (!idea || !figures || idea.blocked) return undefined;
   const { symbol, side, quantity, entry, stop, max_loss, low_evidence } = idea;
+  if (quantity === null || max_loss === null) return undefined;
   const { approval_id, charges, total } = figures;
   const now = Date.now();
   return {
