@@ -272,10 +272,16 @@ async fn release_if_phrase_checked_first() {
     r.engage("a").await;
     let stale = r.count_now().await;
     r.engage("b").await;
+    let audit_before = r.rows(AUDIT_SQL).await;
     let res = r.handle.release_if(&stale, "session", "WRONG PHRASE!!").await;
     assert!(
         matches!(res, Err(PipelineError::Release(ReleaseError::WrongPhrase))),
         "expected WrongPhrase, got {res:?}"
+    );
+    assert_eq!(
+        r.rows(AUDIT_SQL).await,
+        audit_before,
+        "a wrong phrase must write no kill-switch audit row"
     );
     let cur = r.count_now().await;
     let mut c = SqliteConnectOptions::new()
@@ -347,9 +353,10 @@ fn kill_engage_callers_stay_in_actor() {
             walk(&src, &mut files);
         }
     }
-    // killswitch.rs defines them; pipeline.rs is the actor; guarded.rs is reached from the actor;
-    // sink.rs only calls engage in its own tests.
-    let allowed = ["killswitch.rs", "pipeline.rs", "guarded.rs", "sink.rs"];
+    // killswitch.rs defines them; pipeline.rs is the actor; guarded.rs is reached from the actor.
+    // sink.rs is not allowed: its non-test code must not engage or release.
+    let allowed = ["killswitch.rs", "pipeline.rs", "guarded.rs"];
+    let needles = [".engage(", "release_if(", ".release(", "latch_flag("];
     let mut bad = Vec::new();
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
@@ -358,7 +365,9 @@ fn kill_engage_callers_stay_in_actor() {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap();
-        if text.contains(".engage(") || text.contains("release_if(") {
+        // Only the code before the test module counts.
+        let code = text.split("#[cfg(test)]").next().unwrap_or("");
+        if needles.iter().any(|n| code.contains(n)) {
             bad.push(f.display().to_string());
         }
     }
