@@ -188,6 +188,7 @@ async fn fresh_install_restart_books_into_active_session() {
     assert_eq!(after.epoch, Some(1));
     assert_eq!(after.cash, rupees(100_000 - 1_000 - 20));
     assert_eq!(after.entries, 3);
+    assert_eq!(after.charges_paid, rupees(20));
     let pool = raw(&db).await;
     assert_eq!(counts(&pool).await.2, 1, "one opened event");
     assert_eq!(lines_of(&pool, 1).await, 3);

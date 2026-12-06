@@ -611,7 +611,13 @@ mod tests {
         );
         repo.forge_event(1);
         let b = a.balances().await.unwrap();
-        assert_eq!((b.epoch, b.cash), (Some(1), d("39999")));
+        let held = Balances {
+            epoch: Some(1),
+            cash: d("39999"),
+            charges_paid: d("1"),
+            entries: 3,
+        };
+        assert_eq!(b, held);
         let counts = (repo.lines(0).len(), repo.lines(1).len());
         let repo_view = Shared(repo.clone());
         let to_p2 = LedgerEntry {
@@ -628,11 +634,61 @@ mod tests {
         );
         assert_eq!((repo.lines(0).len(), repo.lines(1).len()), counts);
         let after = a.apply_fill(&fill(true, 300, "100")).await.unwrap();
-        assert_eq!((after.epoch, after.cash), (Some(1), d("9998")));
+        let booked = Balances {
+            epoch: Some(1),
+            cash: d("9998"),
+            charges_paid: d("2"),
+            entries: 5,
+        };
+        assert_eq!(after, booked);
         assert_eq!(
             (repo.lines(0).len(), repo.lines(1).len()),
             (counts.0 + 2, counts.1)
         );
+        let new = repo.lines(0)[counts.0..]
+            .iter()
+            .map(|l| (l.kind.clone(), l.amount))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            new,
+            vec![
+                ("charge".to_string(), d("-1")),
+                ("buy".to_string(), d("-30000"))
+            ]
+        );
+        // new_epoch: each refusal differs from the valid control in one input only.
+        let tail = repo.tail();
+        let opening = |epoch| LedgerEntry {
+            epoch,
+            kind: "opening".into(),
+            amount: d("100000"),
+            ref_id: None,
+            ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+        };
+        let draft = AuditDraft {
+            ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+            actor: "t".into(),
+            kind: "paper_reset".into(),
+            payload: "{}".into(),
+        };
+        let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+        let audits = repo.audits.lock().unwrap().len();
+        let wrong_id = repo_view
+            .new_epoch(opening(9), tail, draft.clone(), chain)
+            .await;
+        assert_eq!(wrong_id, Err(RepoError::Conflict), "wrong id, right tail");
+        let moved = repo_view
+            .new_epoch(opening(3), tail + 1, draft.clone(), chain)
+            .await;
+        assert_eq!(moved, Err(RepoError::Conflict), "moved tail, right id");
+        assert_eq!(
+            (repo.tail(), repo.audits.lock().unwrap().len()),
+            (tail, audits),
+            "refusals write nothing"
+        );
+        let control = repo_view.new_epoch(opening(3), tail, draft, chain).await;
+        assert_eq!(control, Ok(3));
+        assert_eq!(repo.audits.lock().unwrap().len(), audits + 1);
     }
 
     #[tokio::test]

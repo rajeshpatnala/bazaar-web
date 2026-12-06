@@ -236,6 +236,8 @@ mod tests {
         /// one when a session's first line lands; `forge_event` adds one by hand.
         events: Mutex<Vec<u32>>,
         audits: Mutex<Vec<AuditRow>>,
+        /// `AuditRepo::append` fails while set (the audit-first ordering test).
+        fail_append: Mutex<bool>,
         calls: Mutex<Vec<&'static str>>,
         fail: Mutex<Option<&'static str>>,
         hang: Mutex<Option<&'static str>>,
@@ -302,6 +304,12 @@ mod tests {
                 hash: [0; 32],
             });
         }
+        /// Whether `new_epoch` would pass now: id and tail from one snapshot.
+        fn fits(&self, opening: &LedgerEntry, expected_tail: u64) -> bool {
+            let (lines, events) = (self.lines.lock().unwrap(), self.events.lock().unwrap());
+            let next = crate::session_fake::next_id(lines.iter(), &events);
+            expected_tail == lines.len() as u64 && opening.epoch == next
+        }
         /// The raw stores, without going through a read that a fault is injected into.
         fn snapshot(&self) -> (Vec<LedgerEntry>, Vec<AuditRow>) {
             let lines = self.lines.lock().unwrap().clone();
@@ -360,24 +368,33 @@ mod tests {
             audit: AuditDraft,
             chain: ChainFn,
         ) -> Result<u32, RepoError> {
-            let next = {
-                let (lines, events) = (self.0.lines.lock().unwrap(), self.0.events.lock().unwrap());
-                crate::session_fake::next_id(lines.iter(), &events)
-            };
-            if expected_tail != self.0.lines.lock().unwrap().len() as u64 || opening.epoch != next {
+            // The check reads id and tail under one pair of guards. The audit await cannot hold
+            // them, so the check runs again under one guard together with the push (two resets
+            // cannot both pass); a late Conflict withdraws the audit row, as a rollback would.
+            if !self.0.fits(&opening, expected_tail) {
                 return Err(RepoError::Conflict);
             }
             let epoch = opening.epoch;
             // Audit first: a failure stores no line and no event.
             AuditRepo::append(self, audit, chain).await?;
-            self.0.events.lock().unwrap().push(epoch);
-            self.0.lines.lock().unwrap().push(opening);
+            let mut lines = self.0.lines.lock().unwrap();
+            let mut events = self.0.events.lock().unwrap();
+            let next = crate::session_fake::next_id(lines.iter(), &events);
+            if expected_tail != lines.len() as u64 || opening.epoch != next {
+                self.0.audits.lock().unwrap().pop();
+                return Err(RepoError::Conflict);
+            }
+            events.push(epoch);
+            lines.push(opening);
             Ok(epoch)
         }
     }
 
     impl AuditRepo for Shared {
         async fn append(&self, draft: AuditDraft, _: ChainFn) -> Result<AuditRow, RepoError> {
+            if *self.0.fail_append.lock().unwrap() {
+                return Err(RepoError::Unavailable);
+            }
             let mut g = self.0.audits.lock().unwrap();
             let row = AuditRow {
                 seq: g.len() as u64 + 1,
@@ -522,6 +539,16 @@ mod tests {
             assert_eq!(self.fake.snapshot(), before);
             let mut three = line(3);
             three.kind = "opening".into();
+            // Audit first: with a valid id and tail, a failing audit stores no line, no event.
+            let events = self.fake.events.lock().unwrap().clone();
+            *self.fake.fail_append.lock().unwrap() = true;
+            let failed = repo
+                .new_epoch(three.clone(), tail, audit.clone(), chain)
+                .await;
+            assert_eq!(failed, Err(RepoError::Unavailable));
+            assert_eq!(self.fake.snapshot(), before);
+            assert_eq!(*self.fake.events.lock().unwrap(), events);
+            *self.fake.fail_append.lock().unwrap() = false;
             assert_eq!(repo.new_epoch(three, tail, audit, chain).await, Ok(3));
             assert_eq!(
                 repo.current_epoch().await.unwrap().len(),

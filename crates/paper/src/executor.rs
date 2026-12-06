@@ -459,6 +459,8 @@ mod tests {
     struct Ledger {
         epochs: Arc<Mutex<Vec<Vec<LedgerEntry>>>>,
         events: Arc<Mutex<Vec<u32>>>,
+        /// Audit drafts of the resets that landed, as the store writes them with the line.
+        audits: Arc<Mutex<Vec<bazaar_core::ports::AuditDraft>>>,
     }
     impl Ledger {
         /// Test hook: an event for an existing session (the forged lower-active case).
@@ -496,7 +498,7 @@ mod tests {
             &self,
             o: LedgerEntry,
             expected_tail: u64,
-            _: bazaar_core::ports::AuditDraft,
+            audit: bazaar_core::ports::AuditDraft,
             _: bazaar_core::ports::ChainFn,
         ) -> Result<u32, RepoError> {
             let mut g = lock(&self.epochs);
@@ -506,6 +508,7 @@ mod tests {
             if expected_tail != tail || o.epoch != n || usize::try_from(n).unwrap() != g.len() + 1 {
                 return Err(RepoError::Conflict);
             }
+            lock(&self.audits).push(audit);
             g.push(vec![o]);
             events.push(n);
             Ok(n)
@@ -675,10 +678,12 @@ mod tests {
             payload: "{}".into(),
         };
         let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+        let opened = lock(&l.audits).len();
         let moved = l
             .new_epoch(line(2, "opening", "1"), 9, draft.clone(), chain)
             .await;
         assert_eq!(moved, Err(RepoError::Conflict), "moved tail");
+        assert_eq!(lock(&l.audits).len(), opened, "a refusal writes no audit");
         let wrong = l
             .new_epoch(line(5, "opening", "100000"), 2, draft.clone(), chain)
             .await;
@@ -687,6 +692,11 @@ mod tests {
             .new_epoch(line(2, "opening", "100000"), 2, draft, chain)
             .await;
         assert_eq!(two, Ok(2));
+        assert_eq!(
+            lock(&l.audits).len(),
+            opened + 1,
+            "the reset that landed is audited"
+        );
         assert_eq!(l.current_epoch().await.unwrap().len(), 1, "P#2 active");
         l.forge_event(1);
         let held = l.current_epoch().await.unwrap();
