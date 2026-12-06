@@ -437,6 +437,22 @@ fn owner_confirmed_values_reach_the_pipeline_config() {
     assert_eq!(e.paper_slippage_bps.commodity, 5);
 }
 
+#[test]
+fn owner_f10_ceilings_are_the_q72_values() {
+    let r: RiskConfig = parse_str(OWNER_RISK).unwrap();
+    assert_eq!(r.hard_limits.max_approval_ttl_secs, 900);
+    assert_eq!(r.hard_limits.max_quote_drift_bps, 100);
+    // One above each ceiling is refused, naming the key.
+    let ttl = OWNER_RISK.replace("approval_ttl_secs = 300", "approval_ttl_secs = 901");
+    assert_ne!(ttl, OWNER_RISK);
+    let e = parse_str::<RiskConfig>(&ttl).unwrap_err().to_string();
+    assert!(e.contains("execution.approval_ttl_secs"), "{e}");
+    let drift = OWNER_RISK.replace("max_quote_drift_bps = 50 ", "max_quote_drift_bps = 101");
+    assert_ne!(drift, OWNER_RISK);
+    let e = parse_str::<RiskConfig>(&drift).unwrap_err().to_string();
+    assert!(e.contains("execution.max_quote_drift_bps"), "{e}");
+}
+
 // ---- AC8 -----------------------------------------------------------------------------------
 
 #[tokio::test]
