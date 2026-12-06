@@ -4,6 +4,7 @@
 // `approvalTtlMs` and `minBuffer` are new; `limitProblems` counts max loss + max(charges, minBuffer), never less
 // than before. No assertion was removed and no limit raised.
 import { readFileSync } from "node:fs";
+import { posix } from "node:path";
 import { call, get, type Json, PHRASE } from "./demo";
 
 /** Every demo body, keyed by the request that gave it. */
@@ -132,5 +133,69 @@ export function delayedProblems(idea: Json, preview: Json): string[] {
     out.push(`${idea.id}: delayed data, but the verdict is ${preview.gate?.verdict}`);
   if (!texts(preview.gate?.reasons).some((r) => DELAY_REASON.test(r)))
     out.push(`${idea.id}: no reason says the data is delayed`);
+  return out;
+}
+
+const MONEY = /^-?\d+\.\d{2}$/;
+/** Every key that holds rupees: a 2-decimal string, never a number. */
+export const MONEY_KEYS = new Set([
+  "capital",
+  "day_pnl",
+  "entry",
+  "stop",
+  "target",
+  "max_loss",
+  "charges",
+  "total",
+]);
+/** The only JSON numbers a demo body may hold: counts, versions and a Problem's status. */
+export const COUNT_KEYS = new Set([
+  "quantity",
+  "qty",
+  "open_positions",
+  "ideas_today",
+  "version",
+  "status",
+]);
+
+/** Money must be a 2-decimal string. Any other number must be a known count, so a new money field cannot slip by. */
+export function moneyProblems(value: unknown, path = "$", key = ""): string[] {
+  if (MONEY_KEYS.has(key) && !(typeof value === "string" && MONEY.test(value)))
+    return [`${path}: money must be a 2-decimal string, got ${JSON.stringify(value)}`];
+  if (typeof value === "number")
+    return COUNT_KEYS.has(key) ? [] : [`${path}: a number under "${key}"`];
+  if (typeof value === "string")
+    return /^-?\d+(\.\d+)?$/.test(value) && !MONEY.test(value) && key !== "version"
+      ? [`${path}: numeric text without 2 decimals: ${value}`]
+      : [];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([k, v]) =>
+    moneyProblems(v, `${path}.${k}`, Array.isArray(value) ? key : k),
+  );
+}
+
+/** What a demo source file may not hold: the union of the two older lists. */
+export const BANNED: [string, RegExp][] = [
+  ["fetch", /\bfetch\b/],
+  ["XMLHttpRequest", /XMLHttpRequest/],
+  ["WebSocket", /WebSocket/],
+  ["sendBeacon", /\bsendBeacon\b/],
+  ["EventSource", /\bEventSource\b/],
+  ["import.meta.glob", /import\.meta\.glob/],
+  ["a path into data/", /\bdata\/|["'`]data\//],
+  ["an absolute URL", /\b(https?|wss?):\/\/|["'`]\/\/\w/i],
+  ["computed import", /\b(import|require)\s*\((?!\s*["'])/],
+];
+const IMPORT =
+  /(\btype\b[^;"']*?)?(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']/g;
+
+/** What a sample file may not hold or import: API types by type only, mock fixtures and demo modules. `file` is under `src/`. */
+export function sourceProblems(file: string, source: string): string[] {
+  const out = BANNED.filter(([, re]) => re.test(source)).map(([name]) => `${file}: ${name}`);
+  for (const [, type, spec] of source.matchAll(IMPORT)) {
+    const to = spec!.startsWith(".") ? posix.join(posix.dirname(file), spec!) : "";
+    const apiType = /^(api\/schema|features\/[\w-]+\/types)$/.test(to);
+    if (!(/^(demo|mocks)\//.test(to) || (apiType && type))) out.push(`${file}: imports ${spec}`);
+  }
   return out;
 }
