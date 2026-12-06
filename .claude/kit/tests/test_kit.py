@@ -5574,8 +5574,9 @@ class AuditCiGateTests(GuardBase):
         self.assertEqual(self.secr({"tool_name": "Read", "tool_input": {"file_path": str(wt / "data" / "x.db")},
                                     "cwd": str(wt)}).returncode, 0)
         s = json.loads((REPO / ".claude" / "settings.json").read_text())
-        for rule in ("Read(./data/**)", "Edit(./data/**)", "Write(./data/**)") if BAZAAR else ():
-            self.assertIn(rule, s["permissions"]["deny"])
+        for tool in ("Read", "Edit", "Write") if BAZAAR else ():  # absolute owner path ("//" prefix)
+            self.assertTrue(any(re.fullmatch(re.escape(tool) + r"\(//.+/data/\*\*\)", d) for d in s["permissions"]["deny"]),
+                            f"{tool} deny on the owner's absolute data/** is missing")
 
     def test_pnpm_dlx_and_exec_are_refused(self):  # C-10
         self.assertBlocked("queue", ["pnpm dlx cowsay hi", "pnpm -C web exec tsx x.ts", "npm exec foo", "npm x foo",
