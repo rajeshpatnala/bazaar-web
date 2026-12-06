@@ -24,7 +24,11 @@ fn map_err(e: PipelineError) -> ApiError {
 }
 
 async fn current(s: &AppState) -> Result<Json<KillSwitchDto>, ApiError> {
-    Ok(Json(KillSwitchDto::from(s.kill_switch()?.read().await)))
+    let port = s.kill_switch()?;
+    // Count first, then the stored row: a breaker engage landing between the two reads is never
+    // paired with an older state.
+    let engage_count = s.pipeline()?.engage_count();
+    Ok(Json(KillSwitchDto::new(port.read().await, engage_count)))
 }
 
 /// Current kill-switch state. An unreadable state is reported `engaged: true, readable: false`.
@@ -63,10 +67,11 @@ async fn engage(
             PipelineError::Exec(ExecError::Storage) => ApiError::KillSwitchNotSaved,
             other => map_err(other),
         })?;
+    // SEC-208-1: the reason value is never logged, only its length.
     tracing::warn!(
         actor = %escape_control(&sess.actor),
-        reason = %escape_control(&body.reason),
         already_engaged,
+        reason_len = body.reason.len(),
         "kill switch engaged"
     );
     current(&s).await

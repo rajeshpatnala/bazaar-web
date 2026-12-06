@@ -290,6 +290,10 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::Storage)
             | PipelineError::Release(ReleaseError::Storage) => Self::StorageUnavailable,
             PipelineError::Release(ReleaseError::WrongPhrase) => Self::ReleasePhraseMismatch,
+            // No route calls `release_if` until 43b, which maps this to 409 `kill_switch_changed`.
+            PipelineError::CountChanged | PipelineError::Release(ReleaseError::CountChanged) => {
+                Self::Internal
+            }
             PipelineError::Exec(ExecError::InvalidInput(_)) => Self::Validation(vec![FieldError {
                 field: "order".to_owned(),
                 message: "The order failed a lot, tick, freeze or quantity rule.".to_owned(),

@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{AuditDraft, KillSwitchRepo, RepoError};
@@ -32,15 +32,60 @@ pub enum ReleaseError {
     /// The state or audit write failed; the switch stays as it was.
     #[error("storage error")]
     Storage,
+    /// `release_if` only: an engage landed since the caller read `engage_count`; nothing written.
+    #[error("kill switch changed since it was read")]
+    CountChanged,
 }
 
 /// Shortest release phrase accepted; mirrors the config validation in `core::config::risk`.
 const MIN_PHRASE_LEN: usize = 8;
 
-/// The configured release phrase is too short to be a real confirmation.
+/// Why a `KillSwitch` could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("kill switch release phrase is too short")]
-pub struct PhraseTooShort;
+pub enum KillSwitchInitError {
+    /// The configured release phrase is too short to be a real confirmation.
+    #[error("kill switch release phrase is too short")]
+    PhraseTooShort,
+    /// No random boot id could be made (never fall back to a constant or the clock).
+    #[error("no randomness for the kill switch boot id")]
+    NoRandomness,
+}
+
+/// Count of engages in this process, with a random boot id so a value read before a restart
+/// never matches one made after it. In memory only: never persisted (AC-431).
+#[derive(Debug)]
+pub struct EngageCounter {
+    boot: String,
+    n: AtomicU64,
+}
+
+impl EngageCounter {
+    fn new() -> Result<Self, KillSwitchInitError> {
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b).map_err(|_| KillSwitchInitError::NoRandomness)?;
+        let boot = b.iter().fold(String::new(), |mut s, x| {
+            use std::fmt::Write;
+            // Writing to a String cannot fail.
+            let _ = write!(s, "{x:02x}");
+            s
+        });
+        Ok(Self {
+            boot,
+            n: AtomicU64::new(0),
+        })
+    }
+
+    /// Opaque value: boot id, a dot, the count.
+    #[must_use]
+    pub fn value(&self) -> String {
+        format!("{}.{}", self.boot, self.n.load(Ordering::SeqCst))
+    }
+
+    fn bump(&self) {
+        // Wrapping add: never panics.
+        self.n.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 /// Kill switch over a persistent repo. An in-process latch is set by every `engage` call before
 /// the repo write and cleared only by a successful `release`, so a failed engage write still
@@ -51,6 +96,7 @@ pub struct KillSwitch<R: KillSwitchRepo> {
     release_phrase: String,
     allow_reduce_only: bool,
     latch: Arc<AtomicBool>,
+    count: Arc<EngageCounter>,
 }
 
 // The phrase is secret-like: never printed.
@@ -66,15 +112,16 @@ impl<R: KillSwitchRepo> KillSwitch<R> {
     /// `release_phrase` and `allow_reduce_only` come from the typed `[execution]` risk config.
     ///
     /// # Errors
-    /// `PhraseTooShort` when the phrase (trimmed) is shorter than the config minimum.
+    /// `PhraseTooShort` when the phrase (trimmed) is shorter than the config minimum;
+    /// `NoRandomness` when the boot id cannot be made.
     pub fn new(
         repo: R,
         clock: Arc<dyn Clock>,
         release_phrase: String,
         allow_reduce_only: bool,
-    ) -> Result<Self, PhraseTooShort> {
+    ) -> Result<Self, KillSwitchInitError> {
         if release_phrase.trim().len() < MIN_PHRASE_LEN {
-            return Err(PhraseTooShort);
+            return Err(KillSwitchInitError::PhraseTooShort);
         }
         Ok(Self {
             repo,
@@ -82,6 +129,7 @@ impl<R: KillSwitchRepo> KillSwitch<R> {
             release_phrase,
             allow_reduce_only,
             latch: Arc::new(AtomicBool::new(false)),
+            count: Arc::new(EngageCounter::new()?),
         })
     }
 
@@ -89,6 +137,18 @@ impl<R: KillSwitchRepo> KillSwitch<R> {
     #[must_use]
     pub fn latch_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.latch)
+    }
+
+    /// The engage counter, shared so a read-only view can show it without a command.
+    #[must_use]
+    pub fn engage_counter(&self) -> Arc<EngageCounter> {
+        Arc::clone(&self.count)
+    }
+
+    /// Opaque `engage_count` string (boot id + count).
+    #[must_use]
+    pub fn engage_count(&self) -> String {
+        self.count.value()
     }
 
     async fn read(&self) -> Result<bool, RepoError> {
@@ -135,6 +195,9 @@ impl<R: KillSwitchRepo> KillSwitch<R> {
     /// `ExecError::Storage` when the write fails (the latch stays set).
     pub async fn engage(&self, actor: &str, reason: &str) -> Result<(), ExecError> {
         self.latch.store(true, Ordering::SeqCst);
+        // Counted next to the latch, before the first await: a repeat engage and a failed write
+        // count too.
+        self.count.bump();
         if matches!(self.read().await, Ok(true)) {
             return Ok(());
         }
@@ -151,6 +214,27 @@ impl<R: KillSwitchRepo> KillSwitch<R> {
                 );
                 ExecError::Storage
             })
+    }
+
+    /// Release only if `engage_count` is still the value the caller read. The phrase is checked
+    /// first (`WrongPhrase`), then the count (`CountChanged`, nothing written). Only sound while
+    /// every `engage` runs in the same actor message stream (the pipeline actor).
+    ///
+    /// # Errors
+    /// `WrongPhrase`, `CountChanged` or `Storage` (still engaged).
+    pub async fn release_if(
+        &self,
+        engage_count: &str,
+        typed: &str,
+        actor: &str,
+    ) -> Result<(), ReleaseError> {
+        if typed != self.release_phrase {
+            return Err(ReleaseError::WrongPhrase);
+        }
+        if engage_count != self.count.value() {
+            return Err(ReleaseError::CountChanged);
+        }
+        self.release(typed, actor).await
     }
 
     /// Release with the exact typed phrase.
@@ -474,7 +558,7 @@ mod tests {
         let r = Arc::new(MemRepo::default());
         for p in ["", "   ", "short"] {
             let k = KillSwitch::new(Shared(r.clone()), Arc::new(At), p.into(), true);
-            assert_eq!(k.err(), Some(PhraseTooShort));
+            assert_eq!(k.err(), Some(KillSwitchInitError::PhraseTooShort));
         }
     }
 

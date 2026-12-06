@@ -199,7 +199,11 @@ async fn release_if_changed_count_releases_nothing() {
     );
     assert_eq!(r.get().await["engaged"], true, "must stay engaged");
     assert!(r.handle.kill_switch_latched(), "latch must stay set");
-    assert_eq!(r.rows(AUDIT_SQL).await, audit_before, "nothing may be written");
+    assert_eq!(
+        r.rows(AUDIT_SQL).await,
+        audit_before,
+        "nothing may be written"
+    );
 
     // Two more engages after the read: still CountChanged, still latched.
     r.engage("third").await;
@@ -215,7 +219,7 @@ async fn release_if_changed_count_releases_nothing() {
     assert_eq!(r.get().await["engaged"], false);
 }
 
-/// AC-431: the typed phrase is still checked on a matching count (WrongPhrase, not CountChanged).
+/// AC-431: the typed phrase is still checked on a matching count (`WrongPhrase`, not `CountChanged`).
 #[tokio::test]
 async fn release_if_matching_count_with_wrong_phrase_is_wrong_phrase() {
     let r = rig().await;
@@ -273,7 +277,10 @@ async fn release_if_phrase_checked_first() {
     let stale = r.count_now().await;
     r.engage("b").await;
     let audit_before = r.rows(AUDIT_SQL).await;
-    let res = r.handle.release_if(&stale, "session", "WRONG PHRASE!!").await;
+    let res = r
+        .handle
+        .release_if(&stale, "session", "WRONG PHRASE!!")
+        .await;
     assert!(
         matches!(res, Err(PipelineError::Release(ReleaseError::WrongPhrase))),
         "expected WrongPhrase, got {res:?}"
@@ -417,10 +424,19 @@ async fn engage_log_has_no_reason() {
     r.engage("token=abc123").await;
     r.engage("token=abc123 again").await;
     let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-    assert!(log.contains("kill switch engaged"), "engage line missing: {log}");
+    assert!(
+        log.contains("kill switch engaged"),
+        "engage line missing: {log}"
+    );
     assert!(log.contains("already_engaged"), "{log}");
-    assert!(!log.contains("abc123"), "reason value leaked into the log: {log}");
-    assert!(!log.contains("token="), "reason value leaked into the log: {log}");
+    assert!(
+        !log.contains("abc123"),
+        "reason value leaked into the log: {log}"
+    );
+    assert!(
+        !log.contains("token="),
+        "reason value leaked into the log: {log}"
+    );
     assert_eq!(
         r.rows("SELECT COUNT(*) FROM kill_switch WHERE reason = 'token=abc123'")
             .await,
@@ -518,7 +534,11 @@ async fn release_if_current_count_releases_once() {
     );
     assert!(!r.handle.kill_switch_latched(), "latch must clear");
     let _ = r.handle.release_if(&v, "session", PHRASE).await;
-    assert_eq!(r.rows(AUDIT_SQL).await, audit_after, "second release wrote a row");
+    assert_eq!(
+        r.rows(AUDIT_SQL).await,
+        audit_after,
+        "second release wrote a row"
+    );
     r.engage("again").await;
     let res = r.handle.release_if(&v, "session", PHRASE).await;
     assert!(matches!(res, Err(PipelineError::CountChanged)), "{res:?}");
@@ -532,9 +552,9 @@ async fn engage_count_opaque_and_session_only() {
     let anon = r.app.get("/api/v1/killswitch", None).await;
     assert_eq!(anon.status(), 401);
     assert!(!String::from_utf8_lossy(&common::body_bytes(anon).await).contains("engage_count"));
-    assert!(!r.count_now().await.is_empty());
+    assert_ne!(r.count_now().await, "");
     r.engage("x").await;
-    assert!(!r.count_now().await.is_empty());
+    assert_ne!(r.count_now().await, "");
 }
 
 /// AC-431: the route is unchanged in 43a: the old body (phrase only) still releases.

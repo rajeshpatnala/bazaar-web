@@ -416,7 +416,7 @@ async fn no_session_or_no_csrf_is_rejected_on_both_writes_and_changes_nothing() 
 /// Source scan: fragile by nature (a renamed helper evades it). The real guard is the type-level
 /// boundary: `AppState` holds no repo, only the `PipelineHandle` and a read-only port.
 #[test]
-fn routes_use_the_pipeline_handle_not_the_repo_and_escape_the_reason() {
+fn routes_use_the_pipeline_handle_not_the_repo_and_never_log_the_reason() {
     let src = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/routes/killswitch.rs"
@@ -425,5 +425,6 @@ fn routes_use_the_pipeline_handle_not_the_repo_and_escape_the_reason() {
     let prod = src.split("#[cfg(test)]").next().unwrap();
     assert!(prod.contains("set_kill_switch("));
     assert!(!prod.contains("KillSwitchRepo") && !prod.contains("bazaar_store"));
-    assert!(prod.contains("escape_control(&body.reason)"));
+    // SEC-208-1 (slice 43a): the reason value is no longer logged, so it is not escaped for a log.
+    assert!(!prod.contains("escape_control(&body.reason)"));
 }

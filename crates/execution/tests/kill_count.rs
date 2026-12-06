@@ -1,7 +1,11 @@
 //! LIVE slice 43a, AC-431: every engage counts, and the opaque `engage_count` carries a boot id
 //! so a value from before a restart never matches. Fake repo, no store, no clock reads.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::unused_async_trait_impl
+)]
 
 use std::{
     collections::HashSet,
@@ -75,7 +79,10 @@ async fn repeat_and_breaker_engage_increment_count() {
 
     k.release(PHRASE, "user").await.unwrap();
     k.engage("user", "after release").await.unwrap();
-    assert!(seen.insert(k.engage_count()), "engage after release must count");
+    assert!(
+        seen.insert(k.engage_count()),
+        "engage after release must count"
+    );
 }
 
 /// AC-431: same number of engages after a "restart" (new `KillSwitch`) still gives a value that
@@ -89,7 +96,11 @@ async fn pre_restart_count_never_matches() {
 
     let after = ks(&m); // restart: same persisted state, new process state
     after.engage("user", "x").await.unwrap();
-    assert_ne!(old, after.engage_count(), "boot id missing from engage_count");
+    assert_ne!(
+        old,
+        after.engage_count(),
+        "boot id missing from engage_count"
+    );
     // Even before any engage after the restart.
     assert_ne!(old, ks(&m).engage_count());
 }
@@ -118,6 +129,10 @@ async fn failed_engage_write_still_counts() {
     let k = KillSwitch::new(FailingRepo, Arc::new(At), PHRASE.into(), true).unwrap();
     let before = k.engage_count();
     assert!(k.engage("user", "x").await.is_err());
-    assert_ne!(before, k.engage_count(), "count bumped only after a good write");
+    assert_ne!(
+        before,
+        k.engage_count(),
+        "count bumped only after a good write"
+    );
     assert!(k.latch_flag().load(Ordering::SeqCst));
 }
