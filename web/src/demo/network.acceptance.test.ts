@@ -9,8 +9,7 @@ type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 /** Slice 45b (AC-463): the demo kill switch refuses an empty body, so these two send what the screens send. */
 const bodyFor = (path: string) => {
   if (path === "/api/v1/killswitch/engage") return JSON.stringify({ reason: "" });
-  if (path === "/api/v1/killswitch/release")
-    return JSON.stringify({ phrase: "RELEASE KILL SWITCH" });
+  if (path === "/api/v1/killswitch/release") return JSON.stringify({ phrase: "RELEASE KILL SWITCH" });
   return "{}";
 };
 /** Slice 45b (AC-458): a preview of an unknown idea is a 404, so "idea-1" stands for a listed demo idea. */
@@ -50,9 +49,7 @@ const KNOWN: [Method, string][] = [
 
 /** What the screens that exist today need, so demo mode is usable. */
 const SCREEN_ROUTES: [Method, string][] = KNOWN.filter(([, p]) =>
-  /\/(auth\/me|status|overview|ideas|paper-preview|approve|killswitch|engage|release|alarms)$/.test(
-    p,
-  ),
+  /\/(auth\/me|status|overview|ideas|paper-preview|approve|killswitch|engage|release|alarms)$/.test(p),
 );
 
 beforeEach(() => server.resetHandlers(...demoHandlers));
@@ -76,23 +73,20 @@ describe("slice 45a demo handlers", () => {
     ["GET", "/auth/unknown/path"],
     ["PUT", "/auth"],
     ["DELETE", "/auth/session"],
-  ])(
-    "ac451 demo_unknown_route_never_passes_through: %s %s is a 501 not_in_demo problem",
-    async (method, path) => {
-      // A pass-through or an unhandled request is not "mocked" (and an unhandled one rejects the fetch).
-      const sources: string[] = [];
-      const onMocked = () => sources.push("mocked");
-      server.events.on("response:mocked", onMocked);
-      try {
-        const res = await call(method, path);
-        expect(res.status).toBe(501);
-        expect(await res.json()).toMatchObject({ status: 501, code: "not_in_demo" });
-        expect(sources).toEqual(["mocked"]);
-      } finally {
-        server.events.removeListener("response:mocked", onMocked);
-      }
-    },
-  );
+  ])("ac451 demo_unknown_route_never_passes_through: %s %s is a 501 not_in_demo problem", async (method, path) => {
+    // A pass-through or an unhandled request is not "mocked" (and an unhandled one rejects the fetch).
+    const sources: string[] = [];
+    const onMocked = () => sources.push("mocked");
+    server.events.on("response:mocked", onMocked);
+    try {
+      const res = await call(method, path);
+      expect(res.status).toBe(501);
+      expect(await res.json()).toMatchObject({ status: 501, code: "not_in_demo" });
+      expect(sources).toEqual(["mocked"]);
+    } finally {
+      server.events.removeListener("response:mocked", onMocked);
+    }
+  });
 
   it("ac451 the routes today's screens use are answered by the demo set, not refused", async () => {
     for (const [method, path] of SCREEN_ROUTES) {
@@ -115,10 +109,7 @@ describe("slice 45a demo handlers", () => {
     for (const at of ["2031-03-04T05:06:07Z", "2031-03-04T09:45:00Z"]) {
       vi.setSystemTime(new Date(at));
       const body = await (await call("GET", "/api/v1/status")).json();
-      expect(
-        Math.abs(Date.parse(body.server_time) - Date.parse(at)),
-        body.server_time,
-      ).toBeLessThan(1_000);
+      expect(Math.abs(Date.parse(body.server_time) - Date.parse(at)), body.server_time).toBeLessThan(1_000);
       expect(body).toMatchObject({ mode: "paper", live_enabled: false });
     }
   });

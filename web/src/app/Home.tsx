@@ -18,9 +18,7 @@ export function Home() {
       <h2>Market overview</h2>
       <p className="lbl">Nothing here is a recommendation or a forecast.</p>
       {query.isPending && <LoadingView label="Loading overview..." />}
-      {query.isError && (
-        <ErrorView message="Could not load the overview." onRetry={() => void query.refetch()} />
-      )}
+      {query.isError && <ErrorView message="Could not load the overview." onRetry={() => void query.refetch()} />}
       {overview && (
         <Card labelledBy="overview-title">
           <h3 id="overview-title">
@@ -33,8 +31,7 @@ export function Home() {
             )}
           </h3>
           <div>
-            <Tag>Market: {overview.regime}</Tag>{" "}
-            {overview.data_delayed && <Tag tone="warn">Data delayed</Tag>}
+            <Tag>Market: {overview.regime}</Tag> {overview.data_delayed && <Tag tone="warn">Data delayed</Tag>}
           </div>
           <dl className="idea-figures">
             <dt>Capital</dt>

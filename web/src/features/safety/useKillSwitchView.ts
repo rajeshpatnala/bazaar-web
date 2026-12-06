@@ -35,8 +35,7 @@ export function useKillSwitchView() {
   let state: State = "checking";
   if (sending) state = "sending";
   // With no data, a retry goes back to pending; the error count keeps it "unknown" until a read works or the cache is reset.
-  else if (query.isError || tooOld || (!query.data && query.errorUpdateCount > 0))
-    state = "unknown";
+  else if (query.isError || tooOld || (!query.data && query.errorUpdateCount > 0)) state = "unknown";
   else if (query.data) state = stateOf(query.data);
   // OFF and ENGAGED always say when they were read, so an old one cannot pass for current.
   const readAt = state === "off" || state === "engaged" ? query.dataUpdatedAt : 0;

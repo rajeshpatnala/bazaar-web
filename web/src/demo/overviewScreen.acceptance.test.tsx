@@ -18,7 +18,9 @@ afterEach(() => {
 describe("slice 45e demo screens", () => {
   it("ac458 the home screen shows the demo overview's own figures", async () => {
     await openDemo("/");
-    expect(await screen.findByRole("heading", { name: /Practice account/ }, wait)).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: /Practice account/ }, wait),
+    ).toBeVisible();
     const overview = await json("/api/v1/overview");
     const { formatInr } = await import("../shared/lib/format-inr");
     const figure = (label: string) =>

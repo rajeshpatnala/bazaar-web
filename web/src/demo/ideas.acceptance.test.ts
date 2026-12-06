@@ -52,14 +52,8 @@ describe("slice 45d demo ideas", () => {
       (p) => !p.idea.data_delayed && !p.idea.low_evidence && p.preview.gate.verdict === "allow",
     );
     expect(allowed.length, "an allowed idea").toBeGreaterThan(0);
-    expect(
-      all.some((p) => p.idea.low_evidence === true),
-      "a low evidence idea",
-    ).toBe(true);
-    expect(
-      all.some((p) => p.idea.data_delayed === true),
-      "a stale data idea",
-    ).toBe(true);
+    expect(all.some((p) => p.idea.low_evidence === true), "a low evidence idea").toBe(true);
+    expect(all.some((p) => p.idea.data_delayed === true), "a stale data idea").toBe(true);
     for (const { idea } of all) {
       // The whole of the UI's `Idea` type.
       expect(Object.keys(idea).sort(), idea.id).toEqual([
@@ -234,10 +228,7 @@ describe("slice 45d demo ideas", () => {
     const limits = riskLimits();
     const all = await pairs();
     const good = all.find((p) => p.preview.gate.verdict === "allow")!;
-    const broken = (order: Json) => ({
-      ...good.preview,
-      order: { ...good.preview.order, ...order },
-    });
+    const broken = (order: Json) => ({ ...good.preview, order: { ...good.preview.order, ...order } });
     // Charges that alone are over the risk budget; then a quantity far past the notional cap.
     const charges = ((limits.maxRisk + 1) / 100).toFixed(2);
     expect(limitProblems(good.idea, broken({ charges }), limits).join()).toContain("max loss");
@@ -261,13 +252,9 @@ describe("slice 45d demo ideas", () => {
       .map((f) => f.replaceAll("\\", "/"))
       .filter((f) => /\.tsx?$/.test(f) && !/\.test\.|(^|\/)test\//.test(f))
       .filter((f) => !f.startsWith("demo/samples/") && f !== "demo/handlers.ts")
-      .filter((f) =>
-        /["'][^"']*samples\/(ideas|approvals|overview)["']/.test(readFileSync(`src/${f}`, "utf8")),
-      );
+      .filter((f) => /["'][^"']*samples\/(ideas|approvals|overview)["']/.test(readFileSync(`src/${f}`, "utf8")));
     expect(importers).toEqual([]);
     for (const name of ["ideas", "overview"])
-      expect(readFileSync("src/demo/handlers.ts", "utf8")).toMatch(
-        new RegExp(`samples/${name}["']`),
-      );
+      expect(readFileSync("src/demo/handlers.ts", "utf8")).toMatch(new RegExp(`samples/${name}["']`));
   });
 });

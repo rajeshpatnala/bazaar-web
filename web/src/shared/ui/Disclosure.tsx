@@ -6,13 +6,7 @@ export function Disclosure({ summary, children }: { summary: string; children: R
   const id = useId();
   return (
     <div className="ui-disclosure">
-      <button
-        type="button"
-        className="ui-disclosure-btn"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen((o) => !o)}
-      >
+      <button type="button" className="ui-disclosure-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
         {summary}
       </button>
       <div id={id} hidden={!open} className="ui-disclosure-body">

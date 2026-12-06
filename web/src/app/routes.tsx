@@ -6,8 +6,8 @@ import { Home } from "./Home";
 function RouteError() {
   return (
     <p role="alert">
-      Something went wrong showing this page. Nothing has been ordered. Please reload the page or go
-      back to Home.
+      Something went wrong showing this page. Nothing has been ordered. Please reload the page or
+      go back to Home.
     </p>
   );
 }

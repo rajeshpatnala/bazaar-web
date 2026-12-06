@@ -11,8 +11,7 @@ import { renderApp } from "../../test/render";
 const KS = "/api/v1/killswitch";
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
 const read = (body: object) => server.use(http.get(KS, () => HttpResponse.json(body)));
-const shows = (p: HTMLElement, tag: string) =>
-  waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
 
 async function openRelease(p: HTMLElement) {
   await userEvent.click(await within(p).findByRole("button", { name: "Release..." }));
@@ -28,8 +27,7 @@ async function submitRelease(p: HTMLElement, phrase: string) {
   await userEvent.type(input, phrase);
   await userEvent.click(confirm);
 }
-const engageButton = (p: HTMLElement) =>
-  within(p).getByRole("button", { name: "Engage kill switch" });
+const engageButton = (p: HTMLElement) => within(p).getByRole("button", { name: "Engage kill switch" });
 async function engageWith(p: HTMLElement, reason: string) {
   await userEvent.click(engageButton(p));
   const d = await screen.findByRole("dialog");
@@ -149,10 +147,7 @@ describe("release", () => {
     finish();
     await shows(p, "OFF");
     expect(sent).toEqual({ phrase: " My Phrase " });
-    const kept = client
-      .getMutationCache()
-      .getAll()
-      .map((m) => m.state.variables);
+    const kept = client.getMutationCache().getAll().map((m) => m.state.variables);
     expect(JSON.stringify(kept)).not.toContain("My Phrase");
   });
 
@@ -191,28 +186,20 @@ describe("release", () => {
 
   it("shows a wrong-phrase refusal, stays engaged, and does not keep the phrase", async () => {
     read(killSwitchOn);
-    const body = {
-      ...problemFixture(403, "release_phrase_mismatch"),
-      detail: "The phrase does not match.",
-    };
+    const body = { ...problemFixture(403, "release_phrase_mismatch"), detail: "The phrase does not match." };
     server.use(http.post(`${KS}/release`, () => HttpResponse.json(body, { status: 403 })));
     renderApp();
     const p = await panel();
     await shows(p, "ENGAGED");
     await submitRelease(p, "nope");
-    expect(await within(p).findByRole("alert")).toHaveTextContent(
-      "Release failed. The phrase does not match.",
-    );
+    expect(await within(p).findByRole("alert")).toHaveTextContent("Release failed. The phrase does not match.");
     await shows(p, "ENGAGED");
     expect((await openRelease(p)).input).toHaveValue("");
   });
 
   it.each([
     ["the state stops being confirmed", () => HttpResponse.error()],
-    [
-      "the engage reason changes",
-      () => HttpResponse.json({ ...killSwitchOn, reason: "daily loss" }),
-    ],
+    ["the engage reason changes", () => HttpResponse.json({ ...killSwitchOn, reason: "daily loss" })],
   ])("disables confirm when %s under the open dialog", async (_n, later) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     read(killSwitchOn);
@@ -239,46 +226,41 @@ describe("release", () => {
   it.each([
     ["succeeds", () => HttpResponse.json(killSwitchOff)],
     ["gets no answer", () => HttpResponse.error()],
-  ])(
-    "stays engaged when a release that %s lands after an engage clicked during it",
-    async (_n, answer) => {
-      let state = killSwitchOn;
-      const engages: unknown[] = [];
-      let finish!: () => void;
-      const gate = new Promise<void>((r) => (finish = r));
-      server.use(
-        http.get(KS, () => HttpResponse.json(state)),
-        http.post(`${KS}/release`, async () => {
-          await gate;
-          state = killSwitchOff;
-          return answer();
-        }),
-        http.post(`${KS}/engage`, async ({ request }) => {
-          engages.push(await request.json());
-          state = killSwitchOn;
-          return HttpResponse.json(killSwitchOn);
-        }),
-      );
-      renderApp();
-      const p = await panel();
-      await shows(p, "ENGAGED");
-      await submitRelease(p, "some phrase");
-      await engageWith(p, "stop again");
-      // The first engage goes at once; the release is still held.
-      await waitFor(() => expect(engages).toHaveLength(1));
-      await within(p).findByText(/Sending your request/);
-      finish();
-      await shows(p, "ENGAGED");
-      expect(engages).toEqual([{ reason: "stop again" }, { reason: "stop again" }]);
-      // That release has ended, so the next engage is sent once.
-      await userEvent.click(within(p).getByRole("button", { name: "Engage kill switch" }));
-      await userEvent.click(
-        within(await screen.findByRole("dialog")).getByRole("button", { name: "Engage now" }),
-      );
-      await shows(p, "ENGAGED");
-      expect(engages).toHaveLength(3);
-    },
-  );
+  ])("stays engaged when a release that %s lands after an engage clicked during it", async (_n, answer) => {
+    let state = killSwitchOn;
+    const engages: unknown[] = [];
+    let finish!: () => void;
+    const gate = new Promise<void>((r) => (finish = r));
+    server.use(
+      http.get(KS, () => HttpResponse.json(state)),
+      http.post(`${KS}/release`, async () => {
+        await gate;
+        state = killSwitchOff;
+        return answer();
+      }),
+      http.post(`${KS}/engage`, async ({ request }) => {
+        engages.push(await request.json());
+        state = killSwitchOn;
+        return HttpResponse.json(killSwitchOn);
+      }),
+    );
+    renderApp();
+    const p = await panel();
+    await shows(p, "ENGAGED");
+    await submitRelease(p, "some phrase");
+    await engageWith(p, "stop again");
+    // The first engage goes at once; the release is still held.
+    await waitFor(() => expect(engages).toHaveLength(1));
+    await within(p).findByText(/Sending your request/);
+    finish();
+    await shows(p, "ENGAGED");
+    expect(engages).toEqual([{ reason: "stop again" }, { reason: "stop again" }]);
+    // That release has ended, so the next engage is sent once.
+    await userEvent.click(within(p).getByRole("button", { name: "Engage kill switch" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Engage now" }));
+    await shows(p, "ENGAGED");
+    expect(engages).toHaveLength(3);
+  });
 
   it.each(["is answered with a 500", "hits the 10 s limit"])(
     "stays unknown while the second engage is held, then says the result is unknown when it %s",
@@ -288,9 +270,7 @@ describe("release", () => {
       const held = new Promise<Response>((r) => (answer = r));
       const { p, engages, finishRelease } = await engageDuringHeldRelease(() => held);
       finishRelease();
-      await waitFor(() =>
-        expect(engages).toEqual([{ reason: "stop again" }, { reason: "stop again" }]),
-      );
+      await waitFor(() => expect(engages).toEqual([{ reason: "stop again" }, { reason: "stop again" }]));
       // The release has answered "released" by now. Nothing may show as confirmed until the second engage ends.
       await act(() => new Promise((r) => setTimeout(r, 50)));
       expectUnconfirmed(p);
@@ -315,9 +295,7 @@ describe("release", () => {
     const { p, engages } = await engageDuringHeldRelease(() => held);
     expect(engages).toHaveLength(1);
     await limits.expire(); // the release never answers
-    await waitFor(() =>
-      expect(engages).toEqual([{ reason: "stop again" }, { reason: "stop again" }]),
-    );
+    await waitFor(() => expect(engages).toEqual([{ reason: "stop again" }, { reason: "stop again" }]));
     expectUnconfirmed(p);
     answer(HttpResponse.json(killSwitchOn));
     await shows(p, "ENGAGED");

@@ -10,14 +10,12 @@ import { useKillSwitchWrites } from "./queries";
 import { useKillHotkey } from "./useKillHotkey";
 import { useKillSwitchView, type State } from "./useKillSwitchView";
 
-const NOT_CANCELLED =
-  "Orders already accepted are not cancelled and open positions are not closed.";
+const NOT_CANCELLED = "Orders already accepted are not cancelled and open positions are not closed.";
 
 const TEXT: Record<State, string> = {
   checking: "Checking the kill switch. Do not assume it is off.",
   sending: "Sending your request. The state is not confirmed yet.",
-  unknown:
-    "Cannot confirm the state. Do not assume new orders are blocked; engage the switch if you want them blocked.",
+  unknown: "Cannot confirm the state. Do not assume new orders are blocked; engage the switch if you want them blocked.",
   unreadable: "The server cannot read the saved state, so it treats the switch as engaged.",
   engaged: `New entries are blocked. ${NOT_CANCELLED}`,
   off: "The kill switch is not blocking orders. Other safety checks still apply.",
@@ -25,12 +23,7 @@ const TEXT: Record<State, string> = {
 
 /** Only a problem+json refusal is definite. Silence, a timeout (408) or a server fault may follow a saved write. */
 function failureText(e: unknown, action: "Engage" | "Release"): string {
-  if (
-    e instanceof ApiError &&
-    e.status > 0 &&
-    e.status !== 408 &&
-    !["unknown", "internal"].includes(e.code)
-  ) {
+  if (e instanceof ApiError && e.status > 0 && e.status !== 408 && !["unknown", "internal"].includes(e.code)) {
     return `${action} failed. ${e.message}`;
   }
   return action === "Engage"
@@ -58,8 +51,7 @@ export function KillSwitchPanel() {
   const bar = useRef<HTMLDivElement>(null);
   // Where focus goes when the confirm closes with no dialog under it, however it was opened (some browsers do not focus
   // a clicked button). A disabled button cannot take focus, and neither can the box-less section: then the bar does.
-  const stopButton = () =>
-    bar.current?.querySelector<HTMLElement>(".safety-stop:enabled") ?? bar.current;
+  const stopButton = () => bar.current?.querySelector<HTMLElement>(".safety-stop:enabled") ?? bar.current;
   // Open when not null; it keeps the reason that was on screen when the dialog opened.
   const [releasing, setReleasing] = useState<null | { reason: string | null }>(null);
   const { query, state, badge, readAt } = useKillSwitchView();
@@ -110,25 +102,14 @@ export function KillSwitchPanel() {
           </p>
         )}
         {query.error instanceof ApiError && query.error.status === 401 && (
-          <Failure>
-            <p>Your session has ended. Open Bazaar again from its login link.</p>
-          </Failure>
+          <Failure><p>Your session has ended. Open Bazaar again from its login link.</p></Failure>
         )}
-        {engage.isError && (
-          <Failure>
-            <ErrorView message={failureText(engage.error, "Engage")} />
-          </Failure>
-        )}
-        {release.isError && (
-          <Failure>
-            <ErrorView message={failureText(release.error, "Release")} />
-          </Failure>
-        )}
+        {engage.isError && <Failure><ErrorView message={failureText(engage.error, "Engage")} /></Failure>}
+        {release.isError && <Failure><ErrorView message={failureText(release.error, "Release")} /></Failure>}
         <Disclosure summary="Why is there a kill switch?">
-          It is your emergency stop. Use it if prices, orders or the app look wrong. It blocks new
-          entries. {NOT_CANCELLED} Once saved, it stays on after a restart, and you turn it off by
-          typing the release phrase. Shortcut: Ctrl+Shift+K opens the confirmation to engage; it
-          never engages by itself.
+          It is your emergency stop. Use it if prices, orders or the app look wrong. It blocks new entries. {NOT_CANCELLED} Once saved,
+          it stays on after a restart, and you turn it off by typing the release phrase. Shortcut: Ctrl+Shift+K opens the
+          confirmation to engage; it never engages by itself.
         </Disclosure>
       </div>
       {engaging && (
