@@ -43,6 +43,8 @@ async fn repeated_cancels_do_not_push_the_next_slot_ahead() {
         let l = Arc::clone(&limiter);
         let waiter = tokio::spawn(async move { l.acquire(Bucket::Default).await });
         tokio::task::yield_now().await;
+        // The waiter really reserved a slot before it is cancelled.
+        assert_eq!(lock(&limiter.default).waiting, 1);
         waiter.abort();
         let _ = waiter.await;
     }
