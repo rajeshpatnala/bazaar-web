@@ -685,6 +685,41 @@ mod tests {
             .await;
         assert_eq!(refused, Err(RepoError::Conflict));
         assert_eq!(lock(&r.ledger.audits).len(), 1, "refusal records nothing");
+        // Stale tail: the right next epoch id but a moved tail is the other Conflict branch.
+        let draft = AuditDraft {
+            ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
+            actor: "t".into(),
+            kind: "paper_reset".into(),
+            payload: "{}".into(),
+        };
+        let stale = r
+            .ledger
+            .new_epoch(line(2, "opening", "1"), 99, draft, chain)
+            .await;
+        assert_eq!(stale, Err(RepoError::Conflict));
+        assert_eq!(
+            lock(&r.ledger.audits).len(),
+            1,
+            "stale tail records nothing"
+        );
+        // Through the account: a reset its guard refuses leaves no draft either.
+        let acct = PaperAccount::new(
+            r.ledger.clone(),
+            Flat::default(),
+            r.clock.clone(),
+            d("100000"),
+        );
+        let req = crate::account::ResetRequest {
+            reason: crate::account::ResetReason::OwnerRequested,
+            actor: "test".into(),
+        };
+        let got = acct.reset(&req, &crate::account::RefuseAll).await;
+        assert!(got.is_err(), "refused reset");
+        assert_eq!(
+            lock(&r.ledger.audits).len(),
+            1,
+            "refused reset records nothing"
+        );
     }
 
     /// AC-46 / AC-15: P#2 has the highest epoch, P#1 the latest event: reads follow P#1, an
