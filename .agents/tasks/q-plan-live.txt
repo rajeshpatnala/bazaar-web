@@ -1,0 +1,4 @@
+Question: The merge check files the same demo plan under a second name. Do you approve it under that name too?
+1. Yes, approve - the demo scenarios change merges; nothing in the plan differs from what you just approved.
+2. No, hold - the demo scenarios change stays unmerged until you say otherwise.
+Recommended: 1 - it is the same plan, and the tester has signed off the change.

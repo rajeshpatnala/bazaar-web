@@ -84,6 +84,14 @@ pub struct KiteSection {
     pub historical_per_sec: u32,
     pub default_per_sec: u32,
     pub max_quote_batch: u32,
+    /// Engineering default (not a Kite fact): retries of a failed GET after the first try.
+    pub max_retries: u32,
+    /// First retry wait in ms; doubles each retry, no jitter.
+    pub retry_base_ms: u32,
+    /// Longest single retry wait in ms; also the longest `Retry-After` that is honoured.
+    pub retry_max_ms: u32,
+    /// Callers that may wait for a rate slot per bucket; one more is refused at once.
+    pub max_queued_requests: u32,
     /// The access token expires at this IST wall-clock time on the next day.
     pub token_expiry_hour_ist: u32,
     pub token_expiry_minute_ist: u32,
@@ -165,6 +173,17 @@ impl DataConfig {
             .as_ref()
             .ok_or_else(|| ConfigError::invalid(FILE, "history", "table is required"))
     }
+}
+
+fn range(file: &'static str, key: &str, v: u32, min: u32, max: u32) -> Result<(), ConfigError> {
+    if v < min || v > max {
+        return Err(ConfigError::invalid(
+            file,
+            key,
+            format!("must be within {min} and {max}"),
+        ));
+    }
+    Ok(())
 }
 
 fn positive(file: &'static str, key: &str, v: u32, max: u32) -> Result<(), ConfigError> {
@@ -342,6 +361,21 @@ impl KiteSection {
         )?;
         positive(file, "kite.default_per_sec", self.default_per_sec, 1000)?;
         positive(file, "kite.max_quote_batch", self.max_quote_batch, 10_000)?;
+        range(file, "kite.max_retries", self.max_retries, 0, 5)?;
+        range(file, "kite.retry_base_ms", self.retry_base_ms, 50, 5000)?;
+        range(
+            file,
+            "kite.retry_max_ms",
+            self.retry_max_ms,
+            self.retry_base_ms,
+            30_000,
+        )?;
+        positive(
+            file,
+            "kite.max_queued_requests",
+            self.max_queued_requests,
+            1000,
+        )?;
         if self.token_expiry_hour_ist > 23 {
             return Err(ConfigError::invalid(
                 file,
@@ -490,6 +524,10 @@ max_response_bytes = 8388608
 historical_per_sec = 3
 default_per_sec = 10
 max_quote_batch = 500
+max_retries = 3
+retry_base_ms = 500
+retry_max_ms = 8000
+max_queued_requests = 64
 token_expiry_hour_ist = 6
 token_expiry_minute_ist = 0
 [kite.span_days]
@@ -680,6 +718,50 @@ min15_years = 1
             "[\"kite\", \"kite.span_days.min1\"]",
         );
         assert!(parse_str::<DataConfig>(&ok).is_ok());
+    }
+
+    #[test]
+    fn ac35_loader_rejects_out_of_bounds_retry_keys() {
+        for (from, to, name) in [
+            ("max_retries = 3", "max_retries = 6", "max_retries"),
+            ("retry_base_ms = 500", "retry_base_ms = 49", "retry_base_ms"),
+            (
+                "retry_base_ms = 500",
+                "retry_base_ms = 5001",
+                "retry_base_ms",
+            ),
+            ("retry_max_ms = 8000", "retry_max_ms = 499", "retry_max_ms"),
+            (
+                "retry_max_ms = 8000",
+                "retry_max_ms = 30001",
+                "retry_max_ms",
+            ),
+            (
+                "max_queued_requests = 64",
+                "max_queued_requests = 0",
+                "max_queued_requests",
+            ),
+            (
+                "max_queued_requests = 64",
+                "max_queued_requests = 1001",
+                "max_queued_requests",
+            ),
+            ("max_retries = 3\n", "", "max_retries"),
+            ("retry_base_ms = 500\n", "", "retry_base_ms"),
+            ("retry_max_ms = 8000\n", "", "retry_max_ms"),
+            ("max_queued_requests = 64\n", "", "max_queued_requests"),
+        ] {
+            let e = err_of(&with(from, to));
+            assert!(e.contains(name), "{from} -> {to}: {e}");
+        }
+        for edge in ["max_retries = 0", "max_retries = 5", "retry_base_ms = 50"] {
+            let name = edge.split(' ').next().unwrap();
+            let from = GOOD.lines().find(|l| l.starts_with(name)).unwrap();
+            assert!(
+                parse_str::<DataConfig>(&GOOD.replace(from, edge)).is_ok(),
+                "{edge}"
+            );
+        }
     }
 
     #[test]

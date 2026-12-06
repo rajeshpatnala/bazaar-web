@@ -1,43 +1,61 @@
-# LIVE slice 45b: developer steps (tech lead, 2026-12-01)
+# LIVE slice 45b: developer steps (tech lead, 2026-12-01; updated 2026-12-04 for owner Q21)
 
-Developer: dev-ui (continue the 45b developer, worktree .claude/worktrees/agent-a8de387beac9f633d).
-slice-ready 45b: ready (L1 answered; no code change needed for L1).
+Developer: a FRESH dev-ui in worktree .claude/worktrees/agent-aa473ade293d69c4e, on local branch
+`feat/LIVE-s45b-demo-data` at b26ed33 (not pushed). Earlier worktree agent-a8de387beac9f633d is history only.
+Plan id for kit commands: `LIVE-and-base-webapp` (the short id `LIVE` does not find the plan's owner OK).
 
-## Size: one PR is not possible
-Branch now: 303 production + 451 dev test lines = 528 counted. With the tester's 872 test lines taken
-(`just take-tests`, required because parallel_tests = on) it is about 960 counted. Cap 400 (owner rule, pre-pr refuses).
-Split into three PRs, in this order, each <= 400 counted:
+## Folder rename (owner Q21, 2026-12-04)
+The demo values folder `web/src/demo/data/` becomes `web/src/demo/samples/`. The owner's read rule for `data/` stays
+as it is and also matched the old code folder, so that folder could not be read. Same file names inside
+(`samples/safety.ts`, `samples/approvals.ts`, `samples/time.ts`; later `samples/ideas.ts`, `samples/overview.ts`).
 
+How, within permissions:
+1. One Bash call from the worktree root: `git mv web/src/demo/data web/src/demo/samples` (a move, no file is read).
+2. Commit it alone: `refactor(web): move demo values to web/src/demo/samples (LIVE s45b)`.
+3. Fix the imports outside the folder: `web/src/demo/handlers.ts` lines 13-14 and `web/src/demo/killswitch.test.tsx`
+   line 4 (`./data/...` -> `./samples/...`). Then `git diff` and Read work on the new path as usual.
+If step 1 (or any read of the new path) is refused: stop, report the exact refusal to the manager, and do NOT read
+or copy the files another way (no `git show`, `git cat-file`, `cat`, globs, other worktrees). The fallback is the
+owner running step 1 and 2 themselves.
+
+## Test branches (tester-owned; a tester edits them, the developer never does)
+- test/LIVE-and-base-webapp-s45b-acceptance: names no old path; no change.
+- test/LIVE-and-base-webapp-s45d-acceptance: `web/src/demo/ideas.acceptance.test.ts` lines 22, 24 read
+  `src/demo/data` -> `src/demo/samples`. Needed before 45d's `just take-tests`.
+- test/LIVE-and-base-webapp-s45e-acceptance: `web/src/demo/overview.acceptance.test.ts` line 231 `dir` ->
+  `src/demo/samples`. Keep line 272 (`../../../../data/bars.json`: the owner-data path the check must refuse).
+- Path only: no assertion added or changed. test/LIVE-s45b-acceptance and feat/LIVE-s45b-demo-data-full stay as history.
+
+## Earlier findings a fresh developer must know (owner rule: fresh developer handoff)
+- SEC-219-1 / AC-462: demo approve never says a paper order was recorded; status "rejected", fixed message.
+- AC-463 (L1 ruling): demo kill switch mirrors the real route's codes and fields; state in module memory only.
+- B-CR-196-4 / AC-464: no fetch, URL, `import.meta.glob` or owner-data path in demo values; money as 2-decimal strings.
+- B-RISK-211-1: n/a here (no dialog or focus code; AC-457 no feature code change).
+- UI waits target text only the awaited state renders, never "DEMO" or the dialog's own copy.
+
+## Size: three PRs, each <= 400 counted (owner kept the cap, 2026-12-01)
 | PR | branch | content | ACs | approx counted |
 |---|---|---|---|---|
-| 1 | feat/LIVE-s45b-demo-data (rework) | approve override (commit 54efbb8) + `data/safety.ts` kill switch + alarm, handlers for approve/killswitch/alarms only; ideas, overview, approvals and preview stay on the mock handlers | AC-462, AC-463, AC-458 kill-switch and alarm part | ~300 |
-| 2 | feat/LIVE-s45d-demo-ideas | `data/ideas.ts`, `data/time.ts`, preview in `data/approvals.ts`, ideas and paper-preview handlers | AC-458 ideas and preview, AC-459 | ~260 |
-| 3 | feat/LIVE-s45e-demo-overview | `data/overview.ts`, approvals list, money walker over every demo body, outside-source check over all `demo/data` files | AC-458 overview and approvals list, AC-464 | ~200 |
+| 1 | feat/LIVE-s45b-demo-data | rename, approve override (54efbb8), `samples/safety.ts` kill switch + alarm, `samples/time.ts`, one-row approvals list; handlers for approve/killswitch/alarms/approvals | AC-462, AC-463, AC-458 kill-switch and alarm part | ~300 (rename lines count as moves) |
+| 2 | feat/LIVE-s45d-demo-ideas | `samples/ideas.ts`, preview in `samples/approvals.ts`, ideas and paper-preview handlers | AC-458 ideas and preview, AC-459 | ~260 |
+| 3 | feat/LIVE-s45e-demo-overview | `samples/overview.ts`, full approvals list, money walker over every demo body, outside-source check over every `demo/samples` file | AC-458 overview and approvals list, AC-464 | ~200 |
 
-## Decisions for PR 1 (tech lead, 2026-12-01, on 955f501)
-- Serve `GET /api/v1/approvals` in 45b: ONE fixed pending row (RELIANCE, buy, qty 8, times from `istAt` offsets),
-  typed `S["ApprovalListDto"]`, about 12 lines in `data/approvals.ts`. 45e adds the near-expiry row and the
-  first-read stamping. This makes the 2 failing ac462 tests and 45d's ac459 read work.
-- Accept `data/time.ts` in PR 1 (safety.ts imports `istAt`).
-- Reject the developer's `network.acceptance.test.ts` edit: take the tester's a9a73c1 version as is (it conflicts
-  otherwise, and the tester owns the file).
-- Size budget: about 155 production + 232 tester-test counted = about 390 of 400. To stay under it, drop
-  `killswitch.test.tsx` lines the tester's tests already cover. Run `just pre-pr` and read its size line; past 400,
-  stop and tell the manager.
+## Decisions for PR 1 (tech lead, 2026-12-01, on 955f501; still hold)
+- `GET /api/v1/approvals`: ONE fixed pending row (RELIANCE, buy, qty 8, times from `istAt` offsets), typed
+  `S["ApprovalListDto"]`, about 12 lines in `samples/approvals.ts`; 45e adds the near-expiry row and first-read stamping.
+- `samples/time.ts` lands in PR 1 (safety.ts imports `istAt`).
+- `network.acceptance.test.ts`: take the tester's version as is; the developer does not edit it.
+- Drop developer tests the tester's tests duplicate by name; keep the unique ones (release phrase equals
+  config/risk.toml, unknown idea has no preview, stale idea can be reviewed but not approved, walker rejects other precision).
 
 ## Steps
-0. Slices 45d and 45e are in the plan table with answered checklists (owner kept the 400 cap, 2026-12-01). Blocked
-   until a tester re-cuts test/LIVE-s45b-acceptance into three branches named
-   test/LIVE-and-base-webapp-s45b-acceptance, -s45d-acceptance and -s45e-acceptance (`just take-tests` finds only that
-   form), moving whole
-   `it` blocks by the AC they test, adding no new assertions. Put shared helpers in `web/src/demo/test/` (counted at half).
-1. Rebase on develop (1 behind). Drop the developer tests the tester's tests duplicate by name
-   (money walker, covers_every_state, preview_matches_idea, text_makes_no_claims, no_outside_source,
-   kill_switch_keeps_state, kill_switch_edges, kill_reason_escaped, kill_state_memory_only, approve_says_nothing_recorded,
-   approve_leaves_list_unchanged). Keep the unique ones: release phrase equals config/risk.toml, unknown idea has no
-   preview, stale idea can be reviewed but not approved, walker rejects other precision.
-2. PR 1: `just take-tests` (45b), make them pass, `just pre-pr`, open. Then PR 2 and PR 3 the same way, each from develop
-   after the previous one merges (or early start on it).
-3. Each PR keeps every `/api` route answered (AC-451): remove a `web/src/mocks` handler list from `demo/handlers.ts` only
-   in the PR that replaces it.
+0. Wait for `just slice-ready LIVE-and-base-webapp --slice 45b` = ready (needs the owner's plan OK after the rename edit).
+1. Rename as above (own commit). Rebase on develop.
+2. `just take-tests` (45b), make them pass, `just pre-pr`; read its size line; past 400 counted, stop and tell the manager.
+3. PR 2 and PR 3 the same way from develop after the previous merges (or early start), each after its test branch has the path fix.
+4. Each PR keeps every `/api` route answered (AC-451): remove a `web/src/mocks` handler list from `demo/handlers.ts`
+   only in the PR that replaces it.
 Verify: T0 + T1 per PR. Handoff: "checklists: bz-web-ui Checklist, bz-security Checklist; self-check: ...".
+
+## Follow-up (manager, 2026-12-04)
+- 45e must change web/src/demo/approve.acceptance.test.ts line 43 from one approval row to two (tester commit 3839c41 pins toHaveLength(1) for 45b).

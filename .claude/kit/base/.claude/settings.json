@@ -39,6 +39,11 @@
       "Bash(git push:*)",
       "Bash(git rebase:*)",
       "Bash(gh pr:*)",
+      "Bash(head:*)",
+      "Bash(wc:*)",
+      "Bash(cat:*)",
+      "Bash(ls:*)",
+      "Bash(grep:*)",
       "Read(./.env.example)",
       "Edit(./.agents/reviews/**)",
       "Write(./.agents/reviews/**)"
@@ -50,24 +55,20 @@
       "Bash(just cli-fixture paper-session new*)",
       "Bash(*bazaar-cli*paper-session resume*)",
       "Bash(just cli-fixture paper-session resume*)",
-      "Read(**/.env)",
-      "Read(**/.env.local)",
-      "Read(**/.env.*.local)",
-      "Read(**/.env.development)",
-      "Read(**/.env.test)",
-      "Read(**/.env.staging)",
-      "Read(**/.env.production)",
-      "Read(**/.envrc)",
-      "Read(./data/**)",
-      "Edit(./data/**)",
-      "Write(./data/**)",
+      "Read(./.env)",
+      "Read(./.env.local)",
+      "Read(./.env.development)",
+      "Read(./.env.test)",
+      "Read(./.env.staging)",
+      "Read(./.env.production)",
+      "Read(./.envrc)",
       "Read(./secrets/**)",
       "Read(**/*.pem)",
       "Read(**/*.p8)",
       "Read(**/*.p12)",
       "Read(**/*.key)",
-      "Edit(**/.env)",
-      "Write(**/.env)",
+      "Edit(./.env)",
+      "Write(./.env)",
       "Bash(printenv:*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
@@ -82,7 +83,20 @@
       "Bash(gh repo delete:*)",
       "Bash(git push --no-verify:*)",
       "Bash(gh pr merge:*)",
-      "Bash(gh auth token:*)"
+      "Bash(gh auth token:*)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.development)",
+      "Read(**/.env.test)",
+      "Read(**/.env.staging)",
+      "Read(**/.env.production)",
+      "Read(**/.envrc)",
+      "Read(//Users/rajesh/projects/bazaar-web/data/**)",
+      "Edit(//Users/rajesh/projects/bazaar-web/data/**)",
+      "Write(//Users/rajesh/projects/bazaar-web/data/**)",
+      "Edit(**/.env)",
+      "Write(**/.env)"
     ],
     "ask": [
       "Bash(just promote:*)",
@@ -126,6 +140,25 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "Agent|Task|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/agent-reuse.sh",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/read-narrow.sh"
+          }
+        ]
+      },
+      {
         "matcher": "*",
         "hooks": [
           {
@@ -152,25 +185,6 @@
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/branch-guard.sh\"; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r); nothing was run.\" >&2; exit 2",
             "timeout": 60
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|Task|SendMessage",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/agent-reuse.sh",
-            "timeout": 15
-          }
-        ]
-      },
-      {
-        "matcher": "Read|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/read-narrow.sh"
           }
         ]
       },

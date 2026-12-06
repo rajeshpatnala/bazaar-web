@@ -161,13 +161,16 @@ fn dated_before(ts: &str, day: NaiveDate) -> bool {
 
 impl SqliteStore {
     /// Append one entry.
+    ///
+    /// Errors: as [`Self::ledger_append_many`], including `Corrupt` when the session-event check fails.
     pub async fn ledger_append(&self, entry: &LedgerEntry) -> Result<(), RepoError> {
         self.ledger_append_many(std::slice::from_ref(entry)).await
     }
 
     /// Append all entries in order in one transaction; on any error none is stored. An opening
     /// line is refused (`Other`) and so is any append on an empty ledger (`Conflict`): only
-    /// [`Self::ledger_new_epoch`], which audits, starts an epoch.
+    /// [`Self::ledger_new_epoch`], which audits, starts an epoch. `Corrupt` when the session-event
+    /// check fails (events disagree with the ledger or audit log).
     pub async fn ledger_append_many(&self, entries: &[LedgerEntry]) -> Result<(), RepoError> {
         if entries.len() > MAX_BATCH {
             return Err(RepoError::TooLarge);
@@ -189,7 +192,8 @@ impl SqliteStore {
         tx.commit().await.map_err(|e| map_err(&e))
     }
 
-    /// Entries of the active session (the latest event id's), in insertion order.
+    /// Entries of the active session (the latest event id's), in insertion order. `Corrupt` when
+    /// the session-event check fails.
     pub async fn ledger_current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
         let active = ledger_session_events(&mut tx).await?.active;
@@ -208,6 +212,7 @@ impl SqliteStore {
     /// See `PaperLedgerRepo::lines_since`. The tail and every row come from one read
     /// transaction. Rows are filtered here, not in SQL, so only a timestamp that really parses
     /// can be dropped; every row is decoded, so a corrupt one of any date fails the read.
+    /// `Corrupt` also when the session-event check fails.
     pub async fn ledger_lines_since(&self, day: NaiveDate) -> Result<LedgerSince, RepoError> {
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
         ledger_session_events(&mut tx).await?;
@@ -247,7 +252,8 @@ impl SqliteStore {
     /// `opening.epoch` must be the highest session number (events and ledger, not the active
     /// one) + 1, else `Conflict` (a racing second reset loses). The ledger tail must still be
     /// `expected_tail` inside this transaction, else `Conflict` (a line landed after the
-    /// caller's decision). On any error nothing is stored. Old entries stay.
+    /// caller's decision). On any error nothing is stored. Old entries stay. `Corrupt` when the
+    /// session-event check fails, before or after the new rows.
     pub async fn ledger_new_epoch(
         &self,
         opening: &LedgerEntry,

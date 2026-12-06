@@ -1,0 +1,4 @@
+Question: The demo ideas change needs review round 4, one over our limit of three. Allow round 4 and merge?
+1. Yes, allow it - it merges now; all reviews and checks passed on the final version, only small notes remain for later.
+2. No, stop here - the demo ideas stay unmerged, and the next demo step waits.
+Recommended: 1 - the extra round only repaired two older demo tests after the previous change was combined in.

@@ -45,3 +45,11 @@ the `--save` command printed (verdicts and open counts), nothing more.
   last part is done, the Verdict is never an approving one (code: REQUEST CHANGES; security, risk: BLOCK).
 - **Minor points** (naming, comments, small tidy-ups, not on safety paths) are marked minor: they go to the feature's
   backlog and are fixed in one batch, not in another round.
+- **Approve with minors:** when only minor/nit points are left (none on safety, security or money paths), the verdict
+  `APPROVE WITH MINORS` (security: `PASS WITH MINORS`) approves; those points go to the backlog.
+- **Tests first (when the manager asks you to build and sign a slice's tests):** read the slice with `just plan <id>
+  --slice <n>` and the shared list (`.agents/handoffs/<plan>-s<n>-tests.md`); write your must-test lines and comments
+  with `just test-list add <id> --slice <n> --as <you> --section list|discussion|answer "<text>"` (never by hand);
+  a refusal test must assert WHICH rule refused. When the list and the tester's tests cover your area, `just test-list
+  sign <id> --slice <n> --as <you>`. Answer the developer's questions there the same way. At the code review, judge
+  pass/fail against the agreed tests and the plan; don't re-review the agreed tests unless the developer changed them.

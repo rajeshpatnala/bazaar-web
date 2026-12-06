@@ -132,6 +132,11 @@ then there is no fixed cap on developers - the budget is the governor.
 | worktree_idle_hours | 2 |
 | reuse_idle_minutes | 5 |
 | read_max_lines | 400 |
+| risky_slice_max_lines | 300 |
+| approve_with_minors | pass |
+| light_rounds_count | no |
+| lead_approves_low_risk | yes |
+| owner_remind_idle_hours | 24 |
 - `heavy_builds_at_once`: compiling commands (cargo build/clippy/test, or a step marked `"heavy"`) that may run at the
   same time across the checkout and every worktree; the rest wait for a free slot. `1` keeps parallel agents from
   running the machine out of memory; `0` = no limit.
@@ -181,7 +186,9 @@ Code review runs on every PR. Security review and testing scale with risk so sma
 | backlog_review_days | 3 |
 | recheck_one_call | yes |
 | recheck_max_lines | 150 |
-| parallel_tests | on |
+| parallel_tests | off |
+| tests_first | team |
+| offline_mode | approved-work |
 `security_review`: `always` or `sensitive-or-large` (auth, config, SQL/migrations, dependency/lock files, CI, Dockerfile, or >= large_pr_lines).
 `tester_review`: `feature` = the full test matrix runs **once per feature** (T2 after the last slice); a PR gets its own
 tester run only when it touches a risk area (money maths, auth, migrations, destructive operations: `tester_risk_globs`

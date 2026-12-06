@@ -133,7 +133,7 @@ async fn open_verified_accepts_good_file_and_refuses_tampered_one() {
 }
 
 #[tokio::test]
-async fn migrations_8_and_9_apply_on_an_existing_v7_database() {
+async fn migrations_after_7_apply_on_an_existing_v7_database() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.db");
     let s = SqliteStore::open(&path).await.unwrap();

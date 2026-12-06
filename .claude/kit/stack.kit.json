@@ -1,5 +1,8 @@
 {
   "id": "bazaar-web",
+  "allowed_tools": [
+    "SubagentHandback"
+  ],
   "title": "Bazaar Rust web trading app",
   "description": "Indian-market (NSE/BSE, F&O) analysis, backtesting and paper-trading local web app - Rust axum server on 127.0.0.1, React/TypeScript UI in the browser",
   "default_stack": "Rust 2024 Cargo workspace (tokio, rust_decimal for all money, chrono + chrono-tz Asia/Kolkata, sqlx/SQLite, Parquet + DuckDB, polars, tracing, keyring-core with the macOS Keychain) with an axum 0.8 server (REST /api/v1 + WebSocket on 127.0.0.1 only, launch-token session, utoipa OpenAPI) serving a React 19 + TypeScript + Vite UI charting with TradingView lightweight-charts 5; Zerodha Kite Connect + official NSE/BSE bhavcopy data.",
@@ -317,7 +320,8 @@
       "web/e2e/**",
       "**/test/**",
       "web/src/mocks/**",
-      "web/src/api/schema.d.ts"
+      "web/src/api/schema.d.ts",
+      ".claude/kit/tests/**/*.py"
     ],
     "test_marker_regex": "#\\[(tokio::|rstest|test)|proptest!|\\b(it|test|describe)(\\.\\w+)?\\("
   },

@@ -1,0 +1,5 @@
+Question: You stopped the developer repairing the team tool. What would you like to do with the repair?
+1. Carry on - a developer picks up the unfinished changes, still using only the normal editing tool.
+2. Pause it - nothing is applied, the unfinished changes are kept, and the risk limits fix waits.
+3. Drop it - the repair is abandoned, and the risk limits fix stays blocked until a team tool upgrade.
+Recommended: 2 - a long session is a good point to pause and restart fresh.

@@ -7,8 +7,8 @@ set positional-arguments
 default: gate
 
 # check tools, hooks, settings and agents; prints install commands for anything missing
-doctor:
-    @python3 .claude/kit/doctor.py
+doctor *args:
+    @python3 .claude/kit/doctor.py "$@"
 
 # fix what is safe to fix automatically (permissions, .env from example, agent sync)
 doctor-fix:
@@ -178,6 +178,22 @@ fix-scope *args:
 verify-fixes *args:
     @python3 .claude/kit/kit.py verify-fixes "$@"
 
+# offline mode: on --until <when> | off | log "<line>" | summary | status (the team keeps working on approved work)
+offline *args:
+    @python3 .claude/kit/kit.py offline "$@"
+
+# in a PR's checkout: merge the shared branch's new work in (never a rebase), then gate and push
+update-branch *args:
+    @python3 .claude/kit/kit.py update-branch "$@"
+
+# tests first: the slice's shared test list (open | add | sign | status <F> --slice <n> [--as <agent>] ...)
+test-list *args:
+    @python3 .claude/kit/kit.py test-list "$@"
+
+# tech lead: write a finding's decision through the kit (keeps the review kit-saved): just decide 254 QUAN-254-7 "defer: slice 3c (ac31_paces)"
+decide *args:
+    @python3 .claude/kit/kit.py decide "$@"
+
 # deferred findings still open, and whether the feature record carries them (promote refuses lost ones)
 deferred *args:
     @python3 .claude/kit/kit.py deferred "$@"
@@ -302,6 +318,10 @@ ui-dev:
 # UI only in the browser with mocked API (MSW) - previews, screenshots, Playwright
 app-dev:
     pnpm -C web dev:mock
+
+# UI only in the browser on invented DEMO data (VITE_DEMO=1, no server, nothing real); humans only, starts a dev server
+demo-dev:
+    pnpm -C web dev:demo
 
 # one screenshot of a route for T1 evidence (agents may run it): starts its own dev server on a spare port, waits,
 # saves the picture to `out`, stops the server. e.g. just ui-shot /settings 360

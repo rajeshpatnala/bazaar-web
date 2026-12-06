@@ -1,2 +1,7 @@
 - [Findings table pipes](feedback_findings_table_pipes.md) — an unescaped `|` in a findings cell breaks the row (counts as open); use words or `\|`
-- [Verdict gate](feedback_verdict_gate.md) — merge-check needs APPROVE/PASS verdicts; deferring all findings does not clear REQUEST CHANGES/BLOCK
+- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set blocked; verify-fixes refuses SEC
+- [Verdict gate](feedback_verdict_gate.md) — merge-check needs exact APPROVE/PASS (APPROVE WITH MINORS fails since 12-03); deferring doesn't clear verdicts
+- [Plan OK hash](feedback_plan_ok_hash.md) — plan OK voided by any plan edit; full plan id for OKs; `LIVE` for checklist B-lines
+- [Inline tests not test paths](feedback_inline_tests_not_test_paths.md) — kit counts tests by path only; move tests into a `tests/` dir module
+- [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines make pending slice checklists fail slice-ready; fixing them voids plan OK
+- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails

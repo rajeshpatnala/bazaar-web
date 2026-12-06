@@ -1,0 +1,4 @@
+Question: Approve PR 253, the small fix that lets the backlog clean-up (PR 252) merge without two checks that can't apply to it?
+1. Yes, approve - the fix lets only a branch named like the clean-up skip those two checks; both reviewers approve.
+2. No, hold - PR 252 stays unmerged until you decide what to change.
+Recommended: 1 - both reviews approve and negative tests prove other branches keep the checks.

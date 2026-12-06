@@ -73,8 +73,14 @@ if not targets:
     print("slice check: a developer or tester brief names its work: `just plan <F> [--slice <n>]`, its branch "
           "(feat/F12-s3-...) or a `Feature: F12` line. Nothing was launched.", file=sys.stderr)
     sys.exit(2)
+to = str(ti.get("to") or ti.get("recipient") or ti.get("agent") or "")
+# who the work goes to: a developer needs the agreed test list too (tests_first = team, 2026-12-06); the tester and
+# the reviewers who build that list do not
+dev = agent.startswith("dev-") or (data.get("tool_name") == "SendMessage"
+                                    and not re.search(r"test|review|security|quant|risk|guardian|cicd|tech.?lead|architect", to, re.I))
 seen, r = set(), None
 for args in targets:
+    args = args + ["--for", "dev" if dev else "other"]
     if tuple(args) in seen:
         continue
     seen.add(tuple(args))
@@ -85,7 +91,6 @@ for args in targets:
 if r.returncode == 0:
     sys.exit(0)
 out = (r.stdout + r.stderr).strip()
-to = str(ti.get("to") or ti.get("recipient") or ti.get("agent") or "")
 # a message to the tech lead about an unfinished checklist is how it gets finished; every other message that carries
 # the `just plan` line of a slice that isn't ready is stopped, whoever it is addressed to (an agent id included,
 # 2026-12-01: a developer addressed by its id used to slip through)
@@ -93,6 +98,9 @@ if data.get("tool_name") == "SendMessage" and re.search(r"tech.?lead|architect|p
     sys.exit(0)
 if "HELD" in out:
     hint = "The developer was not launched: this slice waits for the owner's answer. Carry on with other work."
+elif "TESTS NOT AGREED" in out:
+    hint = ("The developer was not launched: the slice's tests aren't agreed yet (tests first). The tester and the "
+            "reviewers finish the test list (`just test-list status`), then launch again.")
 elif "NOT YET" in out:
     hint = "The developer was not launched: the slice it builds on isn't far enough yet. Carry on with other work."
 else:

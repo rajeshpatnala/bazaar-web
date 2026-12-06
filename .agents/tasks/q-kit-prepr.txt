@@ -1,0 +1,4 @@
+Question: Our own pre-submission check reads the wrong plan for the practice account; may we repair that team tool now?
+1. Repair it now - a small team-tool fix, then the finished practice-account work can be sent for review.
+2. Wait - that work stays saved on this computer until the tool is repaired later.
+Recommended: 1 - the fault is in the tool, not the app, and it would block every later practice-account piece too.

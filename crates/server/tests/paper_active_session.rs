@@ -138,6 +138,7 @@ async fn funds_check_reads_active_session_cash() {
     forge_session(&store, &pool, 1, 40_000, true).await;
     let acct = account(store.clone(), 100_000);
     let before = counts(&pool).await;
+    assert_eq!(cash_of(&pool, 2).await, rupees(100_000));
 
     // 900 x 100 = 90,000 > P#1's 40,000: refused although P#2 could pay.
     let big = buy(900);
@@ -150,6 +151,7 @@ async fn funds_check_reads_active_session_cash() {
         Err(AccountError::InsufficientFunds)
     );
     assert_eq!(counts(&pool).await, before);
+    assert_eq!(cash_of(&pool, 2).await, rupees(100_000), "refused fill");
 
     // 300 x 100 = 30,000 + 20 charge books into P#1 only.
     let ok = acct.apply_fill(&buy(300)).await.unwrap();
@@ -160,6 +162,7 @@ async fn funds_check_reads_active_session_cash() {
     assert_eq!(counts(&pool).await, (before.0 + 2, before.1, before.2));
     assert_eq!(lines_of(&pool, 1).await, 3);
     assert_eq!(lines_of(&pool, 2).await, 1, "P#2 must be unchanged");
+    assert_eq!(cash_of(&pool, 2).await, rupees(100_000), "booked fill");
 }
 
 /// AC-47 (b): AC-16 under the 2b2 rule: first open, restart, then a buy books into session 1.
@@ -220,4 +223,59 @@ async fn opening_flag_decoded_as_integer() {
         Err(AccountError::Ledger(RepoError::Corrupt))
     );
     assert_eq!(counts(&pool2).await, before);
+}
+
+/// Sum of the epoch's ledger amounts, read straight from the database.
+async fn cash_of(pool: &SqlitePool, epoch: i64) -> Decimal {
+    let s: String = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(amount), 0) AS TEXT) FROM paper_ledger WHERE epoch = ?",
+    )
+    .bind(epoch)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    s.parse().unwrap()
+}
+
+/// TS-246-5: the flag is `MAX(kind = 'opening')` in SQL, so a kind that is not exactly
+/// `opening` (case, trailing space) is no opening line: `Corrupt`, nothing written.
+#[tokio::test]
+async fn opening_flag_needs_exact_opening_kind() {
+    for bad_kind in ["Opening", "opening "] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("z.db");
+        let store = SqliteStore::open(&db).await.unwrap();
+        let pool = raw(&db).await;
+        let seq = reset_audit(&store, 1).await;
+        let line = sqlx::query(
+            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, '5000', ?)",
+        )
+        .bind(bad_kind)
+        .bind(TS)
+        .execute(&pool)
+        .await;
+        let before = counts(&pool).await;
+        if line.is_err() {
+            // The store refuses the raw insert itself: nothing was stored.
+            assert_eq!(before, (0, 1, 0), "kind {bad_kind:?}");
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO paper_session_events (session, event, ts_ist, actor, audit_seq) \
+             VALUES (1, 'opened', ?, 'a', ?)",
+        )
+        .bind(TS)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = counts(&pool).await;
+        let acct = account(store, 100_000);
+        assert_eq!(
+            acct.balances().await,
+            Err(AccountError::Ledger(RepoError::Corrupt)),
+            "kind {bad_kind:?}"
+        );
+        assert_eq!(counts(&pool).await, before, "kind {bad_kind:?}");
+    }
 }

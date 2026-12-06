@@ -1,0 +1,4 @@
+Question: All planning papers are ready and raise many overlapping questions for you; shall I have them merged into one short list?
+1. Merge them - one more helper writes a single short, ordered list, then I ask you one at a time.
+2. Skip merging - I ask you the questions as each paper has them, which means more and repeated questions.
+Recommended: 1 - several papers ask the same thing in different words.
