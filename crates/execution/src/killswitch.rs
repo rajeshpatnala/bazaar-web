@@ -400,11 +400,8 @@ mod tests {
         let o = k.engage_count();
         r.fail_write.store(true, SeqCst);
         assert!(k.engage("u", "x").await.is_err());
-        assert_eq!(
-            k.release_if(&o, PHRASE, "u").await,
-            Err(ReleaseError::CountChanged)
-        );
-        assert!(r.rows.lock().unwrap().is_empty(), "release row written");
+        let rel = k.release_if(&o, PHRASE, "u").await;
+        assert!(rel == Err(ReleaseError::CountChanged) && r.rows.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
