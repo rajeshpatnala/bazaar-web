@@ -69,3 +69,49 @@ async fn ac3_exchange_and_symbol_filters_exclude_other_rows() {
     assert_eq!(dates, vec![day(5), day(10)]);
     assert!(got.iter().all(|s| s.instrument.lot_size == 5));
 }
+
+#[tokio::test]
+async fn ac3_base_row_subquery_is_filtered_by_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("s.db")).await.unwrap();
+    // NSE XYZ alone on day 8: it must not become NSE ABC's base row for a window from day 9.
+    for (sym, tok, lot, d) in [("ABC", 1, 5, 5), ("XYZ", 3, 9, 8), ("ABC", 1, 5, 10)] {
+        store
+            .upsert_instruments(&[inst(Exchange::Nse, sym, tok, lot)], day(d))
+            .await
+            .unwrap();
+    }
+    let got = store
+        .snapshots_between(&Exchange::Nse, "ABC", day(9), day(12))
+        .await
+        .unwrap();
+    let dates: Vec<_> = got.iter().map(|s| s.fetched_on).collect();
+    assert_eq!(dates, vec![day(5), day(10)]);
+}
+
+#[tokio::test]
+async fn malformed_fetched_on_is_reported_corrupt_not_skipped() {
+    use bazaar_core::ports::RepoError;
+    use sqlx::sqlite::SqliteConnectOptions;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    store
+        .upsert_instruments(&[inst(Exchange::Nse, "ABC", 1, 5)], day(5))
+        .await
+        .unwrap();
+    let raw = sqlx::SqlitePool::connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    // Sorts inside the window as text, but is not a date.
+    sqlx::query("UPDATE instrument_snapshots SET fetched_on = '2026-01-05x'")
+        .execute(&raw)
+        .await
+        .unwrap();
+    let err = store
+        .snapshots_between(&Exchange::Nse, "ABC", day(5), day(10))
+        .await
+        .unwrap_err();
+    // The malformed text has no date to report, so the plain Corrupt is what the adapter gives.
+    assert_eq!(err, RepoError::Corrupt);
+}
