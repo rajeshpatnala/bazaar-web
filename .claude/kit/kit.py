@@ -5670,6 +5670,17 @@ def approving_verdict(fname: str, verdict: str) -> bool:
     return verdict in APPROVING + tuple(w.upper() for d in domain_reviews() for w in d.get("pass", []))
 
 
+def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: tuple = APPROVING) -> bool:
+    """merge-check: the verdict approves when it is an approving word with no open blocker, or (approve_with_minors =
+    pass) a WITH MINORS verdict whose rows are only minors/nits already triaged (no unresolved_rows)."""
+    verdict = clean_verdict(verdict)
+    if bad:
+        return False
+    if verdict in ok_words:
+        return True
+    return minors_pass() and verdict in set(WITH_MINORS.values()) and not unresolved_rows(rows, fname)
+
+
 def unresolved_rows(rows: list, fname: str = "") -> list:
     """Ids of findings still open / fix-now that an approving verdict can't coexist with. Info notes, and nits of the
     code/test reviewer while nit_policy = defer (triage defers them), are excepted."""
@@ -6686,7 +6697,8 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
     if cr.exists():
         v, rows = findings(cr)
         bad = open_blockers(rows, AUTO_FIX)
-        res.append(("code review approved", v == "APPROVE" and not bad, f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
+        res.append(("code review approved", review_approves(cr.name, v, rows, bad, ("APPROVE",)),
+                    f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
     else:
         res.append(("code review approved", False, f"no {relpath(cr)}"))
     sec = d / "security.md"
@@ -6695,7 +6707,7 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
     elif sec.exists():
         v, rows = findings(sec)
         bad = open_blockers(rows, security_block(), safety=True)
-        res.append(("security review passed", v == "PASS" and not bad, f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
+        res.append(("security review passed", review_approves(sec.name, v, rows, bad, ("PASS",)), f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
     else:
         res.append(("security review passed", False, f"no {relpath(sec)}"))
     for dr in domain_reviews():
@@ -6707,7 +6719,7 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
             v, rows = findings(f)
             bad = open_blockers(rows, set(dr.get("block_severities", ["blocker", "critical", "high"])),
                                 safety=bool(dr.get("safety")))
-            res.append((f"{dr['name']} review ({dr['agent']}) passed", v in ok_words and not bad,
+            res.append((f"{dr['name']} review ({dr['agent']}) passed", review_approves(f.name, v, rows, bad, ok_words),
                         f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
         else:
             res.append((f"{dr['name']} review ({dr['agent']}) passed", False, f"no {relpath(f)}"))

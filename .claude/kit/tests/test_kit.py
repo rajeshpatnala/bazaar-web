@@ -449,6 +449,20 @@ class TableSafetyTests(Base):
         self.assertEqual(rc, 1, out)
         self.assertRegex(out, r"FAIL code review approved \(verdict APPROVE; open: CR-1-1")
 
+    def test_approve_with_minors_passes_merge_check_only_when_setting_on_and_no_open_blocker(self):
+        b = "feat/F1-minors"
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        rc, out = self.r.review(b, "code-review.md", "APPROVE WITH MINORS",
+                                [row("CR-1-1", "minor", dec="defer: backlog")])
+        self.assertEqual(rc, 0, out)
+        self.r.approve(b)
+        self.r.gate_pass(b)
+        rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
+        self.assertNotRegex(out, r"FAIL code review approved")
+        self.r.set("approve_with_minors", "block")
+        rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
+        self.assertRegex(out, r"FAIL code review approved")
+
     def test_malformed_row_is_refused_by_save_review_and_blocks_triage_and_merge(self):
         b, ref = "feat/F1-bad", "feat-F1-bad"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
