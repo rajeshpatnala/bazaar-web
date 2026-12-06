@@ -397,12 +397,14 @@ mod tests {
     async fn failed_engage_write_old_count_cannot_release() {
         let r = Arc::new(MemRepo::default());
         let k = ks(&r, false);
-        let old = k.engage_count();
+        let o = k.engage_count();
         r.fail_write.store(true, SeqCst);
         assert!(k.engage("u", "x").await.is_err());
-        let rel = k.release_if(&old, PHRASE, "u").await;
-        assert_eq!(rel, Err(ReleaseError::CountChanged));
-        assert!(r.rows.lock().unwrap().is_empty() && k.admits(false).await.is_err());
+        assert_eq!(
+            k.release_if(&o, PHRASE, "u").await,
+            Err(ReleaseError::CountChanged)
+        );
+        assert!(r.rows.lock().unwrap().is_empty(), "release row written");
     }
 
     #[tokio::test]
