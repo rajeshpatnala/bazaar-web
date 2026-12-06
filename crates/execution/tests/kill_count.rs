@@ -94,6 +94,13 @@ async fn pre_restart_count_never_matches() {
     assert_ne!(old, ks(&m).engage_count());
 }
 
+/// AC-431: with zero engages on both, two switches already differ (random boot id).
+#[tokio::test]
+async fn boot_ids_differ_with_zero_engages() {
+    let m = Arc::new(Mem::default());
+    assert_ne!(ks(&m).engage_count(), ks(&m).engage_count());
+}
+
 struct FailingRepo;
 impl KillSwitchRepo for FailingRepo {
     async fn is_engaged(&self) -> Result<bool, RepoError> {

@@ -62,7 +62,7 @@ struct Rig {
     cookie: String,
     csrf: String,
     db: PathBuf,
-    _dir: tempfile::TempDir,
+    dir: Arc<tempfile::TempDir>,
 }
 
 fn calendar() -> MarketCalendar {
@@ -72,7 +72,15 @@ fn calendar() -> MarketCalendar {
 
 /// A fresh process: new store, new pipeline, new kill switch (so a new boot id).
 async fn rig() -> Rig {
-    let dir = tempfile::tempdir().unwrap();
+    boot(Arc::new(tempfile::tempdir().unwrap())).await
+}
+
+/// "Restart": a new process (store handle, pipeline, kill switch) over the SAME database.
+async fn restart(old: &Rig) -> Rig {
+    boot(old.dir.clone()).await
+}
+
+async fn boot(dir: Arc<tempfile::TempDir>) -> Rig {
     let db = dir.path().join("t.db");
     let clock = Arc::new(FakeClock::at(
         chrono_tz::Asia::Kolkata
@@ -105,7 +113,7 @@ async fn rig() -> Rig {
         cookie,
         csrf,
         db,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -190,7 +198,16 @@ async fn release_if_changed_count_releases_nothing() {
         "expected CountChanged, got {res:?}"
     );
     assert_eq!(r.get().await["engaged"], true, "must stay engaged");
+    assert!(r.handle.kill_switch_latched(), "latch must stay set");
     assert_eq!(r.rows(AUDIT_SQL).await, audit_before, "nothing may be written");
+
+    // Two more engages after the read: still CountChanged, still latched.
+    r.engage("third").await;
+    r.engage("fourth").await;
+    let res = r.handle.release_if(&seen, "session", PHRASE).await;
+    assert!(matches!(res, Err(PipelineError::CountChanged)), "{res:?}");
+    assert!(r.handle.kill_switch_latched());
+    assert_eq!(r.rows(AUDIT_SQL).await, audit_before);
 
     // The current value releases (compare and release agree).
     let now = r.count_now().await;
@@ -220,8 +237,9 @@ async fn pre_restart_count_never_matches_release_if() {
     old.engage("x").await;
     let stale = old.count_now().await;
 
-    let new = rig().await; // "restart": new boot id, same one engage
-    new.engage("x").await;
+    let new = restart(&old).await; // same db, store still engaged, new boot id
+    assert_eq!(new.get().await["engaged"], true);
+    new.engage("x").await; // its count is also 1
     assert_ne!(stale, new.count_now().await);
     let res = new.handle.release_if(&stale, "session", PHRASE).await;
     assert!(
@@ -229,6 +247,125 @@ async fn pre_restart_count_never_matches_release_if() {
         "expected CountChanged, got {res:?}"
     );
     assert_eq!(new.get().await["engaged"], true);
+    assert!(new.handle.kill_switch_latched());
+    assert_eq!(
+        new.rows("SELECT COUNT(*) FROM audit_log WHERE kind = 'kill_switch_released'")
+            .await,
+        0,
+        "no release row"
+    );
+}
+
+/// AC-431: with no engage at all, two fresh processes still give different values.
+#[tokio::test]
+async fn fresh_processes_have_different_engage_counts() {
+    let a = rig().await;
+    let b = rig().await;
+    assert_ne!(a.count_now().await, b.count_now().await);
+}
+
+/// AC-431: the phrase is checked before the count (stale value + wrong phrase = `WrongPhrase`);
+/// an unreadable store with the current value is `Storage` and stays engaged.
+#[tokio::test]
+async fn release_if_phrase_checked_first() {
+    let r = rig().await;
+    r.engage("a").await;
+    let stale = r.count_now().await;
+    r.engage("b").await;
+    let res = r.handle.release_if(&stale, "session", "WRONG PHRASE!!").await;
+    assert!(
+        matches!(res, Err(PipelineError::Release(ReleaseError::WrongPhrase))),
+        "expected WrongPhrase, got {res:?}"
+    );
+    let cur = r.count_now().await;
+    let mut c = SqliteConnectOptions::new()
+        .filename(&r.db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE kill_switch")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    let res = r.handle.release_if(&cur, "session", PHRASE).await;
+    assert!(
+        matches!(res, Err(PipelineError::Release(ReleaseError::Storage))),
+        "expected Storage, got {res:?}"
+    );
+    assert!(r.handle.kill_switch_latched(), "must stay engaged");
+}
+
+/// AC-431: a release never runs after a newer engage. Real threads, real clock: whichever order
+/// the actor picks, the end state is engaged and latched (release first then engage, or the
+/// release refused with `CountChanged`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn release_never_runs_after_newer_engage() {
+    let r = rig().await;
+    for i in 0..25 {
+        r.engage("seed").await;
+        let v = r.count_now().await;
+        let (h1, h2) = (r.handle.clone(), r.handle.clone());
+        let rel = tokio::spawn(async move { h1.release_if(&v, "session", PHRASE).await });
+        let eng = tokio::spawn(async move { h2.set_kill_switch(true, "session", "race").await });
+        let (rel, eng) = (rel.await.unwrap(), eng.await.unwrap());
+        eng.unwrap();
+        assert!(
+            rel.is_ok() || matches!(rel, Err(PipelineError::CountChanged)),
+            "round {i}: {rel:?}"
+        );
+        assert_eq!(
+            r.get().await["engaged"],
+            true,
+            "round {i}: released after a newer engage"
+        );
+        assert!(r.handle.kill_switch_latched(), "round {i}: latch wiped");
+        // Reset for the next round with the current value.
+        let now = r.count_now().await;
+        r.handle.release_if(&now, "session", PHRASE).await.unwrap();
+    }
+}
+
+/// AC-431: every `.engage(` and `release_if(` caller in library source stays inside the pipeline
+/// actor files, so the actor serialises them. A new caller elsewhere fails this test.
+#[test]
+fn kill_engage_callers_stay_in_actor() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for c in std::fs::read_dir(&crates).unwrap() {
+        let src = c.unwrap().path().join("src");
+        if src.is_dir() {
+            walk(&src, &mut files);
+        }
+    }
+    // killswitch.rs defines them; pipeline.rs is the actor; guarded.rs is reached from the actor;
+    // sink.rs only calls engage in its own tests.
+    let allowed = ["killswitch.rs", "pipeline.rs", "guarded.rs", "sink.rs"];
+    let mut bad = Vec::new();
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let in_exec = f.components().any(|c| c.as_os_str() == "execution");
+        if in_exec && allowed.contains(&name.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).unwrap();
+        if text.contains(".engage(") || text.contains("release_if(") {
+            bad.push(f.display().to_string());
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "engage/release_if callers outside the actor: {bad:?}"
+    );
 }
 
 #[derive(Clone, Default)]
@@ -282,6 +419,40 @@ async fn engage_log_has_no_reason() {
     );
 }
 
+/// AC-435 (j): an engage whose write fails (503) logs no reason either.
+#[tokio::test]
+async fn engage_log_has_no_reason_when_write_fails() {
+    let r = rig().await;
+    let mut c = SqliteConnectOptions::new()
+        .filename(&r.db)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE audit_log")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    let buf = Buf::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _g = tracing::subscriber::set_default(sub);
+    let res = r
+        .post(
+            ENGAGE,
+            &serde_json::json!({ "reason": "token=abc123" }).to_string(),
+        )
+        .await;
+    assert_eq!(res.status(), 503);
+    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        !log.contains("abc123") && !log.contains("token="),
+        "reason leaked: {log}"
+    );
+}
+
 /// AC-431: only the exact current value matches; every other shape is `CountChanged`, no panic.
 #[tokio::test]
 async fn release_if_other_values_release_nothing() {
@@ -324,6 +495,12 @@ async fn release_if_current_count_releases_once() {
     assert_eq!(r.get().await["engaged"], false);
     let audit_after = r.rows(AUDIT_SQL).await;
     assert_eq!(audit_after, 2, "one engage row and one release row");
+    assert_eq!(
+        r.rows("SELECT COUNT(*) FROM audit_log WHERE kind = 'kill_switch_released'")
+            .await,
+        1
+    );
+    assert!(!r.handle.kill_switch_latched(), "latch must clear");
     let _ = r.handle.release_if(&v, "session", PHRASE).await;
     assert_eq!(r.rows(AUDIT_SQL).await, audit_after, "second release wrote a row");
     r.engage("again").await;
