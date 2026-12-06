@@ -161,6 +161,8 @@ fn dated_before(ts: &str, day: NaiveDate) -> bool {
 
 impl SqliteStore {
     /// Append one entry.
+    ///
+    /// Errors: as [`Self::ledger_append_many`], including `Corrupt` when the session-event check fails.
     pub async fn ledger_append(&self, entry: &LedgerEntry) -> Result<(), RepoError> {
         self.ledger_append_many(std::slice::from_ref(entry)).await
     }
