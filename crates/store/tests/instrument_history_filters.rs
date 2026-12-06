@@ -1,0 +1,71 @@
+//! F9E slice 13a, AC-3: the exchange and symbol filters of `snapshots_between` each matter.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::{InstrumentHistoryRepo, InstrumentRepo};
+use bazaar_store::SqliteStore;
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+
+fn day(d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, d).unwrap()
+}
+
+fn inst(exchange: Exchange, symbol: &str, token: u64, lot: u32) -> Instrument {
+    Instrument {
+        instrument_token: token,
+        exchange_token: token,
+        tradingsymbol: symbol.to_owned(),
+        name: symbol.to_owned(),
+        exchange,
+        instrument_type: InstrumentType::Equity,
+        segment: "SEG".to_owned(),
+        expiry: None,
+        strike: None,
+        tick_size: Decimal::new(5, 2),
+        lot_size: lot,
+    }
+}
+
+#[tokio::test]
+async fn ac3_exchange_and_symbol_filters_exclude_other_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("f.db")).await.unwrap();
+    // Dates ascending (the store refuses an import older than the newest one). A BSE-only date
+    // (8) sits between NSE's 5 and 10.
+    let rows = [
+        (Exchange::Nse, "ABC", 1, 5, 5),
+        (Exchange::Bse, "ABC", 2, 7, 5),
+        (Exchange::Nse, "XYZ", 3, 9, 5),
+        (Exchange::Bse, "ABC", 2, 7, 8),
+        (Exchange::Nse, "ABC", 1, 5, 10),
+        (Exchange::Bse, "ABC", 2, 7, 10),
+        (Exchange::Nse, "XYZ", 3, 9, 10),
+    ];
+    for (ex, sym, tok, lot, d) in rows {
+        store
+            .upsert_instruments(&[inst(ex, sym, tok, lot)], day(d))
+            .await
+            .unwrap();
+    }
+    for (ex, sym, lot, n) in [
+        (Exchange::Nse, "ABC", 5, 2),
+        (Exchange::Bse, "ABC", 7, 3),
+        (Exchange::Nse, "XYZ", 9, 2),
+    ] {
+        let got = store
+            .snapshots_between(&ex, sym, day(5), day(10))
+            .await
+            .unwrap();
+        assert_eq!(got.len(), n, "{sym}");
+        assert!(got.iter().all(|s| s.instrument.lot_size == lot), "{sym}");
+    }
+    // The base-row subquery is filtered too: BSE's date 8 must not become NSE's base.
+    let got = store
+        .snapshots_between(&Exchange::Nse, "ABC", day(9), day(12))
+        .await
+        .unwrap();
+    let dates: Vec<_> = got.iter().map(|s| s.fetched_on).collect();
+    assert_eq!(dates, vec![day(5), day(10)]);
+    assert!(got.iter().all(|s| s.instrument.lot_size == 5));
+}
