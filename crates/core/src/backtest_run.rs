@@ -1,0 +1,456 @@
+//! The stored backtest run: a validated, immutable record with full provenance (F9E, BZ-104).
+//!
+//! A [`BacktestRunRecord`] can only be built through [`BacktestRunRecord::new`], which refuses
+//! a record with a missing or inconsistent field, naming the field. There are no setters and no
+//! `Default`, so a verdict or cost basis cannot be changed to an unchecked value afterwards.
+//! Money and ratios are `Decimal`; `created_at` comes from the caller's [`Clock`] (IST).
+//!
+//! The SHA-256 of the params text is supplied by the caller (core has no hash dependency); the
+//! record checks its shape (64 lowercase hex), not that it matches the text.
+
+use std::future::Future;
+
+use chrono::{DateTime, NaiveDate};
+use chrono_tz::Tz;
+use rust_decimal::Decimal;
+use thiserror::Error;
+
+use crate::clock::Clock;
+use crate::ports::RepoError;
+
+/// Longest canonical params text accepted (bytes).
+pub const MAX_PARAMS_TEXT_LEN: usize = 4096;
+/// Most fold rows in one run.
+pub const MAX_FOLDS: usize = 64;
+/// Longest strategy id, universe, verdict basis or reason text (bytes).
+pub const MAX_LABEL_LEN: usize = 256;
+/// Most reasons on a `Fail` verdict.
+pub const MAX_REASONS: usize = 32;
+
+/// Plain run or walk-forward run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunKind {
+    /// One pass over the range; never assessed.
+    Plain,
+    /// Rolling in-sample/out-of-sample folds.
+    WalkForward,
+}
+
+/// Bar size of the run. Backtests are daily-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunInterval {
+    /// One bar per trading day.
+    Day,
+}
+
+/// Which charge rates priced the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostBasis {
+    /// Every leg used the rate set dated for its trade date.
+    Dated,
+    /// Some leg used today's rates for an earlier date.
+    Approximate,
+}
+
+/// Which lot and tick values sized the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstrumentBasis {
+    /// The snapshot as of each bar's date.
+    AsOf,
+    /// A different snapshot stood in for some date.
+    Approximate,
+}
+
+/// The charges rate range used, stated explicitly (never an `Option`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargesRange {
+    /// Rate sets dated `from..=to` were used.
+    Range {
+        /// First rate-set date used.
+        from: NaiveDate,
+        /// Last rate-set date used.
+        to: NaiveDate,
+    },
+    /// The run levied no charges (no trades).
+    NoneLevied,
+}
+
+/// The named verdict of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Not judged (plain runs).
+    NotAssessed,
+    /// Every check held; `basis` says on what (e.g. "approximate charges, paper only").
+    Pass {
+        /// Non-empty statement of what the pass rests on.
+        basis: String,
+    },
+    /// At least one check failed; each reason names actual and required.
+    Fail {
+        /// Non-empty list of failed checks.
+        reasons: Vec<String>,
+    },
+}
+
+/// One out-of-sample fold's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldRow {
+    /// Fold number in run order.
+    pub index: u32,
+    /// First out-of-sample date.
+    pub oos_from: NaiveDate,
+    /// Last out-of-sample date.
+    pub oos_to: NaiveDate,
+    /// Trades in the fold.
+    pub trades: u32,
+    /// Net P&L before charges.
+    pub net_before_charges: Decimal,
+    /// Net P&L after charges.
+    pub net_after_charges: Decimal,
+}
+
+/// Pooled out-of-sample figures, before and after charges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pooled {
+    /// Pooled trades.
+    pub trades: u32,
+    /// Net P&L before charges.
+    pub net_before_charges: Decimal,
+    /// Net P&L after charges.
+    pub net_after_charges: Decimal,
+    /// Profit factor after charges, if defined.
+    pub profit_factor: Option<Decimal>,
+    /// Expectancy in R after charges, if defined.
+    pub expectancy_r: Option<Decimal>,
+}
+
+/// Everything `BacktestRunRecord::new` checks. No `Default`: every field is stated.
+#[derive(Debug, Clone)]
+pub struct BacktestRunInput {
+    /// Strategy id.
+    pub strategy_id: String,
+    /// Strategy version.
+    pub strategy_version: u32,
+    /// Canonical params text.
+    pub params_text: String,
+    /// SHA-256 of the params text (64 lowercase hex).
+    pub params_sha256: String,
+    /// Plain or walk-forward.
+    pub kind: RunKind,
+    /// Bar size.
+    pub interval: RunInterval,
+    /// First data date.
+    pub data_from: NaiveDate,
+    /// Last data date.
+    pub data_to: NaiveDate,
+    /// Universe label.
+    pub universe: String,
+    /// Charge-rate basis.
+    pub cost_basis: CostBasis,
+    /// Lot/tick basis.
+    pub instrument_basis: InstrumentBasis,
+    /// SHA-256 of `charges.toml`.
+    pub charges_config_sha256: String,
+    /// SHA-256 of `backtest.toml`.
+    pub backtest_config_sha256: String,
+    /// Charges range used, or none levied.
+    pub charges: ChargesRange,
+    /// Distinct parameter sets tried.
+    pub trials: u32,
+    /// Fold rows (walk-forward only).
+    pub folds: Vec<FoldRow>,
+    /// Pooled figures.
+    pub pooled: Pooled,
+    /// The verdict.
+    pub verdict: Verdict,
+}
+
+/// A record was refused; `field` names the rule. The message never echoes the values.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("backtest run record refused: {field}: {reason}")]
+pub struct RunRecordError {
+    field: &'static str,
+    reason: &'static str,
+}
+
+impl RunRecordError {
+    const fn new(field: &'static str, reason: &'static str) -> Self {
+        Self { field, reason }
+    }
+
+    /// The field (rule) that refused.
+    #[must_use]
+    pub const fn field(&self) -> &'static str {
+        self.field
+    }
+}
+
+/// Id of a stored run (assigned by the store; ordering is by id, never by time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunId(i64);
+
+impl From<i64> for RunId {
+    fn from(v: i64) -> Self {
+        Self(v)
+    }
+}
+
+impl RunId {
+    /// The raw id.
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+/// A validated, immutable run record.
+#[derive(Debug, Clone)]
+pub struct BacktestRunRecord {
+    input: BacktestRunInput,
+    created_at: DateTime<Tz>,
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn label(s: &str, field: &'static str) -> Result<(), RunRecordError> {
+    if s.trim().is_empty() {
+        return Err(RunRecordError::new(field, "missing"));
+    }
+    if s.len() > MAX_LABEL_LEN {
+        return Err(RunRecordError::new(field, "too long"));
+    }
+    Ok(())
+}
+
+fn hash(s: &str, field: &'static str) -> Result<(), RunRecordError> {
+    if s.is_empty() {
+        return Err(RunRecordError::new(field, "missing"));
+    }
+    if !is_sha256(s) {
+        return Err(RunRecordError::new(field, "not 64 lowercase hex"));
+    }
+    Ok(())
+}
+
+impl BacktestRunRecord {
+    /// Validate `input` and stamp `created_at` from `clock` (IST).
+    ///
+    /// # Errors
+    /// [`RunRecordError`] naming the first field that is missing or inconsistent.
+    pub fn new(input: BacktestRunInput, clock: &dyn Clock) -> Result<Self, RunRecordError> {
+        label(&input.strategy_id, "strategy_id")?;
+        if input.params_text.trim().is_empty() {
+            return Err(RunRecordError::new("params_text", "missing"));
+        }
+        if input.params_text.len() > MAX_PARAMS_TEXT_LEN {
+            return Err(RunRecordError::new("params_text", "over the length cap"));
+        }
+        hash(&input.params_sha256, "params_sha256")?;
+        label(&input.universe, "universe")?;
+        hash(&input.charges_config_sha256, "charges_config_sha256")?;
+        hash(&input.backtest_config_sha256, "backtest_config_sha256")?;
+        if input.data_from > input.data_to {
+            return Err(RunRecordError::new("data_from", "after data_to"));
+        }
+        if matches!(input.charges, ChargesRange::Range { from, to } if from > to) {
+            return Err(RunRecordError::new("charges", "range reversed"));
+        }
+        if input.trials == 0 {
+            return Err(RunRecordError::new("trials", "zero"));
+        }
+        if input.folds.len() > MAX_FOLDS {
+            return Err(RunRecordError::new("folds", "more than the cap"));
+        }
+        if input.kind == RunKind::Plain && !input.folds.is_empty() {
+            return Err(RunRecordError::new("folds", "a plain run has no folds"));
+        }
+        for f in &input.folds {
+            if f.oos_from > f.oos_to {
+                return Err(RunRecordError::new("folds", "fold range reversed"));
+            }
+            if f.oos_from < input.data_from || f.oos_to > input.data_to {
+                return Err(RunRecordError::new("folds", "fold outside the data range"));
+            }
+        }
+        match &input.verdict {
+            Verdict::NotAssessed => {}
+            Verdict::Pass { basis } => {
+                label(basis, "verdict")?;
+                if input.folds.is_empty() {
+                    return Err(RunRecordError::new("verdict", "pass needs folds"));
+                }
+            }
+            Verdict::Fail { reasons } => {
+                if reasons.is_empty() || reasons.len() > MAX_REASONS {
+                    return Err(RunRecordError::new("verdict", "fail needs 1..=cap reasons"));
+                }
+                for r in reasons {
+                    label(r, "verdict")?;
+                }
+            }
+        }
+        Ok(Self {
+            created_at: clock.now_ist(),
+            input,
+        })
+    }
+
+    /// Strategy id.
+    #[must_use]
+    pub fn strategy_id(&self) -> &str {
+        &self.input.strategy_id
+    }
+    /// Strategy version.
+    #[must_use]
+    pub const fn strategy_version(&self) -> u32 {
+        self.input.strategy_version
+    }
+    /// Canonical params text.
+    #[must_use]
+    pub fn params_text(&self) -> &str {
+        &self.input.params_text
+    }
+    /// SHA-256 of the params text.
+    #[must_use]
+    pub fn params_sha256(&self) -> &str {
+        &self.input.params_sha256
+    }
+    /// Run kind.
+    #[must_use]
+    pub const fn kind(&self) -> RunKind {
+        self.input.kind
+    }
+    /// Bar size.
+    #[must_use]
+    pub const fn interval(&self) -> RunInterval {
+        self.input.interval
+    }
+    /// First data date.
+    #[must_use]
+    pub const fn data_from(&self) -> NaiveDate {
+        self.input.data_from
+    }
+    /// Last data date.
+    #[must_use]
+    pub const fn data_to(&self) -> NaiveDate {
+        self.input.data_to
+    }
+    /// Universe label.
+    #[must_use]
+    pub fn universe(&self) -> &str {
+        &self.input.universe
+    }
+    /// Charge-rate basis.
+    #[must_use]
+    pub const fn cost_basis(&self) -> CostBasis {
+        self.input.cost_basis
+    }
+    /// Lot/tick basis.
+    #[must_use]
+    pub const fn instrument_basis(&self) -> InstrumentBasis {
+        self.input.instrument_basis
+    }
+    /// SHA-256 of `charges.toml`.
+    #[must_use]
+    pub fn charges_config_sha256(&self) -> &str {
+        &self.input.charges_config_sha256
+    }
+    /// SHA-256 of `backtest.toml`.
+    #[must_use]
+    pub fn backtest_config_sha256(&self) -> &str {
+        &self.input.backtest_config_sha256
+    }
+    /// Charges range used.
+    #[must_use]
+    pub const fn charges(&self) -> ChargesRange {
+        self.input.charges
+    }
+    /// Distinct parameter sets tried.
+    #[must_use]
+    pub const fn trials(&self) -> u32 {
+        self.input.trials
+    }
+    /// Fold rows.
+    #[must_use]
+    pub fn folds(&self) -> &[FoldRow] {
+        &self.input.folds
+    }
+    /// Pooled figures.
+    #[must_use]
+    pub const fn pooled(&self) -> &Pooled {
+        &self.input.pooled
+    }
+    /// The verdict.
+    #[must_use]
+    pub const fn verdict(&self) -> &Verdict {
+        &self.input.verdict
+    }
+    /// When the record was made (IST, from the caller's clock).
+    #[must_use]
+    pub const fn created_at(&self) -> DateTime<Tz> {
+        self.created_at
+    }
+}
+
+/// Storage port for backtest runs.
+///
+/// **No row = no evidence.** Absence of a stored, assessed run for the strategy, version and
+/// params hash means `Ok(None)`, never an invented or default record. There is no update,
+/// delete or reorder method: runs are append-only.
+pub trait BacktestRunRepo {
+    /// Store the run, its folds and its verdict as one unit: all or nothing.
+    fn insert_run(
+        &self,
+        record: &BacktestRunRecord,
+    ) -> impl Future<Output = Result<RunId, RepoError>> + Send;
+
+    /// The newest (by run id, never time) run for this strategy, version and params hash whose
+    /// verdict is `Pass` or `Fail`; `NotAssessed` runs are never returned. No row = `None`.
+    fn latest_assessed(
+        &self,
+        strategy_id: &str,
+        strategy_version: u32,
+        params_hash: &str,
+    ) -> impl Future<Output = Result<Option<BacktestRunRecord>, RepoError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_has_no_f64_and_no_wall_clock_read() {
+        let src = include_str!("backtest_run.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        for bad in [
+            "f64",
+            "f32",
+            "SystemTime",
+            "Utc::now",
+            "Local::now",
+            "Instant::now",
+        ] {
+            assert!(!prod.contains(bad), "production code mentions {bad}");
+        }
+    }
+
+    #[test]
+    fn display_never_echoes_params_text() {
+        let secret = "SECRET-PARAMS-".repeat(400);
+        let e = RunRecordError::new("params_text", "over the length cap");
+        assert!(!e.to_string().contains(&secret[..10]));
+        assert!(e.to_string().len() < 120);
+    }
+
+    #[test]
+    fn sha_shape_is_lowercase_hex_64() {
+        assert!(is_sha256(&"a".repeat(64)));
+        assert!(!is_sha256(&"A".repeat(64)));
+        assert!(!is_sha256(&"a".repeat(63)));
+        assert!(!is_sha256(&format!("{}g", "a".repeat(63))));
+    }
+}

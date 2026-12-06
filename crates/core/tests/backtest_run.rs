@@ -2,7 +2,7 @@
 //! `BacktestRunRepo` port (AC-10). Written before the code: every constructor name below is
 //! assumed and listed in the shared test list; adjust `base()` / `Fake` in ONE place if a name moves.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::future::Future;
 use std::str::FromStr;
@@ -70,11 +70,19 @@ fn base() -> BacktestRunInput {
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),
         backtest_config_sha256: "c".repeat(64),
-        charges: ChargesRange::Range { from: d(2026, 1, 5), to: d(2026, 11, 20) },
+        charges: ChargesRange::Range {
+            from: d(2026, 1, 5),
+            to: d(2026, 11, 20),
+        },
         trials: 6,
-        folds: vec![fold(0, d(2024, 1, 1), d(2024, 6, 28)), fold(1, d(2024, 7, 1), d(2024, 12, 31))],
+        folds: vec![
+            fold(0, d(2024, 1, 1), d(2024, 6, 28)),
+            fold(1, d(2024, 7, 1), d(2024, 12, 31)),
+        ],
         pooled: pooled(),
-        verdict: Verdict::Pass { basis: "folds 2 >= 2".into() },
+        verdict: Verdict::Pass {
+            basis: "folds 2 >= 2".into(),
+        },
     }
 }
 
@@ -95,7 +103,10 @@ fn ac8_valid_record_holds_every_field_and_uses_the_callers_clock() {
     assert_eq!(r.params_sha256(), "a".repeat(64));
     assert_eq!(r.kind(), RunKind::WalkForward);
     assert_eq!(r.interval(), RunInterval::Day);
-    assert_eq!((r.data_from(), r.data_to()), (d(2022, 1, 3), d(2026, 12, 4)));
+    assert_eq!(
+        (r.data_from(), r.data_to()),
+        (d(2022, 1, 3), d(2026, 12, 4))
+    );
     assert_eq!(r.universe(), "nifty50");
     assert_eq!(r.cost_basis(), CostBasis::Dated);
     assert_eq!(r.instrument_basis(), InstrumentBasis::AsOf);
@@ -127,7 +138,9 @@ fn ac8_the_other_enum_values_are_accepted() {
 #[test]
 fn ac8_fail_verdict_keeps_its_reasons() {
     let mut i = base();
-    i.verdict = Verdict::Fail { reasons: vec!["folds 1 < 4".into(), "pf 0.9 < 1.2".into()] };
+    i.verdict = Verdict::Fail {
+        reasons: vec!["folds 1 < 4".into(), "pf 0.9 < 1.2".into()],
+    };
     let r = BacktestRunRecord::new(i, &clock()).unwrap();
     match r.verdict() {
         Verdict::Fail { reasons } => assert_eq!(reasons.len(), 2),
@@ -237,7 +250,9 @@ fn ac9_params_text_at_cap_is_ok_and_one_over_names_params_text() {
 #[test]
 fn ac9_folds_at_cap_is_ok_and_one_over_names_folds() {
     let many = |n: usize| -> Vec<FoldRow> {
-        (0..n).map(|k| fold(u32::try_from(k).unwrap(), d(2024, 1, 1), d(2024, 1, 2))).collect()
+        (0..n)
+            .map(|k| fold(u32::try_from(k).unwrap(), d(2024, 1, 1), d(2024, 1, 2)))
+            .collect()
     };
     let mut ok = base();
     ok.folds = many(MAX_FOLDS);
@@ -258,7 +273,9 @@ fn ac9_pass_with_zero_folds_names_verdict() {
 #[test]
 fn ac9_pass_with_empty_basis_names_verdict() {
     let mut i = base();
-    i.verdict = Verdict::Pass { basis: String::new() };
+    i.verdict = Verdict::Pass {
+        basis: String::new(),
+    };
     refused_naming(i, "verdict");
 }
 
@@ -279,7 +296,10 @@ fn ac9_zero_trials_names_trials() {
 #[test]
 fn ac9_charges_range_reversed_names_charges() {
     let mut i = base();
-    i.charges = ChargesRange::Range { from: d(2026, 11, 20), to: d(2026, 1, 5) };
+    i.charges = ChargesRange::Range {
+        from: d(2026, 11, 20),
+        to: d(2026, 1, 5),
+    };
     refused_naming(i, "charges");
 }
 
@@ -360,7 +380,11 @@ fn ac10_port_insert_then_latest_assessed_round_trips() {
 fn ac10_no_row_is_none_not_a_default_pass() {
     // "No row = no evidence": an empty repo answers Ok(None), never an invented record.
     let repo = Fake::default();
-    assert!(block_on(repo.latest_assessed("orb", 3, &"a".repeat(64))).unwrap().is_none());
+    assert!(
+        block_on(repo.latest_assessed("orb", 3, &"a".repeat(64)))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -372,7 +396,11 @@ fn ac10_not_assessed_run_is_not_returned_as_assessed() {
     i.verdict = Verdict::NotAssessed;
     let rec = BacktestRunRecord::new(i, &clock()).unwrap();
     block_on(repo.insert_run(&rec)).unwrap();
-    assert!(block_on(repo.latest_assessed("orb", 3, &"a".repeat(64))).unwrap().is_none());
+    assert!(
+        block_on(repo.latest_assessed("orb", 3, &"a".repeat(64)))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -380,8 +408,16 @@ fn ac10_other_version_or_params_hash_is_no_evidence() {
     let repo = Fake::default();
     let rec = BacktestRunRecord::new(base(), &clock()).unwrap();
     block_on(repo.insert_run(&rec)).unwrap();
-    assert!(block_on(repo.latest_assessed("orb", 4, &"a".repeat(64))).unwrap().is_none());
-    assert!(block_on(repo.latest_assessed("orb", 3, &"d".repeat(64))).unwrap().is_none());
+    assert!(
+        block_on(repo.latest_assessed("orb", 4, &"a".repeat(64)))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        block_on(repo.latest_assessed("orb", 3, &"d".repeat(64)))
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// The port's rustdoc must state the rule (read the source: rustdoc text is not reachable at runtime).
