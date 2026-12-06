@@ -6749,20 +6749,30 @@ class LeanReviewTests(GuardBase):
         kit = self.kitmod()
         ok = ("APPROVE", "PASS")
         backlog = [r("minor", "defer: backlog")]
-        # risk: a backlog minor passes; no decision, a medium/high row, or a wrong-kind security file never does
-        self.assertTrue(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok))
-        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor")], [], ok))
-        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("high", "defer: backlog")], [], ok))
-        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor", "defer: owner Q99")], [], ok))
-        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, ["RISK-1"], ok))
-        self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", backlog, [], ("PASS",)))
+        # the feature's kit backlog (a findings file under the feature's reviews) holds RISK-1 only
+        self.r.write(".agents/reviews/F1/feat-F1-s1-x/code-review.md", "# F1\n\nVerdict: APPROVE\n\n" + FINDINGS_HEAD
+                     + "| RISK-1 | minor | a.rs:1 | x | y | z | open | defer: backlog (minor, 2026-12-07) |\n")
+        # risk: a minor passes only when the feature's backlog holds that id (SEC-263-1)
+        self.assertTrue(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok, feature="F1"))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok))  # no feature
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok, feature="F9"))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor", "defer: backlog", i="RISK-2")],
+                                             [], ok, feature="F1"))  # the cell says backlog, the backlog lacks the id
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor")], [], ok, feature="F1"))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("high", "defer: backlog")], [], ok, feature="F1"))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor", "defer: owner Q99", i="RISK-3")], [], ok, feature="F1"))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, ["RISK-1"], ok, feature="F1"))
+        self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", backlog, [], ("PASS",), feature="F1"))
+        # a file named testsfoo.md has no verdict kind but is not a risk-style file either (SEC-263-2)
+        self.assertFalse(kit.review_approves("testsfoo.md", "SIGN-OFF WITH MINORS", backlog, [], ("SIGN-OFF",), feature="F1"))
+        self.assertTrue(kit.review_approves("tests-a.md", "SIGN-OFF WITH MINORS", [r("minor", "defer: backlog", i="T-1")], [], ("SIGN-OFF",), feature="F1"))
         # tester: SIGN-OFF WITH MINORS passes with a decided minor, fails with an undecided one or an open blocker
         self.assertTrue(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("minor", "defer: backlog", i="T-1")], [], ("SIGN-OFF",)))
         self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("minor", i="T-1")], [], ("SIGN-OFF",)))
         self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("major", i="T-1")], ["T-1"], ("SIGN-OFF",)))
         self.r.set("approve_with_minors", "block")
         self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [], [], ("SIGN-OFF",)))
-        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok, feature="F1"))
 
     # --- light rounds (A3)
     def test_a_round_that_rechecked_only_docs_does_not_count(self):

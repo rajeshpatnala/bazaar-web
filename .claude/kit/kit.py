@@ -5672,13 +5672,14 @@ def approving_verdict(fname: str, verdict: str) -> bool:
     return verdict in APPROVING + tuple(w.upper() for d in domain_reviews() for w in d.get("pass", []))
 
 
-def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: tuple = APPROVING) -> bool:
+def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: tuple = APPROVING,
+                   feature: str = "") -> bool:
     """merge-check: the verdict approves when it is an approving word with no open blocker, or (approve_with_minors =
     pass) a WITH MINORS verdict of this review's own kind whose rows are only minors/nits already triaged (no
     unresolved_rows). Unlike approving_verdict (which judges a saved file by any WITH MINORS word), this is the
     merge-check gate and checks the kind: code-review APPROVE WITH MINORS, security PASS WITH MINORS, tests SIGN-OFF
-    WITH MINORS; a safety domain review (risk) also passes when every open point is a minor/nit with an owner-answered
-    deferral or a backlog entry; a domain review
+    WITH MINORS; a safety domain review (risk) also passes when every open point is a minor/nit the feature's kit backlog
+    holds (by id); a domain review
     (no kind) takes "<its pass word> WITH MINORS"."""
     verdict = clean_verdict(verdict)
     if bad:
@@ -5689,17 +5690,20 @@ def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: t
     own = {WITH_MINORS[kind]} if kind else {f"{w} WITH MINORS" for w in ok_words}
     if not (minors_pass() and verdict in own) or unresolved_rows(rows, fname):
         return False
+    backlog_ids = None
     for r in rows:  # every point needs a triage decision (or be fixed); a safety/security point is never set aside
         if r.get("severity") == "info" or truly_fixed(r):
             continue
-        dec = r.get("tech-lead decision", r.get("decision", "")).strip()
+        dec =r.get("tech-lead decision", r.get("decision", "")).strip()
         if is_safety(fname, r):
-            # a safety domain review (risk) may carry a minor/nit the owner deferred by name (`defer: ... owner Qn`, an
-            # answered question about this finding) or that sits in the backlog; the security review never does
-            if verdict_kind(fname) or pathlib.Path(fname).stem.startswith("security") \
+            # a safety domain review (risk) may carry a minor/nit only when the feature's kit backlog holds that id
+            # (a text-only `defer: backlog` in the cell is not enough); security and tests files never do
+            if backlog_ids is None:
+                backlog_ids = {x["id"] for x in backlog_items(feature)} if feature else set()
+            if verdict_kind(fname) or pathlib.Path(fname).stem.startswith(("security", "tests")) \
                     or str(r.get("id", "")).upper().startswith("SEC-") \
                     or r.get("severity", "").lower() not in ("minor", "low", "nit") \
-                    or not (owner_cleared(dec.lower(), r.get("id", "")) or is_backlog(r)):
+                    or r.get("id", "") not in backlog_ids:
                 return False
         elif not dec:
             return False
@@ -6744,7 +6748,7 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
             v, rows = findings(f)
             bad = open_blockers(rows, set(dr.get("block_severities", ["blocker", "critical", "high"])),
                                 safety=bool(dr.get("safety")))
-            res.append((f"{dr['name']} review ({dr['agent']}) passed", review_approves(f.name, v, rows, bad, ok_words),
+            res.append((f"{dr['name']} review ({dr['agent']}) passed", review_approves(f.name, v, rows, bad, ok_words, feature),
                         f"verdict {v or 'missing'}; open: {', '.join(bad) or 'none'}"))
         else:
             res.append((f"{dr['name']} review ({dr['agent']}) passed", False, f"no {relpath(f)}"))
