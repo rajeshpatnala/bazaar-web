@@ -6743,6 +6743,27 @@ class LeanReviewTests(GuardBase):
         self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", fixed, [], ("PASS",)))
         self.assertFalse(kit.review_approves("code-review.md", "APPROVE WITH MINORS", ok, []))
 
+    def test_risk_and_tester_with_minors_pass_only_with_recorded_minors(self):
+        def r(sev, dec="", status="open", i="RISK-1"):
+            return {"id": i, "severity": sev, "status": status, "tech-lead decision": dec}
+        kit = self.kitmod()
+        ok = ("APPROVE", "PASS")
+        backlog = [r("minor", "defer: backlog")]
+        # risk: a backlog minor passes; no decision, a medium/high row, or a wrong-kind security file never does
+        self.assertTrue(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor")], [], ok))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("high", "defer: backlog")], [], ok))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", [r("minor", "defer: owner Q99")], [], ok))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, ["RISK-1"], ok))
+        self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", backlog, [], ("PASS",)))
+        # tester: SIGN-OFF WITH MINORS passes with a decided minor, fails with an undecided one or an open blocker
+        self.assertTrue(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("minor", "defer: backlog", i="T-1")], [], ("SIGN-OFF",)))
+        self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("minor", i="T-1")], [], ("SIGN-OFF",)))
+        self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("major", i="T-1")], ["T-1"], ("SIGN-OFF",)))
+        self.r.set("approve_with_minors", "block")
+        self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [], [], ("SIGN-OFF",)))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", backlog, [], ok))
+
     # --- light rounds (A3)
     def test_a_round_that_rechecked_only_docs_does_not_count(self):
         self.r.review(self.b, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major")], rnd=1)
