@@ -368,3 +368,74 @@ async fn no_error_or_debug_text_shows_a_credential_or_the_body() {
     let text = format!("{credentials:?} {sent:?} {client:?}");
     assert!(!text.contains("zzz"), "{text}");
 }
+
+/// A client whose default bucket allows one call a second and queues one waiter.
+fn slow_client(base: &str) -> KiteClient {
+    let config = KiteSection {
+        default_per_sec: 1,
+        max_queued_requests: 1,
+        ..local(base)
+    };
+    KiteClient::build(&config, Scheme::LoopbackHttp).unwrap()
+}
+
+const OK: &str = r#"{"status":"success","data":[7]}"#;
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for LogBuf {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn ac34_acquire_runs_before_send() {
+    let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
+    let client = slow_client(&server.uri());
+    assert_eq!(call(&client).await, Ok(vec![7]));
+    // The second call must wait about a second for its slot: nothing is sent meanwhile.
+    let second = tokio::time::timeout(Duration::from_millis(300), call(&client)).await;
+    assert!(second.is_err(), "the second call did not wait for a slot");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn ac34_busy_sends_nothing_and_clones_share_one_budget() {
+    let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
+    let client = slow_client(&server.uri());
+    assert_eq!(call(&client).await, Ok(vec![7]));
+    let waiter = {
+        let client = client.clone();
+        tokio::spawn(async move { call(&client).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The queue (one place) is full: a clone is refused at once and sends nothing.
+    let logs = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let refused = call(&client.clone()).await;
+    drop(guard);
+    assert_eq!(refused, Err(KiteError::Busy));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    // The cancelled waiter never sends.
+    waiter.abort();
+    let _ = waiter.await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("kite call refused"), "{text}");
+    let lower = text.to_lowercase();
+    for secret in ["zzz", "authorization", "access_token", "?"] {
+        assert!(!lower.contains(secret), "{secret}: {text}");
+    }
+}

@@ -57,7 +57,9 @@ async fn historical_rate_three_never_starts_four_calls_within_one_second() {
     for _ in 0..4 {
         limiter.acquire(Bucket::Historical).await.unwrap();
     }
-    assert!(start.elapsed() > Duration::from_secs(1));
+    // Three intervals of ceil(1e9/3) ns + 1 ms guard, on tokio's 1 ms timer: 1.004 s.
+    // Without the guard the same run ends at 1.001 s.
+    assert_eq!(start.elapsed(), Duration::from_millis(1004));
 }
 
 #[tokio::test(start_paused = true)]
