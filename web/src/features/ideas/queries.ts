@@ -32,8 +32,10 @@ function checkIdea(raw: unknown): void {
     if (i.max_loss !== null && i.max_loss !== undefined) throw bad();
     return;
   }
-  if (typeof i.quantity !== "number" || !Number.isInteger(i.quantity) || i.quantity < 1) throw bad();
-  if (typeof i.max_loss !== "string" || !RISK_2DP.test(i.max_loss) || /^0+\.00$/.test(i.max_loss)) throw bad();
+  if (typeof i.quantity !== "number" || !Number.isInteger(i.quantity) || i.quantity < 1)
+    throw bad();
+  if (typeof i.max_loss !== "string" || !RISK_2DP.test(i.max_loss) || /^0+\.00$/.test(i.max_loss))
+    throw bad();
 }
 
 export function parseIdeas(body: unknown): IdeasResponse {
@@ -41,7 +43,8 @@ export function parseIdeas(body: unknown): IdeasResponse {
   if (!b || !Array.isArray(b.ideas) || !validTime(b.as_of)) throw bad();
   const u = b.unavailable as { code?: unknown; reason?: unknown } | null | undefined;
   if (u !== null && u !== undefined) {
-    if (typeof u !== "object" || !text(u.code) || !text(u.reason) || b.ideas.length > 0) throw bad();
+    if (typeof u !== "object" || !text(u.code) || !text(u.reason) || b.ideas.length > 0)
+      throw bad();
   }
   b.ideas.forEach(checkIdea);
   return b as IdeasResponse;
@@ -51,7 +54,10 @@ export function parseIdeas(body: unknown): IdeasResponse {
 export const ideasQuery = queryOptions({
   queryKey: ["ideas"],
   queryFn: async (): Promise<IdeasResponse> => {
-    const r = await fetch("/api/v1/ideas", { credentials: "same-origin", signal: AbortSignal.timeout(10_000) });
+    const r = await fetch("/api/v1/ideas", {
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(10_000),
+    });
     if (!r.ok) throw new ApiError(r.status, "ideas", `Request failed (${r.status})`);
     return parseIdeas(await r.json());
   },

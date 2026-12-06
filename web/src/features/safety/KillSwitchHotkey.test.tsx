@@ -12,16 +12,23 @@ import { renderApp } from "../../test/render";
 
 const KS = "/api/v1/killswitch";
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const readCss = (file: string) => readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const readCss = (file: string) =>
+  readFileSync(resolve(SRC, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 /** The declarations of the first rule for a selector, in any order and layout. */
 function rule(file: string, selector: string): string[] {
-  const body = new RegExp(`(?:^|\\n)${selector.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(readCss(file))![1]!;
-  return body.split(";").map((d) => d.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const body = new RegExp(`(?:^|\\n)${selector.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(
+    readCss(file),
+  )![1]!;
+  return body
+    .split(";")
+    .map((d) => d.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
 }
 const barOf = (p: HTMLElement) => p.querySelector<HTMLElement>(".safety-bar")!;
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
 const engageBtn = (p: HTMLElement) => within(p).getByRole("button", { name: "Engage kill switch" });
-const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+const shows = (p: HTMLElement, tag: string) =>
+  waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
 const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
 const hotkey = (target: Element = document.body, init: object = {}) =>
   fireEvent.keyDown(target, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true, ...init });
@@ -77,7 +84,9 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
       }),
     );
     renderApp({ route: "/ideas" });
-    await userEvent.click((await screen.findAllByRole("button", { name: "Review paper order" }))[0]!);
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: "Review paper order" }))[0]!,
+    );
     const review = await screen.findByRole("dialog", { name: "Review paper order" });
     const approve = await within(review).findByRole("button", { name: "Approve paper order" });
     await userEvent.click(approve);
@@ -141,10 +150,19 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
   });
 
   const closings: [string, () => unknown][] = [
-    ["Cancel", () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Cancel" }))],
+    [
+      "Cancel",
+      () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Cancel" })),
+    ],
     ["Escape", () => userEvent.keyboard("{Escape}")],
-    ["Engage now", () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Engage now" }))],
-    ["Enter in the reason box", () => userEvent.type(within(engageDialog()!).getByLabelText("Reason (optional)"), "{Enter}")],
+    [
+      "Engage now",
+      () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Engage now" })),
+    ],
+    [
+      "Enter in the reason box",
+      () => userEvent.type(within(engageDialog()!).getByLabelText("Reason (optional)"), "{Enter}"),
+    ],
   ];
   /** Tabs until the button has focus, as a keyboard user would. */
   async function tabTo(button: HTMLElement) {
@@ -158,83 +176,102 @@ describe("kill switch hotkey (Ctrl+Shift+K)", () => {
     await settle();
   }
 
-  it.each(closings)("after %s over the order review, Enter cannot approve", async (_n, closeConfirm) => {
-    countWrites();
-    let approvals = 0;
-    server.use(
-      http.post("/api/v1/approvals/:id/approve", () => {
-        approvals += 1;
-        return delay("infinite");
-      }),
-    );
-    renderApp({ route: "/ideas" });
-    await userEvent.click((await screen.findAllByRole("button", { name: "Review paper order" }))[0]!);
-    const review = await screen.findByRole("dialog", { name: "Review paper order" });
-    const approve = await within(review).findByRole("button", { name: "Approve paper order" });
-    await waitFor(() => expect(approve).toBeEnabled());
-    await tabTo(approve);
-    hotkey(approve);
-    await closeConfirm();
-    expect(engageDialog()).toBeNull();
-    expect(review).toHaveFocus();
-    await pressEnterAgain();
-    expect(approve).toBeEnabled(); // still pressable, so only the focus kept it safe
-    expect(approve).not.toHaveFocus();
-    expect(approvals).toBe(0);
-    await userEvent.tab({ shift: true }); // from the box itself, still trapped
-    expect(review).toContainElement(document.activeElement as HTMLElement);
-    expect(review).not.toHaveFocus();
-  });
+  it.each(closings)(
+    "after %s over the order review, Enter cannot approve",
+    async (_n, closeConfirm) => {
+      countWrites();
+      let approvals = 0;
+      server.use(
+        http.post("/api/v1/approvals/:id/approve", () => {
+          approvals += 1;
+          return delay("infinite");
+        }),
+      );
+      renderApp({ route: "/ideas" });
+      await userEvent.click(
+        (await screen.findAllByRole("button", { name: "Review paper order" }))[0]!,
+      );
+      const review = await screen.findByRole("dialog", { name: "Review paper order" });
+      const approve = await within(review).findByRole("button", { name: "Approve paper order" });
+      await waitFor(() => expect(approve).toBeEnabled());
+      await tabTo(approve);
+      hotkey(approve);
+      await closeConfirm();
+      expect(engageDialog()).toBeNull();
+      expect(review).toHaveFocus();
+      await pressEnterAgain();
+      expect(approve).toBeEnabled(); // still pressable, so only the focus kept it safe
+      expect(approve).not.toHaveFocus();
+      expect(approvals).toBe(0);
+      await userEvent.tab({ shift: true }); // from the box itself, still trapped
+      expect(review).toContainElement(document.activeElement as HTMLElement);
+      expect(review).not.toHaveFocus();
+    },
+  );
 
-  it.each(closings)("after %s over the release dialog, Enter cannot release", async (_n, closeConfirm) => {
-    const sent = countWrites();
-    server.use(http.get(KS, () => HttpResponse.json(killSwitchOn)));
-    renderApp();
-    await userEvent.click(await within(await panel()).findByRole("button", { name: "Release..." }));
-    const under = screen.getByRole("dialog");
-    await userEvent.type(screen.getByLabelText("Release phrase"), "a phrase");
-    const confirm = screen.getByRole("button", { name: "Confirm release" });
-    await tabTo(confirm);
-    hotkey(confirm);
-    await closeConfirm();
-    expect(under).toHaveFocus();
-    await pressEnterAgain();
-    expect(confirm).not.toHaveFocus();
-    expect(sent.release).toBe(0);
-  });
+  it.each(closings)(
+    "after %s over the release dialog, Enter cannot release",
+    async (_n, closeConfirm) => {
+      const sent = countWrites();
+      server.use(http.get(KS, () => HttpResponse.json(killSwitchOn)));
+      renderApp();
+      await userEvent.click(
+        await within(await panel()).findByRole("button", { name: "Release..." }),
+      );
+      const under = screen.getByRole("dialog");
+      await userEvent.type(screen.getByLabelText("Release phrase"), "a phrase");
+      const confirm = screen.getByRole("button", { name: "Confirm release" });
+      await tabTo(confirm);
+      hotkey(confirm);
+      await closeConfirm();
+      expect(under).toHaveFocus();
+      await pressEnterAgain();
+      expect(confirm).not.toHaveFocus();
+      expect(sent.release).toBe(0);
+    },
+  );
 
-  it.each(closings)("after %s with no dialog under it, focus goes to the bar", async (name, closeConfirm) => {
-    countWrites();
-    renderApp();
-    const p = await panel();
-    await shows(p, "OFF");
-    const elsewhere = screen.getByRole("link", { name: "Ideas" });
-    elsewhere.focus();
-    hotkey(elsewhere);
-    await closeConfirm();
-    expect(engageDialog()).toBeNull();
-    // While the engage is being sent the button is disabled and cannot take focus, so the bar has it.
-    expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
-  });
+  it.each(closings)(
+    "after %s with no dialog under it, focus goes to the bar",
+    async (name, closeConfirm) => {
+      countWrites();
+      renderApp();
+      const p = await panel();
+      await shows(p, "OFF");
+      const elsewhere = screen.getByRole("link", { name: "Ideas" });
+      elsewhere.focus();
+      hotkey(elsewhere);
+      await closeConfirm();
+      expect(engageDialog()).toBeNull();
+      // While the engage is being sent the button is disabled and cannot take focus, so the bar has it.
+      expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
+    },
+  );
 
-  it.each(closings)("follows the same focus rule when the bar's button opened it: %s", async (name, closeConfirm) => {
-    countWrites();
-    renderApp();
-    const p = await panel();
-    await shows(p, "OFF");
-    fireEvent.click(engageBtn(p)); // no focus on click, as in Safari: the opener is the body
-    await closeConfirm();
-    expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
-  });
+  it.each(closings)(
+    "follows the same focus rule when the bar's button opened it: %s",
+    async (name, closeConfirm) => {
+      countWrites();
+      renderApp();
+      const p = await panel();
+      await shows(p, "OFF");
+      fireEvent.click(engageBtn(p)); // no focus on click, as in Safari: the opener is the body
+      await closeConfirm();
+      expect(name === "Cancel" || name === "Escape" ? engageBtn(p) : barOf(p)).toHaveFocus();
+    },
+  );
 
-  it.each(closings.slice(0, 2))("%s puts focus on the pinned button without moving the page", async (_n, closeConfirm) => {
-    renderApp();
-    const p = await panel();
-    hotkey();
-    const focus = vi.spyOn(engageBtn(p), "focus");
-    await closeConfirm();
-    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
-  });
+  it.each(closings.slice(0, 2))(
+    "%s puts focus on the pinned button without moving the page",
+    async (_n, closeConfirm) => {
+      renderApp();
+      const p = await panel();
+      hotkey();
+      const focus = vi.spyOn(engageBtn(p), "focus");
+      await closeConfirm();
+      expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    },
+  );
 
   it("opens from another page with no dialog open", async () => {
     renderApp({ route: "/ideas" });
@@ -314,7 +351,9 @@ describe("pinned stop bar", () => {
     renderApp();
     const p = await panel();
     await shows(p, "OFF");
-    expect(barOf(p)).toHaveTextContent(/^Kill switch OFFread \d\d:\d\d:\d\d ISTEngage kill switch$/);
+    expect(barOf(p)).toHaveTextContent(
+      /^Kill switch OFFread \d\d:\d\d:\d\d ISTEngage kill switch$/,
+    );
     expect(within(barOf(p)).getAllByRole("button")).toEqual([engageBtn(p)]);
     // A direct child of main once the section's own box is gone, and no scrolling box in between.
     expect(p.parentElement).toHaveClass("shell-main");
@@ -322,7 +361,9 @@ describe("pinned stop bar", () => {
 
   // jsdom lays nothing out, so the rules that make it stick are pinned here; the real-browser look is in T2.
   it("is the one sticky rule, with nothing that stops it sticking", () => {
-    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".css"));
+    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((f) =>
+      f.endsWith(".css"),
+    );
     const all = files.map(readCss).join("\n");
     expect(all.match(/position:\s*sticky/g)).toHaveLength(1);
     expect(rule("shared/ui/ui.css", ".safety-bar")).toEqual(
@@ -332,7 +373,16 @@ describe("pinned stop bar", () => {
     // No rule, also inside @media, may make an element around the bar clip or scroll.
     const around = /^(html|body|main|:root|\*)(?![\w-])|\.shell(-main)?(?![\w-])/;
     const scrollers = [...all.matchAll(/([^{};]+)\{([^{}]*)\}/g)]
-      .filter(([, list]) => list!.split(",").some((one) => around.test(one.trim().split(/[\s>+~]+/).pop()!)))
+      .filter(([, list]) =>
+        list!.split(",").some((one) =>
+          around.test(
+            one
+              .trim()
+              .split(/[\s>+~]+/)
+              .pop()!,
+          ),
+        ),
+      )
       .flatMap(([, , body]) => body!.match(/(?<![\w-])overflow(-[xy])?\s*:[^;]*/g) ?? [])
       .filter((declaration) => !/:\s*(visible|clip)(\s+(visible|clip))?\s*$/.test(declaration));
     expect(scrollers).toEqual([]);
@@ -347,7 +397,8 @@ describe("a failure seen from the pinned bar", () => {
   const refused = (status: number) => HttpResponse.json({ status, code: "refused" }, { status });
   /** The box around the failure, once it has appeared in the kill switch panel. */
   const failureIn = async (p: HTMLElement) => (await within(p).findByRole("alert")).parentElement!;
-  const engageNow = () => userEvent.click(within(engageDialog()!).getByRole("button", { name: "Engage now" }));
+  const engageNow = () =>
+    userEvent.click(within(engageDialog()!).getByRole("button", { name: "Engage now" }));
 
   it("has focus, and scrolls into view, before the bar can show OFF again", async () => {
     let failed = false;
@@ -379,7 +430,10 @@ describe("a failure seen from the pinned bar", () => {
   });
 
   it("has focus when a release fails", async () => {
-    server.use(http.get(KS, () => HttpResponse.json(killSwitchOn)), http.post(`${KS}/release`, () => refused(500)));
+    server.use(
+      http.get(KS, () => HttpResponse.json(killSwitchOn)),
+      http.post(`${KS}/release`, () => refused(500)),
+    );
     renderApp();
     const p = await panel();
     await userEvent.click(await within(p).findByRole("button", { name: "Release..." }));

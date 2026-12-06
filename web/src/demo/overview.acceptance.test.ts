@@ -278,8 +278,7 @@ describe("slice 45e approval rows", () => {
       { ...good, side: good.side === "buy" ? "sell" : "buy" },
       { ...good, symbol: "OTHER" },
     ];
-    for (const row of bad)
-      expect(await rowProblems([row]), JSON.stringify(row)).not.toEqual([]);
+    for (const row of bad) expect(await rowProblems([row]), JSON.stringify(row)).not.toEqual([]);
   });
 });
 

@@ -7,12 +7,9 @@
     clippy::unused_async_trait_impl
 )]
 
-use std::{
-    collections::HashSet,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 
 use bazaar_core::{
@@ -58,31 +55,36 @@ fn ks(m: &Arc<Mem>) -> KillSwitch<Repo> {
 async fn repeat_and_breaker_engage_increment_count() {
     let m = Arc::new(Mem::default());
     let k = ks(&m);
-    let mut seen = HashSet::new();
-    seen.insert(k.engage_count());
+    let n_of = |k: &KillSwitch<Repo>| -> u64 {
+        k.engage_count()
+            .rsplit('.')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(n_of(&k), 0);
 
     k.engage("user", "manual").await.unwrap();
-    assert!(seen.insert(k.engage_count()), "first engage must count");
+    assert_eq!(n_of(&k), 1, "first engage must count once");
     assert_eq!(*m.sets.lock().unwrap(), 1);
 
     // Repeat engage of an engaged switch writes no row but still counts.
     k.engage("user", "manual again").await.unwrap();
-    assert!(seen.insert(k.engage_count()), "repeat engage must count");
+    assert_eq!(n_of(&k), 2, "repeat engage must count once");
     assert_eq!(*m.sets.lock().unwrap(), 1, "repeat engage wrote a row");
 
     // Breaker / tripped-day re-engage uses the same entry point with the breaker actor.
     k.engage("breaker", "daily loss limit").await.unwrap();
-    assert!(seen.insert(k.engage_count()), "breaker engage must count");
+    assert_eq!(n_of(&k), 3, "breaker engage must count once");
 
     // Reading never changes it.
     assert_eq!(k.engage_count(), k.engage_count());
 
     k.release(PHRASE, "user").await.unwrap();
+    assert_eq!(n_of(&k), 3, "release must not change the count");
     k.engage("user", "after release").await.unwrap();
-    assert!(
-        seen.insert(k.engage_count()),
-        "engage after release must count"
-    );
+    assert_eq!(n_of(&k), 4, "engage after release must count once");
 }
 
 /// AC-431: same number of engages after a "restart" (new `KillSwitch`) still gives a value that

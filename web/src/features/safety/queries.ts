@@ -20,7 +20,10 @@ const isKillSwitch = (v: unknown): v is KillSwitch =>
   (v.reason === undefined || v.reason === null || typeof v.reason === "string");
 
 const isAlarm = (v: unknown): v is Alarm =>
-  isObj(v) && typeof v.code === "string" && typeof v.message === "string" && typeof v.since === "string";
+  isObj(v) &&
+  typeof v.code === "string" &&
+  typeof v.message === "string" &&
+  typeof v.since === "string";
 
 type Polled = { state: { error: unknown } };
 const loggedOut = (q: Polled) => q.state.error instanceof ApiError && q.state.error.status === 401;
@@ -83,7 +86,8 @@ export function useKillSwitchWrites() {
 
   const engage = useKillSwitchWrite(async (reason: string) => {
     const post = async () => {
-      const body = { reason }, signal = AbortSignal.timeout(TIMEOUT_MS); // blank is stored as "unspecified"
+      const body = { reason },
+        signal = AbortSignal.timeout(TIMEOUT_MS); // blank is stored as "unspecified"
       return unwrap(await api.POST("/api/v1/killswitch/engage", { body, signal }));
     };
     const ended = releasing.current;
@@ -97,7 +101,8 @@ export function useKillSwitchWrites() {
     const body = { phrase: box.phrase };
     box.phrase = "";
     const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const sent = (async () => unwrap(await api.POST("/api/v1/killswitch/release", { body, signal })))();
+    const sent = (async () =>
+      unwrap(await api.POST("/api/v1/killswitch/release", { body, signal })))();
     const done = () => {
       releasing.current = null;
     };

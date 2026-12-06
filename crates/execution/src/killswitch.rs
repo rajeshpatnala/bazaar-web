@@ -222,7 +222,7 @@ impl<R: KillSwitchRepo> KillSwitch<R> {
     ///
     /// # Errors
     /// `WrongPhrase`, `CountChanged` or `Storage` (still engaged).
-    pub async fn release_if(
+    pub(crate) async fn release_if(
         &self,
         engage_count: &str,
         typed: &str,
@@ -391,6 +391,24 @@ mod tests {
 
     fn ks(r: &Arc<MemRepo>, reduce: bool) -> KillSwitch<Shared> {
         KillSwitch::new(Shared(r.clone()), Arc::new(At), PHRASE.into(), reduce).unwrap()
+    }
+
+    /// TS-262-3: after an engage whose write failed, the old count cannot release, no release
+    /// row is written, and entries are still refused (latched).
+    #[tokio::test]
+    async fn failed_engage_write_old_count_cannot_release() {
+        let r = Arc::new(MemRepo::default());
+        let k = ks(&r, false);
+        let old = k.engage_count();
+        r.fail_write.store(true, SeqCst);
+        assert!(k.engage("user", "x").await.is_err());
+        r.fail_write.store(false, SeqCst);
+        assert_eq!(
+            k.release_if(&old, PHRASE, "user").await,
+            Err(ReleaseError::CountChanged)
+        );
+        assert!(r.rows.lock().unwrap().is_empty(), "a row was written");
+        assert_eq!(k.admits(false).await, Err(ExecError::KillSwitch));
     }
 
     #[tokio::test]

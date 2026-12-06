@@ -26,7 +26,10 @@ const blocked = (over: J = {}): J => ({
   regime: "Sideways",
   data_delayed: false,
   why: ["An invented reason line."],
-  blocked: { rule: "G07", reason: "The company reports results today, so new entries are blocked." },
+  blocked: {
+    rule: "G07",
+    reason: "The company reports results today, so new entries are blocked.",
+  },
   ...over,
 });
 const answer = (ideas: J[], extra: J = {}) => ({ ideas, as_of: AS_OF, ...extra });
@@ -48,17 +51,20 @@ describe("slice 35a blocked idea (AC-351)", () => {
     serve(answer([blocked(), open()]));
     renderApp({ route: "/ideas" });
     expect(await screen.findByText("Blocked")).toBeInTheDocument();
-    const card = screen.getByRole("heading", { level: 3, name: /WIPRO/ }).parentElement as HTMLElement;
+    const card = screen.getByRole("heading", { level: 3, name: /WIPRO/ })
+      .parentElement as HTMLElement;
     const c = within(card);
-    expect(c.getByText(/The company reports results today, so new entries are blocked\./)).toHaveTextContent(
-      /blocked\.\s*\(rule G07\)/,
-    );
+    expect(
+      c.getByText(/The company reports results today, so new entries are blocked\./),
+    ).toHaveTextContent(/blocked\.\s*\(rule G07\)/);
     expect(c.queryByText("Quantity")).toBeNull();
     expect(c.queryByText("Max loss")).toBeNull();
     expect(card.textContent).not.toMatch(/shares|₹0\.00|₹0\b/);
     for (const v of ["₹480.00", "₹470.00", "₹500.00"]) expect(c.getByText(v)).toBeInTheDocument();
     // The open idea beside it still shows its size.
-    const other = within(screen.getByRole("heading", { level: 3, name: /RELIANCE/ }).parentElement as HTMLElement);
+    const other = within(
+      screen.getByRole("heading", { level: 3, name: /RELIANCE/ }).parentElement as HTMLElement,
+    );
     expect(other.getByText("Max loss")).toBeInTheDocument();
     expect(other.getByText("Quantity")).toBeInTheDocument();
   });
@@ -66,7 +72,9 @@ describe("slice 35a blocked idea (AC-351)", () => {
   it("ac351 blocked_idea_shows_no_size: the rule and reason are plain text, never markup or a link", async () => {
     serve(
       answer([
-        blocked({ blocked: { rule: "<i>G07</i>", reason: '<a href="https://x.example">go</a> <b>now</b>' } }),
+        blocked({
+          blocked: { rule: "<i>G07</i>", reason: '<a href="https://x.example">go</a> <b>now</b>' },
+        }),
       ]),
     );
     renderApp({ route: "/ideas" });
@@ -83,7 +91,8 @@ describe("slice 35a blocked idea (AC-351)", () => {
     renderApp({ route: "/ideas" });
     expect(await screen.findByText("Blocked")).toBeInTheDocument();
     expect(reviewButtons()).toHaveLength(1);
-    const blockedCard = screen.getByRole("heading", { level: 3, name: /WIPRO/ }).parentElement as HTMLElement;
+    const blockedCard = screen.getByRole("heading", { level: 3, name: /WIPRO/ })
+      .parentElement as HTMLElement;
     expect(within(blockedCard).queryByRole("button", { name: /Review/ })).toBeNull();
   });
 
@@ -95,13 +104,16 @@ describe("slice 35a blocked idea (AC-351)", () => {
     ["an empty reason", { blocked: { rule: "G07", reason: "" } }],
     ["a blank reason", { blocked: { rule: "G07", reason: "   " } }],
     ["no reason", { blocked: { rule: "G07" } }],
-  ])("ac351 ideas_shape_rejects_sized_blocked_idea: blocked with %s fails the whole answer", async (_n, over) => {
-    serve(answer([open(), blocked(over)]));
-    renderApp({ route: "/ideas" });
-    await rejected();
-    expect(screen.queryByRole("heading", { level: 3 })).toBeNull(); // no partial render of the good card
-    expect(reviewButtons()).toHaveLength(0);
-  });
+  ])(
+    "ac351 ideas_shape_rejects_sized_blocked_idea: blocked with %s fails the whole answer",
+    async (_n, over) => {
+      serve(answer([open(), blocked(over)]));
+      renderApp({ route: "/ideas" });
+      await rejected();
+      expect(screen.queryByRole("heading", { level: 3 })).toBeNull(); // no partial render of the good card
+      expect(reviewButtons()).toHaveLength(0);
+    },
+  );
 
   it.each([
     ["no quantity", { quantity: null }],
@@ -112,12 +124,15 @@ describe("slice 35a blocked idea (AC-351)", () => {
     ["a max loss without decimals", { max_loss: "1000" }],
     ["a max loss with one decimal", { max_loss: "1000.5" }],
     ["a numeric max loss", { max_loss: 1000 }],
-  ])("ac351 ideas_shape_rejects_unsized_open_idea: unblocked with %s fails the whole answer", async (_n, over) => {
-    serve(answer([open(), open({ id: "idea-x", symbol: "INFY", ...over })]));
-    renderApp({ route: "/ideas" });
-    await rejected();
-    expect(reviewButtons()).toHaveLength(0);
-  });
+  ])(
+    "ac351 ideas_shape_rejects_unsized_open_idea: unblocked with %s fails the whole answer",
+    async (_n, over) => {
+      serve(answer([open(), open({ id: "idea-x", symbol: "INFY", ...over })]));
+      renderApp({ route: "/ideas" });
+      await rejected();
+      expect(reviewButtons()).toHaveLength(0);
+    },
+  );
 });
 
 describe("slice 35a Review control (AC-352)", () => {
@@ -125,7 +140,11 @@ describe("slice 35a Review control (AC-352)", () => {
     serve(answer([open()]));
     const { client } = renderApp({ route: "/ideas" });
     expect(await screen.findByRole("button", { name: "Review paper order" })).toBeInTheDocument();
-    serve(answer([open({ quantity: null, max_loss: null, blocked: { rule: "G05", reason: "Banned today." } })]));
+    serve(
+      answer([
+        open({ quantity: null, max_loss: null, blocked: { rule: "G05", reason: "Banned today." } }),
+      ]),
+    );
     await act(() => client.invalidateQueries({ queryKey: ["ideas"] })); // ASSUMED query key
     expect(await screen.findByText("Blocked")).toBeInTheDocument();
     expect(reviewButtons()).toHaveLength(0);
@@ -138,26 +157,36 @@ describe("slice 35a Review control (AC-352)", () => {
     expect(reviewButtons()).toHaveLength(2);
     serve(answer([open()], { as_of: "2026-11-19T10:05:00+05:30" }));
     await act(() => client.invalidateQueries({ queryKey: ["ideas"] }));
-    await waitFor(() => expect(screen.queryByRole("heading", { level: 3, name: /INFY/ })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { level: 3, name: /INFY/ })).toBeNull(),
+    );
     expect(reviewButtons()).toHaveLength(1);
   });
 
   it.each([
-    ["blocked", answer([open({ quantity: null, max_loss: null, blocked: { rule: "G05", reason: "Banned." } })])],
+    [
+      "blocked",
+      answer([
+        open({ quantity: null, max_loss: null, blocked: { rule: "G05", reason: "Banned." } }),
+      ]),
+    ],
     ["gone", answer([])],
-  ])("ac352 review_click_checks_latest_answer: a click on an idea now %s opens no dialog", async (_n, latest) => {
-    serve(answer([open()]));
-    const { client } = renderApp({ route: "/ideas" });
-    const button = await screen.findByRole("button", { name: "Review paper order" });
-    // The latest answer lands and the click arrives in the same tick, before the screen redraws.
-    act(() => {
-      client.setQueryData(["ideas"], latest); // ASSUMED query key
-      fireEvent.click(button);
-    });
-    await waitFor(() => expect(reviewButtons()).toHaveLength(0));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(previews).toEqual([]);
-  });
+  ])(
+    "ac352 review_click_checks_latest_answer: a click on an idea now %s opens no dialog",
+    async (_n, latest) => {
+      serve(answer([open()]));
+      const { client } = renderApp({ route: "/ideas" });
+      const button = await screen.findByRole("button", { name: "Review paper order" });
+      // The latest answer lands and the click arrives in the same tick, before the screen redraws.
+      act(() => {
+        client.setQueryData(["ideas"], latest); // ASSUMED query key
+        fireEvent.click(button);
+      });
+      await waitFor(() => expect(reviewButtons()).toHaveLength(0));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(previews).toEqual([]);
+    },
+  );
 
   it("ac352 review_click_checks_latest_answer: an open idea still opens the dialog, which fetches a fresh preview", async () => {
     serve(answer([open()]));
@@ -190,7 +219,8 @@ describe("slice 35a Review control (AC-352)", () => {
 });
 
 describe("slice 35a unavailable and login required (AC-353)", () => {
-  const panel = (code: string, reason: string, ideas: J[] = []) => answer(ideas, { unavailable: { code, reason } });
+  const panel = (code: string, reason: string, ideas: J[] = []) =>
+    answer(ideas, { unavailable: { code, reason } });
 
   it("ac353 ideas_login_required_shown: heading, instruction and reason; no cards, no Review, no empty state", async () => {
     serve(panel("kite_login_required", "The daily broker login has ended."));
@@ -208,7 +238,9 @@ describe("slice 35a unavailable and login required (AC-353)", () => {
   it("ac353 ideas_unavailable_shows_reason: any other code gets the general heading and the reason only", async () => {
     serve(panel("no_scan", "No scan has finished yet today."));
     renderApp({ route: "/ideas" });
-    expect(await screen.findByRole("heading", { name: "Ideas are not available right now" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Ideas are not available right now" }),
+    ).toBeInTheDocument();
     expect(screen.getByText(/No scan has finished yet today\./)).toBeInTheDocument();
     expect(screen.queryByText("Login required")).toBeNull();
     expect(screen.queryByText(/Log in to Kite again/)).toBeNull();
@@ -233,14 +265,17 @@ describe("slice 35a unavailable and login required (AC-353)", () => {
     ["an empty reason", panel("no_scan", "")],
     ["a blank reason", panel("kite_login_required", "   ")],
     ["no reason", answer([], { unavailable: { code: "no_scan" } })],
-  ])("ac353 ideas_unavailable_with_ideas_is_rejected: unavailable with %s is a shape error", async (_n, body) => {
-    serve(body);
-    renderApp({ route: "/ideas" });
-    await rejected();
-    expect(screen.queryByText("Login required")).toBeNull();
-    expect(screen.queryByText("Ideas are not available right now")).toBeNull();
-    expect(reviewButtons()).toHaveLength(0);
-  });
+  ])(
+    "ac353 ideas_unavailable_with_ideas_is_rejected: unavailable with %s is a shape error",
+    async (_n, body) => {
+      serve(body);
+      renderApp({ route: "/ideas" });
+      await rejected();
+      expect(screen.queryByText("Login required")).toBeNull();
+      expect(screen.queryByText("Ideas are not available right now")).toBeNull();
+      expect(reviewButtons()).toHaveLength(0);
+    },
+  );
 
   it("ac353 an empty list without `unavailable` stays the existing empty state", async () => {
     serve(answer([]));
@@ -260,12 +295,19 @@ describe("slice 35a stale note (AC-354)", () => {
     // The note sits above the cards and carries the answer's own As of time (in it or beside it).
     expect(note.parentElement?.textContent).toMatch(/As of 19 Nov, 10:00 IST/);
     expect(screen.getAllByText("Data delayed")).toHaveLength(1);
-    const infy = within(screen.getByRole("heading", { level: 3, name: /INFY/ }).parentElement as HTMLElement);
+    const infy = within(
+      screen.getByRole("heading", { level: 3, name: /INFY/ }).parentElement as HTMLElement,
+    );
     expect(infy.getByText("Data delayed")).toBeInTheDocument();
   });
 
   it("ac354 ideas_stale_note_shown: one delayed idea among many is enough, and all delayed shows it once", async () => {
-    serve(answer([open({ data_delayed: true }), open({ id: "idea-2", symbol: "INFY", data_delayed: true })]));
+    serve(
+      answer([
+        open({ data_delayed: true }),
+        open({ id: "idea-2", symbol: "INFY", data_delayed: true }),
+      ]),
+    );
     renderApp({ route: "/ideas" });
     expect(await screen.findAllByText(NOTE)).toHaveLength(1);
     expect(screen.getAllByText("Data delayed")).toHaveLength(2);
@@ -290,7 +332,10 @@ describe("slice 35a stale note (AC-354)", () => {
 describe("slice 35a wording and disclaimer (AC-357)", () => {
   const states: [string, unknown][] = [
     ["blocked", answer([blocked(), open()])],
-    ["login required", answer([], { unavailable: { code: "kite_login_required", reason: "The login has ended." } })],
+    [
+      "login required",
+      answer([], { unavailable: { code: "kite_login_required", reason: "The login has ended." } }),
+    ],
     ["unavailable", answer([], { unavailable: { code: "no_scan", reason: "No scan yet." } })],
     ["stale", answer([open({ data_delayed: true })])],
   ];
@@ -306,6 +351,8 @@ describe("slice 35a wording and disclaimer (AC-357)", () => {
     await screen.findByText(new RegExp(awaited.replace(/[.]/g, "\\.")));
     expect(screen.getByText(DISCLAIMER)).toBeVisible();
     // New copy never uses certainty words or calls a figure a result or advice.
-    expect(screen.getByRole("main").textContent).not.toMatch(/guaranteed|\bsure\b|risk-free|\badvice\b/i);
+    expect(screen.getByRole("main").textContent).not.toMatch(
+      /guaranteed|\bsure\b|risk-free|\badvice\b/i,
+    );
   });
 });

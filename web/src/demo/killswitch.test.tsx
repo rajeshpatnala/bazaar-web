@@ -9,7 +9,9 @@ import { demoEngage, demoRelease } from "./samples/safety";
 // ac463 reason_escaped; a write to browser storage -> ac463 state_memory_only; JS trim, no pair check -> below.
 
 it("the demo release phrase is the one shipped in config/risk.toml", () => {
-  const phrase = /^kill_switch_release_phrase = "(.+)"/m.exec(readFileSync("../config/risk.toml", "utf8"))?.[1];
+  const phrase = /^kill_switch_release_phrase = "(.+)"/m.exec(
+    readFileSync("../config/risk.toml", "utf8"),
+  )?.[1];
   expect(demoRelease(JSON.stringify({ phrase })).status).toBe(200);
 });
 

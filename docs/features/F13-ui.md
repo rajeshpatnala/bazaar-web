@@ -65,6 +65,9 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - RISK-239-4 (LIVE slices 37a/38a, when positions get demo data): make the demo overview's `open_positions` 1 and `day_pnl` -420.00 consistent with the demo positions (the route answers 501 `not_in_demo` today).
 - LIVE slice 43 (before slice 33): RISK-196-1 and RISK-196-4, server engage count; a stale release gets 409 and Confirm is disabled when the count moved.
 - DONE (LIVE slice 44, part a): reason input on Engage (500-byte cap), RISK-196-3 resend tests, RISK-196-5 unsaved-engage wording.
+- SEC-262-3, RISK-262-3, CR-262-1: defer: slice 43b (stale_release_code_is_kill_switch_changed), owner Q134 for SEC/RISK
+- RISK-262-1: defer: slice 43b (count_free_release_is_unreachable), owner Q134
+- RISK-262-2: defer: slice 43b (confirm_disabled_when_count_changes, plus tripped-day exit case), owner Q134
 - DONE (LIVE slice 43a): SEC-208-1, the engage log line no longer carries the reason value; it logs the actor, already_engaged and reason_len.
 - PR 205 nits (target: the next `web/` slice that touches the alarms banner or token tests): CR-205-1 (the `muted` on `red-bg` contrast case tests a pair no style uses); CR-205-2 (confirm `AlarmDto` and `GET /api/v1/alarms` are in the generated types; covered by the CI typecheck); CR-205-3 (the alarm error boundary has no reset, so "Alarms unknown" stays until reload).
 - DONE (LIVE slice 44, part b1): RISK-205-5 (a re-mounted banner could paint an old empty list as no alarms for one frame); `useTooOld` is now old on the first frame.

@@ -54,7 +54,10 @@ describe("SessionGate and ModeBadge", () => {
     const button = await screen.findByRole("button", { name: "Engage kill switch" });
     server.use(http.get("/api/v1/auth/me", reply));
     await act(() => client.refetchQueries({ queryKey: keys.authMe }));
-    expect(await screen.findByText(/Cannot reach the Bazaar server/)).toHaveAttribute("role", "alert");
+    expect(await screen.findByText(/Cannot reach the Bazaar server/)).toHaveAttribute(
+      "role",
+      "alert",
+    );
     // Same node: the children were not unmounted and mounted again.
     expect(screen.getByRole("button", { name: "Engage kill switch" })).toBe(button);
     expect(button).toBeEnabled();
@@ -64,7 +67,9 @@ describe("SessionGate and ModeBadge", () => {
     const { client } = renderApp();
     await screen.findByRole("button", { name: "Engage kill switch" });
     server.use(
-      http.get("/api/v1/auth/me", () => HttpResponse.json(problemFixture(401, "unauthenticated"), { status: 401 })),
+      http.get("/api/v1/auth/me", () =>
+        HttpResponse.json(problemFixture(401, "unauthenticated"), { status: 401 }),
+      ),
     );
     await act(() => client.refetchQueries({ queryKey: keys.authMe }));
     expect(await screen.findByText("Session ended")).toBeVisible();
@@ -75,7 +80,8 @@ describe("SessionGate and ModeBadge", () => {
     ["on first load", true],
     ["after a good probe", false],
   ])("stays ended after a 401 %s until a probe succeeds", async (_n, firstLoad) => {
-    const unauthorised = () => HttpResponse.json(problemFixture(401, "unauthenticated"), { status: 401 });
+    const unauthorised = () =>
+      HttpResponse.json(problemFixture(401, "unauthenticated"), { status: 401 });
     if (firstLoad) server.use(http.get("/api/v1/auth/me", unauthorised));
     const { client } = renderApp();
     const probe = () => client.refetchQueries({ queryKey: keys.authMe });

@@ -46,7 +46,8 @@ async function boot(url = "/") {
   vi.resetModules();
   await import("../main");
 }
-const appUp = () => waitFor(() => expect(screen.getByRole("navigation", { name: "Main" })).toBeVisible(), wait);
+const appUp = () =>
+  waitFor(() => expect(screen.getByRole("navigation", { name: "Main" })).toBeVisible(), wait);
 const handlers = () => h.handlers as RequestHandler[];
 /** The demo list as the fail scenario shapes it, for switching under an open screen. */
 async function failFromNow() {
@@ -109,25 +110,28 @@ describe("slice 45c start-up texts", () => {
     await settle();
   });
 
-  it.each(["start rejects", "building the worker throws"])("ac461 demo_start_failure_logs_cause: %s", async (how) => {
-    const cause = new Error("zz-cause no service worker");
-    if (how === "start rejects") h.demoStart.mockRejectedValue(cause);
-    else
-      h.setupWorker.mockImplementation(() => {
-        throw cause;
-      });
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await boot();
-    await vi.waitFor(() => expect(rootText()).toContain(FAILED), wait);
-    await settle();
-    expect(log.mock.calls.some((args) => args.includes(cause))).toBe(true);
-    expect(rootText()).toContain(DISCLAIMER);
-    expect(rootText()).not.toContain(STARTING);
-    expect(page()).not.toContain("zz-cause"); // the page text stays fixed
-    expect(document.querySelector(".shell, nav, button, select")).toBeNull();
-    expect(rootText()).not.toMatch(/\d+\.\d{2}/);
-    expect(requests).toEqual([]);
-  });
+  it.each(["start rejects", "building the worker throws"])(
+    "ac461 demo_start_failure_logs_cause: %s",
+    async (how) => {
+      const cause = new Error("zz-cause no service worker");
+      if (how === "start rejects") h.demoStart.mockRejectedValue(cause);
+      else
+        h.setupWorker.mockImplementation(() => {
+          throw cause;
+        });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      await boot();
+      await vi.waitFor(() => expect(rootText()).toContain(FAILED), wait);
+      await settle();
+      expect(log.mock.calls.some((args) => args.includes(cause))).toBe(true);
+      expect(rootText()).toContain(DISCLAIMER);
+      expect(rootText()).not.toContain(STARTING);
+      expect(page()).not.toContain("zz-cause"); // the page text stays fixed
+      expect(document.querySelector(".shell, nav, button, select")).toBeNull();
+      expect(rootText()).not.toMatch(/\d+\.\d{2}/);
+      expect(requests).toEqual([]);
+    },
+  );
 });
 
 describe("slice 45c scenario through start-up", () => {
@@ -166,72 +170,81 @@ describe("slice 45c scenario through start-up", () => {
     ["/?demo=stale", "stale", "expire"],
     ["/?demo=expire", "expire", "normal"],
     ["/?demo=zzqq", "normal", "fail"],
-  ])("ac454 ac465 banner select on %s shows %s; picking %s changes ?demo= and reloads", async (url, shown, pick) => {
-    await boot(url);
-    await appUp();
-    const select = await screen.findByRole<HTMLSelectElement>("combobox", {}, wait);
-    expect([...select.options].map((o) => o.value).sort()).toEqual(["expire", "fail", "normal", "slow", "stale"]);
-    expect(select.value).toBe(shown);
+  ])(
+    "ac454 ac465 banner select on %s shows %s; picking %s changes ?demo= and reloads",
+    async (url, shown, pick) => {
+      await boot(url);
+      await appUp();
+      const select = await screen.findByRole<HTMLSelectElement>("combobox", {}, wait);
+      expect([...select.options].map((o) => o.value).sort()).toEqual([
+        "expire",
+        "fail",
+        "normal",
+        "slow",
+        "stale",
+      ]);
+      expect(select.value).toBe(shown);
 
-    // A stand-in for `location` that records any way of navigating.
-    const real = window.location;
-    let target = real.href;
-    let loads = 0;
-    const go = (to: string | URL) => {
-      target = new URL(to, target).href;
-      loads++;
-    };
-    const fake = {
-      origin: real.origin,
-      protocol: real.protocol,
-      host: real.host,
-      hostname: real.hostname,
-      port: real.port,
-      get pathname() {
-        return new URL(target).pathname;
-      },
-      get hash() {
-        return new URL(target).hash;
-      },
-      get href() {
-        return target;
-      },
-      set href(v: string) {
-        go(v);
-      },
-      get search() {
-        return new URL(target).search;
-      },
-      set search(v: string) {
-        const u = new URL(target);
-        u.search = v;
-        go(u);
-      },
-      assign: go,
-      replace: go,
-      reload: () => {
+      // A stand-in for `location` that records any way of navigating.
+      const real = window.location;
+      let target = real.href;
+      let loads = 0;
+      const go = (to: string | URL) => {
+        target = new URL(to, target).href;
         loads++;
-      },
-      toString: () => target,
-    };
-    for (const name of ["pushState", "replaceState"] as const) {
-      const original = window.history[name].bind(window.history);
-      vi.spyOn(window.history, name).mockImplementation((s, t, u) => {
-        if (u != null) target = new URL(u, target).href;
-        original(s, t, u);
-      });
-    }
-    const set = vi.spyOn(Storage.prototype, "setItem");
-    vi.stubGlobal("location", fake);
-    await userEvent.setup().selectOptions(select, pick);
-    await settle();
+      };
+      const fake = {
+        origin: real.origin,
+        protocol: real.protocol,
+        host: real.host,
+        hostname: real.hostname,
+        port: real.port,
+        get pathname() {
+          return new URL(target).pathname;
+        },
+        get hash() {
+          return new URL(target).hash;
+        },
+        get href() {
+          return target;
+        },
+        set href(v: string) {
+          go(v);
+        },
+        get search() {
+          return new URL(target).search;
+        },
+        set search(v: string) {
+          const u = new URL(target);
+          u.search = v;
+          go(u);
+        },
+        assign: go,
+        replace: go,
+        reload: () => {
+          loads++;
+        },
+        toString: () => target,
+      };
+      for (const name of ["pushState", "replaceState"] as const) {
+        const original = window.history[name].bind(window.history);
+        vi.spyOn(window.history, name).mockImplementation((s, t, u) => {
+          if (u != null) target = new URL(u, target).href;
+          original(s, t, u);
+        });
+      }
+      const set = vi.spyOn(Storage.prototype, "setItem");
+      vi.stubGlobal("location", fake);
+      await userEvent.setup().selectOptions(select, pick);
+      await settle();
 
-    expect(loads, "the page is loaded again").toBeGreaterThanOrEqual(1);
-    const demo = new URL(target).searchParams.getAll("demo");
-    if (pick === "normal") expect(["", "normal"]).toContain(demo.join(","));
-    else expect(demo).toEqual([pick]);
-    expect(set).not.toHaveBeenCalled();
-  });
+      expect(loads, "the page is loaded again").toBeGreaterThanOrEqual(1);
+      const demo = new URL(target).searchParams.getAll("demo");
+      if (pick === "normal") expect(["", "normal"]).toContain(demo.join(","));
+      else expect(demo).toEqual([pick]);
+      expect(set).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("slice 45c actions under fail and slow", () => {
@@ -239,12 +252,16 @@ describe("slice 45c actions under fail and slow", () => {
     await boot("/ideas");
     await appUp();
     const user = userEvent.setup();
-    await user.click((await screen.findAllByRole("button", { name: "Review paper order" }, wait))[0]!);
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Review paper order" }, wait))[0]!,
+    );
     const approve = await screen.findByRole("button", { name: "Approve paper order" }, wait);
     await waitFor(() => expect(approve).toBeEnabled(), wait);
     await failFromNow();
     await user.click(approve);
-    expect(await screen.findByText(/Could not confirm the result of an earlier attempt/, {}, wait)).toBeVisible();
+    expect(
+      await screen.findByText(/Could not confirm the result of an earlier attempt/, {}, wait),
+    ).toBeVisible();
     expect(page()).not.toContain("Paper order recorded");
   });
 
@@ -262,7 +279,10 @@ describe("slice 45c actions under fail and slow", () => {
 
   it("ac457 demo_fail_scenario_shows_unknown_state: Release", async () => {
     h.demoStart.mockImplementation(async () =>
-      server.resetHandlers(http.get("/api/v1/killswitch", () => HttpResponse.json(killSwitchOn)), ...handlers()),
+      server.resetHandlers(
+        http.get("/api/v1/killswitch", () => HttpResponse.json(killSwitchOn)),
+        ...handlers(),
+      ),
     );
     await boot();
     await appUp();
@@ -293,7 +313,9 @@ describe("slice 45c actions under fail and slow", () => {
     await boot("/ideas?demo=slow");
     await appUp();
     const user = userEvent.setup();
-    await user.click((await screen.findAllByRole("button", { name: "Review paper order" }, wait))[0]!);
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Review paper order" }, wait))[0]!,
+    );
     expect(await screen.findByText("Loading order details...", {}, wait)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Approve paper order" })).toBeNull();
     const approve = await screen.findByRole("button", { name: "Approve paper order" }, wait);
@@ -308,10 +330,14 @@ describe("slice 45c actions under fail and slow", () => {
     await boot("/ideas?demo=expire");
     await appUp();
     const user = userEvent.setup();
-    await user.click((await screen.findAllByRole("button", { name: "Review paper order" }, wait))[0]!);
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Review paper order" }, wait))[0]!,
+    );
     const approve = await screen.findByRole("button", { name: "Approve paper order" }, wait);
     await waitFor(() => expect(approve).toBeEnabled(), wait);
-    expect(await screen.findByText(/These figures have expired/, {}, { timeout: 18_000 })).toBeVisible();
+    expect(
+      await screen.findByText(/These figures have expired/, {}, { timeout: 18_000 }),
+    ).toBeVisible();
     expect(approve).toBeDisabled();
   });
 });
