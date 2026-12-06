@@ -31,7 +31,7 @@ fn inst(tick: &str, lot: u32) -> Instrument {
         expiry: None,
         strike: None,
         tick_size: Decimal::from_str(tick).unwrap(),
-        lot_size: lot.into(),
+        lot_size: lot,
     }
 }
 
@@ -133,7 +133,7 @@ async fn ac3_other_symbols_are_not_mixed_in_and_unknown_symbol_is_empty() {
         .snapshots_between(&Exchange::Nse, "NOPE", day(1, 1), day(1, 31))
         .await
         .unwrap();
-    assert!(none.is_empty());
+    assert_eq!(none, Vec::<InstrumentSnapshot>::new());
 }
 
 #[tokio::test]
