@@ -31,7 +31,7 @@ max_response_bytes = 16777216
 historical_per_sec = 3
 default_per_sec = 10
 max_quote_batch = 500
-# These are engineering defaults (an engineering default, not a Kite fact) (so not in `unverified`): a failed GET is retried
+# These are engineering defaults, not Kite facts (so not in `unverified`): a failed GET is retried
 # max_retries times, waiting retry_base_ms doubling up to retry_max_ms; at most
 # max_queued_requests callers may wait for a rate slot, one more is refused at once.
 max_retries = 3

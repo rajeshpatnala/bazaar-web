@@ -89,6 +89,7 @@ impl Limiter {
         }))
     }
 
+    /// A cancelled caller frees its place, but its reserved slot stays used (a small gap).
     /// Wait for a slot. If `max_queued` callers already wait in this bucket, refuse at once
     /// with [`KiteError::Busy`]. Cancel-safe: a dropped caller frees its place and never sends.
     pub(super) async fn acquire(&self, bucket: Bucket) -> Result<(), KiteError> {

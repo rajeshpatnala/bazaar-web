@@ -1,6 +1,6 @@
 //! The HTTP base: allowlisted HTTPS `GET` only, no redirects, no proxy, no automatic retry,
 //! a timeout on every call and a cap on every body. Limits and hosts come from
-//! `data.toml [kite]`. Rate limiting and retry sit above this layer.
+//! `data.toml [kite]`. Every call waits for a rate slot from the shared limiter; retry comes later.
 
 use std::sync::Arc;
 use std::time::Duration;
