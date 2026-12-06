@@ -31,7 +31,7 @@ fn snap(on: NaiveDate, lot: u32) -> InstrumentSnapshot {
             expiry: None,
             strike: None,
             tick_size: Decimal::from_str("0.05").unwrap(),
-            lot_size: lot.into(),
+            lot_size: lot,
         },
     }
 }
