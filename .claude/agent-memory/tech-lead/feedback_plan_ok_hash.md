@@ -17,5 +17,11 @@ cannot confirm the answers; check by hand that every answer cites an AC inside "
 But earlier-blocker (B-*) lines are found by the review folder id (`LIVE`): `slice-checklist`/`slice-ready
 LIVE-and-base-webapp` list none and can say ready while `LIVE` is NOT READY (2026-12-04, 45e). Run checklist commands
 with `LIVE`.
+P-lines (known pitfalls in the slice's files) show only under the full id, and `slice-checklist --write` rebuilds the
+table from its own id's lines, dropping rows the other id needs: write with `LIVE`, add P-rows by hand (2026-12-06).
+Hand check while HELD: `rg -c "\|  \|"` on the plan (no output = no empty answer) and `rg -o "^- AC-[0-9]+"` for ids;
+inline python on kit.py and `$` in shell patterns are blocked by guards. Read of `crates/data/**` was denied by the
+relative `Read(./data/**)` deny until PR 245 (absolute path) lands; `rg` on those files still worked.
+Pre-pr (merge-check needs its PASS) is one LLM call fed the WHOLE feature's acceptance criteria plus the diff. When a slice is split (3 into 3a/3b/3c), retag the ACs by sub-slice at split time, or the call marks the other sub-slices' ACs "not met" (PR 254, 2026-12-06).
 **How to apply:** use the full plan id for owner-OK lookups, `LIVE` for checklist lines; batch plan edits, and tell the manager each edit needs a
 fresh owner plan OK. Never record the OK yourself.

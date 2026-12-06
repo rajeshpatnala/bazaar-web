@@ -21,3 +21,10 @@ problem in one go. One line per rule, newest last, at most 20; merge or retire o
 - Consecutive slices in the same area go to the same developer while its context is under reuse_max_context (team.md); a fresh developer gets a handoff listing the earlier slices' major findings (owner, 2026-11-23).
     
 - No cap on how many agents work at once (developers, testers alongside, early starts): only heavy builds and tests wait in the kit's build queue, one at a time (team.md heavy_builds_at_once). Never hold an agent back to protect memory (owner, 2026-11-29).
+- Before opening a PR, the developer runs `just pre-pr` and clears every acceptance criterion that has no test; the PR is not opened with "FIX FIRST" open (owner, 2026-12-06).
+- When a review finding is deferred, the tech lead's decision names the exact slice and test (`defer: slice N (test_name)`); the manager copies that wording unchanged into the fix brief and the feature record (owner, 2026-12-06).
+- Tests first: before a developer starts, the tester and the slice's reviewers build the tests together in one shared list and each signs it; never run the developer and the tester at the same time; the same reviewers review the code once, pass or fail (owner, 2026-12-06).
+- "Approve with minors" passes and its minor points go to the backlog; a review round that re-checks only docs, tests or nit/minor points doesn't count toward the round limit (owner, 2026-12-06).
+- A slice on a live path or on money/live-trading code stops at 300 changed lines (owner, 2026-12-06).
+- Low-risk changes (docs, dev shortcuts, package version updates, CI-only changes after the security review) are approved by the tech lead; money, risk, security, live trading, rule files, new dependencies and plans stay with the owner; nothing merges automatically (owner, 2026-12-06).
+- While the owner is offline the team keeps building slices of approved plans and doing research, parks questions on the work they hold, and stops at the budget limit or any money, risk or security decision (owner, 2026-12-06).

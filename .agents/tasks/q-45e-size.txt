@@ -1,0 +1,4 @@
+Question: The last demo step is slightly over the size limit for one change. Allow a bigger change this once, or split the step?
+1. Allow it - you run two short commands, I open it for review today, and the limit goes back after it is merged.
+2. Split it - the plan is rewritten into two smaller steps and you approve it again; no limit changes, but more team time.
+Recommended: 1 - about nine tenths of the change is tests, and trimming them further has started to drop checks.

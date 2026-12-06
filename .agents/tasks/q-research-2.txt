@@ -1,0 +1,5 @@
+Question: Which way of picking trades should the team test first?
+1. Ride rising trends over days or weeks, already built, plus a cheap month-end index check - fastest to first results.
+2. Buy the strongest recent performers first - the best research behind it, but a big build and much more price history needed.
+3. Only the month-end index check - cheapest, but it tests just one idea.
+Recommended: 1 - it gives results soonest; data work for option 2 starts alongside, and two weaker ideas wait.

@@ -49,6 +49,7 @@ def team_md() -> str:
     # the 2026-11-29b speed-ups that change the flow are switched on by their own tests
     text = re.sub(r"^\|\s*early_start\s*\|[^|]*\|", "| early_start | no |", text, flags=re.M)
     text = re.sub(r"^\|\s*parallel_tests\s*\|[^|]*\|", "| parallel_tests | off |", text, flags=re.M)
+    text = re.sub(r"^\|\s*tests_first\s*\|[^|]*\|", "| tests_first | off |", text, flags=re.M)  # 2026-12-06: own tests
     # 2026-11-30: the owner's plan OK and dependency OK are switched on by their own tests
     text = re.sub(r"^\|\s*plan \(before developers start\)\s*\|[^|]*\|", "| plan (before developers start) | no |", text, flags=re.M)
     text = re.sub(r"^\|\s*new dependency or new data store\s*\|[^|]*\|", "| new dependency or new data store | no |", text, flags=re.M)
@@ -1525,6 +1526,8 @@ class ExportAndInstallSecretTests(Base):
         # a first install: no copy of the kit's earlier files yet (an installed repo has one; 2026-12-01)
         shutil.rmtree(self.r.dir / ".claude" / "kit" / "base", ignore_errors=True)
         mod = load_module("kit_installer_m", self.installer())
+        mod.KIT = pathlib.Path(tempfile.mkdtemp(prefix="kit-nobase-"))  # nor in the package (an export carries base/)
+        self.addCleanup(shutil.rmtree, mod.KIT, True)
         mine = {"env": {"A": "old"}, "permissions": {"allow": ["Bash(ls:*)", "Bash(pnpm:*)"]}}
         kit = {"env": {"A": "new-value", "B": "2"}, "permissions": {"allow": ["Bash(ls:*)", "Bash(just:*)"],
                                                                      "deny": ["Read(./data/**)"]},
@@ -1540,7 +1543,9 @@ class ExportAndInstallSecretTests(Base):
         self.assertNotIn("Bash(pnpm:*)", got["permissions"]["allow"])  # retired by the kit: tightening goes in
         self.assertEqual(got["env"], {"A": "old"})
         self.assertNotIn("newKey", got)
-        self.assertIn("Read(./data/**)", got["permissions"]["deny"])
+        # pinned to this repository's own data folder, not every folder named data (2026-12-06)
+        self.assertIn(f"Read(/{(self.r.dir.resolve() / 'data').as_posix()}/**)", got["permissions"]["deny"])
+        self.assertNotIn("Read(./data/**)", got["permissions"]["deny"])
         self.assertIn("stop.sh", json.dumps(got["hooks"]))
         listed = " ".join(mod.report["settings"])
         for x in ("allow rules not added", "Bash(just:*)", "env keys not changed", "A, B", "newKey", "hook added: Stop"):
@@ -3514,8 +3519,17 @@ class ShippedDefaultsTests(Base):
         b = "feat/F1-s1-save"
         if self.setting("parallel_tests") in ("on", "yes"):
             self.assertIn("tests alongside", out)
+        if self.setting("parallel_tests") in ("on", "yes") or self.setting("tests_first") in ("team", "on"):
             self.r.branch("test/F1-s1-acceptance", {"tests/save_test.rs": "#[test] fn ac1() {}\n"})
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        if self.setting("tests_first") in ("team", "on"):  # 2026-12-06: tests first, agreed before the developer starts
+            self.assertIn("tests first", out)
+            self.assertEqual(self.r.kit("test-list", "open", "F1", "--slice", "1")[0], 0)
+            self.r.kit("test-list", "add", "F1", "--slice", "1", "--as", "code-reviewer", "--section", "list", "saves -> AC-1")
+            for who in ("tester", "code-reviewer", "security-reviewer"):
+                rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", who)
+                self.assertEqual(rc, 0, out)
+            self.assertIn("AGREED", out)
         self.r.git("switch", "-q", b)
         rc, out = self.r.kit("take-tests")
         self.assertEqual(rc, 0, out)
@@ -3733,6 +3747,7 @@ class LoopholeTests(Base):
         b = "feat/F1-rr"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
         self.r.set("max_review_rounds", "1")
+        self.r.set("light_rounds_count", "yes")  # these rounds re-check one unchanged commit (light ones: own test)
         self.r.review(b, "code-review.md", "APPROVE", [], rnd=2)
         rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
         self.assertIn("review rounds within the limit", out)
@@ -6532,6 +6547,299 @@ class ReviewFindings20261201Tests(GuardBase):
         self.r.write(".agents/decisions.md", "Q1: yes\n")
         rc, out = self.r.kit("export-kit", "--list")
         self.assertNotIn(".agents/decisions.md", out)
+
+
+PLAN_TF = ("# F1: thing\n\n## Goal\ng\n\n## Acceptance criteria\n- AC-1 (slice 1): Given a timeout, when saving, then nothing is half written\n"
+           "- AC-2 [s2]: Given offline, when approving, then Approve stays disabled\n- AC-3: untagged and unnamed\n\n## Slices\n"
+           "| slice | developer type | scope (modules/files owned) | est. lines | live path | reject if |\n"
+           "|---|---|---|---|---|---|\n| 1 | dev-core | `src/lib.rs` | 200 | no | x |\n| 2 | dev-core | `risk/limits.rs` | 100 | no | x |\n")
+
+
+class LeanReviewTests(GuardBase):
+    """2026-12-06 round (owner: lean-review trial, approval tiers, offline mode, 17 kit faults): a pass case and a
+    refusal case for each new rule."""
+
+    def setUp(self):
+        super().setUp()
+        self.r.git("switch", "-q", "develop")
+        self.r.write(".agents/plans/F1.md", PLAN_TF)
+        self.b = "feat/F1-s1-x"
+        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self._kit = None
+
+    def kitmod(self):  # one load per test (settings are read from team.md on every call)
+        self._kit = self._kit or super().kitmod()
+        return self._kit
+
+    def origin(self):  # an online copy, without the kit's git hooks
+        bare = self.r.dir.parent / (self.r.dir.name + "-origin.git")
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.r.dir), str(bare)], check=True, capture_output=True)
+        self.addCleanup(shutil.rmtree, bare, True)
+        self.r.git("remote", "add", "origin", str(bare))
+        self.r.git("fetch", "-q", "origin")
+
+    # --- owner words (B15)
+    def test_owner_words_with_filler_count_and_a_no_never_does(self):
+        kit = self.kitmod()
+        for text, n in (("okay approved 1", 1), ("ok, 2", 2), ("option 1", 1), ("no, 1", 0), ("1 but not yet", 0)):
+            self.assertEqual(kit._picked(text), n, text)
+        self.assertTrue(kit._accepts_risk("I accept the risk"))
+        self.assertTrue(kit._accepts_risk("okay, accept the risk"))
+        self.assertFalse(kit._accepts_risk("I don't accept the risk"))
+
+    # --- decide (B13) and the guard (B14)
+    def test_decide_writes_the_decision_through_the_kit_and_refuses_safety_deferrals(self):
+        self.r.review(self.b, "code-review.md", "APPROVE", [row("CR-1-1", "minor"), row("CR-1-2", "high")])
+        self.r.review(self.b, "security.md", "PASS", [row("SEC-1-1", "low")])
+        d = self.r.dir / ".agents/reviews/F1/feat-F1-s1-x"
+        rc, out = self.r.kit("decide", "--branch", self.b, "--feature", "F1", "CR-1-1", "defer: backlog")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex((d / "code-review.md").read_text(), r"CR-1-1 .*defer: backlog")
+        self.assertTrue(self.kitmod().kit_written(d / "code-review.md"), "the kit's own write stays kit-saved")
+        rc, out = self.r.kit("decide", "--branch", self.b, "--feature", "F1", "CR-1-2", "defer: backlog")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("never to the backlog", out)
+        rc, out = self.r.kit("decide", "--branch", self.b, "--feature", "F1", "SEC-1-1", "reject: not a real problem")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("security/safety", out)
+        rc, out = self.r.kit("decide", "--branch", self.b, "--feature", "F1", "CR-1-1", "defer: maybe later")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Nothing was changed", out)
+        (d / "code-review.md").write_text((d / "code-review.md").read_text() + "\n")  # a hand edit
+        rc, out = self.r.kit("decide", "--branch", self.b, "--feature", "F1", "CR-1-1", "fix now")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("by hand", out)
+
+    def test_guard_lets_the_tech_lead_decide_and_set_the_backlog_and_no_one_else(self):
+        self.assertAllowed("queue", ["just decide 12 CR-1-1 \"fix now\"", "just backlog F10 --set CR-1-1 low"],
+                           who="tech-lead")
+        self.assertBlocked("queue", ["just decide 12 CR-1-1 \"fix now\""])
+        self.assertAllowed("queue", ["just test-list sign F1 --slice 1 --as tester"], who="tester")
+        self.assertBlocked("queue", ["just test-list sign F1 --slice 1 --as code-reviewer"], who="tester")
+        self.assertBlocked("queue", ["just offline on --until 18:00"], who="tech-lead")
+
+    # --- tests first (A1)
+    def commit_tests(self, path):
+        self.r.git("switch", "-q", "test/F1-s1-acceptance")
+        self.r.write(path, "#[test] fn timeout_leaves_nothing() {}\n")
+        self.r.git("add", path)
+        self.r.git("commit", "-qm", f"test: {path}")
+        self.r.git("switch", "-q", "develop")
+
+    def test_tests_first_list_holds_the_developer_until_every_signer_signs_and_a_change_voids_it(self):
+        self.r.set("tests_first", "team")
+        problems = lambda: " ".join(self.kitmod().test_list_problems("F1", "1"))
+        self.assertIn("no test list yet", problems())
+        self.r.git("branch", "test/F1-s1-acceptance", "develop")  # the tester's branch, tests come later
+        self.assertEqual(self.r.kit("test-list", "open", "F1", "--slice", "1")[0], 0)
+        rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", "code-reviewer")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("must-test list is empty", out)
+        self.assertEqual(self.r.kit("test-list", "add", "F1", "--slice", "1", "--as", "code-reviewer", "--section", "list",
+                                    "timeout leaves nothing half written -> AC-1")[0], 0)
+        self.commit_tests("tests/t1.rs")
+        for who in ("tester", "code-reviewer"):
+            rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", who)
+            self.assertEqual(rc, 0, out)
+        rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", "dev-core")
+        self.assertNotEqual(rc, 0)
+        rc, out = self.r.kit("test-list", "status", "F1", "--slice", "1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("security-reviewer", out)
+        self.assertEqual(self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", "security-reviewer")[0], 0)
+        rc, out = self.r.kit("test-list", "status", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("AGREED", out)
+        self.assertEqual(problems(), "")
+        self.commit_tests("tests/t2.rs")  # a later test commit voids every sign-off
+        rc, out = self.r.kit("test-list", "status", "F1", "--slice", "1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("TESTS NOT AGREED", problems())
+
+    def test_tester_may_record_no_new_tests_with_a_reason_only_without_a_branch(self):
+        self.r.set("tests_first", "team")
+        self.r.kit("test-list", "open", "F1", "--slice", "1")
+        self.r.kit("test-list", "add", "F1", "--slice", "1", "--as", "code-reviewer", "--section", "list", "existing x -> AC-1")
+        rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", "tester")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("no tester branch", out)
+        rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", "tester", "--no-new-tests", "short")
+        self.assertNotEqual(rc, 0)
+        rc, out = self.r.kit("test-list", "sign", "F1", "--slice", "1", "--as", "tester", "--no-new-tests",
+                             "the existing save tests cover AC-1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("existing save tests", self.kitmod().tester_no_new_tests("F1", "1"))
+        self.assertIn("risk-guardian", self.kitmod().test_list_signers("F1", "2"), "a slice on risk paths adds its reviewer")
+
+    # --- per-slice acceptance criteria (G6) and the size caps (A4)
+    def test_slice_criteria_are_filtered_by_tag_and_untagged_plans_keep_all(self):
+        kit = self.kitmod()
+        acs, filtered = kit.slice_acs(PLAN_TF, "1")
+        self.assertTrue(filtered)
+        self.assertIn("AC-1", acs)
+        self.assertNotIn("AC-2", acs)
+        self.assertIn("AC-2", kit.slice_acs(PLAN_TF, "s2")[0])
+        acs, filtered = kit.slice_acs(PLAN_AC, "1")
+        self.assertFalse(filtered)
+        self.assertIn("AC-2", acs)
+
+    def test_risky_slices_stop_at_300_lines_and_others_at_the_normal_cap(self):
+        kit = self.kitmod()
+        self.assertEqual(kit.slice_cap(["src/lib.rs"])[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/limits.rs"])[0], 300)
+        self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True)[0], 300)
+        self.assertEqual(kit.slice_cap(["tests/risk_test.rs"])[0], 500, "tests on a risky path don't make it risky")
+
+    # --- approve with minors (A2)
+    def test_approve_with_minors_passes_and_can_be_switched_off(self):
+        rc, out = self.r.review(self.b, "code-review.md", "APPROVE WITH MINORS", [row("CR-1-1", "minor")])
+        self.assertEqual(rc, 0, out)
+        kit = self.kitmod()
+        self.assertTrue(kit.minors_pass())
+        self.r.set("approve_with_minors", "off")
+        self.assertFalse(kit.minors_pass())
+
+    # --- light rounds (A3)
+    def test_a_round_that_rechecked_only_docs_does_not_count(self):
+        self.r.review(self.b, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major")], rnd=1)
+        self.r.git("switch", "-q", self.b)
+        self.r.write("docs/notes.md", "a note\n")
+        self.r.commit("docs: note")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.r.review(self.b, "code-review.md", "APPROVE", [row("CR-1-1", "major", status="fixed")], rnd=2)
+        self.assertEqual(rc, 0, out)
+        text = (self.r.dir / ".agents/reviews/F1/feat-F1-s1-x/code-review.md").read_text()
+        kit = self.kitmod()
+        self.assertEqual(kit.light_rounds(text, "code-review.md"), 1)
+        self.r.set("light_rounds_count", "yes")
+        self.assertEqual(self.kitmod().light_rounds(text, "code-review.md"), 0)
+
+    # --- inline Rust tests count for "verify by" (G10)
+    def test_an_inline_rust_test_counts_as_the_verify_by_test(self):
+        self.r.git("switch", "-q", "-c", "feat/F1-s1-inline", "develop")
+        self.r.write("src/lib.rs", "pub fn a() -> i32 { 2 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                                   "    fn keeps_two() { assert_eq!(super::a(), 2); }\n}\n")
+        head = self.r.commit("fix: two")
+        self.r.git("switch", "-q", "develop")
+        kit = self.kitmod()
+        rows = [{"id": "CR-1-1", "status": "fixed", "suggested fix": "x; verify by `keeps_two`"},
+                {"id": "CR-1-2", "status": "fixed", "suggested fix": "x; verify by `missing_test_name`"}]
+        self.assertEqual([x.split()[0] for x in kit.verify_by_missing(rows, head)], ["CR-1-2"])
+
+    # --- offline mode (O1-O4) and the owner digest (M1)
+    def test_offline_mode_logs_and_summarises_and_is_refused_when_switched_off(self):
+        self.r.set("offline_mode", "off")
+        self.assertEqual(self.r.kit("offline", "on", "--until", "18:00")[0], 1)
+        self.r.set("offline_mode", "approved-work")
+        rc, out = self.r.kit("offline", "on", "--until", "18:00")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("MAY NOT", out)
+        self.assertEqual(self.r.kit("offline", "log", "slice 1 merged")[0], 0)
+        self.assertIn("OFFLINE", self.r.kit("status")[1].upper())
+        rc, out = self.r.kit("offline", "off")
+        self.assertIn("slice 1 merged", out)
+        self.assertIn("offline: off", out)
+        self.assertIn("off", self.r.kit("offline", "status")[1])
+
+    def test_digest_puts_small_approvals_in_one_list(self):
+        q1 = "Question: Approve the docs update?\n1. Yes - it merges\n2. No - it waits\nRecommended: 1 - docs only\n"
+        q2 = "Question: Which data source should prices come from?\n1. The exchange - official\n2. A vendor - faster\nRecommended: 1 - official\n"
+        for q in (q1, q2):
+            rc, out = self.r.kit("ask-owner", "--holds", "nothing", "-", stdin=q)
+            self.assertEqual(rc, 0, out)
+        rc, out = self.r.kit("waiting", "--digest")
+        self.assertRegex(out, r"Small approvals waiting[^\n]*\n\s+1\. Approve the docs update")
+        self.assertRegex(out, r"Decisions waiting[^\n]*\n\s+- Which data source")
+
+    # --- update-branch (M4) and sync-base explained (K-)
+    def test_update_branch_merges_the_shared_branch_and_aborts_a_conflict(self):
+        self.origin()
+        self.r.git("switch", "-q", "develop")
+        self.r.write("docs/a.md", "a\n")
+        self.r.commit("docs: a")
+        self.r.git("push", "-q", "origin", "develop")
+        self.r.git("switch", "-q", self.b)
+        rc, out = self.r.kit("update-branch")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((self.r.dir / "docs/a.md").exists())
+        self.r.git("switch", "-q", "develop")
+        self.r.write("src/lib.rs", "pub fn a() -> i32 { 9 }\n")
+        self.r.commit("feat: nine")
+        self.r.git("push", "-q", "origin", "develop")
+        self.r.git("switch", "-q", self.b)
+        before = self.r.git("rev-parse", "HEAD")
+        rc, out = self.r.kit("update-branch")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("conflicts", out)
+        self.assertEqual(self.r.git("rev-parse", "HEAD"), before)
+        self.assertEqual(self.r.git("status", "--porcelain", "--untracked-files=no"), "")
+
+    def test_sync_base_explains_squashed_and_local_only_commits(self):
+        self.origin()
+        self.r.git("switch", "-q", "develop")
+        self.r.write("docs/local.md", "only here\n")
+        self.r.commit("docs: only here")
+        out = self.kitmod().sync_base_explain("develop")
+        self.assertIn("exist ONLY on this computer", out)
+        self.assertIn("--backup-and-follow", out)
+
+    # --- doctor: pinned data rules and the monthly memory check (K-)
+    def test_doctor_accepts_an_absolute_data_rule(self):
+        doc = load_module(f"kit_doctor_{id(self)}", KIT / "doctor.py")
+        absolute = f"Read(/{(self.r.dir / 'data').as_posix()}/**)"
+        self.assertTrue(doc.pinned("Read(./data/**)", [absolute]))
+        self.assertFalse(doc.pinned("Read(./data/**)", ["Read(./other/**)"]))
+
+    # --- a deferral that names its test is carried once the test lands (G9)
+    def test_a_deferral_naming_its_test_is_carried_once_the_test_is_on_the_branch(self):
+        self.r.review(self.b, "code-review.md", "APPROVE", [row("CR-1-1", "minor", dec="defer: slice 2 (keeps_value_two)")])
+        self.assertIn("MISSING CR-1-1", self.r.kit("deferred", "F1")[1])
+        self.r.write("tests/value.rs", "#[test] fn keeps_value_two() {}\n")
+        self.r.git("add", "tests/value.rs")
+        self.r.git("commit", "-qm", "test: value")
+        self.assertIn("carried CR-1-1", self.r.kit("deferred", "F1")[1])
+
+    # --- one plan, two names: an OK under either counts (G4)
+    def test_a_plan_ok_under_the_long_name_counts_for_the_short_one(self):
+        self.r.write(".agents/plans/LIVE-and-base.md", PLAN_AC)
+        self.assertEqual(self.r.ask_ok("plan", "LIVE-and-base")[0], 0)
+        self.r.owner_says("Yes, the plan is approved.", asked="Can the team start on the plan?")
+        rc, out = self.r.kit("owner-ok", "plan", "LIVE-and-base", "--quote", "Yes, the plan is approved")
+        self.assertEqual(rc, 0, out)
+        kit = self.kitmod()
+        if kit.plan_path("LIVE") is None:
+            self.skipTest("the short name doesn't open this plan here")
+        self.assertTrue(kit.owner_oks("plan", "LIVE-and-base"))
+        self.assertTrue(kit.owner_oks("plan", "LIVE"))
+        self.r.write(".agents/plans/LIVE-and-base.md", PLAN_AC + "\nchanged\n")
+        self.assertFalse(kit.owner_oks("plan", "LIVE"), "still only while the plan is unchanged")
+
+    # --- doctor's monthly memory check (K-)
+    def test_doctor_asks_for_the_monthly_memory_check_until_it_is_done(self):
+        self.r.write(".claude/agent-memory/tester/MEMORY.md", "- a note\n")
+        run = lambda *a: subprocess.run([sys.executable, str(self.r.dir / ".claude/kit/doctor.py"), *a], cwd=self.r.dir,
+                                        capture_output=True, text=True, env=dict(os.environ, KIT_ROOT=str(self.r.dir)))
+        self.assertIn("monthly memory check due", run().stdout)
+        run("--memory-checked")
+        self.assertNotIn("monthly memory check due", run().stdout)
+
+    # --- a fix round on a slice whose PR is open needs no new checklist, still the plan OK and holds (G8)
+    def test_a_fix_round_on_an_open_pr_is_ready_but_still_needs_the_plan_ok(self):
+        self.r.git("remote", "add", "origin", "https://github.com/example/app.git")
+        bin_ = pathlib.Path(tempfile.mkdtemp(prefix="kit-fake-gh-"))
+        self.addCleanup(shutil.rmtree, bin_, True)
+        (bin_ / "gh").write_text("#!/bin/sh\necho '" + json.dumps([{"number": 12, "headRefName": self.b,
+                                                                     "isCrossRepository": False}]) + "'\n")
+        (bin_ / "gh").chmod(0o755)
+        env = {"PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}"}
+        rc, out = self.r.kit("slice-ready", "--branch", self.b, agent_env=env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fix round: PR #12", out)
+        self.r.set(r"plan \(before developers start\)", "yes")
+        rc, out = self.r.kit("slice-ready", "--branch", self.b, agent_env=env)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("HELD", out)
+        self.assertEqual(self.r.kit("slice-ready", "--branch", self.b, agent_env={"PATH": "/usr/bin:/bin"})[0], 1)
 
 
 if __name__ == "__main__":

@@ -243,5 +243,64 @@
     "weight": "override"
    }
   ]
+ },
+ {
+  "id": "2026-12-06-lean-review",
+  "date": "2026-12-06",
+  "weight": "override",
+  "summary": "Tests first, built by the tester and the reviewers together; approve-with-minors passes; light rounds don't count; 300-line cap on risky slices; the tech lead approves low-risk changes; offline mode; 17 kit fixes",
+  "changes": [
+   {
+    "file": ".agents/team.md",
+    "weight": "override",
+    "what": "parallel_tests on -> off (your decision, 2026-12-06: never developer and tester at the same time). New rows tests_first team, approve_with_minors pass, light_rounds_count no, risky_slice_max_lines 300, lead_approves_low_risk yes, offline_mode approved-work, owner_remind_idle_hours 24 are added like every new setting."
+   },
+   {
+    "file": ".agents/owner-rules.md",
+    "weight": "override",
+    "what": "Five rules for your 2026-12-06 decisions: tests first, approve with minors and light rounds, the 300-line cap for risky slices, tech-lead approval of low-risk changes, offline mode."
+   }
+  ],
+  "actions": [
+   {
+    "type": "replace_text",
+    "file": ".agents/team.md",
+    "match": "| parallel_tests | on |\n",
+    "text": "| parallel_tests | off |\n",
+    "why": "owner, 2026-12-06: lean-review trial, approval tiers and offline mode (kit upgrade 2026-12-06)",
+    "weight": "override",
+    "if_missing": "skip"
+   },
+   {
+    "type": "owner_rule_add",
+    "text": "- Tests first: before a developer starts, the tester and the slice's reviewers build the tests together in one shared list and each signs it; never run the developer and the tester at the same time; the same reviewers review the code once, pass or fail (owner, 2026-12-06).",
+    "why": "owner, 2026-12-06: lean-review trial, approval tiers and offline mode (kit upgrade 2026-12-06)",
+    "weight": "override"
+   },
+   {
+    "type": "owner_rule_add",
+    "text": "- \"Approve with minors\" passes and its minor points go to the backlog; a review round that re-checks only docs, tests or nit/minor points doesn't count toward the round limit (owner, 2026-12-06).",
+    "why": "owner, 2026-12-06: lean-review trial, approval tiers and offline mode (kit upgrade 2026-12-06)",
+    "weight": "override"
+   },
+   {
+    "type": "owner_rule_add",
+    "text": "- A slice on a live path or on money/live-trading code stops at 300 changed lines (owner, 2026-12-06).",
+    "why": "owner, 2026-12-06: lean-review trial, approval tiers and offline mode (kit upgrade 2026-12-06)",
+    "weight": "override"
+   },
+   {
+    "type": "owner_rule_add",
+    "text": "- Low-risk changes (docs, dev shortcuts, package version updates, CI-only changes after the security review) are approved by the tech lead; money, risk, security, live trading, rule files, new dependencies and plans stay with the owner; nothing merges automatically (owner, 2026-12-06).",
+    "why": "owner, 2026-12-06: lean-review trial, approval tiers and offline mode (kit upgrade 2026-12-06)",
+    "weight": "override"
+   },
+   {
+    "type": "owner_rule_add",
+    "text": "- While the owner is offline the team keeps building slices of approved plans and doing research, parks questions on the work they hold, and stops at the budget limit or any money, risk or security decision (owner, 2026-12-06).",
+    "why": "owner, 2026-12-06: lean-review trial, approval tiers and offline mode (kit upgrade 2026-12-06)",
+    "weight": "override"
+   }
+  ]
  }
 ]

@@ -1,0 +1,4 @@
+Question: May we use the updated practice-account plan, which adds two more checks on choosing the current practice session?
+1. Approve the updated plan - practice-account work and its merge carry on.
+2. Hold it - practice-account work waits until you have discussed the changes.
+Recommended: 1 - it only adds tests: buys use the current session's cash, restarts work, and damaged records are refused.

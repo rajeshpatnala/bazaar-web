@@ -1,0 +1,4 @@
+Question: Please confirm the live-trading plan once more, so the kit counts it for the ideas-screen change. Approve it?
+1. Yes, approve - same plan you just approved; this only fixes how the kit filed your approval.
+2. No, hold - nothing ships from this plan until you decide.
+Recommended: 1 - nothing in the plan changed since your last approval.

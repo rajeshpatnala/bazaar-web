@@ -7,8 +7,8 @@ set positional-arguments
 default: gate
 
 # check tools, hooks, settings and agents; prints install commands for anything missing
-doctor:
-    @python3 .claude/kit/doctor.py
+doctor *args:
+    @python3 .claude/kit/doctor.py "$@"
 
 # fix what is safe to fix automatically (permissions, .env from example, agent sync)
 doctor-fix:
@@ -177,6 +177,22 @@ fix-scope *args:
 # tech lead: mark minor/nit fixes verified after reading the fix diff (never blocking or security/safety findings)
 verify-fixes *args:
     @python3 .claude/kit/kit.py verify-fixes "$@"
+
+# offline mode: on --until <when> | off | log "<line>" | summary | status (the team keeps working on approved work)
+offline *args:
+    @python3 .claude/kit/kit.py offline "$@"
+
+# in a PR's checkout: merge the shared branch's new work in (never a rebase), then gate and push
+update-branch *args:
+    @python3 .claude/kit/kit.py update-branch "$@"
+
+# tests first: the slice's shared test list (open | add | sign | status <F> --slice <n> [--as <agent>] ...)
+test-list *args:
+    @python3 .claude/kit/kit.py test-list "$@"
+
+# tech lead: write a finding's decision through the kit (keeps the review kit-saved): just decide 254 QUAN-254-7 "defer: slice 3c (ac31_paces)"
+decide *args:
+    @python3 .claude/kit/kit.py decide "$@"
 
 # deferred findings still open, and whether the feature record carries them (promote refuses lost ones)
 deferred *args:

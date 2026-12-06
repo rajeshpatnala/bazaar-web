@@ -152,11 +152,32 @@ def is_secret(path: str) -> bool:
     return "secrets" in dirs or any(fnmatch.fnmatch(name, pat) for pat in SECRET_NAMES)
 
 
+def terminal_answer(prompt: str):
+    """The owner's typed answer, or None when no one can type one. A real terminal answers even when stdin is a pipe
+    (`./install.sh repo | tee log`, a wrapper script): the question is then asked on /dev/tty (2026-12-06; the
+    prompts used to read as No there). Never inside a Claude Code session."""
+    if os.environ.get("CLAUDECODE"):
+        return None
+    if sys.stdin.isatty():
+        try:
+            return input(prompt)
+        except EOFError:
+            return None
+    if not sys.stderr.isatty() or os.environ.get("KIT_NO_TTY"):  # nobody watching (tests, CI, a captured run)
+        return None
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline()
+    except OSError:
+        return None
+
+
 def ask(question: str) -> bool:
     """Without a terminal the answer is No (AUD-D-14: fail closed)."""
-    if not sys.stdin.isatty():
-        return False
-    return input(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
+    a = terminal_answer(f"{question} [Y/n] ")
+    return a is not None and a.strip().lower() in ("", "y", "yes")
 
 
 def confirm(question: str) -> bool:
@@ -169,9 +190,10 @@ def confirm(question: str) -> bool:
 def owner_yes(question: str) -> bool:
     """A choice only the owner makes at the terminal (widening permissions, a downgrade, another kit): no flag
     answers it, and without a terminal it is No."""
-    if not sys.stdin.isatty() or agent_shell():
+    if agent_shell():
         return False
-    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    a = terminal_answer(f"{question} [y/N] ")
+    return a is not None and a.strip().lower() in ("y", "yes")
 
 
 def merge_lines(dst: pathlib.Path, src: pathlib.Path) -> None:
@@ -336,7 +358,14 @@ def merge_settings(dst: pathlib.Path, src: pathlib.Path, backup: pathlib.Path) -
             refused.append(f"env keys not changed (no yes at the terminal): {names}")
             for k in env_new:
                 rec.get("env", {}).pop(k, None)
+    # a kit rule for a top-level folder (`Read(./data/**)`) is written for this repository's own folder by absolute path:
+    # the relative form also matched every code folder named data (web/src/demo/data was unreadable; 2026-12-06)
+    pin = lambda r: re.sub(r"^(\w+)\(\./([^*()]+)/\*\*\)$", lambda m: f"{m.group(1)}(/{(target.resolve() / m.group(2)).as_posix()}/**)", r)
+    kit.setdefault("permissions", {})["deny"] = [pin(r) for r in kit.get("permissions", {}).get("deny", [])]
     perms = mine.setdefault("permissions", {})
+    if perms.get("deny"):
+        pinned = {pin(r) for r in perms["deny"] if pin(r) != r}
+        perms["deny"] = [r for r in perms["deny"] if pin(r) == r] + [r for r in sorted(pinned) if r not in perms["deny"]]
     base_perms = base.get("permissions", {})
     for key in ("allow", "deny", "ask"):  # "ask" = the owner approves (promote, settings, rule files, kit scripts)
         cur = perms.setdefault(key, [])
@@ -767,9 +796,8 @@ def ask_no(question: str) -> bool:
     """A question whose safe answer is No; without a terminal it is No unless --force was given."""
     if "--force" in sys.argv:
         return True
-    if not sys.stdin.isatty():
-        return False
-    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    a = terminal_answer(f"{question} [y/N] ")
+    return a is not None and a.strip().lower() in ("y", "yes")
 
 
 def check_kit_match(target: pathlib.Path, upgrading: bool) -> None:

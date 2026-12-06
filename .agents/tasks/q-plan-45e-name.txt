@@ -1,0 +1,4 @@
+Question: The team tool filed your last yes under only one of the plan's two names. Approve the same unchanged plan again?
+1. Yes, approve - the last demo step starts; nothing in the plan has changed since your last yes.
+2. No, hold it - the last demo step waits; other work carries on.
+Recommended: 1 - it is the same plan you approved a few minutes ago, needed because of a team-tool naming flaw.

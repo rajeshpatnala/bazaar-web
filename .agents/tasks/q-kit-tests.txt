@@ -1,0 +1,4 @@
+Question: The team tool does not count its own test file as tests, so reviews of its fix cannot be saved. Correct that setting?
+1. Yes, correct it - I add the tool's test folder to the list of test files, then the reviews are saved.
+2. No, leave it - the team-tool fix stays unmerged, and so does the paper trading step waiting on it.
+Recommended: 1 - it is a one-line correction and removes no check; the tests ran and passed online.
