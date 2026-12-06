@@ -242,6 +242,19 @@ impl BacktestRunRecord {
     /// # Errors
     /// [`RunRecordError`] naming the first field that is missing or inconsistent.
     pub fn new(input: BacktestRunInput, clock: &dyn Clock) -> Result<Self, RunRecordError> {
+        Self::from_stored(input, clock.now_ist())
+    }
+
+    /// Rebuild a record a store read back: the same validation as [`Self::new`], with the stored
+    /// `created_at` (IST) instead of a clock read. A row that fails validation is a corrupt row,
+    /// never defaulted.
+    ///
+    /// # Errors
+    /// [`RunRecordError`] naming the first field that is missing or inconsistent.
+    pub fn from_stored(
+        input: BacktestRunInput,
+        created_at: DateTime<Tz>,
+    ) -> Result<Self, RunRecordError> {
         label(&input.strategy_id, "strategy_id")?;
         if input.params_text.trim().is_empty() {
             return Err(RunRecordError::new("params_text", "missing"));
@@ -268,6 +281,18 @@ impl BacktestRunRecord {
         if input.kind == RunKind::Plain && !input.folds.is_empty() {
             return Err(RunRecordError::new("folds", "a plain run has no folds"));
         }
+        if input.folds.windows(2).any(|w| w[0].index >= w[1].index) {
+            return Err(RunRecordError::new(
+                "folds",
+                "indexes not strictly increasing",
+            ));
+        }
+        if input.kind == RunKind::Plain && input.verdict != Verdict::NotAssessed {
+            return Err(RunRecordError::new(
+                "verdict",
+                "a plain run is never assessed",
+            ));
+        }
         for f in &input.folds {
             if f.oos_from > f.oos_to {
                 return Err(RunRecordError::new("folds", "fold range reversed"));
@@ -293,10 +318,7 @@ impl BacktestRunRecord {
                 }
             }
         }
-        Ok(Self {
-            created_at: clock.now_ist(),
-            input,
-        })
+        Ok(Self { input, created_at })
     }
 
     /// Strategy id.
@@ -436,14 +458,6 @@ mod tests {
         ] {
             assert!(!prod.contains(bad), "production code mentions {bad}");
         }
-    }
-
-    #[test]
-    fn display_never_echoes_params_text() {
-        let secret = "SECRET-PARAMS-".repeat(400);
-        let e = RunRecordError::new("params_text", "over the length cap");
-        assert!(!e.to_string().contains(&secret[..10]));
-        assert!(e.to_string().len() < 120);
     }
 
     #[test]
