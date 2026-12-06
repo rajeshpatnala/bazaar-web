@@ -1,18 +1,20 @@
-//! The HTTP base: allowlisted HTTPS `GET` only, no redirects, no proxy, no automatic retry,
-//! a timeout on every call and a cap on every body. Limits and hosts come from
-//! `data.toml [kite]`. Every call waits for a rate slot from the shared limiter; retry comes later.
+//! The HTTP base: allowlisted HTTPS `GET` only, no redirects, no proxy, a timeout on every call
+//! and a cap on every body. Limits and hosts come from `data.toml [kite]`. Every attempt waits
+//! for a rate slot from the shared limiter; a failed `GET` is retried only as `retry_decision`
+//! allows, at most `max_retries` times (the reqwest-level retry stays off).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bazaar_core::config::KiteSection;
 use bazaar_core::secret::Secret;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Url, redirect, retry};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::{Method, Url, redirect, retry};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::limiter::{Bucket, Limiter};
+use super::retry::{Backoff, category, parse_retry_after, retry_decision};
 use super::{ApiErrorType, KiteError};
 
 /// The credential goes only to hosts under this domain. Not in config, so config cannot widen it.
@@ -42,6 +44,7 @@ pub struct KiteClient {
     scheme: Scheme,
     max_bytes: u64,
     limiter: Arc<Limiter>,
+    backoff: Backoff,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +96,11 @@ impl KiteClient {
             allowed_hosts: config.allowed_hosts.clone(),
             scheme,
             max_bytes: config.max_response_bytes,
+            backoff: Backoff::new(
+                config.max_retries,
+                config.retry_base_ms,
+                config.retry_max_ms,
+            ),
             limiter: Limiter::new(
                 config.historical_per_sec,
                 config.default_per_sec,
@@ -156,32 +164,72 @@ impl KiteClient {
         let url = self.url(path, query)?;
         let auth = authorization(credentials)?;
         let bucket = Bucket::for_path(path);
-        // Wait for a rate slot; a full queue is refused here and nothing is sent.
-        if let Err(busy) = self.limiter.acquire(bucket).await {
+        let method = Method::GET;
+        let mut retry = 0_u32;
+        loop {
+            // Every attempt waits for a rate slot; a full queue is refused here, nothing is
+            // sent, and a refusal is never retried.
+            if let Err(busy) = self.limiter.acquire(bucket).await {
+                tracing::warn!(
+                    endpoint = bucket.label(),
+                    attempt = retry + 1,
+                    category = category(&busy),
+                    "kite call refused"
+                );
+                return Err(busy);
+            }
+            let (result, retry_after) = self.send_once(&method, &url, &auth).await;
+            let Err(error) = result else { return result };
+            if !retry_decision(&method, &error) {
+                return Err(error);
+            }
+            let Some(wait) = self.backoff.wait(retry, retry_after) else {
+                return Err(error);
+            };
             tracing::warn!(
                 endpoint = bucket.label(),
-                category = "busy",
-                "kite call refused"
+                attempt = retry + 1,
+                category = category(&error),
+                wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                "kite call will be retried"
             );
-            return Err(busy);
+            tokio::time::sleep(wait).await;
+            retry += 1;
         }
-        let response = self
+    }
+
+    /// One attempt; also the `Retry-After` the server sent, in whole seconds.
+    async fn send_once(
+        &self,
+        method: &Method,
+        url: &Url,
+        auth: &HeaderValue,
+    ) -> (Result<Vec<u8>, KiteError>, Option<Duration>) {
+        let sent = self
             .http
-            .get(url)
-            .header(AUTHORIZATION, auth)
+            .request(method.clone(), url.clone())
+            .header(AUTHORIZATION, auth.clone())
             .send()
-            .await
-            .map_err(|e| transport_error(&e))?;
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(e) => return (Err(transport_error(&e)), None),
+        };
         let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_retry_after);
         let body = self.read_capped(response).await;
         if status == 200 {
-            return body;
+            return (body, None);
         }
         // The status decides; an unreadable error body only loses the error type.
         let head = body.ok().and_then(|b| serde_json::from_slice(&b).ok());
         let wire = head.and_then(|h: Head| h.error_type);
         let kind = ApiErrorType::from_wire(wire.as_deref());
-        Err(KiteError::from_status(status, kind))
+        (Err(KiteError::from_status(status, kind)), retry_after)
     }
 
     /// `GET` a JSON endpoint and unwrap Kite's `{"status": "success", "data": ..}` envelope.
