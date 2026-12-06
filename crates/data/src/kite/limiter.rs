@@ -52,13 +52,23 @@ pub(super) struct Limiter {
     max_queued: usize,
 }
 
-/// Holds a waiting place; dropping it (a cancelled caller) frees the place. Its reserved slot
-/// stays used, so a cancelled caller leaves a small gap in the pacing.
-struct Place<'a>(&'a Mutex<Lane>);
+/// Holds a waiting place; dropping it (a cancelled caller) frees the place and, when it was the
+/// last slot reserved, gives the slot back so repeated cancels cannot push `next` ahead.
+/// A slot in the middle of the queue stays used (a small gap in the pacing).
+struct Place<'a> {
+    lane: &'a Mutex<Lane>,
+    slot: Instant,
+    /// Set once the caller has waited out its slot (the slot is then spent, not given back).
+    used: bool,
+}
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        lock(self.0).waiting -= 1;
+        let mut state = lock(self.lane);
+        state.waiting -= 1;
+        if !self.used && state.next == self.slot + state.interval {
+            state.next = self.slot;
+        }
     }
 }
 
@@ -96,13 +106,13 @@ impl Limiter {
 
     /// Wait for a slot. If `max_queued` callers already wait in this bucket, refuse at once
     /// with [`KiteError::Busy`]. Cancel-safe: a dropped caller frees its place and never sends.
-    /// A cancelled caller's reserved slot stays used (a small gap in the pacing).
+    /// A cancelled caller gives its slot back when it was the last one reserved.
     pub(super) async fn acquire(&self, bucket: Bucket) -> Result<(), KiteError> {
         let lane = match bucket {
             Bucket::Historical => &self.historical,
             Bucket::Default => &self.default,
         };
-        let (slot, place) = {
+        let (slot, mut place) = {
             let mut state = lock(lane);
             let now = Instant::now();
             if state.next <= now {
@@ -115,9 +125,17 @@ impl Limiter {
             let slot = state.next;
             state.next = slot + state.interval;
             state.waiting += 1;
-            (slot, Place(lane))
+            (
+                slot,
+                Place {
+                    lane,
+                    slot,
+                    used: false,
+                },
+            )
         };
         tokio::time::sleep_until(slot).await;
+        place.used = true;
         drop(place);
         Ok(())
     }

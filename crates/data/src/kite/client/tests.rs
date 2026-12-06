@@ -431,6 +431,8 @@ async fn ac34_busy_sends_nothing_and_clones_share_one_budget() {
     // The cancelled waiter never sends.
     waiter.abort();
     let _ = waiter.await;
+    // Wait past the cancelled call's slot: it must still not have sent.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("kite call refused"), "{text}");

@@ -34,6 +34,27 @@ async fn the_queue_is_bounded_and_a_dropped_caller_frees_its_place() {
     assert!(limiter.acquire(Bucket::Default).await.is_ok());
 }
 
+#[tokio::test(start_paused = true)]
+async fn repeated_cancels_do_not_push_the_next_slot_ahead() {
+    let limiter = Limiter::new(1, 1, 8).unwrap();
+    limiter.acquire(Bucket::Default).await.unwrap();
+    let start = Instant::now();
+    for _ in 0..5 {
+        let l = Arc::clone(&limiter);
+        let waiter = tokio::spawn(async move { l.acquire(Bucket::Default).await });
+        tokio::task::yield_now().await;
+        waiter.abort();
+        let _ = waiter.await;
+    }
+    limiter.acquire(Bucket::Default).await.unwrap();
+    // One interval (1.001 s) after the first call, not six.
+    assert!(
+        start.elapsed() <= Duration::from_millis(1002),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn zero_rate_or_queue_is_refused() {
     assert!(Limiter::new(0, 1, 1).is_err());
