@@ -457,3 +457,54 @@ async fn ac34_busy_sends_nothing_and_clones_share_one_budget() {
         assert!(!lower.contains(secret), "{secret}: {text}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn historical_call_waits_in_historical_bucket() {
+    let server = serve(ResponseTemplate::new(200).set_body_string(OK)).await;
+    let config = KiteSection {
+        historical_per_sec: 1,
+        default_per_sec: 1000,
+        max_queued_requests: 4,
+        ..local(&server.uri())
+    };
+    let client = KiteClient::build(&config, Scheme::LoopbackHttp).unwrap();
+    // The first historical slot is used; the call under test must wait for the next one.
+    client.limiter.acquire(Bucket::Historical).await.unwrap();
+    let waiting = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            let (api_key, access_token) = (Secret::new(KEY.into()), Secret::new(TOKEN.into()));
+            let credentials = KiteCredentials {
+                api_key: &api_key,
+                access_token: &access_token,
+            };
+            client
+                .get_bytes("/instruments/historical/1/day", &[], credentials)
+                .await
+        })
+    };
+    // Real time for a call that skipped the historical bucket to reach the socket; the paused
+    // clock does not move.
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        !waiting.is_finished(),
+        "historical call did not wait in the historical bucket"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    // A default-bucket slot between the two historical calls is not delayed.
+    let start = tokio::time::Instant::now();
+    client.limiter.acquire(Bucket::Default).await.unwrap();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    // The historical call is released after about one second (the 1 per second rate).
+    let start = tokio::time::Instant::now();
+    client.limiter.acquire(Bucket::Historical).await.unwrap();
+    assert!(
+        start.elapsed() >= Duration::from_millis(900),
+        "{:?}",
+        start.elapsed()
+    );
+    waiting.abort();
+}
