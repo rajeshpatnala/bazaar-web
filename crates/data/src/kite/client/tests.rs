@@ -499,21 +499,18 @@ async fn count(server: &MockServer) -> usize {
 }
 
 #[tokio::test]
-async fn retries_stop_at_max_retries_and_each_one_waits() {
-    let server = serve(ResponseTemplate::new(503)).await;
+async fn ac32_retries_429_then_gives_up() {
+    let server = serve(ResponseTemplate::new(429)).await;
     let start = std::time::Instant::now();
     let got = call(&retrying(&server.uri(), 3)).await;
-    assert!(
-        matches!(got, Err(KiteError::Upstream { status: 503, .. })),
-        "{got:?}"
-    );
+    assert!(matches!(got, Err(KiteError::RateLimited)), "{got:?}");
     assert_eq!(count(&server).await, 4);
     // 50 + 100 + 200 ms at least.
     assert!(start.elapsed() >= Duration::from_millis(350));
 }
 
 #[tokio::test]
-async fn a_final_answer_is_sent_once() {
+async fn ac32_login_required_not_retried() {
     for (status, body) in [
         (403, r#"{"status":"error","error_type":"TokenException"}"#),
         (400, ""),
@@ -531,7 +528,7 @@ async fn a_final_answer_is_sent_once() {
 }
 
 #[tokio::test]
-async fn retry_after_over_the_cap_gives_up_and_within_it_is_the_wait() {
+async fn ac32_retry_after_over_cap_gives_up() {
     let over = serve(ResponseTemplate::new(429).insert_header("Retry-After", "2")).await;
     assert_eq!(
         call(&retrying(&over.uri(), 3)).await,
@@ -571,4 +568,49 @@ async fn busy_refusal_log_has_attempt_number() {
         text.contains("attempt=1") && text.contains("category=\"busy\""),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn ac31_every_retry_attempt_waits_for_a_slot() {
+    let server = serve(ResponseTemplate::new(503)).await;
+    let config = KiteSection {
+        default_per_sec: 1,
+        max_retries: 1,
+        retry_base_ms: 50,
+        retry_max_ms: 1000,
+        ..local(&server.uri())
+    };
+    let client = KiteClient::build(&config, Scheme::LoopbackHttp).unwrap();
+    let start = std::time::Instant::now();
+    let _failed = call(&client).await.unwrap_err();
+    assert_eq!(count(&server).await, 2);
+    // The retry waits for the next slot (1 s), far past its own 50 ms backoff.
+    assert!(start.elapsed() >= Duration::from_millis(900));
+}
+
+#[tokio::test]
+async fn ac35_retry_log_has_no_secret() {
+    let server = serve(ResponseTemplate::new(503)).await;
+    let logs = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let _failed = call(&retrying(&server.uri(), 1)).await.unwrap_err();
+    drop(guard);
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("will be retried")
+            && text.contains("attempt=1")
+            && text.contains("category=\"upstream\"")
+            && text.contains("wait_ms=50"),
+        "{text}"
+    );
+    for secret in [KEY, TOKEN, "Authorization", "127.0.0.1"] {
+        assert!(!text.contains(secret), "{secret} in log: {text}");
+    }
 }

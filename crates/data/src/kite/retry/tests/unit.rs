@@ -10,7 +10,7 @@ fn ms(n: u64) -> Duration {
 }
 
 #[test]
-fn only_get_and_only_transient_errors_are_retried() {
+fn ac33_non_get_never_retried() {
     let upstream = |status| KiteError::Upstream {
         status,
         kind: ApiErrorType::Missing,
@@ -39,7 +39,7 @@ fn only_get_and_only_transient_errors_are_retried() {
 }
 
 #[test]
-fn backoff_doubles_is_capped_and_stops_at_max_retries() {
+fn ac32_backoff_doubles_and_is_capped_without_jitter() {
     let b = Backoff::new(5, 500, 3000);
     let waits: Vec<_> = (0..6).map(|r| b.wait(r, None)).collect();
     let want = [

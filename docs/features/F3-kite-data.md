@@ -36,12 +36,6 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - RISK-254-1: gate and exit quote reads in their own lane, never queued behind bulk calls: defer: slice 8 (quote_read_not_queued_behind_bulk_calls).
 - RISK-254-2: a Busy, rate-limited or over-timeout quote read maps to Unknown and blocks the gate naming the rule: defer: slice 8 (kite_busy_or_rate_limited_quote_blocks_gate_g15).
 - AC-31 client-level proof under the AC names: defer: slice 3c (ac31_paces_calls_to_config_rate, ac31_clones_share_one_budget).
-- AC-31 every retry attempt waits for a slot: defer: slice 3b (ac31_every_retry_attempt_waits_for_a_slot).
-- AC-32 bounded retry and backoff: defer: slice 3b (ac32_retries_429_then_gives_up, ac32_retry_after_over_cap_gives_up, ac32_login_required_not_retried).
-- AC-33 non-GET never retried, `retry_decision`, CR-186-2 closed: defer: slice 3b (ac33_non_get_never_retried).
-- AC-35 attempt number in the retry and refusal logs (CR-254-5): defer: slice 3b (busy_refusal_log_has_attempt_number, ac35_retry_log_has_no_secret).
-- AC-36 retry-cap, backoff-cap and no-retry guard proofs, and CR-186-2 removed from Deferred: defer: slice 3b (ac32_backoff_doubles_and_is_capped_without_jitter, ac33_non_get_never_retried).
-- CR-186-2 (nit, next slice): note on `a_failed_call_is_not_repeated` that it pins behaviour, not the `retry::never()` setting.
 - QUAN-254-7: the client test proves the held historical call is sent once the slot frees: defer: slice 3c (ac31_paces_calls_to_config_rate).
 
 ## History
