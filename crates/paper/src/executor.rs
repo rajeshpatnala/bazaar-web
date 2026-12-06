@@ -459,6 +459,7 @@ mod tests {
     struct Ledger {
         epochs: Arc<Mutex<Vec<Vec<LedgerEntry>>>>,
         events: Arc<Mutex<Vec<u32>>>,
+        audits: Arc<Mutex<Vec<bazaar_core::ports::AuditDraft>>>,
     }
     impl Ledger {
         /// Test hook: an event for an existing session (the forged lower-active case).
@@ -496,7 +497,7 @@ mod tests {
             &self,
             o: LedgerEntry,
             expected_tail: u64,
-            _: bazaar_core::ports::AuditDraft,
+            audit: bazaar_core::ports::AuditDraft,
             _: bazaar_core::ports::ChainFn,
         ) -> Result<u32, RepoError> {
             let mut g = lock(&self.epochs);
@@ -508,6 +509,7 @@ mod tests {
             }
             g.push(vec![o]);
             events.push(n);
+            lock(&self.audits).push(audit);
             Ok(n)
         }
     }
@@ -659,6 +661,70 @@ mod tests {
     fn sizes(l: &Ledger) -> (usize, usize) {
         let g = lock(&l.epochs);
         (g[0].len(), g[1].len())
+    }
+
+    /// RISK-246-4: a successful open records its `paper_reset` draft, a refused one nothing.
+    #[tokio::test]
+    async fn opening_a_session_records_one_reset_draft_and_a_refusal_none() {
+        let r = rig("100000").await;
+        {
+            let a = lock(&r.ledger.audits);
+            assert_eq!(a.len(), 1);
+            assert_eq!(a[0].kind, "paper_reset");
+        }
+        let draft = AuditDraft {
+            ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
+            actor: "t".into(),
+            kind: "paper_reset".into(),
+            payload: "{}".into(),
+        };
+        let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+        let refused = r
+            .ledger
+            .new_epoch(line(9, "opening", "1"), 1, draft, chain)
+            .await;
+        assert_eq!(refused, Err(RepoError::Conflict));
+        assert_eq!(lock(&r.ledger.audits).len(), 1, "refusal records nothing");
+        // Stale tail: the right next epoch id but a moved tail is the other Conflict branch.
+        let draft = AuditDraft {
+            ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
+            actor: "t".into(),
+            kind: "paper_reset".into(),
+            payload: "{}".into(),
+        };
+        let stale = r
+            .ledger
+            .new_epoch(line(2, "opening", "1"), 99, draft, chain)
+            .await;
+        assert_eq!(stale, Err(RepoError::Conflict));
+        assert_eq!(
+            lock(&r.ledger.audits).len(),
+            1,
+            "stale tail records nothing"
+        );
+        // Through the account: a reset its guard refuses leaves no draft either.
+        let acct = PaperAccount::new(
+            r.ledger.clone(),
+            Flat::default(),
+            r.clock.clone(),
+            d("100000"),
+        );
+        let req = crate::account::ResetRequest {
+            reason: crate::account::ResetReason::OwnerRequested,
+            actor: "test".into(),
+        };
+        let got = acct.reset(&req, &crate::account::RefuseAll).await;
+        assert_eq!(
+            got,
+            Err(crate::account::AccountError::ResetRefused(
+                crate::account::ResetRule::GuardUnavailable
+            ))
+        );
+        assert_eq!(
+            lock(&r.ledger.audits).len(),
+            1,
+            "refused reset records nothing"
+        );
     }
 
     /// AC-46 / AC-15: P#2 has the highest epoch, P#1 the latest event: reads follow P#1, an
