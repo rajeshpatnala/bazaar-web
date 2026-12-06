@@ -63,8 +63,7 @@ impl InstrumentHistory {
                 symbol: self
                     .snaps
                     .first()
-                    .map(|s| s.instrument.tradingsymbol.clone())
-                    .unwrap_or_default(),
+                    .map_or_else(String::new, |s| s.instrument.tradingsymbol.clone()),
                 on: t,
                 first: self.snaps.first().map(|s| s.fetched_on),
             }),
