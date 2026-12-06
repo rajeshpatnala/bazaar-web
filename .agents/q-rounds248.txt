@@ -1,0 +1,4 @@
+Question: The ideas-screen change is in review round 4, one more than the usual three. Allow round 4 and merge it?
+1. Yes, allow round 4 - the last fix was a one-line test check and every reviewer now approves.
+2. No, stop here - the change stays unmerged until we decide what to split or redo.
+Recommended: 1 - all reviewers approve and nothing risky remains.

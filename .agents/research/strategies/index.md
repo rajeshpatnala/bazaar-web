@@ -1,0 +1,87 @@
+# Indian-market trading strategies: research and analysis (market-strategist, 2026-12-04)
+
+**Main deliverable (owner scope change 2026-12-04): `daily-strategist.md`** (how the app should run a strategist every day). This file is its research input. **Critical review, priorities and usage plan: `trader-playbook.md` (2026-12-04), which re-ranks this shortlist.** Shortlist notes: `momentum-rank.md`, `trend-swing.md`, `turn-of-month-index.md`, `results-drift.md`, `insider-buy-follow.md`.
+Research lane only (owner request 2026-12-04): no app, config or spec change. **This is not investment advice and nothing here is SEBI-registered advice. No setup is certain; every one below loses money in some markets.**
+Account (config/risk.toml, read 2026-12-04): Rs 1,00,000 (paper), 1% risk = **Rs 1,000 per trade**, 3% daily loss = Rs 3,000, 6% weekly = Rs 6,000, max 3 open positions, max Rs 25,000 in one position (25%), Rs 25,000 per order (unverified).
+
+## 1. How to read this
+- **Evidence grades** (same as `docs/strategy/F8b-candidate-strategies.md`): **G1** exchange, index provider or regulator data; **G2** academic or working paper (venue quality not checked); **G3** backtest blog or vendor; **G4** influencer or promo, **unverified**. Most G2 findings below were read as abstracts or search summaries, not full papers: re-check before quoting a number anywhere.
+- **No performance figure here is ours.** Published figures are pre-cost unless stated, from other periods and on whole portfolios, not on a Rs 1 lakh account with 3 positions.
+- **Covered?** "F8" = specified in `docs/strategy/F8-first-strategies.md`; "F8b" = in `docs/strategy/F8b-candidate-strategies.md`; "new" = not in either.
+- **Costs used below** (from `config/charges.toml`, Zerodha page owner-pasted 2026-11-20; statutory rates not checked against circulars): delivery round trip on a Rs 25,000 position is about **Rs 71 (0.28%)** (STT 0.1% each side Rs 50, DP fee Rs 15.34 per sell, stamp Rs 3.75, exchange and GST about Rs 2); on Rs 10,000 about Rs 38 (0.38%). Intraday round trip on Rs 25,000 is about **Rs 27 (0.11%)**. Slippage comes on top. Tax: short-term gains on listed shares 20%, long-term 12.5% above Rs 1.25 lakh a year from 23 Jul 2024 (R12, secondary sources).
+
+### Rupee risk at the owner's limits (applies to every row)
+Shares = Rs 1,000 / (entry - stop), then capped at Rs 25,000 of stock. So **the cap binds whenever the stop is closer than 4% below entry**: a 2% stop on Rs 25,000 risks only about Rs 500 (+ about Rs 71 costs); a 5% stop allows Rs 20,000 for Rs 1,000. A gap through the stop can lose more than planned (a 10% gap on Rs 25,000 is Rs 2,500). Three full-risk trades open at once = Rs 3,000 = the daily limit, so one bad gap day can lock the account.
+
+## 2. Comparison table
+| # | Strategy | Family / timeframe | Covered? | Best regime | Worst regime | Data | Cost impact | Evidence (grade, source) | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Cross-sectional momentum, monthly rank | momentum / positional | F8b `momentum_rank` | market Up, steady | sharp reversals after a fall | daily OHLCV of a wide universe | low | G1 R4; G2 R3 (IIMA factor series, long-short, pre-cost) | **Shortlist 1**: study, then paper |
+| 2 | Trend swing: breakout or pullback in an uptrend | trend / swing days-weeks | F8 `donchian_breakout`, `trend_pullback` | stock Up, calm | Range (false breaks), crashes | daily OHLCV | low-medium | G2 weak for India (R16: short MA rules lose after costs); mostly non-India literature | **Shortlist 2**: paper-test via F9 |
+| 3 | Turn-of-the-month index hold | calendar / 4-6 days a month | **new** | any; strongest in small caps per R5 | event shocks near month-end | Nifty or ETF daily closes (official) | medium (12 round trips a year) | G2 R5: several India studies 2004-2023 | **Shortlist 3**: cheap falsification test |
+| 4 | Post-results drift (price-reaction proxy) | event / 20-40 days | F8b `results_drift` | stock Up after good results | weak market, results gaps | OHLCV + official results dates (new feed) | medium | G2 F8b S6 (Nifty 500, 2002-2017) | **Shortlist 4**: study, needs data |
+| 5 | Follow insider/promoter open-market buying | event / weeks | **new** | any; info-driven | crowded, small caps with thin trade | NSE/BSE PIT insider disclosures (official, new feed) | low-medium | G2 R6: several India studies, mostly pre-2015, effect strongest within about 1 month | **Shortlist 5**: study further |
+| 6 | 52-week-high proximity | momentum / swing | F8b `high52_leader` | stock Up | reversals | daily OHLCV | low | G2 F8b S7 | Study only as a variant of #1/#2 (overlap) |
+| 7 | Low-volatility stocks | defensive / monthly | F8b `low_vol_trend` | Range, falling markets | strong rallies | daily OHLCV | low | G2 conflicting (F8b S4) | Study further (mixed) |
+| 8 | Bollinger / short-term reversion in a range | reversion / days | F8 `bollinger_reversion` | stock Range, calm | breakdowns | daily OHLCV | **high** (small targets) | G2 mixed: overreaction after big monthly moves in large caps (R8) | Paper-test later via F9; costs decide |
+| 9 | Weekly/monthly loser reversal (buy the biggest fallers) | reversion / weeks | **new** (close to #8) | calm Range | real bad news, falling market | daily OHLCV | medium-high | G2 mixed R8 (momentum to 1 year, reversal long run) | Reject as separate; fold into #8 if ever |
+| 10 | Delivery-% confirmation | volume filter | F8b `delivery_confirm` | n/a | n/a | bhavcopy | none | G2 weak | Filter only; weight 0 until tested |
+| 11 | Index inclusion/exclusion trade | event / days | **new** | n/a | n/a | index notices | medium | G2 conflicting R7; the clean effect is on exclusions (needs shorting) | **Reject** |
+| 12 | Opening gap fill / gap-and-go | intraday | **new** | n/a | trend days | 1-5 min candles | high | none in India found; vendor claims only R9 (G3/G4, unverified) | **Reject** |
+| 13 | Opening-range breakout, VWAP, scalping | intraday | F8b `orb_index` stretch | trend day | chop | intraday candles | **high** | G1 outcomes R1: 71% of intraday traders lost in FY23, 80% of those with 500+ trades | **Reject for now** |
+| 14 | MA crossovers, Supertrend, RSI(2), candlesticks, VCP/NR7 chart patterns | technical | F8b reject list | n/a | Range | OHLCV | medium-high | G3/G4; R16 against short MAs | **Reject** (indicators may stay as inputs) |
+| 15 | Buyback tender arbitrage | event | **new** | n/a | n/a | filings | tax-driven | rules changed 3 times in 18 months R10; few offers | **Reject** for the app (outside use: tax-adviser question) |
+| 16 | Pairs, sector rotation, IPO listing flips | various | F8b reject (pairs, sector); IPO new | n/a | n/a | n/a | n/a | none gathered; pairs need overnight shorts | **Reject** |
+| 17 | Index SIP (long-term baseline) | investing / years | **new** (not a trading strategy) | all, over long periods | long bear markets | none | very low | G1 R11: over 10 years to Jun 2026 more than 70% of active funds trailed their index in every category | **Benchmark** every strategy must beat |
+
+## 3. Ranked shortlist (max 5) and why this order
+1. **Momentum rank** (F8b): the only idea with both an exchange index built on it and a long Indian academic factor series (R3, R4). Low trading, so costs matter least. Hard part: 3 positions instead of 30, and momentum crashes. File: `momentum-rank.md`.
+2. **Trend swing** (F8 breakout + pullback, treated as one family): already specified and being built; India-specific evidence is thin, so F9 decides. File: `trend-swing.md`.
+3. **Turn-of-the-month index** (new): several Indian studies agree; needs only index data; one ETF, no stock picking. Most likely to fail on costs and decay, which is why it is cheap and useful to test. File: `turn-of-month-index.md`.
+4. **Post-results drift** (F8b): good G2 study, but needs a results-date feed and has few trades a year. File: `results-drift.md`.
+5. **Insider/promoter buying follow** (new): official disclosure data, several G2 studies, but mostly pre-2015 and often all insiders, not promoters only. File: `insider-buy-follow.md`.
+
+## 4. Rejected (summary of reasons)
+Intraday of any kind (R1, costs, needs constant attention, a beginner's worst case); gap trading (no Indian evidence); index-inclusion trades (mixed, needs shorts, too few events for 30 trades); indicator-only systems and chart patterns (G3/G4, overfit risk); buyback arbitrage (tax rules unstable, few offers); pairs (needs overnight shorts); IPO flipping (allotment lottery, not a repeatable setup); averaging down, martingale, stop widening (hard rules G08/G09/G11); anything from Telegram/YouTube "90% accuracy" claims (G4, cannot be tested).
+
+## 5. Evidence and backtests still needed (before any "paper-test" becomes "trusted")
+House bar (F8 section 6, `bz-market-strategy` evidence bar): at least 30 out-of-sample trades (100 for Trusted), profit factor at least 1.3 and expectancy at least 0.1 R **after** costs and slippage, walk-forward with most windows profitable, parameters stable at +-20%, max drawdown at most 10% of capital, several stocks and sectors, trial count recorded. Extra for this list:
+- Test net of 20% short-term tax as well as pre-tax; test 2x slippage.
+- Compare every strategy with simply holding a Nifty 50 index fund over the same window (row 17). If it does not beat that after costs and tax, the effort is not worth it.
+- Momentum: survivorship-free universe (historical constituents); TOM: Nifty TRI vs price index and the ETF's tracking; results drift and insider follow: official event dates with the time of release (after-hours vs in-session), to avoid look-ahead.
+- Re-read the full G2 papers (only abstracts were read) and record sample, period, costs used.
+
+## 6. How the owner can use this outside the app (today, without code)
+- **Learn, don't trade yet.** Paper-trade by hand: write each idea's entry, stop and size in a notebook or spreadsheet **before** the trade, with rupee risk first. 30 written-down trades of one idea teach more than reading 30 strategies.
+- **Sizing by hand:** shares = Rs 1,000 / (entry - stop), never more than Rs 25,000 of stock; stop is placed with the broker at entry, never moved down.
+- **Momentum by hand (monthly):** NSE publishes the Nifty200 Momentum 30 constituents and factsheet (R4); watching that list monthly shows how momentum rotates, without trading it. Index funds on such factor indices exist; compare costs and drawdowns before considering them (this is not a product recommendation).
+- **Turn-of-month by hand:** note the Nifty close on the last 4 trading days and first 3 of each month in a sheet for 12 months; it costs nothing and shows whether the pattern exists now.
+- **Baseline:** if the owner wants market exposure meanwhile, a Nifty 50 index SIP is the low-effort comparison every strategy here must beat (R11). Tax and suitability questions go to a registered adviser or CA, not this team.
+- Stop rule outside the app as inside: 3 losing days in a row or Rs 3,000 down in a day means stop for the day.
+
+## 7. F&O: later phase only (not for this account now)
+- **Contract size alone rules it out.** SEBI raised the minimum index derivative contract value to Rs 15 lakh from Nov 2024 (R14, secondary); Nifty lot became 65 from the Dec 30, 2025 revision (R15). One futures lot is about 15 times the whole account; a 1% index move is about Rs 15,000, i.e. 15 times the per-trade risk.
+- **Outcomes:** SEBI FY26: 87.7% of individual F&O traders lost money; options made up 92% of losses; transaction costs pushed about 4.4 lakh more traders into net loss (R2). Costs rose again: STT on futures sales 0.02% to 0.05%, on option premium sales 0.10% to 0.15% from 1 Apr 2026 (R13).
+- **Calendar:** one weekly benchmark expiry per exchange since 20 Nov 2024; NSE expiries on Tuesday, BSE on Thursday from 1 Sep 2025 (R14). Stock lot sizes were revised again from 28 Oct 2026 (R15): always read lots from the instrument master.
+- **If ever:** only defined-risk option spreads (bull put / bear call, max loss known in rupees before entry, one lot only if max loss <= Rs 1,000), after cash strategies pass F9 and 3+ months of paper. Covered calls and protective puts need a full lot of stock (too big). Reject outright: naked selling, straddles/strangles, expiry-day option buying, futures for a Rs 1 lakh account (F8b reject list agrees).
+
+## 8. Long-term / SIP (brief)
+Not trading. Evidence for "most active funds trail the index over 10 years" is G1 (R11). Factor index funds (momentum, low-vol, quality) are long-term products with deep drawdowns (F8b S2b: momentum fund max DD about -30%). Long-term gains above Rs 1.25 lakh a year are taxed at 12.5% (R12). Suitability is a question for a SEBI-registered adviser.
+
+## Sources (accessed 2026-12-04; F8b's S1-S14 also apply)
+- R1 SEBI PR Jul 24, 2024 (intraday study FY23): https://www.sebi.gov.in/media-and-notifications/press-releases/jul-2024/sebi-study-finds-that-7-out-of-10-individual-intraday-traders-in-equity-cash-segment-make-losses_84948.html ; 80% for 500+ trades via https://www.business-standard.com/markets/news/7-in-10-intraday-traders-in-equity-cash-suffered-losses-in-fy23-sebi-study-124072400975_1.html
+- R2 SEBI FY26 F&O study (PR 50/2026): https://www.sebi.gov.in/sebi_data/attachdocs/aug-2026/1787233506209.pdf ; press https://www.businesstoday.in/markets/story/rs91685-cr-lost-88-of-individual-traders-lost-money-in-fy26-options-drove-92-of-losses-550474-2026-08-21 (PDF not parsed here)
+- R3 Agarwalla, Jacob, Varma, Four Factor Model in Indian Equities (IIMA WP): https://www.iima.ac.in/publication/four-factor-model-indian-equities-market ; https://web.iima.ac.in/~iffm/legacy/four-factors-India-90s-onwards-IIM-WP-Version-original-Sep13.pdf (momentum factor about 21.9% a year 1994-2014 per abstract summary, long-short, pre-cost; numbers garbled in summary, verify)
+- R4 NSE Indices momentum white paper: https://www.niftyindices.com/docs/default-source/indices/nifty200-momentum-30/momentum-strategy-whitepaper_2026.pdf
+- R5 Turn of month: https://rfb.ase.ro/Vol15-2023/dec2a.asp (Nifty 50, Sensex, small caps, 2007-2023) ; https://ideas.repec.org/a/sae/padigm/v11y2007i2p9-15.html ; https://econbiz.de/Record/an-empirical-study-of-calendar-anomalies-indian-stock-market-evidence-trivedi-jigna/10013211028 ; https://ideas.repec.org/a/sae/busper/v10y2022i1p9-26.html
+- R6 Insider trades India: https://nsearchives.nseindia.com/research/content/NSE-IGIDR_CG_RPaper_2015-16_WP4.pdf ; https://archives.nseindia.com/research/content/1718_BS1.pdf ; https://www.emerald.com/insight/content/doi/10.1108/AJAR-09-2020-0089/full/pdf ; https://papers.ssrn.com/abstract=3218060 (which finding belongs to which paper not checked)
+- R7 Index inclusion: https://ideas.repec.org/a/ids/afasfa/v5y2015i1p21-36.html ; https://ideas.repec.org/a/mth/ajfa88/v2y2010i2p55-80.html ; https://ideas.repec.org/a/sae/globus/v13y2012i1p39-50.html ; https://i-scholar.in/index.php/jcar/article/view/206932
+- R8 Reversal: https://ceeol.com/search/article-detail?id=1054639 ; https://nsearchives.nseindia.com/research/content/RP_2_Feb2012.pdf ; https://inderscience.com/info/inarticle.php?artid=132959 ; https://www.arxiv.org/pdf/2302.13245
+- R9 Gaps (no Indian study found): vendor https://www.niftytrader.in/gap-ups-gap-downs (unverified) ; US thesis https://www.utupub.fi/bitstreams/88057d2a-1ee8-4c05-9592-c535a21b502c/download
+- R10 Buyback tax: https://www.businesstoday.in/markets/story/buyback-tax-how-india-changed-the-rules-three-times-in-18-months-and-what-investors-need-to-know-553004-2026-09-03 ; https://vinodkothari.com/tag/union-budget-2026/ ; https://www.mstock.com/articles/income-tax-rules-buyback-shares-retail-investors (Apr 2026 change unverified against the Finance Act)
+- R11 SPIVA India mid-year 2026: https://www.spglobal.com/spdji/en/documents/spiva/spiva-india-scorecard-mid-year-2026.pdf ; https://www.spglobal.com/en/research-insights/special-reports/india-forward/reimagining-growth/active-fund-underperformance-india
+- R12 Capital gains (secondary): https://cleartax.in/s/ltcg-sale-stocks ; https://freefincal.com/wp-content/uploads/2024/08/Capital-Gains-Taxation-Rules-Ready-Reckoner.pdf
+- R13 STT F&O from Apr 1, 2026: https://www.businesstoday.in/markets/story/stt-hike-on-fo-trades-to-take-effect-from-april-1-trading-costs-to-rise-522428-2026-03-26 ; https://www.business-standard.com/markets/news/markets-fm-hikes-stt-on-fo-trades-surprise-move-126020100888_1.html
+- R14 Expiry rules: https://zerodha.com/z-connect/updates/sebis-new-rules-on-weekly-index-derivatives-expiry ; https://www.business-standard.com/markets/news/sebi-limits-equity-derivatives-expiry-to-tuesdays-and-thursdays-125052601285_1.html ; https://www.businesstoday.in/amp/markets/stocks/story/nse-receives-sebi-nod-for-tuesday-expiry-bse-thursday-480736-2025-06-17
+- R15 Lot sizes: https://zerodha.com/marketintel/bulletin/429705/revision-in-lot-size-of-index-derivative-contracts-from-december-30-2025 ; https://www.angelone.in/news/market-updates/nse-revises-lot-sizes-for-index-derivatives-from-december-2025-nifty-lot-size-to-reduce-to-65 ; stock lots from Oct 28, 2026: https://fyers.in/notice-board/revision-in-market-lot-sizes-for-stock-and-index-derivative-contracts-on-nse-and-bse
+- R16 Moving-average rules in India: https://www.researchgate.net/publication/267254777_Usefulness_of_Moving_Average_Based_Trading_Rules_in_India

@@ -149,35 +149,3 @@ open nit while merge-check refuses APPROVE WITH MINORS; the security reviewer ca
 
 What this shows: small, sequenced slices with the developer self-checking (pre-pr, checklists) cut the rounds from 8 to 2. The tests-first list was NOT in play on 3b, so these numbers do not prove the list; they prove small slice + pre-pr + minor-to-backlog policy. The tests-first/collaborative design (slice 4, restarted by the owner in a new session) is still untested; the earlier slice 4 attempt found, before any code, 7 list changes by the tester and 1 medium (serde error text could echo a secret) by the security reviewer on the tests.
 Kit gaps seen on 3b: (1) merge-check demands a tester branch/`take-tests` even when the tester adds nothing; an empty marker commit had to be made; (2) the envelope's saved code-review is not stored by the kit and the manager cannot save it, so a fresh reviewer had to re-save (cost one launch); (3) `just test-brief` prints ~20 unrelated slices' criteria; (4) the slice-ready hook blocks SendMessage when the text names a branch or `--feature LIVE`, even for a fix round; (5) `just deferred LIVE` says 28 findings "not in the feature record" (will block `just promote`); (6) no kit shortcut to update a PR branch that is behind develop; (7) the manager cannot remove worktrees (guard blocks it) and the kit cleaner keeps locked or recent ones.
-
-## Manager suggestions (2026-12-06)
-
-Communication
-- Open owner questions (two PR approvals today) wait on a one-word reply. Offer a short "approve both?" digest at session start, with one plain line each, so they clear in one message. Keep the one-question-at-a-time rule for real decisions.
-- Use plain words for the owner, not PR numbers or branch names. Say what the change gives him ("the demo shortcut").
-- End each milestone with a three-line "what you can see or try now" so the owner can judge progress by using the app.
-
-Working style
-- Owner said (2026-12-04) there is too much notes and kit upkeep and too little app work. Batch kit chores (exports, doctor fixes, memory tidy) into one short step per session, and only on request.
-- Run a recipe once and save its output to a file in the scratchpad, then read from the file. I ran export-kit twice today just to see the top of the output.
-- Kit health warning (missing data/ deny rules in .claude/settings.json) shows every session. Get the owner's one-time OK to fix it, or silence it, so it stops costing attention.
-
-Gaps to close
-- Approvals are the bottleneck: PRs wait on the owner while agents sit idle. Ask the owner for a standing weekly approval window, or let low-risk PRs (CI, docs, dev shortcuts) be approved in batch.
-- Stale memory: re-verify the memory index each month and drop entries the kit has since fixed.
-- Add a one-line "next 3 things" at the top of each session status, so the owner can redirect priorities early.
-
-## Kit improvements (2026-12-06, owner asked why approvals block him)
-- Approval tiers: owner-needed / tech-lead-decides / automatic (Dependabot minor+patch with CI green; CI, docs, dev-shortcut PRs after review). Owner decides and sets it in his own words.
-- Questions that hold nothing: remind once a day, not every session.
-- Worktree pile (23): run `just worktree-clean --old` after owner sees the dry run.
-- `just sync-base` refuses (local develop behind online by unmerged commits): owner action.
-- Fix known team-tool flaws in one batch (yes/no prompts in real terminal, plan OK store, PR 241 guard).
-
-## Keep working while the owner is offline (2026-12-06, owner)
-- Problem: when the owner says he is logging off, agents stop after a few minutes and wait for input. The manager only acts inside a running turn, so nothing starts the next item.
-- Wanted: keep pulling unblocked ROADMAP items (fresh development, exploration, research) until a real stop. Questions that hold nothing must not stall the team.
-- Manager habit: after every hand-back run `just next` and continue; park owner questions with `--holds` only on the affected work.
-- Real stops: budget OVER LIMIT, a money/risk/security decision, or nothing unblocked left (say so once).
-- Kit gap to fix: an "offline mode" the owner sets once ("I'm logging off until <time>") that keeps the manager looping (`/loop` self-paced or a scheduled run), shows a short summary on return, and lists what was done and what is parked. Slice 4 needs a new session; the loop should start it.
-- Approvals: owner to decide tiers (tech lead decides low-risk PRs and Dependabot bumps with CI green; owner keeps money/risk/security).

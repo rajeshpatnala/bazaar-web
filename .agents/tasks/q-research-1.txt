@@ -1,0 +1,5 @@
+Question: Should year one prove the app follows its rules, judged against a simple index fund, where doing no trade is fine?
+1. Yes, show weaker strategies plainly - a strategy that passes its tests but earns less than the index fund is shown honestly and watched.
+2. Yes, drop weaker strategies - anything earning less than the index fund fails outright, so fewer strategies survive.
+3. No, set income targets - the team cannot promise income, and targets tend to cause too much trading.
+Recommended: 1 - with Rs 1 lakh, even a good strategy may earn only a few thousand rupees a year, or nothing.

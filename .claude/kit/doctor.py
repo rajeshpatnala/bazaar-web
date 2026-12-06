@@ -7,6 +7,7 @@
 
 Never reads .env - it only checks that the file exists.
 """
+import datetime
 import json
 import re
 import os
@@ -64,6 +65,17 @@ def have(t: dict) -> bool:
 GUARDS_MIN = ("git_guard.py", "guard-secrets.sh")  # without a recorded kit settings file, at least these
 
 
+def pinned(rule: str, mine: list) -> bool:
+    """A kit rule for a top-level folder (`Read(./data/**)`) also counts when it is written for this repository's own
+    folder by absolute path (`Read(//Users/you/repo/data/**)`): that form matches only the real data/ folder, not every
+    code folder named data (2026-12-06; the warning showed every session)."""
+    m = re.fullmatch(r"(\w+)\(\./([^*()]+)/\*\*\)", rule)
+    if not m:
+        return False
+    want = f"{m.group(1)}(/{(ROOT.resolve() / m.group(2)).as_posix()}/**)"
+    return want in mine or any(re.fullmatch(rf"{m.group(1)}\(//.+/{re.escape(m.group(2))}/\*\*\)", r) for r in mine)
+
+
 def guard_problems(s: dict) -> list:
     """Every hook, deny rule and ask rule the kit shipped is still in settings.json, and every hook script exists
     (AUD-D-22): with a guard taken out, doctor says so instead of 'all checks passed'."""
@@ -83,7 +95,7 @@ def guard_problems(s: dict) -> list:
                 out.append(f"the {g} guard is not registered in .claude/settings.json")
     for key in ("deny", "ask"):
         mine = (s.get("permissions") or {}).get(key, [])
-        gone = [r for r in (kit or {}).get("permissions", {}).get(key, []) if r not in mine]
+        gone = [r for r in (kit or {}).get("permissions", {}).get(key, []) if r not in mine and not pinned(r, mine)]
         if gone:
             out.append(f"{key} rules the kit ships are missing from .claude/settings.json: {', '.join(gone[:6])}"
                        + (" ..." if len(gone) > 6 else ""))
@@ -287,11 +299,24 @@ def main() -> int:
         if n and not feats:
             notes.append(f"{n}+ feature commits but no feature records in docs/features/ - ask the manager to \"backfill the feature records\"")
 
+    # monthly: the agents' memory indexes still say what is true (owner, 2026-12-06: stale notes about fixed kit bugs)
+    mark = ROOT / ".agents" / "memory-checked"
+    if "--memory-checked" in sys.argv:
+        mark.write_text(datetime.date.today().isoformat() + "\n")
+    else:
+        try:
+            last = datetime.date.fromisoformat(mark.read_text().strip()) if mark.exists() else None
+        except ValueError:
+            last = None
+        if (ROOT / ".claude" / "agent-memory").is_dir() and (last is None or (datetime.date.today() - last).days >= 30):
+            notes.append("monthly memory check due: re-read each .claude/agent-memory/*/MEMORY.md, drop notes about "
+                         "problems the kit has since fixed, then `just doctor --memory-checked`")
+
     if QUIET:
         if problems or missing_req:
             cmd = "just doctor" if shutil.which("just") else "python3 .claude/kit/doctor.py"
             print("Kit health: " + "; ".join(problems) + f". Run `{cmd}` for fixes.")
-        backfill = [n for n in notes if any(k in n for k in ("backfill the feature records", "not committed yet", " KB; every agent", "still the template", "memory notebook"))]
+        backfill = [n for n in notes if any(k in n for k in ("backfill the feature records", "monthly memory check", "not committed yet", " KB; every agent", "still the template", "memory notebook"))]
         for n in backfill:
             print("Kit note: " + n + ".")
         return 1 if problems else 0

@@ -1,0 +1,2 @@
+2026-12-06T19:18	feat/LIVE-s3b-kite-retry	feat/LIVE-s3a-kite-limiter	conflict	crates/data/src/kite/client/tests.rs,docs/features/F3-kite-data.md
+2026-12-06T19:21	feat/LIVE-s3b-kite-retry	feat/LIVE-s3a-kite-limiter	changed	crates/data/src/kite/client/tests.rs,docs/features/F3-kite-data.md

@@ -149,3 +149,5 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-06 owner answered Q109: The plan's criteria were relabelled by slice (12 labels only, no wording changed). OK the plan again so Kite slice 3a can finish? -> yes
 - 2026-12-06 owner answered Q110: The Kite limiter fix now needs a final re-check of its last two small commits. This is round 8 (limit 3). May it go ahead? -> yes
 - 2026-12-06 owner answered Q111: Do you approve the live-data plan as it stands now, so slice work can be merged under it? -> yes
+- 2026-12-06 owner answered Q112: Do you approve the CI settings change (no stored git credentials, 3-day wait on cargo updates)? -> yes
+- 2026-12-06 owner answered Q113: Do you approve the demo shortcut (`just demo-dev`) that lets you see the app on invented demo data? -> yes

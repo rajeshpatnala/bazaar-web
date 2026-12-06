@@ -3,6 +3,8 @@ updates:
   - package-ecosystem: cargo
     directory: "/"
     schedule: { interval: weekly }
+    # wait for new crate releases to age before proposing them (SEC-192-2); npm has the same 24h in web/pnpm-workspace.yaml
+    cooldown: { default-days: 3 }
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
