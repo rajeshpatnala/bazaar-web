@@ -6782,6 +6782,8 @@ class LeanReviewTests(GuardBase):
         self.assertFalse(kit.review_approves("risk.md", wm, [r("high", "defer: backlog (owner Q1)")], [], ok))
         self.assertFalse(kit.review_approves("risk.md", wm, owned, ["RISK-1"], ok))
         self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", owned, [], ("PASS",)))
+        # a safety row in a code-review file (a verdict kind) is never set aside this way, owner answer or not
+        self.assertFalse(kit.review_approves("code-review.md", wm, owned, [], ("APPROVE",)))
         # a SEC- id never passes in a risk file, even when the owner answered
         qs["Q1"]["meta"]["findings"] = "RISK-1;SEC-1"
         self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q1)", i="SEC-1")], [], ok))
