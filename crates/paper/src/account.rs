@@ -393,13 +393,14 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         } else {
             LedgerKind::Sell
         };
+        // Built in stored order, so the timestamps never run backwards.
+        let charge = self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id));
         let mut trade = self.entry(epoch, tk, trade, Some(b.ref_id));
         trade.fill = Some(LedgerFill {
             symbol: b.symbol.clone(),
             qty: b.qty,
             product: b.product.clone(),
         });
-        let charge = self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id));
         let lines = vec![charge, trade];
         self.repo.append_many(lines).await?;
         self.balances().await
@@ -668,6 +669,31 @@ mod tests {
         );
         assert_eq!((repo.tail(), repo.audits.lock().unwrap().len()), (tail, 2));
         assert_eq!(open(3, tail).await, Ok(3));
+    }
+
+    /// Each read is one second after the last.
+    struct Ticking(Arc<FakeClock>);
+    impl Clock for Ticking {
+        fn now_ist(&self) -> chrono::DateTime<chrono_tz::Tz> {
+            self.0.advance(chrono::Duration::seconds(1));
+            self.0.now_ist()
+        }
+    }
+
+    #[tokio::test]
+    async fn fill_lines_are_stamped_in_the_order_they_are_stored() {
+        let repo = Arc::new(FakeRepo::default());
+        let ch = FakeCharges {
+            base: Some(d("20")),
+            per_unit: Decimal::ZERO,
+        };
+        let ticking = Arc::new(Ticking(clock()));
+        let a = PaperAccount::new(Shared(repo.clone()), ch, ticking, d("10000"));
+        open(&a).await;
+        a.apply_fill(&fill(true, 10, "100")).await.unwrap();
+        let lines = repo.lines(0);
+        assert_eq!((&*lines[1].kind, &*lines[2].kind), ("charge", "buy"));
+        assert!(lines[1].ts_ist_rfc3339 < lines[2].ts_ist_rfc3339);
     }
 
     #[tokio::test]
