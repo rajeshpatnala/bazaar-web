@@ -5,8 +5,7 @@
 import { delay, getResponse, HttpHandler, http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
 import { problemFixture } from "../mocks/handlers";
-import { demoIdeasLogin, demoIdeasNoScan } from "./samples/ideas";
-import { demoOverviewLogin } from "./samples/overview";
+import { demoIdeasLogin, demoIdeasNoScan, demoOverviewLogin } from "./handlers";
 import type { Scenario } from "./scenarioChoice";
 
 export { activeScenario, parseScenario, SCENARIOS, switchScenario } from "./scenarioChoice";

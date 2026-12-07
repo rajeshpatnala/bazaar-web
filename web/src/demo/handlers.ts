@@ -14,6 +14,10 @@ import { demoIdeaList, demoIdeas } from "./samples/ideas";
 import { demoOverview } from "./samples/overview";
 import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
 
+// The scenario bodies reach `scenario.ts` through here: the samples have one importer (AC-452).
+export { demoIdeasLogin, demoIdeasNoScan } from "./samples/ideas";
+export { demoOverviewLogin } from "./samples/overview";
+
 type S = components["schemas"];
 
 const problem = (body: S["Problem"]) =>
