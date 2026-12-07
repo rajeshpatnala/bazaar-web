@@ -7,7 +7,7 @@ import { DELAY_REASON } from "./test/checkers";
 import { type Json } from "./test/demo";
 import { card, json, openDemo, text } from "./test/screens";
 
-const SYMBOLS = ["RELIANCE", "HDFCBANK", "INFY", "HINDUNILVR", "MARUTI"];
+const SYMBOLS = ["RELIANCE", "HDFCBANK", "INFY", "HINDUNILVR", "MARUTI", "TCS"];
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -63,6 +63,7 @@ describe("slice 45d demo screens", () => {
     let delayed = 0;
     let passed = 0;
     for (const idea of await ideas()) {
+      if (idea.blocked) continue; // a blocked idea has no Review button (AC-351)
       const dialog = await review(user, idea.symbol);
       expect(text(figure(dialog, "Instrument")), idea.symbol).toContain(
         `${idea.symbol} (${idea.side === "buy" ? "Buy" : "Sell"})`,

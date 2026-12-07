@@ -2,7 +2,7 @@
  * Which demo scenario `?demo=` chose. The shell's banner imports this in every build, so it imports nothing.
  * The choice lives in the URL and in this module's memory only.
  */
-export const SCENARIOS = ["normal", "slow", "fail", "stale", "expire"] as const;
+export const SCENARIOS = ["normal", "slow", "fail", "stale", "expire", "login", "unavailable"] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
 /** Exact match only. Empty, unrecognised or repeated is normal and flagged; the raw value is not kept. */
