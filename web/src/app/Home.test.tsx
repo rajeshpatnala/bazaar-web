@@ -86,6 +86,7 @@ describe("Home overview", () => {
     ["capital reason with a line break", { capital: null, unknown_reasons: { capital: "one\ntwo" } }],
     ["day_pnl reason with a control character", { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } }],
     ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2028)) } }],
+    ["day_pnl reason with a paragraph separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2029)) } }],
     ["capital reason of only U+200B", { capital: null, unknown_reasons: { capital: "\u200B" } }],
     ["capital reason of only U+2060", { capital: null, unknown_reasons: { capital: "\u2060" } }],
     ["capital reason of only U+00AD", { capital: null, unknown_reasons: { capital: "\u00AD" } }],
