@@ -1,7 +1,8 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
+import { overviewQuery } from "../features/overview/queries";
 import { overviewFixture } from "../mocks/account";
 import { server } from "../mocks/server";
 import { DISCLAIMER } from "../shared/disclaimer";
@@ -80,12 +81,28 @@ describe("Home overview", () => {
     ["signed capital", { capital: "-1.00" }],
     ["capital reason with a line break", { capital: null, unknown_reasons: { capital: "one\ntwo" } }],
     ["day_pnl reason with a control character", { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } }],
-    ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: "one two" } }],
+    ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2028)) } }],
   ])("overview_unknown_without_reason_rejected: %s", async (_n, patch) => {
     server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })));
     renderApp({ route: "/" });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the overview.");
   });
+
+  it("overview_refused_card_stays_gone: a later failure of another kind does not bring the old figures back", async () => {
+    const { client } = renderApp({ route: "/" });
+    const refetch = () => act(() => client.invalidateQueries({ queryKey: overviewQuery.queryKey }));
+    expect(await screen.findByText("-₹350.00")).toBeInTheDocument();
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, day_pnl: null })));
+    await refetch();
+    await waitFor(() => expect(screen.queryByText("-₹350.00")).toBeNull(), { timeout: 10_000 });
+    server.use(http.get("/api/v1/overview", () => new HttpResponse(null, { status: 503 })));
+    await refetch();
+    await waitFor(() => expect(client.getQueryState(overviewQuery.queryKey)?.error).toMatchObject({ status: 503 }), {
+      timeout: 10_000,
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load the overview.");
+    expect(screen.queryByText("-₹350.00")).toBeNull();
+  }, 30_000);
 
   it("loading state shows first", async () => {
     renderApp({ route: "/" });

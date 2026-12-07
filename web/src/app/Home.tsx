@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { ApiError } from "../api/client";
 import { overviewQuery } from "../features/overview/queries";
 import { formatIstIso } from "../shared/lib/format-ist";
 import { Card } from "../shared/ui/Card";
@@ -20,9 +19,9 @@ function Unknown({ reason }: { reason: string | undefined }) {
 /** Home screen: the account overview from the server, with loading, error, empty and data-delayed states. */
 export function Home() {
   const query = useQuery(overviewQuery);
-  // A refused answer takes the earlier card with it: no old figure stands in for one the server no longer vouches for.
-  const refused = query.error instanceof ApiError && query.error.code === "bad_shape";
-  const overview = refused ? undefined : query.data;
+  // Any failed read takes the earlier card with it, until a good answer: no old figure stands in for a refused one,
+  // and a later failure of another kind cannot bring it back.
+  const overview = query.isError ? undefined : query.data;
   // PROVISIONAL until BZ-509: the practice label shows only when the server says "paper".
   const isPaper = overview?.execution_mode === "paper";
   return (
