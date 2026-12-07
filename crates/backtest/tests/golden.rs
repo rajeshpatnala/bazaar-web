@@ -16,12 +16,16 @@ use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutp
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::provenance::{ChargesEvidence, ProvenanceInputs, RunKind, build};
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, split, walk_forward_gated};
-use bazaar_backtest::{BacktestConfig, CostModel, EvidenceLabel, HistoryPolicy, Product};
+use bazaar_backtest::{
+    BacktestConfig, BacktestError, CostModel, EvidenceLabel, HistoryPolicy, InstrumentHistory,
+    Product,
+};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig};
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_regime::{Fact, RegimeFit, RegimeState};
 use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
 use bazaar_risk::rules::inputs::EventFlags;
@@ -172,9 +176,18 @@ impl EntryPolicy for ApproveAll {
     }
 }
 
+/// One snapshot dated on the first bar covers the whole run (F9E AC-7).
+fn history_from(inst: &Instrument, on: NaiveDate) -> InstrumentHistory {
+    InstrumentHistory::single(InstrumentSnapshot {
+        fetched_on: on,
+        instrument: inst.clone(),
+    })
+    .unwrap()
+}
+
 struct Env {
     cal: MarketCalendar,
-    inst: Instrument,
+    history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
     limits: EffectiveLimits,
@@ -182,21 +195,25 @@ struct Env {
 
 fn env() -> Env {
     let risk = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
+    let first_bar = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
     Env {
         cal: MarketCalendar::from_config(&config::load::<CalendarConfig>(&dir()).unwrap()),
-        inst: Instrument {
-            instrument_token: 7,
-            exchange_token: 7,
-            tradingsymbol: "ABC".into(),
-            name: "ABC".into(),
-            exchange: Exchange::parse("NSE"),
-            instrument_type: InstrumentType::parse("EQ"),
-            segment: "NSE".into(),
-            expiry: None,
-            strike: None,
-            tick_size: d("0.05"),
-            lot_size: 1,
-        },
+        history: history_from(
+            &Instrument {
+                instrument_token: 7,
+                exchange_token: 7,
+                tradingsymbol: "ABC".into(),
+                name: "ABC".into(),
+                exchange: Exchange::parse("NSE"),
+                instrument_type: InstrumentType::parse("EQ"),
+                segment: "NSE".into(),
+                expiry: None,
+                strike: None,
+                tick_size: d("0.05"),
+                lot_size: 1,
+            },
+            first_bar,
+        ),
         cfg: BacktestConfig::load(&dir()).unwrap(),
         charges: config::load::<ChargesConfig>(&dir()).unwrap(),
         limits: GateConfig::from_toml_str(&risk)
@@ -220,7 +237,7 @@ fn model(e: &Env) -> CostModel<'_> {
 fn spec<'a>(e: &'a Env, bars: &'a [Candle], warmup: usize) -> RunSpec<'a> {
     RunSpec {
         bars,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: model(e),
@@ -330,8 +347,10 @@ fn ac6_provenance_carries_hashes_charges_range_data_range_and_trials() {
         trials: &e.cfg.trials,
         kind: RunKind::Plain,
         charges_used: used,
+        snapshot_dates: &out.snapshot_dates,
     })
     .unwrap();
+    assert_eq!(p.snapshot_dates, vec![from]);
     assert_eq!(p.config_hashes["backtest.toml"].len(), 64);
     assert!(!p.no_charges_levied && !p.costs_approximate);
     assert!(p.charges_verified_from.unwrap() <= p.charges_verified_to.unwrap());
@@ -523,5 +542,90 @@ fn ac6_cost_sensitivity_doubling_slippage_lowers_net_and_keeps_the_trades() {
                 assert!(f.charges.total().unwrap() > Decimal::ZERO);
             }
         }
+    }
+}
+
+/// AC-7: the same row repeated on later dates changes no number.
+#[test]
+fn ac7_repeating_the_same_row_on_later_dates_changes_no_number() {
+    let e = env();
+    let bars = candles(120);
+    let base = exec(&e, &bars, 5);
+    let row = e.history.as_of(bars[0].close_time().date_naive()).unwrap();
+    let snaps = [0, 40, 41, 90]
+        .map(|i| InstrumentSnapshot {
+            fetched_on: bars[i].close_time().date_naive(),
+            instrument: row.clone(),
+        })
+        .to_vec();
+    let history = InstrumentHistory::new(snaps).unwrap();
+    let s = RunSpec {
+        history: &history,
+        ..spec(&e, &bars, 0)
+    };
+    let out = run(&s, &mut every(5), &regimes(&bars), &mut ApproveAll).unwrap();
+    assert!(out.lot_skips.is_empty());
+    assert_eq!(out.trades, base.trades);
+    assert_eq!(out.equity, base.equity);
+    assert_eq!(out.skipped, base.skipped);
+}
+
+/// AC-6: a walk-forward window that decides before the first snapshot fails the whole
+/// walk-forward, in-sample or out-of-sample; warm-up history before it needs none.
+#[test]
+fn ac6_walk_forward_missing_snapshot_is_error() {
+    let e = env();
+    let bars = candles(1500);
+    let sets = ["n=5", "n=3"].map(|p| ParamSet {
+        id: "every".into(),
+        params: p.into(),
+    });
+    let p = WfParams {
+        capital: d("100000"),
+        sets: &sets,
+        cost: model(&e),
+    };
+    let row = e.history.as_of(bars[0].close_time().date_naive()).unwrap();
+    let late = NaiveDate::from_ymd_opt(2099, 1, 1).unwrap();
+    // `starve` picks the window kind whose history starts too late; `None` dates every window's
+    // only snapshot on its first decision bar, so its warm-up bars have none.
+    let walk = |starve: Option<Window>| {
+        let failed_on = RefCell::new(None);
+        let out = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, _| {
+            let on = b.with_history()[b.warmup()].close_time().date_naive();
+            let from = if starve == Some(w) {
+                failed_on.borrow_mut().get_or_insert(on);
+                late
+            } else {
+                on
+            };
+            let history = history_from(row, from);
+            let s = RunSpec {
+                history: &history,
+                ..spec(&e, b.with_history(), b.warmup())
+            };
+            run(
+                &s,
+                &mut every([5, 3][c]),
+                &regimes(b.with_history()),
+                &mut ApproveAll,
+            )
+        });
+        (out, failed_on.into_inner())
+    };
+    let (ok, _) = walk(None);
+    let (res, _) = ok.unwrap();
+    assert_eq!((res.pooled.trades, res.pooled.net_pnl), (80, d("-7725.57")));
+    for kind in [Window::InSample, Window::OutOfSample] {
+        let (out, on) = walk(Some(kind));
+        assert_eq!(
+            out.map(|_| ()).unwrap_err(),
+            BacktestError::NoInstrumentSnapshot {
+                symbol: "ABC".into(),
+                on: on.unwrap(),
+                first: Some(late),
+            },
+            "{kind:?}"
+        );
     }
 }
