@@ -17,7 +17,7 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -207,15 +207,27 @@ async fn ac43_corrupt_token_file_is_error_not_repaired() {
     // unreadable (mode 0000 is narrower than 0600, so only the read itself fails)
     if modes_enforced() {
         let env = fresh();
-        put(&env.dir, TOKEN_FILE, &token_json(TOKEN, EXPIRY_TEXT), 0o000);
-        let before = snapshot(&env.dir);
+        let body = token_json(TOKEN, EXPIRY_TEXT);
+        let p = put(&env.dir, TOKEN_FILE, &body, 0o000);
+        // `snapshot` reads bytes, which a 0000 file refuses: compare metadata only here.
+        let stat = || {
+            let m = fs::symlink_metadata(&p).unwrap();
+            (m.mode(), m.ino(), m.len(), m.modified().unwrap())
+        };
+        let before = stat();
         assert_eq!(
             store(&env.dir).load().await.err(),
             Some(TokenError::Unavailable),
             "unreadable"
         );
-        assert_eq!(snapshot(&env.dir), before);
-        chmod(&env.dir.join(TOKEN_FILE), 0o600);
+        assert_eq!(stat(), before, "unreadable: mode, file or mtime changed");
+        let listing: Vec<_> = fs::read_dir(&env.dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(listing, [TOKEN_FILE], "unreadable: listing changed");
+        chmod(&p, 0o600);
+        assert_eq!(fs::read(&p).unwrap(), body, "unreadable: bytes changed");
     }
 }
 
