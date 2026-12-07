@@ -44,6 +44,7 @@ fn entry(epoch: u32, kind: &str) -> LedgerEntry {
         amount: 100_000.into(),
         ref_id: None,
         ts_ist_rfc3339: TS.into(),
+        fill: None,
     }
 }
 
