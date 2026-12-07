@@ -58,7 +58,10 @@ describe("slice 35a demo data (AC-356)", () => {
       expect(Number.isInteger(i.quantity) && i.quantity >= 1, i.id).toBe(true);
       expect(i.max_loss, i.id).toMatch(MONEY);
     }
-    expect((await get("/api/v1/overview")).ideas_today).toBe(ideas.length);
+    const overview = await get("/api/v1/overview");
+    expect(overview.ideas_today).toBe(ideas.length);
+    expect(ideas).toHaveLength(6);
+    for (const k of ["capital", "day_pnl"]) expect(overview[k], k).toMatch(MONEY);
   });
 
   it("ac356 demo_blocked_idea_unsized: its paper-preview is a 404 not_found Problem with its own detail", async () => {
