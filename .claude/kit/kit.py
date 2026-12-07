@@ -5699,11 +5699,11 @@ def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: t
             # a safety domain review (risk) may carry a minor/nit only when the feature's kit backlog holds that id
             # (a text-only `defer: backlog` in the cell is not enough); security and tests files never do
             if backlog_ids is None:
-                backlog_ids = {x["id"] for x in backlog_items(feature)} if feature else set()
+                backlog_ids = {(x["id"], x["issue"].strip()) for x in backlog_items(feature)} if feature else set()
             if verdict_kind(fname) or pathlib.Path(fname).stem.startswith(("security", "tests")) \
                     or str(r.get("id", "")).upper().startswith("SEC-") \
                     or r.get("severity", "").lower() not in ("minor", "low", "nit") \
-                    or r.get("id", "") not in backlog_ids:
+                    or (r.get("id", ""), r.get("issue", "").strip()) not in backlog_ids:  # id and issue: ids repeat across slices
                 return False
         elif not dec:
             return False
