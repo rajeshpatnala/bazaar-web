@@ -202,7 +202,7 @@ fn ac41_missing_dir_unreadable_exec_and_narrow_modes() {
         good_pair(&env);
         chmod(&env.dir.join(KEY_FILE), 0o000);
         let err = read_credentials(&env.dir).expect_err("0000 file must refuse");
-        assert_eq!(err.kind(), K::Io, "{err}");
+        assert_eq!(err.kind(), K::Unreadable, "{err}");
         assert_eq!(err.file(), KEY_FILE, "{err}");
         assert!(!format!("{err} | {err:?}").contains(KEY));
         chmod(&env.dir.join(KEY_FILE), 0o600);
@@ -212,14 +212,19 @@ fn ac41_missing_dir_unreadable_exec_and_narrow_modes() {
 /// A credential that is not text, or not a regular file, is refused with its own rule and the
 /// bytes never appear in the error.
 #[test]
-fn ac41_non_utf8_or_directory_credential_refused() {
-    let env = fresh();
-    good_pair(&env);
-    let mut body = SECRET.as_bytes().to_vec();
-    body.extend_from_slice(b"\xff\xfe");
-    put(&env.dir, SECRET_FILE, &body, 0o600);
-    refused(&env, K::NotUtf8, SECRET_FILE);
+fn ac41_non_utf8_credential_refused() {
+    for (file, value) in [(KEY_FILE, KEY), (SECRET_FILE, SECRET)] {
+        let env = fresh();
+        good_pair(&env);
+        let mut body = value.as_bytes().to_vec();
+        body.extend_from_slice(b"\xff\xfe");
+        put(&env.dir, file, &body, 0o600);
+        refused(&env, K::NotUtf8, file); // no lossy decode, no echo
+    }
+}
 
+#[test]
+fn ac41_directory_credential_refused() {
     let env = fresh();
     good_pair(&env);
     fs::remove_file(env.dir.join(KEY_FILE)).unwrap();

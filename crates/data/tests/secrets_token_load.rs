@@ -405,12 +405,39 @@ async fn ac44_expiry_judged_each_load() {
     assert!(s.load().await.unwrap().is_none());
 }
 
+/// Size cap boundary: valid JSON of exactly 4096 bytes loads; one byte more is `too_large`.
+#[tokio::test]
+async fn ac43_token_size_boundary() {
+    let env = fresh();
+    let mut body = token_json(TOKEN, EXPIRY_TEXT);
+    body.resize(4096, b' ');
+    put(&env.dir, TOKEN_FILE, &body, 0o600);
+    let t = store(&env.dir)
+        .load()
+        .await
+        .unwrap()
+        .expect("4096 bytes must load");
+    assert_eq!(t.secret().expose(), TOKEN);
+
+    body.push(b' ');
+    put(&env.dir, TOKEN_FILE, &body, 0o600);
+    let before = snapshot(&env.dir);
+    let (sink, _g) = capture_logs();
+    assert_eq!(
+        store(&env.dir).load().await.err(),
+        Some(TokenError::Corrupt)
+    );
+    assert_one_rule(&sink, "too_large", "4097 bytes");
+    assert_eq!(snapshot(&env.dir), before);
+}
+
 /// No wall-clock read in the store's own (non-test) source.
 #[test]
 fn ac44_store_source_has_no_wall_clock() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/secrets.rs");
     let src = fs::read_to_string(path).expect("crates/data/src/secrets.rs must exist");
-    let code = src.split("#[cfg(test)]").next().unwrap();
+    // cut at the test module only: a test seam's own cfg(test) must not hide the code after it
+    let code = src.split("#[cfg(test)]\nmod tests").next().unwrap();
     for banned in [
         "SystemTime",
         "Utc::now",

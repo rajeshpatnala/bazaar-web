@@ -455,7 +455,7 @@ async fn ac42_save_refusals_name_their_rule_in_the_log() {
 /// The secrets directory is a symlink to a good directory: save refuses it (rule `symlink`) and
 /// writes nothing into the target.
 #[tokio::test]
-async fn ac42_symlinked_dir_save_refused() {
+async fn ac42_save_symlinked_dir_refused() {
     let env = fresh();
     put(
         &env.dir,
