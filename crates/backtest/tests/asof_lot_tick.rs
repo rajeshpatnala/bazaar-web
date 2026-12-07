@@ -202,6 +202,8 @@ struct Fire {
     levels: Levels,
     exit_on: Option<usize>,
     tighten: Option<(usize, &'static str)>,
+    /// Days the signal's bar time is stamped before its bar.
+    backdate: u64,
 }
 
 fn fire(at: usize, levels: Levels) -> Fire {
@@ -222,6 +224,7 @@ fn fire(at: usize, levels: Levels) -> Fire {
         levels,
         exit_on: None,
         tighten: None,
+        backdate: 0,
     }
 }
 
@@ -249,7 +252,7 @@ impl Strategy for Fire {
             instrument_token: 7,
             strategy_version: 1,
             params_hash: "h".into(),
-            signal_bar_time: at,
+            signal_bar_time: at - Days::new(self.backdate),
             entry_low: d(l.low),
             entry_high: high,
             stop,
@@ -843,7 +846,8 @@ fn ac38_single_builds_a_strict_one_row_history() {
 
 /// Stop 38.05 is on the signal bar's 0.05 grid and off the fill bar's 0.10 grid: the order rests
 /// at 38.00, so risk and R are booked against 38.00, not the nearest tick 38.10.
-fn assert_risk_is_booked_against_the_resting_stop() {
+#[test]
+fn ac37_booked_risk_uses_the_resting_stop_when_the_fill_tick_moves_it_off_grid() {
     let r = rig(&[LOW, LOW, LOW, ["39.00", "39.20", "37.50", "38.00"], LOW]);
     let h = history(&[(r.day(0), "0.05", 1), (r.day(2), "0.10", 1)]);
     let levels = Levels {
@@ -861,51 +865,20 @@ fn assert_risk_is_booked_against_the_resting_stop() {
 }
 
 #[test]
-fn ac37_booked_risk_uses_the_resting_stop_when_the_fill_tick_moves_it_off_grid() {
-    assert_risk_is_booked_against_the_resting_stop();
-}
-
-#[test]
 fn ac5_risk_uses_the_resting_trigger_after_a_tick_change() {
-    assert_risk_is_booked_against_the_resting_stop();
-}
-
-/// A signal stamped with an earlier bar than the one it was raised on.
-struct Stale(Fire);
-
-impl Strategy for Stale {
-    fn meta(&self) -> &StrategyMeta {
-        self.0.meta()
-    }
-
-    fn on_bar(&mut self, view: &DataView<'_>, ctx: &StrategyContext<'_>) -> Option<Signal> {
-        let mut signal = self.0.on_bar(view, ctx)?;
-        signal.signal_bar_time -= chrono::Duration::days(1);
-        Some(signal)
-    }
-
-    fn manage(
-        &mut self,
-        view: &DataView<'_>,
-        ctx: &StrategyContext<'_>,
-        position: &OpenPosition,
-    ) -> Result<ExitAction, bazaar_strategies::ExitError> {
-        self.0.manage(view, ctx, position)
-    }
+    ac37_booked_risk_uses_the_resting_stop_when_the_fill_tick_moves_it_off_grid();
 }
 
 #[test]
 fn a_signal_not_stamped_with_the_decision_bar_is_refused() {
     let r = rig(&[LOW; 5]);
     let h = history(&[(r.day(0), "0.05", 1)]);
-    let got = run(
-        &r.spec(&h),
-        &mut Stale(fire(1, FORTY)),
-        &r.regimes(),
-        &mut ApproveAll,
-    );
+    let stale = Fire {
+        backdate: 1,
+        ..fire(1, FORTY)
+    };
     assert_eq!(
-        got,
+        r.try_run(&h, stale),
         Err(BacktestError::Invalid(
             "signal bar time is not the decision bar".into()
         ))
