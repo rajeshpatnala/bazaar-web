@@ -10,9 +10,13 @@ import type { ApprovalResult } from "../features/orders/types";
 import type { Overview } from "../features/overview/types";
 import { authMeFixture, problemFixture, statusFixture } from "../mocks/handlers";
 import { demoApprovals, demoPreview } from "./samples/approvals";
-import { demoIdeas } from "./samples/ideas";
+import { demoIdeaList, demoIdeas } from "./samples/ideas";
 import { demoOverview } from "./samples/overview";
 import { demoAlarms, demoEngage, demoKillSwitch, demoRelease, type KillAnswer } from "./samples/safety";
+
+// The scenario bodies reach `scenario.ts` through here: the samples have one importer (AC-452).
+export { demoIdeasLogin, demoIdeasNoScan } from "./samples/ideas";
+export { demoOverviewLogin } from "./samples/overview";
 
 type S = components["schemas"];
 
@@ -39,9 +43,12 @@ const kill = (a: KillAnswer) => (a.status === 200 ? HttpResponse.json(a.body) : 
 /** An unknown id gets no figures at all, and is not echoed back. */
 const preview = (ideaId: string) => {
   const body = demoPreview(ideaId);
-  return body
-    ? HttpResponse.json(body)
-    : problem({ ...problemFixture(404, "not_found"), detail: "There is no such demo idea." });
+  if (body) return HttpResponse.json(body);
+  const blocked = demoIdeaList.some((i) => i.id === ideaId && i.blocked);
+  return problem({
+    ...problemFixture(404, "not_found"),
+    detail: blocked ? "This demo idea is blocked, so there is nothing to review." : "There is no such demo idea.",
+  });
 };
 
 export const demoHandlers: RequestHandler[] = [

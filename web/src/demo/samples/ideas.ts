@@ -89,6 +89,41 @@ export const demoIdeaList: Idea[] = [
       "A move like this can reverse quickly, which is what the stop is for.",
     ],
   },
+  {
+    id: "demo-tcs",
+    symbol: "TCS",
+    side: "buy",
+    entry: "3900.00", // invented for demo
+    stop: "3850.00", // invented for demo
+    target: "4000.00", // invented for demo
+    quantity: null,
+    max_loss: null,
+    low_evidence: false,
+    regime: "Sideways",
+    data_delayed: false,
+    blocked: {
+      rule: "G07",
+      reason: "In this invented example, the company reports results today, so new entries are blocked.",
+    },
+    why: ["In this invented example, the price is holding above a level where it paused before."],
+  },
 ];
 
 export const demoIdeas = (): IdeasResponse => ({ ideas: demoIdeaList, as_of: istAt(0) });
+
+/** The `login` scenario's ideas answer: no list, the daily broker login has ended. */
+export const demoIdeasLogin = (): IdeasResponse => ({
+  ideas: [],
+  as_of: istAt(0),
+  unavailable: {
+    code: "kite_login_required",
+    reason: "In this invented example, the daily broker login has ended.",
+  },
+});
+
+/** The `unavailable` scenario's ideas answer. */
+export const demoIdeasNoScan = (): IdeasResponse => ({
+  ideas: [],
+  as_of: istAt(0),
+  unavailable: { code: "no_scan", reason: "In this invented example, no scan has finished yet today." },
+});

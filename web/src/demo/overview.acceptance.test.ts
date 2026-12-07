@@ -16,7 +16,7 @@ import {
 } from "./test/checkers";
 import { call, get, type Json, loadDemo, NOW } from "./test/demo";
 
-const SYMBOLS = ["HDFCBANK", "HINDUNILVR", "INFY", "MARUTI", "RELIANCE"];
+const SYMBOLS = ["HDFCBANK", "HINDUNILVR", "INFY", "MARUTI", "RELIANCE", "TCS"];
 
 /* ---------- checkers ---------- */
 
@@ -26,7 +26,7 @@ function stateProblems({ ideas, overview, approvals, alarms, now }: States): str
   const symbols = [...new Set(ideas.map((i) => i.symbol as string))].sort();
   if (JSON.stringify(symbols) !== JSON.stringify(SYMBOLS)) out.push(`symbols are ${symbols}`);
   if (new Set(ideas.map((i) => i.id)).size !== ideas.length) out.push("duplicate idea id");
-  if (!ideas.some((i) => !i.low_evidence && !i.data_delayed)) out.push("no allowed idea");
+  if (!ideas.some((i) => !i.blocked && !i.low_evidence && !i.data_delayed)) out.push("no allowed idea");
   if (!ideas.some((i) => i.low_evidence === true)) out.push("no low-evidence idea");
   if (!ideas.some((i) => i.data_delayed === true)) out.push("no stale-data idea");
   if (!isText(overview.capital)) out.push("overview has no capital");
@@ -209,6 +209,7 @@ describe("slice 45e demo dataset", () => {
 async function rowProblems(rows: Json[]): Promise<string[]> {
   const allowed: { idea: Json; preview: Json }[] = [];
   for (const idea of (await get("/api/v1/ideas")).ideas as Json[]) {
+    if (idea.blocked) continue; // no preview, so never an approval row source (AC-356)
     const { body } = await call("POST", `/api/v1/ideas/${idea.id}/paper-preview`);
     if (body.gate?.verdict === "allow") allowed.push({ idea, preview: body });
   }

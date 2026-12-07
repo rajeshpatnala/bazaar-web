@@ -164,13 +164,17 @@ describe("slice 45c scenario through start-up", () => {
     ["/?demo=fail", "fail", "slow"],
     ["/?demo=slow", "slow", "stale"],
     ["/?demo=stale", "stale", "expire"],
-    ["/?demo=expire", "expire", "normal"],
+    ["/?demo=expire", "expire", "login"],
+    ["/?demo=login", "login", "unavailable"],
+    ["/?demo=unavailable", "unavailable", "normal"],
     ["/?demo=zzqq", "normal", "fail"],
   ])("ac454 ac465 banner select on %s shows %s; picking %s changes ?demo= and reloads", async (url, shown, pick) => {
     await boot(url);
     await appUp();
     const select = await screen.findByRole<HTMLSelectElement>("combobox", {}, wait);
-    expect([...select.options].map((o) => o.value).sort()).toEqual(["expire", "fail", "normal", "slow", "stale"]);
+    expect([...select.options].map((o) => o.value).sort()).toEqual(
+      ["expire", "fail", "login", "normal", "slow", "stale", "unavailable"],
+    );
     expect(select.value).toBe(shown);
 
     // A stand-in for `location` that records any way of navigating.
