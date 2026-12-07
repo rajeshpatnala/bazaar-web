@@ -30,6 +30,13 @@ pub enum RepoError {
     /// Any other storage failure.
     #[error("store error")]
     Other,
+    /// A range query had `from` after `to`.
+    #[error("invalid date range: from is after to")]
+    InvalidRange,
+    /// A stored instrument snapshot row dated this day could not be read (bad tick text,
+    /// tick <= 0, lot 0). The row is never skipped.
+    #[error("stored instrument snapshot dated {0} is unreadable")]
+    CorruptSnapshot(NaiveDate),
 }
 
 impl RepoError {
@@ -43,6 +50,8 @@ impl RepoError {
             Self::Conflict => "conflict",
             Self::TooLarge => "too_large",
             Self::Other => "other",
+            Self::InvalidRange => "invalid_range",
+            Self::CorruptSnapshot(_) => "corrupt_snapshot",
         }
     }
 }
@@ -99,6 +108,30 @@ pub trait InstrumentRepo: Send + Sync {
 
     /// Cheap liveness check of the store.
     fn ping(&self) -> impl Future<Output = Result<(), RepoError>> + Send;
+}
+
+/// One dated copy of an instrument row, as the master held it on `fetched_on`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrumentSnapshot {
+    /// The import date this row was valid from.
+    pub fetched_on: NaiveDate,
+    /// The instrument as of that date (lot and tick of that day, never today's).
+    pub instrument: Instrument,
+}
+
+/// Read-only history of the instrument master, for as-of lot and tick lookups in backtests.
+pub trait InstrumentHistoryRepo: Send + Sync {
+    /// The latest snapshot at or before `from` (if any) plus every snapshot in `(from, to]`,
+    /// ordered by date. At most one row per date, so the result is bounded by the range.
+    /// `from > to` is `RepoError::InvalidRange`; an unreadable row is
+    /// `RepoError::CorruptSnapshot(date)`, never skipped.
+    fn snapshots_between(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> impl Future<Output = Result<Vec<InstrumentSnapshot>, RepoError>> + Send;
 }
 
 // ---- F10 execution ports. Plain data only: core knows no execution or risk type. ----
