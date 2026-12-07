@@ -6780,7 +6780,7 @@ class LeanReviewTests(GuardBase):
                      + row_.replace("RISK-1", "T-1"))
         res = dict((n, ok_) for n, ok_, _ in kit.review_checks("F1", "feat", ["risk", "tests"], ref="feat-F1-s1-x"))
         self.assertTrue(res["risk review (risk-guardian) passed"] and res["tester sign-off"], res)
-        (d / "risk.md").write_text((d / "risk.md").read_text().replace("defer: backlog (minor, 2026-12-07)", ""))  # no longer in the backlog
+        (d / "risk.md").write_text((d / "risk.md").read_text().replace("defer: backlog (minor, 2026-12-07)", ""))  # undecided again: refused (the backlog is every findings file of the feature, risk.md included, as the kit's triage writes the tag into the file that holds the finding)
         res = dict((n, ok_) for n, ok_, _ in kit.review_checks("F1", "feat", ["risk", "tests"], ref="feat-F1-s1-x"))
         self.assertFalse([v for n, v in res.items() if n.startswith("risk")][0], res)
         self.assertTrue(res["tester sign-off"], res)
