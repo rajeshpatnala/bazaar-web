@@ -3,7 +3,8 @@ import { ApiError, apiJson } from "../../api/client";
 import { formatIstIso } from "../../shared/lib/format-ist";
 import type { Overview } from "./types";
 
-const MONEY = /^-?\d+(\.\d+)?$/;
+/** Rupees with exactly 2 decimals. Capital carries no sign; a day's profit or loss may be negative. */
+const MONEY = { capital: /^\d+\.\d{2}$/, day_pnl: /^-?\d+\.\d{2}$/ };
 
 function validTime(v: unknown): boolean {
   try {
@@ -17,12 +18,25 @@ function isCount(v: unknown): boolean {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
+/** A reason is shown as one line of text: not blank, no control characters or line breaks. */
+function isReason(v: unknown): boolean {
+  return typeof v === "string" && v.trim() !== "" && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(v);
+}
+
+/** A figure is a known amount with no reason, or null with its own reason. Anything else is refused. */
+function figureOk(value: unknown, reasons: unknown, key: keyof typeof MONEY): boolean {
+  if (reasons != null && (typeof reasons !== "object" || Array.isArray(reasons))) return false;
+  const reason = (reasons as Record<string, unknown> | null | undefined)?.[key];
+  if (value === null) return isReason(reason);
+  return typeof value === "string" && MONEY[key].test(value) && reason === undefined;
+}
+
 function parseOverview(raw: unknown): Overview {
   const o = raw as Partial<Record<keyof Overview, unknown>> | null;
   if (
     !o || !validTime(o.as_of) ||
-    typeof o.capital !== "string" || !MONEY.test(o.capital) ||
-    typeof o.day_pnl !== "string" || !MONEY.test(o.day_pnl) ||
+    !figureOk(o.capital, o.unknown_reasons, "capital") ||
+    !figureOk(o.day_pnl, o.unknown_reasons, "day_pnl") ||
     !isCount(o.open_positions) || !isCount(o.ideas_today) ||
     typeof o.regime !== "string" || o.regime === "" ||
     typeof o.execution_mode !== "string" || o.execution_mode === "" ||

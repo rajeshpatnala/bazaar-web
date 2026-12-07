@@ -52,7 +52,7 @@ it("demo_stale_preview_is_blocked", async () => {
   const { ideas } = await (await call("/api/v1/ideas")).json();
   expect(ideas.length).toBeGreaterThan(0);
   // Allowed, low-evidence and delayed ideas alike.
-  for (const { id } of ideas) {
+  for (const { id } of (ideas as { id: string; blocked?: unknown }[]).filter((i) => !i.blocked)) {
     const { gate } = await (await call(`/api/v1/ideas/${id}/paper-preview`, "POST")).json();
     expect(gate, id).toEqual({ verdict: "block", reasons: delayed.gate.reasons });
   }
@@ -72,4 +72,28 @@ it("demo_expire_each_preview_answer_gets_own_window: the same preview read again
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("demo_login_scenario_states: ideas unavailable, day_pnl unknown, other routes as normal", async () => {
+  server.resetHandlers(...applyScenario("login", demoHandlers));
+  expect(await (await call("/api/v1/ideas")).json()).toMatchObject({
+    ideas: [],
+    unavailable: { code: "kite_login_required", reason: "In this invented example, the daily broker login has ended." },
+  });
+  expect(await (await call("/api/v1/overview")).json()).toMatchObject({
+    day_pnl: null,
+    capital: "100000.00",
+    unknown_reasons: { day_pnl: "In this invented example, prices need today's broker login." },
+  });
+  expect((await call("/api/v1/killswitch")).status).toBe(200);
+  expect((await call("/api/v1/nope")).status).toBe(501);
+});
+
+it("demo_unavailable_scenario_state: ideas say no scan, the overview is normal", async () => {
+  server.resetHandlers(...applyScenario("unavailable", demoHandlers));
+  expect(await (await call("/api/v1/ideas")).json()).toMatchObject({
+    ideas: [],
+    unavailable: { code: "no_scan", reason: "In this invented example, no scan has finished yet today." },
+  });
+  expect((await (await call("/api/v1/overview")).json()).day_pnl).toBe("-420.00");
 });

@@ -5,6 +5,8 @@
 import { delay, getResponse, HttpHandler, http, HttpResponse, type RequestHandler } from "msw";
 import type { components } from "../api/schema";
 import { problemFixture } from "../mocks/handlers";
+import { demoIdeasLogin, demoIdeasNoScan } from "./samples/ideas";
+import { demoOverviewLogin } from "./samples/overview";
 import type { Scenario } from "./scenarioChoice";
 
 export { activeScenario, parseScenario, SCENARIOS, switchScenario } from "./scenarioChoice";
@@ -58,6 +60,15 @@ function expiry(): Reviver {
 /** The scenario goes in front of the whole list, so handlers added to the list later are covered too. */
 export function applyScenario(scenario: Scenario, handlers: RequestHandler[]): RequestHandler[] {
   if (scenario === "normal") return handlers;
+  // These two replace only the ideas and overview bodies; every other route answers as normal.
+  if (scenario === "login")
+    return [
+      http.get("/api/v1/ideas", () => HttpResponse.json(demoIdeasLogin())),
+      http.get("/api/v1/overview", () => HttpResponse.json(demoOverviewLogin())),
+      ...handlers,
+    ];
+  if (scenario === "unavailable")
+    return [http.get("/api/v1/ideas", () => HttpResponse.json(demoIdeasNoScan())), ...handlers];
   const known = handlers.filter((h) => !isCatchAll(h));
   const field = scenario === "expire" ? expiry() : stale;
   const answer = async ({ request }: { request: Request }) => {

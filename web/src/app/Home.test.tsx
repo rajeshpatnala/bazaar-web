@@ -61,6 +61,32 @@ describe("Home overview", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the overview.");
   });
 
+  it("overview_unknown_figure_shows_reason: Unknown, never zero, other figures stay", async () => {
+    const body = { ...overviewFixture, day_pnl: null, unknown_reasons: { day_pnl: "Needs today's <i>login</i>" } };
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json(body)));
+    renderApp({ route: "/" });
+    const card = await screen.findByRole("region", { name: /Practice account/ });
+    expect(within(card).getByText("Unknown")).toBeInTheDocument();
+    expect(within(card).getByText("Needs today's <i>login</i>")).toBeInTheDocument();
+    expect(within(card).getByText("₹1,00,000.00")).toBeInTheDocument();
+    expect(card.textContent).not.toMatch(/₹0\.00/);
+    expect(screen.getByText(DISCLAIMER)).toBeVisible();
+  });
+
+  it.each([
+    ["null capital without reason", { capital: null }],
+    ["null day_pnl with blank reason", { day_pnl: null, unknown_reasons: { day_pnl: " " } }],
+    ["reason for a present figure", { unknown_reasons: { capital: "why" } }],
+    ["signed capital", { capital: "-1.00" }],
+    ["capital reason with a line break", { capital: null, unknown_reasons: { capital: "one\ntwo" } }],
+    ["day_pnl reason with a control character", { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } }],
+    ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: "one two" } }],
+  ])("overview_unknown_without_reason_rejected: %s", async (_n, patch) => {
+    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })));
+    renderApp({ route: "/" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the overview.");
+  });
+
   it("loading state shows first", async () => {
     renderApp({ route: "/" });
     expect(await screen.findByText("Loading overview...")).toBeInTheDocument();
