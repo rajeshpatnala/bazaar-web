@@ -564,7 +564,7 @@ fn ac7_repeating_the_same_row_on_later_dates_changes_no_number() {
         ..spec(&e, &bars, 0)
     };
     let out = run(&s, &mut every(5), &regimes(&bars), &mut ApproveAll).unwrap();
-    assert!(out.lot_skips.is_empty());
+    assert_eq!(out.lot_skips, []);
     assert_eq!(out.trades, base.trades);
     assert_eq!(out.equity, base.equity);
     assert_eq!(out.skipped, base.skipped);

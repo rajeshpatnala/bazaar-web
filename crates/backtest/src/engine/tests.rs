@@ -128,6 +128,8 @@ struct Fake {
     valid_days: i64,
     /// `(decision bar index, new stop)`
     tighten: Option<(usize, &'static str)>,
+    /// A second one, later.
+    tighten_again: Option<(usize, &'static str)>,
 }
 
 impl Strategy for Fake {
@@ -173,7 +175,12 @@ impl Strategy for Fake {
         if self.exit_on == Some(view.len() - 1) {
             return Ok(ExitAction::Exit("rule".into()));
         }
-        if let Some((_, s)) = self.tighten.filter(|(i, _)| *i == view.len() - 1) {
+        let due = [self.tighten, self.tighten_again];
+        if let Some((_, s)) = due
+            .into_iter()
+            .flatten()
+            .find(|(i, _)| *i == view.len() - 1)
+        {
             return Ok(ExitAction::TightenStop(d(s)));
         }
         Ok(ExitAction::Hold)
@@ -202,6 +209,7 @@ fn fake(at: usize, exit_on: Option<usize>) -> Fake {
         time_stop: 50,
         valid_days: 1,
         tighten: None,
+        tighten_again: None,
     }
 }
 
@@ -677,11 +685,18 @@ fn a_tighten_on_a_coarser_tick_never_loosens_the_resting_stop() {
         }
     };
     e.history = InstrumentHistory::new(vec![snapshot(1, "0.05"), snapshot(12, "0.50")]).unwrap();
-    // Stop 98.20 rests; on the 0.50 tick the nearest level to a "tighten" to 98.20 is 98.00.
-    let rows = [FLAT, FLAT, FLAT, FLAT, ["100", "100.5", "98.1", "99.5"], FLAT];
+    // Stop 98.20 rests; on the 0.50 tick the nearest level to a "tighten" to 98.22 is 98.00.
+    let rows = [
+        FLAT,
+        FLAT,
+        FLAT,
+        FLAT,
+        ["100", "100.5", "98.1", "99.5"],
+        FLAT,
+    ];
     let mut s = fake(1, None);
-    s.stop = "98.20";
-    s.tighten = Some((3, "98.20"));
+    s.tighten = Some((2, "98.20"));
+    s.tighten_again = Some((3, "98.22"));
     let out = approve(&e, &rows, &mut s).unwrap();
     let t = out.trades.first().unwrap();
     assert_eq!(t.exit.kind, FillKind::Stop);
@@ -923,8 +938,8 @@ fn stress_pnl_change_reports_a_sum_overflow() {
         trades: vec![t.clone(), t],
         equity: vec![],
         skipped: 0,
-            lot_skips: Vec::new(),
-            snapshot_dates: Vec::new(),
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
     };
     let r = StressedRun {
         stress: two,

@@ -9,8 +9,8 @@ use bazaar_strategies::Signal;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use super::{RunSpec, fill_params};
 use super::state::{ov, snap};
+use super::{RunSpec, fill_params};
 use crate::fill::{FillParams, slip_amount};
 use crate::types::{BacktestError, Leg, LegInstrument, LegSide, Product};
 

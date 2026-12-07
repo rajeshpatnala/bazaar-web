@@ -344,10 +344,7 @@ impl<'a> GatePolicy<'a> {
             live: Tri::Known(false),
         };
         let exposure = ExposureInputs {
-            sectors: BTreeMap::from([(
-                inst.tradingsymbol.clone(),
-                self.env.sector.clone(),
-            )]),
+            sectors: BTreeMap::from([(inst.tradingsymbol.clone(), self.env.sector.clone())]),
             returns: BTreeMap::new(),
         };
         let inputs = GateInputs {

@@ -181,8 +181,8 @@ pub fn run(
     policy: &mut dyn EntryPolicy,
 ) -> Result<RunOutput, BacktestError> {
     validate(spec)?;
-    let token = u32::try_from(spec.history.identity().token)
-        .map_err(|_| invalid("token too large"))?;
+    let token =
+        u32::try_from(spec.history.identity().token).map_err(|_| invalid("token too large"))?;
     let mut e = Engine {
         spec,
         ledger: Ledger::new(spec.cost, spec.capital),

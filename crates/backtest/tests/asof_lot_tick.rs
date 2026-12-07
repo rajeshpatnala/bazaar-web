@@ -714,7 +714,7 @@ fn ac37_a_quantity_that_divides_the_new_lot_fills_unchanged() {
         let h = history(&[(r.day(0), "0.05", at_t), (r.day(2), "0.05", at_fill)]);
         let out = r.run(&h, fire(1, HUNDRED));
         assert_eq!(one(&out).entry.leg.qty.0, want, "lot {at_t} to {at_fill}");
-        assert!(out.lot_skips.is_empty());
+        assert_eq!(out.lot_skips, []);
         assert_eq!(out.skipped, 0);
     }
 }
@@ -731,7 +731,7 @@ fn ac37_a_filled_order_keeps_its_quantity_and_takes_the_fill_bar_tick() {
     // Initial risk and R use the snapped fill-bar prices (40.10 against 38.00). Tech-lead ruling
     // until the owner decides on a risk re-check at fill: that rule would change this test.
     assert_eq!(t.risk_inr, d("2.10") * qty(t));
-    assert!(out.lot_skips.is_empty());
+    assert_eq!(out.lot_skips, []);
 }
 
 #[test]
@@ -770,7 +770,7 @@ fn ac37_the_gate_judges_at_the_signal_date_and_the_fill_rechecks_the_lot() {
     let (out, approved, why) = gated(&r, &h);
     // The gate must not see the later lot: it approves; the fill-date re-check skips.
     assert_eq!((approved, why), (1, Vec::<String>::new()));
-    assert!(out.trades.is_empty());
+    assert_eq!(out.trades, []);
     assert_eq!((out.skipped, out.lot_skips.len()), (1, 1));
 }
 
