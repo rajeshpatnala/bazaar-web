@@ -13,3 +13,10 @@ export const demoOverview = (): Overview => ({
   execution_mode: "paper",
   data_delayed: false,
 });
+
+/** The `login` scenario's overview: today's profit or loss is unknown, with its reason. */
+export const demoOverviewLogin = (): Overview => ({
+  ...demoOverview(),
+  day_pnl: null,
+  unknown_reasons: { day_pnl: "In this invented example, prices need today's broker login." },
+});
