@@ -17,8 +17,8 @@ use tokio::sync::Mutex;
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{
-    AuditDraft, LEDGER_OPENING_KIND, LedgerEntry, PAPER_RESET_AUDIT_KIND, PaperLedgerRepo,
-    RepoError, SourceError,
+    AuditDraft, LEDGER_OPENING_KIND, LedgerEntry, LedgerFill, PAPER_RESET_AUDIT_KIND,
+    PaperLedgerRepo, RepoError, SourceError,
 };
 use bazaar_execution::audit::chain_hash;
 
@@ -268,6 +268,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
             amount,
             ref_id,
             ts_ist_rfc3339: self.clock.now_ist().to_rfc3339(),
+            fill: None,
         }
     }
 
@@ -392,10 +393,14 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         } else {
             LedgerKind::Sell
         };
-        let lines = vec![
-            self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id)),
-            self.entry(epoch, tk, trade, Some(b.ref_id)),
-        ];
+        let mut trade = self.entry(epoch, tk, trade, Some(b.ref_id));
+        trade.fill = Some(LedgerFill {
+            symbol: b.symbol.clone(),
+            qty: b.qty,
+            product: b.product.clone(),
+        });
+        let charge = self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id));
+        let lines = vec![charge, trade];
         self.repo.append_many(lines).await?;
         self.balances().await
     }
@@ -625,6 +630,7 @@ mod tests {
             amount: d(amount),
             ref_id: None,
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+            fill: None,
         };
         let to_p2 = entry(2, "charge", "-1");
         assert_eq!(repo_view.append(to_p2).await, Err(RepoError::Conflict));
@@ -983,6 +989,7 @@ mod tests {
             amount,
             ref_id: None,
             ts_ist_rfc3339: String::new(),
+            fill: None,
         };
         assert_eq!(
             replay(&[e("opening", Decimal::MAX), e("opening", Decimal::MAX)]),

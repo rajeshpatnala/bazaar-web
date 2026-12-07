@@ -3,7 +3,12 @@
 //! Each write guard is proven alone. The store's `check()` runs with the insert trigger dropped;
 //! the trigger runs through a raw INSERT that never reaches `check()`. Every refusal has a
 //! control: the same write with only that one value fixed is accepted.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unnecessary_wraps
+)]
 
 use bazaar_core::ports::{AuditDraft, LedgerEntry, LedgerFill, RepoError};
 use bazaar_store::SqliteStore;

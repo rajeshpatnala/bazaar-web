@@ -1,6 +1,6 @@
 //! F10 slice 10 / 2c acceptance (AC-43): 0011 adds the fill columns to a 0010 file database
 //! without touching a row, in one transaction.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::borrow::Cow;
 use std::path::Path;

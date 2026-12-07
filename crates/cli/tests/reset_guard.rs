@@ -90,15 +90,19 @@ fn guard(
     )
 }
 
-fn line(kind: &str, amount: i64) -> LedgerEntry {
-    LedgerEntry {
-        epoch: 1,
-        kind: kind.into(),
-        amount: Decimal::from(amount),
-        ref_id: None,
-        ts_ist_rfc3339: TS.into(),
-        fill: None,
-    }
+/// `count` charge lines written past the store, which appends a charge only with its trade.
+async fn charges(dir: &TempDir, epoch: u32, amount: i64, ts: &str, count: u32) {
+    let url = format!("sqlite://{}", dir.path().join("paper.db").display());
+    let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let sql = "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < ?) \
+               INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
+               SELECT ?, 'charge', ?, ? FROM n";
+    let query = sqlx::query(sql)
+        .bind(count)
+        .bind(epoch)
+        .bind(amount.to_string());
+    query.bind(ts).execute(&raw).await.unwrap();
+    raw.close().await;
 }
 
 /// An opened account followed by `batches` x 1,000 charge lines of +1, all dated today.
@@ -109,9 +113,9 @@ async fn opened(batches: usize) -> (SqliteStore, TempDir) {
         .unwrap();
     let first = reset(&store, ResetReason::Initial, &RefuseAll).await;
     assert_eq!(first, Ok(1));
-    for _ in 0..batches {
-        let batch = vec![line("charge", 1); 1_000];
-        PaperLedgerRepo::append_many(&store, batch).await.unwrap();
+    if batches > 0 {
+        let count = u32::try_from(batches * 1_000).unwrap();
+        charges(&dir, 1, 1, TS, count).await;
     }
     (store, dir)
 }
@@ -221,11 +225,9 @@ async fn a_guard_deadline_refuses_and_leaves_the_store_usable() {
 /// Pins the day the guard asks the store for: Monday's loss counts on Tuesday.
 #[tokio::test]
 async fn a_monday_loss_with_a_tuesday_gain_is_weekly_loss_on_the_real_store() {
-    let (store, _dir) = opened(0).await;
-    let mut loss = line("charge", -5_000);
-    loss.ts_ist_rfc3339 = "2026-11-23T10:00:00+05:30".into();
-    let lines = vec![loss, line("charge", 3_000)];
-    PaperLedgerRepo::append_many(&store, lines).await.unwrap();
+    let (store, dir) = opened(0).await;
+    charges(&dir, 1, -5_000, "2026-11-23T10:00:00+05:30", 1).await;
+    charges(&dir, 1, 3_000, TS, 1).await;
     let before = contents(&store).await;
     assert_eq!((before.1, before.2), (3, 1));
     let guard = guard(&store, Duration::from_secs(5));
@@ -238,7 +240,7 @@ async fn a_monday_loss_with_a_tuesday_gain_is_weekly_loss_on_the_real_store() {
 
 #[tokio::test]
 async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
-    let (store, _dir) = opened(1).await;
+    let (store, dir) = opened(1).await;
     let guard = guard(&store, Duration::from_secs(5));
     assert_eq!(guard.check().await, Ok(1_001));
     let owner = ResetReason::OwnerRequested;
@@ -249,9 +251,7 @@ async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
     assert_eq!(verify_chain(&rows), Ok(()));
 
     // Today's net is still +1000 across both epochs. A charge of 1001 turns it negative.
-    let mut loss = line("charge", -1_001);
-    loss.epoch = 2;
-    PaperLedgerRepo::append(&store, loss).await.unwrap();
+    charges(&dir, 2, -1_001, TS, 1).await;
     let before = contents(&store).await;
     let refused = AccountError::ResetRefused(ResetRule::DailyLoss);
     let owner = ResetReason::OwnerRequested;

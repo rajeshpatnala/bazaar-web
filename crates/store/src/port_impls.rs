@@ -285,10 +285,11 @@ mod tests {
     fn entry(epoch: u32, amt: &str) -> LedgerEntry {
         LedgerEntry {
             epoch,
-            kind: "fill".into(),
+            kind: "charge".into(),
             amount: Decimal::from_str(amt).unwrap(),
             ref_id: Some(7),
             ts_ist_rfc3339: "2026-11-22T09:15:00+05:30".into(),
+            fill: None,
         }
     }
 
@@ -427,21 +428,22 @@ mod tests {
             PaperLedgerRepo::new_epoch(&s, opening, 0, test_reset_draft(1), test_chain).await,
             Ok(1)
         );
-        // One bad epoch in the batch stores none of it.
-        let r = PaperLedgerRepo::append_many(&s, vec![entry(1, "-1"), entry(9, "-2")]).await;
+        // A batch for another session stores none of it.
+        let fill = |epoch, amt| crate::ledger::tests::pair(entry(epoch, amt)).to_vec();
+        let r = PaperLedgerRepo::append_many(&s, fill(9, "-2")).await;
         assert_eq!(r, Err(RepoError::Conflict));
-        PaperLedgerRepo::append_many(&s, vec![entry(1, "-1.25")])
+        PaperLedgerRepo::append_many(&s, fill(1, "-1.25"))
             .await
             .unwrap();
         let cur = PaperLedgerRepo::current_epoch(&s).await.unwrap();
-        assert_eq!(cur.len(), 2);
+        assert_eq!(cur.len(), 3);
         assert_eq!(cur[1].amount, Decimal::from_str("-1.25").unwrap());
         let next = LedgerEntry {
             kind: "opening".into(),
             ..entry(2, "50")
         };
         assert_eq!(
-            PaperLedgerRepo::new_epoch(&s, next, 2, test_reset_draft(2), test_chain).await,
+            PaperLedgerRepo::new_epoch(&s, next, 3, test_reset_draft(2), test_chain).await,
             Ok(2)
         );
         let cur = PaperLedgerRepo::current_epoch(&s).await.unwrap();
@@ -449,7 +451,7 @@ mod tests {
         let all = PaperLedgerRepo::lines_since(&s, chrono::NaiveDate::MIN)
             .await
             .unwrap();
-        assert_eq!((all.lines.len(), all.tail), (3, 3));
+        assert_eq!((all.lines.len(), all.tail), (4, 4));
         // The audit row landed in the same transaction and the chain verifies.
         let rows = AuditRepo::read_all(&s).await.unwrap();
         assert_eq!(rows.len(), 2);
