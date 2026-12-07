@@ -153,7 +153,21 @@ fn inputs<'a>(
         trials: t,
         kind: RunKind::Plain,
         charges_used: ev(ChargesUsed::Range(day(1, 5), day(7, 1))),
+        snapshot_dates: &[],
     }
+}
+
+#[test]
+fn snapshot_dates_are_recorded_sorted_and_distinct() {
+    let charges = charges();
+    let trials = trials();
+    let read = [day(3, 1), day(1, 1), day(3, 1)];
+    let mut inp = inputs(&[], &charges, &[], &[], &trials);
+    inp.snapshot_dates = &read;
+    assert_eq!(
+        build(&inp).unwrap().snapshot_dates,
+        vec![day(1, 1), day(3, 1)]
+    );
 }
 
 #[test]

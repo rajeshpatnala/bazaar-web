@@ -8,6 +8,15 @@
 //! booked through `Ledger::apply`, so every leg carries its charges. Intraday positions square off
 //! at the close of the bar they entered on (daily bars only; other intervals are refused); anything
 //! still open at the end of the data is closed at the last close (`TimeExit`). Pyramiding and partial exits are not modelled.
+//!
+//! Lot and tick are those of the snapshot as of each bar's IST date (F9E): a signal is sized and
+//! judged with the decision bar's row; it fills, and every stop, target and mark is snapped, with
+//! the row of the bar it happens on. A sized quantity that is not a whole number of the fill bar's
+//! lots is not filled ([`LotSkip`]). A bar after the warm-up with no snapshot fails the run.
+//! A resting stop keeps the level it was set at when the tick changes; its fill is rounded against
+//! the trader on the exit bar's tick.
+
+use std::collections::BTreeSet;
 
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
@@ -16,11 +25,13 @@ use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_risk::config::EffectiveLimits;
 use bazaar_risk::sizing::Sized;
 use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::config::BacktestConfig;
 use crate::cost::CostModel;
-use crate::fill::FillParams;
+use crate::fill::{FillParams, trade_date};
+use crate::instrument_history::InstrumentHistory;
 use crate::ledger::Ledger;
 use crate::types::{BacktestError, EquityPoint, Product, SlippageClass, Trade};
 
@@ -67,7 +78,8 @@ pub trait RegimeProvider {
 #[derive(Debug)]
 pub struct RunSpec<'a> {
     pub bars: &'a [Candle],
-    pub instrument: &'a Instrument,
+    /// Dated lot and tick of the one instrument this run trades.
+    pub history: &'a InstrumentHistory,
     pub calendar: &'a MarketCalendar,
     pub config: &'a BacktestConfig,
     pub cost: CostModel<'a>,
@@ -87,8 +99,30 @@ pub struct RunSpec<'a> {
 pub struct RunOutput {
     pub trades: Vec<Trade>,
     pub equity: Vec<EquityPoint>,
-    /// Signals not traded: policy reject, sizing refusal, or an entry zone the open gapped past.
+    /// Signals not traded: policy reject, sizing refusal, an entry zone the open gapped past, a
+    /// stale signal, or a changed lot (the last also listed in `lot_skips`).
     pub skipped: u32,
+    /// Approved entries not filled because the lot changed between decision and fill.
+    pub lot_skips: Vec<LotSkip>,
+    /// Dates of the snapshots read, ascending and distinct (warm-up bars read none).
+    pub snapshot_dates: Vec<NaiveDate>,
+}
+
+/// An entry sized on `signal_date` whose quantity is not a whole number of `fill_date`'s lots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LotSkip {
+    pub signal_date: NaiveDate,
+    pub fill_date: NaiveDate,
+}
+
+impl std::fmt::Display for LotSkip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "lot changed: signal {}, fill {}",
+            self.signal_date, self.fill_date
+        )
+    }
 }
 
 fn validate(spec: &RunSpec<'_>) -> Result<(), BacktestError> {
@@ -98,7 +132,7 @@ fn validate(spec: &RunSpec<'_>) -> Result<(), BacktestError> {
     if spec.warmup > spec.bars.len() {
         return Err(invalid("warm-up is longer than the bars"));
     }
-    let inst = spec.instrument;
+    let inst = spec.history.identity();
     let cash_equity = inst.instrument_type == InstrumentType::Equity
         && matches!(inst.exchange, Exchange::Nse | Exchange::Bse);
     if !cash_equity {
@@ -120,10 +154,11 @@ fn validate(spec: &RunSpec<'_>) -> Result<(), BacktestError> {
     Ok(())
 }
 
-/// The fill parameters of a run; the gate adapter prices its cost estimate with the same ones.
-pub(crate) fn fill_params<'a>(spec: &'a RunSpec<'_>) -> FillParams<'a> {
+/// The fill parameters on a bar whose tick is `tick`; the gate adapter prices its cost estimate
+/// with the same ones.
+pub(crate) fn fill_params<'a>(spec: &'a RunSpec<'_>, tick: Decimal) -> FillParams<'a> {
     FillParams {
-        tick: spec.instrument.tick_size,
+        tick,
         slippage: spec.config.slippage.for_class(SlippageClass::Equity),
         fills: &spec.config.fills,
         slippage_multiplier: spec.slippage_multiplier,
@@ -136,7 +171,8 @@ pub(crate) fn fill_params<'a>(spec: &'a RunSpec<'_>) -> FillParams<'a> {
 ///
 /// # Errors
 /// `Invalid` for a bad spec (multiplier `< 1`, unsorted bars, a non-equity instrument, intraday
-/// on non-daily bars) or an invalid signal, regime or `manage` answer; fill-model, cost-model
+/// on non-daily bars) or an invalid signal, regime or `manage` answer; `NoInstrumentSnapshot`
+/// for a bar after the warm-up dated before the first snapshot; fill-model, cost-model
 /// (`NoRateSet` included: never a silent skip) and ledger errors; `Overflow`.
 pub fn run(
     spec: &RunSpec<'_>,
@@ -145,11 +181,10 @@ pub fn run(
     policy: &mut dyn EntryPolicy,
 ) -> Result<RunOutput, BacktestError> {
     validate(spec)?;
-    let token =
-        u32::try_from(spec.instrument.instrument_token).map_err(|_| invalid("token too large"))?;
+    let token = u32::try_from(spec.history.identity().token)
+        .map_err(|_| invalid("token too large"))?;
     let mut e = Engine {
         spec,
-        fp: fill_params(spec),
         ledger: Ledger::new(spec.cost, spec.capital),
         token,
         sid: strategy.meta().id,
@@ -157,25 +192,34 @@ pub fn run(
         open: None,
         exit_next: false,
         skipped: 0,
+        lot_skips: Vec::new(),
     };
+    let mut snapshot_dates = BTreeSet::new();
     for (i, bar) in spec.bars.iter().enumerate().skip(spec.warmup) {
+        // The only lot and tick this bar may use.
+        let day = trade_date(bar.close_time());
+        let snapshot = spec.history.snapshot_as_of(day)?;
+        snapshot_dates.insert(snapshot.fetched_on);
+        let row = &snapshot.instrument;
         if e.pending.is_some() {
-            e.enter(bar)?;
+            e.enter(bar, row)?;
         } else {
-            e.exit_at_open(bar)?;
+            e.exit_at_open(bar, row)?;
         }
-        e.check_stops(bar)?;
-        e.square_off(bar)?;
+        e.check_stops(bar, row)?;
+        e.square_off(bar, row)?;
         let last = i + 1 == spec.bars.len();
-        e.end_of_bar(bar, last)?;
+        e.end_of_bar(bar, row, last)?;
         if !last {
-            e.decide(i, strategy, regimes, policy)?;
+            e.decide(i, row, strategy, regimes, policy)?;
         }
     }
     Ok(RunOutput {
         trades: e.ledger.trades().to_vec(),
         equity: e.ledger.equity_curve().to_vec(),
         skipped: e.skipped,
+        lot_skips: e.lot_skips,
+        snapshot_dates: snapshot_dates.into_iter().collect(),
     })
 }
 

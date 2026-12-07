@@ -62,6 +62,8 @@ pub struct ProvenanceInputs<'a> {
     /// there is no whole-file fallback, "no charges" cannot be claimed for a run that traded, and
     /// `costs_approximate` cannot disagree with the policy the legs were costed under.
     pub charges_used: ChargesEvidence,
+    /// `RunOutput::snapshot_dates` of the run (of every run, when several are pooled).
+    pub snapshot_dates: &'a [NaiveDate],
 }
 
 /// The charges `verified_on` range a run used, or the explicit fact that it levied none.
@@ -190,6 +192,9 @@ pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
         .iter()
         .map(|(n, b)| ((*n).to_owned(), hash_hex(b)))
         .collect();
+    let mut snapshot_dates = i.snapshot_dates.to_vec();
+    snapshot_dates.sort_unstable();
+    snapshot_dates.dedup();
     Ok(Provenance {
         config_hashes,
         charges_verified_from: used.map(|r| r.0),
@@ -204,6 +209,7 @@ pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
         trial_penalty_pf: i.trials.profit_factor_penalty(in_run),
         trials: i.trials.total_trials(in_run),
         gate_evidence: gate_evidence.map(str::to_owned),
+        snapshot_dates,
     })
 }
 
