@@ -346,8 +346,6 @@ pub trait PaperLedgerRepo: Send + Sync {
     /// Append all `entries` in order, all-or-nothing: on error none of them is stored. Entries
     /// must target the active session, else `RepoError::Conflict`; an empty ledger has none, so
     /// every entry is a `Conflict` there. A [`LEDGER_OPENING_KIND`] entry is `RepoError::Other`.
-    /// The stored ledger takes only one fill (a `charge` line then its `buy` or `sell`, one
-    /// `ref_id`); any other batch is `RepoError::Other`.
     fn append_many(
         &self,
         entries: Vec<LedgerEntry>,

@@ -3,9 +3,7 @@
 //! is forged as `opened` events inserted out of epoch order.
 #![allow(clippy::unwrap_used)]
 
-use bazaar_core::ports::{
-    AuditDraft, AuditRepo, LedgerEntry, LedgerFill, PaperLedgerRepo, RepoError,
-};
+use bazaar_core::ports::{AuditDraft, AuditRepo, LedgerEntry, PaperLedgerRepo, RepoError};
 use bazaar_store::SqliteStore;
 use chrono::NaiveDate;
 use sqlx::SqlitePool;
@@ -47,25 +45,6 @@ fn entry(epoch: u32, kind: &str, amount: i64) -> LedgerEntry {
         ts_ist_rfc3339,
         fill: None,
     }
-}
-
-/// One fill, the only batch the store takes: a charge line then its buy.
-fn pair(epoch: u32, amount: i64) -> [LedgerEntry; 2] {
-    let charge = LedgerEntry {
-        ref_id: Some(1),
-        ..entry(epoch, "charge", amount)
-    };
-    let fill = LedgerFill {
-        symbol: "INFY".into(),
-        qty: 1,
-        product: "cnc".into(),
-    };
-    let trade = LedgerEntry {
-        kind: "buy".into(),
-        fill: Some(fill),
-        ..charge.clone()
-    };
-    [charge, trade]
 }
 
 /// A temp file database: the store under test and a raw connection to forge rows.
@@ -164,7 +143,7 @@ impl Db {
             "{case}"
         );
         for epoch in [1, 2] {
-            let wrote = s.ledger_append_many(&pair(epoch, -1)).await;
+            let wrote = s.ledger_append(&entry(epoch, "charge", -1)).await;
             assert_eq!(wrote.err(), bad, "{case}: append {epoch}");
         }
         assert_eq!(self.reset(3, 3).await.err(), bad, "{case}");
@@ -204,21 +183,18 @@ async fn ac15_active_session_is_latest_event_id_and_funds_check_reads_active_ses
 async fn ac15_append_to_non_active_session_is_conflict() {
     let db = Db::p1_active().await;
     let (before, held) = (db.counts().await, db.active().await);
-    let (own, other) = (pair(1, -5), pair(2, -5));
+    let (own, other) = (entry(1, "charge", -5), entry(2, "charge", -5));
     let refused = Err(RepoError::Conflict);
-    assert_eq!(db.store.ledger_append_many(&other).await, refused);
-    // Half of a fill in each session is not one fill.
-    for batch in [[&own[0], &other[1]], [&other[0], &own[1]]] {
-        let mixed = batch.map(Clone::clone);
-        let wrote = db.store.ledger_append_many(&mixed).await;
-        assert_eq!(wrote, Err(RepoError::Other));
+    assert_eq!(db.store.ledger_append(&other).await, refused);
+    for batch in [[own.clone(), other.clone()], [other.clone(), own.clone()]] {
+        assert_eq!(db.store.ledger_append_many(&batch).await, refused);
     }
     assert_eq!(
         (db.counts().await, db.active().await),
         (before, held.clone())
     );
-    assert_eq!(db.store.ledger_append_many(&own).await, Ok(()));
-    assert_eq!(db.active().await, [held, own.to_vec()].concat());
+    assert_eq!(db.store.ledger_append(&own).await, Ok(()));
+    assert_eq!(db.active().await, [held, vec![own]].concat());
 }
 
 /// AC-15: the new id is max + 1 (not active + 1) and its `opened` event makes it active.
@@ -243,10 +219,10 @@ async fn ac15_new_epoch_is_max_plus_one_and_becomes_active() {
     assert_eq!(db.reset(3, 3).await, Ok(3));
     assert_eq!(db.active().await, vec![entry(3, "opening", 100_000)]);
     for old in [1, 2] {
-        let wrote = db.store.ledger_append_many(&pair(old, -1)).await;
+        let wrote = db.store.ledger_append(&entry(old, "charge", -1)).await;
         assert_eq!(wrote, Err(RepoError::Conflict), "{old}");
     }
-    let own = db.store.ledger_append_many(&pair(3, -1)).await;
+    let own = db.store.ledger_append(&entry(3, "charge", -1)).await;
     assert_eq!(own, Ok(()));
 }
 
