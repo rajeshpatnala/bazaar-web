@@ -151,13 +151,14 @@ impl Engine<'_, '_> {
             sim.price,
             trade_date(bar.close_time()),
         );
-        let stop = snap(row.tick_size, p.signal.stop)?;
+        let trigger = long_stop_level(p.signal.stop, row.tick_size)?;
+        let stop = snap(row.tick_size, trigger)?;
         book(&mut self.ledger, self.sid, sim, &leg, bar, Some(stop))?;
         self.ledger.tag_open(self.token, p.regime)?;
         self.open = Some(Open {
             entry: sim.price,
             stop: p.signal.stop,
-            trigger: long_stop_level(p.signal.stop, row.tick_size)?,
+            trigger,
             target: p.signal.targets.first().copied(),
             time_stop_bars: p.signal.exit_plan.time_stop_bars,
             bars_held: 0,
@@ -306,6 +307,9 @@ impl Engine<'_, '_> {
                 .capital
                 .checked_add(self.ledger.realised_net())
                 .ok_or_else(|| ov("equity"))?;
+            if view.last().map(Candle::close_time) != Some(signal.signal_bar_time) {
+                return Err(invalid("signal bar time is not the decision bar"));
+            }
             // Charges are priced on the fill day (the next bar), not the decision day.
             let fill_day = spec
                 .bars
@@ -314,10 +318,7 @@ impl Engine<'_, '_> {
                 .map(|b| trade_date(b.close_time()))
                 .ok_or_else(|| invalid("no bar"))?;
             let regime = ctx.as_ref().and_then(regime_tag);
-            let signal_date = view
-                .last()
-                .map(|b| trade_date(b.close_time()))
-                .ok_or_else(|| invalid("no bar"))?;
+            let signal_date = trade_date(signal.signal_bar_time);
             match size_entry(spec, row, &signal, equity, self.token, fill_day)? {
                 Some(sized) if policy.decide(&signal, &sized, equity) == EntryVerdict::Approve => {
                     self.pending = Some(Pending {

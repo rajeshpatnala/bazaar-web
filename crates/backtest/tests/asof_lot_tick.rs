@@ -838,3 +838,76 @@ fn ac38_single_builds_a_strict_one_row_history() {
     let before = on.pred_opt().unwrap();
     assert_eq!(h.as_of(before).unwrap_err(), missing(before, on));
 }
+
+// ---------------------------------------------------------------- PR 268 findings
+
+/// Stop 38.05 is on the signal bar's 0.05 grid and off the fill bar's 0.10 grid: the order rests
+/// at 38.00, so risk and R are booked against 38.00, not the nearest tick 38.10.
+fn assert_risk_is_booked_against_the_resting_stop() {
+    let r = rig(&[LOW, LOW, LOW, ["39.00", "39.20", "37.50", "38.00"], LOW]);
+    let h = history(&[(r.day(0), "0.05", 1), (r.day(2), "0.10", 1)]);
+    let levels = Levels {
+        stop: "38.05",
+        ..FORTY
+    };
+    let out = r.run(&h, fire(1, levels));
+    let t = one(&out);
+    assert_eq!(t.entry.leg.price.value(), d("40.10"));
+    assert_eq!(t.exit.kind, FillKind::Stop);
+    assert_eq!(t.exit.reference_price.value(), d("38.00"));
+    assert_eq!(t.risk_inr, d("2.10") * qty(t));
+    // R is stored to 4 places.
+    assert_eq!(t.r_multiple, Some((t.net_pnl / t.risk_inr).round_dp(4)));
+}
+
+#[test]
+fn ac37_booked_risk_uses_the_resting_stop_when_the_fill_tick_moves_it_off_grid() {
+    assert_risk_is_booked_against_the_resting_stop();
+}
+
+#[test]
+fn ac5_risk_uses_the_resting_trigger_after_a_tick_change() {
+    assert_risk_is_booked_against_the_resting_stop();
+}
+
+/// A signal stamped with an earlier bar than the one it was raised on.
+struct Stale(Fire);
+
+impl Strategy for Stale {
+    fn meta(&self) -> &StrategyMeta {
+        self.0.meta()
+    }
+
+    fn on_bar(&mut self, view: &DataView<'_>, ctx: &StrategyContext<'_>) -> Option<Signal> {
+        let mut signal = self.0.on_bar(view, ctx)?;
+        signal.signal_bar_time -= chrono::Duration::days(1);
+        Some(signal)
+    }
+
+    fn manage(
+        &mut self,
+        view: &DataView<'_>,
+        ctx: &StrategyContext<'_>,
+        position: &OpenPosition,
+    ) -> Result<ExitAction, bazaar_strategies::ExitError> {
+        self.0.manage(view, ctx, position)
+    }
+}
+
+#[test]
+fn a_signal_not_stamped_with_the_decision_bar_is_refused() {
+    let r = rig(&[LOW; 5]);
+    let h = history(&[(r.day(0), "0.05", 1)]);
+    let got = run(
+        &r.spec(&h),
+        &mut Stale(fire(1, FORTY)),
+        &r.regimes(),
+        &mut ApproveAll,
+    );
+    assert_eq!(
+        got,
+        Err(BacktestError::Invalid(
+            "signal bar time is not the decision bar".into()
+        ))
+    );
+}

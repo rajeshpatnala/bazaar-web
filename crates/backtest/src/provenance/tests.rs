@@ -153,7 +153,7 @@ fn inputs<'a>(
         trials: t,
         kind: RunKind::Plain,
         charges_used: ev(ChargesUsed::Range(day(1, 5), day(7, 1))),
-        snapshot_dates: &[],
+        snapshot_dates: &[NaiveDate::MIN],
     }
 }
 
@@ -312,4 +312,13 @@ fn reversed_data_range_and_undated_charges_are_invalid() {
     let undated = parse_str("schema_version = 1\nplaceholder = true\nsource = \"none\"\n").unwrap();
     let i = inputs(&[], &undated, &[], &[], &t);
     assert!(matches!(build(&i), Err(BacktestError::Invalid(_))));
+}
+
+#[test]
+fn provenance_refuses_empty_snapshot_dates_for_a_traded_run() {
+    let (charges, trials) = (charges(), trials());
+    let mut inp = inputs(&[], &charges, &[], &[], &trials);
+    inp.snapshot_dates = &[];
+    let why = "a traded run needs its snapshot dates";
+    assert_eq!(build(&inp), Err(BacktestError::Invalid(why.into())));
 }

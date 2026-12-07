@@ -149,7 +149,7 @@ impl<'a> RunKind<'a> {
 /// name (deterministic); `costs_approximate` follows the history policy.
 ///
 /// # Errors
-/// `Invalid` if the charges file has no `verified_on` date or the data or charges range is reversed;
+/// `Invalid` for no `verified_on` date, a reversed range, or a charged run with no snapshot date;
 /// `Overflow` if the parameter set count does not fit.
 pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
     if i.data_from > i.data_to {
@@ -160,6 +160,10 @@ pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
     let used = match i.charges_used.used {
         ChargesUsed::NoneLevied => None,
         ChargesUsed::Range(from, to) => {
+            if i.snapshot_dates.is_empty() {
+                let why = "a traded run needs its snapshot dates";
+                return Err(BacktestError::Invalid(why.into()));
+            }
             if from > to {
                 return Err(BacktestError::Invalid("charges range is reversed".into()));
             }
