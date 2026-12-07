@@ -146,11 +146,11 @@ pub(crate) fn map_err(e: &sqlx::Error) -> RepoError {
     }
 }
 
-fn fmt_date(d: NaiveDate) -> String {
+pub(crate) fn fmt_date(d: NaiveDate) -> String {
     d.format(DATE_FMT).to_string()
 }
 
-fn parse_date(s: &str) -> Result<NaiveDate, RepoError> {
+pub(crate) fn parse_date(s: &str) -> Result<NaiveDate, RepoError> {
     NaiveDate::parse_from_str(s, DATE_FMT).map_err(|_| RepoError::Corrupt)
 }
 
@@ -158,7 +158,7 @@ fn to_i64(v: u64) -> Result<i64, RepoError> {
     i64::try_from(v).map_err(|_| RepoError::Other)
 }
 
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.trim().to_ascii_uppercase()
 }
 
@@ -183,7 +183,7 @@ fn bind_row<'q>(
         .bind(day.to_owned()))
 }
 
-fn to_instrument(row: &SqliteRow) -> Result<Instrument, RepoError> {
+pub(crate) fn to_instrument(row: &SqliteRow) -> Result<Instrument, RepoError> {
     let g = |e: sqlx::Error| map_err(&e);
     let token: i64 = row.try_get("instrument_token").map_err(g)?;
     let ex_token: i64 = row.try_get("exchange_token").map_err(g)?;
