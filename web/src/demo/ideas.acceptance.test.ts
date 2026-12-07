@@ -14,7 +14,9 @@ import {
 } from "./test/checkers";
 import { call, get, type Json, loadDemo, NOW } from "./test/demo";
 
-const SYMBOLS = ["HDFCBANK", "HINDUNILVR", "INFY", "MARUTI", "RELIANCE"];
+const SYMBOLS = ["HDFCBANK", "HINDUNILVR", "INFY", "MARUTI", "RELIANCE", "TCS"];
+/** TCS is blocked (AC-356), so it has no preview. */
+const OPEN = SYMBOLS.filter((s) => s !== "TCS");
 const MONEY = /^\d+\.\d{2}$/;
 const HOUR = 3_600_000;
 
@@ -24,11 +26,12 @@ async function pairs(): Promise<{ idea: Json; preview: Json }[]> {
   const { ideas } = await get("/api/v1/ideas");
   const out: { idea: Json; preview: Json }[] = [];
   for (const idea of ideas as Json[]) {
+    if (idea.blocked) continue; // the blocked TCS idea has no preview (AC-356)
     const r = await call("POST", previewPath(idea.id));
     expect(r.status, idea.id).toBe(200);
     out.push({ idea, preview: r.body });
   }
-  expect(out).toHaveLength(SYMBOLS.length);
+  expect(out.map((p) => p.idea.symbol).sort()).toEqual(OPEN);
   return out;
 }
 
@@ -44,10 +47,11 @@ afterEach(() => {
 });
 
 describe("slice 45d demo ideas", () => {
-  it("ac458 demo_dataset_covers_every_state: five symbols with allowed, low evidence and stale", async () => {
+  it("ac458 demo_dataset_covers_every_state: every unblocked symbol, with allowed, low evidence and stale", async () => {
     const all = await pairs();
-    expect(all.map((p) => p.idea.symbol).sort()).toEqual(SYMBOLS);
-    expect(new Set(all.map((p) => p.idea.id)).size).toBe(SYMBOLS.length);
+    const listed: Json[] = (await get("/api/v1/ideas")).ideas;
+    expect(listed.map((i) => i.symbol).sort()).toEqual(SYMBOLS);
+    expect(new Set(listed.map((i) => i.id)).size).toBe(SYMBOLS.length);
     const allowed = all.filter(
       (p) => !p.idea.data_delayed && !p.idea.low_evidence && p.preview.gate.verdict === "allow",
     );
@@ -56,7 +60,7 @@ describe("slice 45d demo ideas", () => {
     expect(all.some((p) => p.idea.data_delayed === true), "a stale data idea").toBe(true);
     for (const { idea } of all) {
       // The whole of the UI's `Idea` type.
-      expect(Object.keys(idea).sort(), idea.id).toEqual([
+      expect(Object.keys(idea).filter((k) => k !== "blocked").sort(), idea.id).toEqual([
         "data_delayed",
         "entry",
         "id",
@@ -185,7 +189,7 @@ describe("slice 45d demo ideas", () => {
     expect(texts(bodies["GET ideas"]).length).toBeGreaterThan(10);
     expect(texts(bodies["GET alarms"]).length).toBeGreaterThan(0);
     const previews = Object.keys(bodies).filter((k) => k.startsWith("POST preview "));
-    expect(previews).toHaveLength(SYMBOLS.length);
+    expect(previews).toHaveLength(OPEN.length);
     for (const [name, body] of Object.entries(bodies))
       expect(claimProblems(body), name).toEqual([]);
   });

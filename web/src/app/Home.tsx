@@ -7,10 +7,21 @@ import { Money } from "../shared/ui/Money";
 import { EmptyView, ErrorView, LoadingView } from "../shared/ui/StateViews";
 import { Tag } from "../shared/ui/Tag";
 
+/** A figure the server could not give: never a zero or a blank. The reason is plain text. */
+function Unknown({ reason }: { reason: string | undefined }) {
+  return (
+    <>
+      <strong>Unknown</strong> <span className="lbl">{reason}</span>
+    </>
+  );
+}
+
 /** Home screen: the account overview from the server, with loading, error, empty and data-delayed states. */
 export function Home() {
   const query = useQuery(overviewQuery);
-  const overview = query.data;
+  // Any failed read takes the earlier card with it, until a good answer: no old figure stands in for a refused one,
+  // and a later failure of another kind cannot bring it back.
+  const overview = query.isError ? undefined : query.data;
   // PROVISIONAL until BZ-509: the practice label shows only when the server says "paper".
   const isPaper = overview?.execution_mode === "paper";
   return (
@@ -36,11 +47,19 @@ export function Home() {
           <dl className="idea-figures">
             <dt>Capital</dt>
             <dd>
-              <Money value={overview.capital} />
+              {overview.capital === null ? (
+                <Unknown reason={overview.unknown_reasons?.capital} />
+              ) : (
+                <Money value={overview.capital} />
+              )}
             </dd>
             <dt>Today's profit or loss</dt>
             <dd>
-              <Money value={overview.day_pnl} />
+              {overview.day_pnl === null ? (
+                <Unknown reason={overview.unknown_reasons?.day_pnl} />
+              ) : (
+                <Money value={overview.day_pnl} />
+              )}
             </dd>
             <dt>Open positions</dt>
             <dd>{overview.open_positions}</dd>
