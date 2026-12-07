@@ -86,6 +86,11 @@ describe("Home overview", () => {
     ["capital reason with a line break", { capital: null, unknown_reasons: { capital: "one\ntwo" } }],
     ["day_pnl reason with a control character", { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } }],
     ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2028)) } }],
+    ["capital reason of only U+200B", { capital: null, unknown_reasons: { capital: "\u200B" } }],
+    ["capital reason of only U+2060", { capital: null, unknown_reasons: { capital: "\u2060" } }],
+    ["capital reason of only U+00AD", { capital: null, unknown_reasons: { capital: "\u00AD" } }],
+    ["capital reason of only U+3164", { capital: null, unknown_reasons: { capital: "\u3164" } }],
+    ["day_pnl reason with a bidi control", { day_pnl: null, unknown_reasons: { day_pnl: "one \u202Etwo" } }],
   ])("overview_unknown_without_reason_rejected: %s", async (_n, patch) => {
     server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })));
     renderApp({ route: "/" });

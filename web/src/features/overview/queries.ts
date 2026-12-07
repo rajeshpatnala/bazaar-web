@@ -18,9 +18,13 @@ function isCount(v: unknown): boolean {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
-/** A reason is shown as one line of text: not blank, no control characters or line breaks. */
+/** A reason is shown as one line of text: something visible, no control or bidi characters, no line breaks. */
 function isReason(v: unknown): boolean {
-  return typeof v === "string" && v.trim() !== "" && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(v);
+  return (
+    typeof v === "string" &&
+    v.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim() !== "" &&
+    !/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(v)
+  );
 }
 
 /** A figure is a known amount with no reason, or null with its own reason. Anything else is refused. */
