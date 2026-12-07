@@ -693,7 +693,10 @@ mod tests {
         a.apply_fill(&fill(true, 10, "100")).await.unwrap();
         let lines = repo.lines(0);
         assert_eq!((&*lines[1].kind, &*lines[2].kind), ("charge", "buy"));
-        assert!(lines[1].ts_ist_rfc3339 < lines[2].ts_ist_rfc3339);
+        let at = |i: usize| {
+            chrono::DateTime::parse_from_rfc3339(&lines[i].ts_ist_rfc3339).expect("rfc3339")
+        };
+        assert!(at(1) < at(2));
     }
 
     #[tokio::test]

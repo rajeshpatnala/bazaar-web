@@ -158,6 +158,14 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Three safety readers use `current_epoch` and so see the active session only: the daily-loss breaker P&L (G03, `server/src/runtime/driver.rs`), the startup open-lot refusal (`server/src/runtime.rs`) and the reset guard `OpenLots` (`paper/src/reset_guard.rs`). `resumed` must stay `Corrupt` until slices 3 and 4 (restore from pools, all-session P&L) are merged (RISK-240-1).
 - Closed from 2b: the one-read-transaction test, the opening-flag decode, SEC-222-1 (the audit payload is read as a typed object, so a repeated `epoch` key or an array is refused) and RISK-222-1.
 
+## BZ-F10-S10 slice 2c (fill fields, migration 0011)
+- `paper_ledger` gains nullable `symbol`, `qty` and `product`, added in place with no row changed. A new `buy` or `sell` line carries all three (qty above 0; product `cnc`, `mis` or `nrml`; symbol passing `safe_symbol`); any other line carries none. `PaperAccount` writes a fill's lines as one [charge, trade] batch.
+- Store `check()` refuses a line that breaks this, and two insert triggers refuse the same on a raw INSERT.
+- Reads: a line with none of the three is `fill: None` (so every trade line from before 0011; no fill is invented); a partial or invalid stored fill is `Corrupt`.
+- A symbol failing `safe_symbol` is refused only at booking, not before the order is sent (TL-6).
+- The store's batch-shape refusal is not in 2c (slice 2c2, see Deferred).
+- Forward only: a build without 0011 refuses to open an upgraded database.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
@@ -170,7 +178,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - BZ-F10-S10 slice 3, and slice 8 resume (RISK-202-3): the one-opening-first and no-backdating checks live only in `session_figures`; `replay_pools` accepts a second or misplaced opening line. Position restore and the account balance run the same session checks (or move them into replay), with a test.
 - BZ-F10-S10 slice 2d (from slice 0a part 2): the store parses the amount text with `Decimal::from_str`, which can round very long fraction digits before `replay_pools` sees the value; parse it exactly or refuse it, with a test.
 - BZ-F10-S10 slice 2d (CR-201-1, RISK-201-1): the writer (`account.rs`) or store does not yet enforce the replay bounds, so it could append a line that replay then refuses. Before `append_many`, refuse with a typed error (for example `InvalidFill`) any fill with a leg over `MAX_SCALE` or `MAX_LINE_AMOUNT`, or whose resulting pool would pass `MAX_POOL_QTY` or `MAX_POOL_AMOUNT` (reuse these constants), with a test. Replay also bounds opening lines, which `reset` writes through `new_epoch` (not `append_many`) from `paper_starting_cash_inr`, and config only checks that it is above 0: refuse an opening amount over `MAX_SCALE` or `MAX_LINE_AMOUNT` before `new_epoch` writes it (or in config validation), with a test.
-- BZ-F10-S10 slice 2c (SEC-201-2): replay refuses only a blank symbol; it has no length limit and keeps surrounding spaces and control characters, so `INFY` and `INFY ` are separate pools. When the symbol is stored, validate it on write with the existing symbol rule (`safe_symbol`, decided 2026-11-30), with a test.
+- BZ-F10-S10 slice 2c (SEC-201-2), DONE in 2c: the stored symbol is validated on write with `safe_symbol` (decided 2026-11-30), so `INFY ` cannot become a second pool through the ledger. `replay_pools` itself still refuses only a blank symbol.
 - ROADMAP Part A slice 19 (portfolio snapshot a, with 20), HARD CONDITION (plan F10-slice10 AC-41, P7): cooloff, losing streak, entries per day, override count and re-entry lock are counted across all paper sessions; two losses in P#1, then P#2, still apply them, with the test `cooloff_survives_session_switch`. Not testable in S10 (the gate snapshot is not built).
 - BZ-F10-S10 slice 3 (P17, 2026-11-30): session line cap. At 9,000 lines new buy orders are refused by name and an alarm shows; fills of orders already sent are booked; past 10,000 lines partial exit orders are refused; square-off and full exits are never refused for line count; reads have only a memory bound far above any legitimate exit. Slice 3 is re-split before dispatch.
 - BZ-F10-S10 slice 8 (P18, AC-42): extend the session events read-time check (`opened`: done in slice 2b) to the switch audit kind and accept `resumed` only after an earlier `opened`.
