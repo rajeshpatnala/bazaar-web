@@ -1813,6 +1813,72 @@ mod tests {
         assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// AC-431: the compare runs in the actor message that releases. On this single-threaded
+    /// runtime `join!` queues both commands, in the order written, before the actor runs either.
+    #[tokio::test]
+    async fn release_if_compares_inside_the_actor_message() {
+        const PHRASE: &str = "RELEASE KILL SWITCH";
+        let r = rig(10, 0).await;
+        let repo = r.repo.clone();
+        let h = r.pipe.spawn();
+        h.set_kill_switch(true, "u", "x").await.unwrap();
+        // Engage queued first: a compare made before sending would still match.
+        let v = h.engage_count();
+        let (eng, rel) = tokio::join!(
+            h.set_kill_switch(true, "u", "y"),
+            h.release_if(&v, "u", PHRASE),
+        );
+        eng.unwrap();
+        assert_eq!(rel, Err(PipelineError::CountChanged));
+        // Release queued first: a compare and a release sent as two messages would let the
+        // engage in between and then wipe it.
+        let v = h.engage_count();
+        let (rel, eng) = tokio::join!(
+            h.release_if(&v, "u", PHRASE),
+            h.set_kill_switch(true, "u", "z"),
+        );
+        rel.unwrap();
+        eng.unwrap();
+        assert!(h.kill_switch_latched());
+        assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// AC-431: each `release_if` argument over `MAX_TEXT` bytes is `TooLong` and releases
+    /// nothing; at the cap it reaches the next check.
+    #[tokio::test]
+    async fn release_if_caps_every_argument() {
+        const PHRASE: &str = "RELEASE KILL SWITCH";
+        let r = rig(10, 0).await;
+        let repo = r.repo.clone();
+        let h = r.pipe.spawn();
+        h.set_kill_switch(true, "u", "x").await.unwrap();
+        let v = h.engage_count();
+        let rows = repo.rows.lock().unwrap().len();
+        let (at, over) = ("x".repeat(MAX_TEXT), "x".repeat(MAX_TEXT + 1));
+        for (count, actor, phrase) in [
+            (v.as_str(), over.as_str(), PHRASE),
+            (v.as_str(), "u", over.as_str()),
+            (over.as_str(), "u", PHRASE),
+        ] {
+            assert_eq!(
+                h.release_if(count, actor, phrase).await,
+                Err(PipelineError::TooLong)
+            );
+        }
+        assert_eq!(
+            h.release_if(&v, "u", &at).await,
+            Err(PipelineError::Release(ReleaseError::WrongPhrase))
+        );
+        assert_eq!(
+            h.release_if(&at, "u", PHRASE).await,
+            Err(PipelineError::CountChanged)
+        );
+        assert!(h.kill_switch_latched());
+        assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(repo.rows.lock().unwrap().len(), rows);
+        h.release_if(&v, &at, PHRASE).await.unwrap();
+    }
+
     #[tokio::test]
     async fn kill_switch_text_cap_counts_bytes_not_characters() {
         let r = rig(10, 0).await;

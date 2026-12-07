@@ -17,7 +17,7 @@ use bazaar_core::{
     ports::KillSwitchRepo,
     testutil::FakeClock,
 };
-use bazaar_execution::fills::RecordingExecutor;
+use bazaar_execution::{fills::RecordingExecutor, pipeline::PipelineHandle};
 use bazaar_server::{
     runtime::{LedgerPnl, NoBaseline, ProdBase, UnavailableQuotes},
     security::SESSION_ACTOR,
@@ -83,8 +83,37 @@ async fn login(app: &TestApp) -> (String, String) {
     (cookie, csrf)
 }
 
+/// A read port during which a new engage lands: it answers with the state from before it.
+struct EngagesOnRead(PipelineHandle);
+impl KillSwitchRead for EngagesOnRead {
+    fn read(&self) -> ReadFuture<'_> {
+        Box::pin(async move {
+            self.0
+                .set_kill_switch(true, "breaker", "mid-read")
+                .await
+                .unwrap();
+            KillSwitchReading {
+                engaged: false,
+                reason: None,
+                readable: true,
+                latched: false,
+            }
+        })
+    }
+}
+
 /// Real pipeline over a temp store; `fixed` replaces the read port (else it reads the store).
 async fn rig_with(fixed: Option<KillSwitchReading>) -> Rig {
+    rig_port(|store, _| match fixed {
+        Some(f) => Arc::new(Fixed(f)),
+        None => Arc::new(StoreRead(store)),
+    })
+    .await
+}
+
+async fn rig_port(
+    port: impl FnOnce(SqliteStore, PipelineHandle) -> Arc<dyn KillSwitchRead>,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     let clock = Arc::new(FakeClock::at(
@@ -106,10 +135,7 @@ async fn rig_with(fixed: Option<KillSwitchReading>) -> Rig {
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
-    let port: Arc<dyn KillSwitchRead> = match fixed {
-        Some(f) => Arc::new(Fixed(f)),
-        None => Arc::new(StoreRead(store)),
-    };
+    let port = port(store, handle.clone());
     let app = TestApp::with_state(false, |s| s.with_pipeline(handle, port));
     let (cookie, csrf) = login(&app).await;
     Rig {
@@ -411,6 +437,23 @@ async fn no_session_or_no_csrf_is_rejected_on_both_writes_and_changes_nothing() 
     }
     assert_eq!((r.state_rows().await, r.audit_rows().await), (1, 1));
     assert_eq!(r.get().await["engaged"], true);
+}
+
+/// AC-431: GET reads `engage_count` before the stored state, so an engage landing in between
+/// leaves the answer with the older count (which `release_if` refuses), never the newer one.
+#[tokio::test]
+async fn get_reads_engage_count_before_the_state() {
+    let mut handle = None;
+    let r = rig_port(|_, h| {
+        handle = Some(h.clone());
+        Arc::new(EngagesOnRead(h))
+    })
+    .await;
+    let handle = handle.unwrap();
+    let before = handle.engage_count();
+    let body = r.get().await;
+    assert_ne!(handle.engage_count(), before, "no engage landed");
+    assert_eq!(body["engage_count"], before.as_str());
 }
 
 /// Source scan: fragile by nature (a renamed helper evades it). The real guard is the type-level
