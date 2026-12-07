@@ -79,6 +79,10 @@ describe("Home overview", () => {
     ["null day_pnl with blank reason", { day_pnl: null, unknown_reasons: { day_pnl: " " } }],
     ["reason for a present figure", { unknown_reasons: { capital: "why" } }],
     ["signed capital", { capital: "-1.00" }],
+    // Both figures known, so only the shape of `unknown_reasons` itself can refuse these.
+    ["reasons that are a string", { unknown_reasons: "why" }],
+    ["reasons that are an array", { unknown_reasons: ["why"] }],
+    ["reasons that are a number", { unknown_reasons: 1 }],
     ["capital reason with a line break", { capital: null, unknown_reasons: { capital: "one\ntwo" } }],
     ["day_pnl reason with a control character", { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } }],
     ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2028)) } }],
