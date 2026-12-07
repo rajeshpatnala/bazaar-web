@@ -22,6 +22,7 @@ export async function allBodies(): Promise<Record<string, any>> {
     out[`GET ${path}`] = await get(`/api/v1/${path}`);
   }
   for (const idea of out["GET ideas"].ideas as Json[]) {
+    if (idea.blocked) continue; // a blocked idea has no preview (AC-356)
     out[`POST preview ${idea.id}`] = (
       await call("POST", `/api/v1/ideas/${idea.id}/paper-preview`)
     ).body;
@@ -158,6 +159,14 @@ export const COUNT_KEYS = new Set([
   "status",
 ]);
 
+/** A null money figure is allowed only where the body says why: a blocked idea's size, or a reasoned unknown. */
+function explainedNull(owner: Record<string, unknown>, key: string): boolean {
+  if (owner[key] !== null) return false;
+  if (key === "max_loss") return typeof owner.blocked === "object" && owner.blocked !== null;
+  if (key !== "capital" && key !== "day_pnl") return false;
+  return isText((owner.unknown_reasons as Record<string, unknown> | undefined)?.[key]);
+}
+
 /** Money must be a 2-decimal string. Any other number must be a known count, so a new money field cannot slip by. */
 export function moneyProblems(value: unknown, path = "$", key = ""): string[] {
   if (MONEY_KEYS.has(key) && !(typeof value === "string" && MONEY.test(value)))
@@ -169,9 +178,15 @@ export function moneyProblems(value: unknown, path = "$", key = ""): string[] {
       ? [`${path}: numeric text without 2 decimals: ${value}`]
       : [];
   if (typeof value !== "object" || value === null) return [];
-  return Object.entries(value).flatMap(([k, v]) =>
-    moneyProblems(v, `${path}.${k}`, Array.isArray(value) ? key : k),
-  );
+  return Object.entries(value).flatMap(([k, v]) => {
+    // Keyed by figure name, but holding text: each must be a reason, not a figure.
+    if (k === "unknown_reasons")
+      return Object.values((v ?? {}) as object).every(isText)
+        ? []
+        : [`${path}.${k}: a reason must be text`];
+    if (explainedNull(value as Record<string, unknown>, k)) return [];
+    return moneyProblems(v, `${path}.${k}`, Array.isArray(value) ? key : k);
+  });
 }
 
 /** What a demo source file may not hold: the union of the two older lists. */

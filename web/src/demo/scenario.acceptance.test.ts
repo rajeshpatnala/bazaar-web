@@ -6,7 +6,7 @@ import { demoHandlers } from "./handlers";
 import { applyScenario, parseScenario } from "./scenario";
 import { DELAYED } from "./test/demo";
 
-const SCENARIOS = ["normal", "slow", "fail", "stale", "expire"] as const;
+const SCENARIOS = ["normal", "slow", "fail", "stale", "expire", "login", "unavailable"] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const MIN20 = 20 * 60_000;
 

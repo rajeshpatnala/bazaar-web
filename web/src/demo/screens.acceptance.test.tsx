@@ -27,7 +27,7 @@ afterEach(() => {
 
 async function fittingSymbol(): Promise<string> {
   for (const idea of (await get("/api/v1/ideas")).ideas as Json[]) {
-    if (idea.data_delayed) continue;
+    if (idea.data_delayed || idea.blocked) continue;
     const { body } = await call("POST", `/api/v1/ideas/${idea.id}/paper-preview`);
     if (body.gate.verdict === "allow" && limitProblems(idea, body).length === 0) return idea.symbol;
   }
