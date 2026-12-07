@@ -1,11 +1,14 @@
 //! Slice 4 (BZ-406a1) AC-45: `FileTokenStore::clear` and secrecy (T16-T18). Written from the
 //! must-test list before any developer code. Temp dirs only.
 //!
-//! The log test needs `tracing` and `tracing-subscriber` as dev-dependencies of `bazaar-data`
-//! (workspace versions already exist); the developer adds them to `crates/data/Cargo.toml`.
 
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::assert_is_empty,
+    clippy::too_many_lines
+)]
 
 mod common;
 
@@ -20,16 +23,27 @@ use chrono::Duration;
 use common::*;
 
 fn store(dir: &Path) -> FileTokenStore {
-    FileTokenStore::new(dir.to_path_buf(), Arc::new(TestClock::at(expiry() - Duration::hours(1))))
+    FileTokenStore::new(
+        dir.to_path_buf(),
+        Arc::new(TestClock::at(expiry() - Duration::hours(1))),
+    )
 }
 
 #[tokio::test]
 async fn ac45_clear_failure_is_error() {
     // present: removed
     let env = fresh();
-    put(&env.dir, TOKEN_FILE, &token_json("TOKSENTINEL-clr", EXPIRY_TEXT), 0o600);
+    put(
+        &env.dir,
+        TOKEN_FILE,
+        &token_json("TOKSENTINEL-clr", EXPIRY_TEXT),
+        0o600,
+    );
     store(&env.dir).clear().await.unwrap();
-    assert!(!env.dir.join(TOKEN_FILE).exists(), "file must be gone after Ok");
+    assert!(
+        !env.dir.join(TOKEN_FILE).exists(),
+        "file must be gone after Ok"
+    );
     assert!(store(&env.dir).load().await.unwrap().is_none());
 
     // missing: Ok(()), and nothing created
@@ -44,13 +58,28 @@ async fn ac45_clear_failure_is_error() {
     // removal fails (read-only directory): TokenError, never reported as cleared, file still there
     if modes_enforced() {
         let env3 = fresh();
-        let p = put(&env3.dir, TOKEN_FILE, &token_json("TOKSENTINEL-clr", EXPIRY_TEXT), 0o600);
+        let p = put(
+            &env3.dir,
+            TOKEN_FILE,
+            &token_json("TOKSENTINEL-clr", EXPIRY_TEXT),
+            0o600,
+        );
         let before = fs::read(&p).unwrap();
         chmod(&env3.dir, 0o500);
+        let (sink, _g) = capture_logs();
         let r = store(&env3.dir).clear().await;
         chmod(&env3.dir, 0o700);
-        assert_eq!(r.err(), Some(TokenError::Unavailable), "failed removal must be an error");
-        assert_eq!(fs::read(&p).unwrap(), before, "file must still be there, unchanged");
+        assert_eq!(
+            r.err(),
+            Some(TokenError::Unavailable),
+            "failed removal must be an error"
+        );
+        assert_one_rule(&sink, "io", "failed removal");
+        assert_eq!(
+            fs::read(&p).unwrap(),
+            before,
+            "file must still be there, unchanged"
+        );
     }
 }
 
@@ -59,14 +88,23 @@ async fn ac45_clear_removes_only_kite_token() {
     let env = fresh();
     put(&env.dir, KEY_FILE, b"KEYSENTINEL-sib\n", 0o600);
     put(&env.dir, SECRET_FILE, b"SECSENTINEL-sib\n", 0o600);
-    put(&env.dir, TOKEN_FILE, &token_json("TOKSENTINEL-sib", EXPIRY_TEXT), 0o600);
+    put(
+        &env.dir,
+        TOKEN_FILE,
+        &token_json("TOKSENTINEL-sib", EXPIRY_TEXT),
+        0o600,
+    );
     put(&env.dir, "kite_token.bak", b"unrelated", 0o600);
     let mut want = snapshot(&env.dir);
     want.remove(TOKEN_FILE);
 
     store(&env.dir).clear().await.unwrap();
 
-    assert_eq!(snapshot(&env.dir), want, "only kite_token may disappear; bytes, modes, mtimes of the rest equal");
+    assert_eq!(
+        snapshot(&env.dir),
+        want,
+        "only kite_token may disappear; bytes, modes, mtimes of the rest equal"
+    );
     assert_eq!(mode_of(&env.dir), 0o700);
 }
 
@@ -76,21 +114,40 @@ async fn ac45_clear_on_symlink_never_touches_target() {
     let env = fresh();
     let target = put(env.tmp.path(), "elsewhere", b"PRECIOUS", 0o600);
     std::os::unix::fs::symlink(&target, env.dir.join(TOKEN_FILE)).unwrap();
-    let before = (fs::read(&target).unwrap(), mode_of(&target), fs::metadata(&target).unwrap().modified().unwrap());
-    store(&env.dir).clear().await.expect("ruling 5b: clear unlinks the link itself and returns Ok");
+    let before = (
+        fs::read(&target).unwrap(),
+        mode_of(&target),
+        fs::metadata(&target).unwrap().modified().unwrap(),
+    );
+    store(&env.dir)
+        .clear()
+        .await
+        .expect("ruling 5b: clear unlinks the link itself and returns Ok");
     assert_eq!(
-        (fs::read(&target).unwrap(), mode_of(&target), fs::metadata(&target).unwrap().modified().unwrap()),
+        (
+            fs::read(&target).unwrap(),
+            mode_of(&target),
+            fs::metadata(&target).unwrap().modified().unwrap()
+        ),
         before,
         "target removed or changed"
     );
-    assert!(fs::symlink_metadata(env.dir.join(TOKEN_FILE)).is_err(), "link must be gone");
+    assert!(
+        fs::symlink_metadata(env.dir.join(TOKEN_FILE)).is_err(),
+        "link must be gone"
+    );
 }
 
 /// Ruling 5b: clear does no mode checks, so it can recover a wide dir or a wide file.
 #[tokio::test]
 async fn ac45_clear_works_on_wide_dir_and_file() {
     let env = fresh();
-    let p = put(&env.dir, TOKEN_FILE, &token_json("TOKSENTINEL-w", EXPIRY_TEXT), 0o644);
+    let p = put(
+        &env.dir,
+        TOKEN_FILE,
+        &token_json("TOKSENTINEL-w", EXPIRY_TEXT),
+        0o644,
+    );
     chmod(&env.dir, 0o755);
     let r = store(&env.dir).clear().await;
     chmod(&env.dir, 0o700);
@@ -106,7 +163,12 @@ async fn ac45_clear_on_directory_token_refused() {
     fs::create_dir(&d).unwrap();
     put(&d, "inner", b"KEEP", 0o600);
     let before = snapshot(&d);
-    assert_eq!(store(&env.dir).clear().await.err(), Some(TokenError::Unavailable));
+    let (sink, _g) = capture_logs();
+    assert_eq!(
+        store(&env.dir).clear().await.err(),
+        Some(TokenError::Unavailable)
+    );
+    assert_one_rule(&sink, "io", "token path is a directory");
     assert!(fs::symlink_metadata(&d).unwrap().is_dir());
     assert_eq!(snapshot(&d), before);
 }
@@ -154,7 +216,12 @@ async fn ac45_no_secret_in_debug_errors_or_logs() {
                 put(&e.dir, SECRET_FILE, b"  \n", 0o600);
             }
             2 => {
-                put(&e.dir, KEY_FILE, format!("{KEY}{}", "z".repeat(5000)).as_bytes(), 0o600);
+                put(
+                    &e.dir,
+                    KEY_FILE,
+                    format!("{KEY}{}", "z".repeat(5000)).as_bytes(),
+                    0o600,
+                );
             }
             3 => {
                 let out = put(e.tmp.path(), "o", format!("{KEY}\n").as_bytes(), 0o600);
@@ -174,12 +241,18 @@ async fn ac45_no_secret_in_debug_errors_or_logs() {
     put(
         &corrupt.dir,
         TOKEN_FILE,
-        format!(r#"{{"version":9,"access_token":"{TOK}","expires_at":"{EXPIRY_TEXT}"}}"#).as_bytes(),
+        format!(r#"{{"version":9,"access_token":"{TOK}","expires_at":"{EXPIRY_TEXT}"}}"#)
+            .as_bytes(),
         0o600,
     );
     // A1: serde / chrono error text must not echo the offending value
     let echo_version = fresh();
-    put(&echo_version.dir, TOKEN_FILE, format!(r#"{{"version":"{ECHO}"}}"#).as_bytes(), 0o600);
+    put(
+        &echo_version.dir,
+        TOKEN_FILE,
+        format!(r#"{{"version":"{ECHO}"}}"#).as_bytes(),
+        0o600,
+    );
     let echo_expiry = fresh();
     put(
         &echo_expiry.dir,
@@ -195,7 +268,12 @@ async fn ac45_no_secret_in_debug_errors_or_logs() {
         0o600,
     );
     let expired = fresh();
-    put(&expired.dir, TOKEN_FILE, &token_json(TOK, EXPIRY_TEXT), 0o600);
+    put(
+        &expired.dir,
+        TOKEN_FILE,
+        &token_json(TOK, EXPIRY_TEXT),
+        0o600,
+    );
     for (label, dir) in [
         ("tok_wide", &wide.dir),
         ("tok_corrupt", &corrupt.dir),
@@ -224,22 +302,43 @@ async fn ac45_no_secret_in_debug_errors_or_logs() {
     let logs = sink.text();
     note("logs", logs.clone());
     // non-vacuous: the refusals above must really have been logged, each with file and rule
-    assert!(!logs.trim().is_empty(), "nothing was logged: the log check proved nothing");
+    assert!(
+        !logs.trim().is_empty(),
+        "nothing was logged: the log check proved nothing"
+    );
     let rules = sink.rule_lines();
-    assert!(rules.iter().all(|l| l.contains("file=kite_token")), "a refusal line without the file: {rules:?}");
+    assert!(
+        rules.iter().all(|l| l.contains("file=kite_token")),
+        "a refusal line without the file: {rules:?}"
+    );
     for want in ["rule=file_mode", "rule=version", "rule=bad_expires_at"] {
-        assert!(rules.iter().any(|l| l.contains(want)), "no log line with {want}: {rules:?}");
+        assert!(
+            rules.iter().any(|l| l.contains(want)),
+            "no log line with {want}: {rules:?}"
+        );
     }
     if modes_enforced() {
-        assert!(rules.iter().any(|l| l.contains("rule=io")), "no log line with rule=io: {rules:?}");
+        assert!(
+            rules.iter().any(|l| l.contains("rule=io")),
+            "no log line with rule=io: {rules:?}"
+        );
     }
     for text in &texts {
         for secret in [TOK, KEY, SEC, ECHO] {
             assert!(!text.contains(secret), "secret {secret} found in: {text}");
         }
-        for banned in ["expected", "invalid type", "unknown variant", "ParseError", "premature end"] {
+        for banned in [
+            "expected",
+            "invalid type",
+            "unknown variant",
+            "ParseError",
+            "premature end",
+        ] {
             if text.starts_with("[tok_") || text.starts_with("[logs]") {
-                assert!(!text.contains(banned), "serde/chrono error text ({banned}) in: {text}");
+                assert!(
+                    !text.contains(banned),
+                    "serde/chrono error text ({banned}) in: {text}"
+                );
             }
         }
     }

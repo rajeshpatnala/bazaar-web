@@ -1,15 +1,15 @@
 //! Shared helpers for the slice-4 secret-file tests (BZ-406a1). Unix only; temp dirs only.
 //! Not a test file itself: each `secrets_*.rs` test crate pulls it in with `mod common;`.
 
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+#![allow(dead_code, unreachable_pub, clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::io::Write;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use bazaar_core::clock::Clock;
@@ -67,10 +67,19 @@ pub fn snapshot(dir: &Path) -> BTreeMap<String, Entry> {
         let e = e.unwrap();
         let m = fs::symlink_metadata(e.path()).unwrap();
         let is_symlink = m.file_type().is_symlink();
-        let bytes = if m.is_file() { fs::read(e.path()).unwrap() } else { Vec::new() };
+        let bytes = if m.is_file() {
+            fs::read(e.path()).unwrap()
+        } else {
+            Vec::new()
+        };
         out.insert(
             e.file_name().to_string_lossy().into_owned(),
-            Entry { is_symlink, bytes, mode: m.permissions().mode() & 0o777, mtime: m.modified().unwrap() },
+            Entry {
+                is_symlink,
+                bytes,
+                mode: m.permissions().mode() & 0o777,
+                mtime: m.modified().unwrap(),
+            },
         );
     }
     out
@@ -104,7 +113,10 @@ pub struct TestClock {
 
 impl TestClock {
     pub fn at(t: DateTime<Tz>) -> Self {
-        Self { now: Mutex::new(t), calls: AtomicUsize::new(0) }
+        Self {
+            now: Mutex::new(t),
+            calls: AtomicUsize::new(0),
+        }
     }
     pub fn set(&self, t: DateTime<Tz>) {
         *self.now.lock().unwrap() = t;
@@ -143,7 +155,12 @@ pub fn under_umask(mask: &str, test_name: &str, body: impl FnOnce()) {
     }
     let exe = std::env::current_exe().unwrap();
     let out = std::process::Command::new("sh")
-        .args(["-c", r#"umask "$1"; exec "$2" --exact "$3" --nocapture --test-threads=1"#, "sh", mask])
+        .args([
+            "-c",
+            r#"umask "$1"; exec "$2" --exact "$3" --nocapture --test-threads=1"#,
+            "sh",
+            mask,
+        ])
         .arg(&exe)
         .arg(test_name)
         .env("BZ_TEST_UMASK_CHILD", mask)
@@ -185,11 +202,17 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
 impl Sink {
     /// Captured log text with double quotes removed, so `rule="x"` and `rule=x` both read `rule=x`.
     pub fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap().replace('"', "")
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .replace('"', "")
     }
     /// Lines that carry a `rule=` field (one per refusal).
     pub fn rule_lines(&self) -> Vec<String> {
-        self.text().lines().filter(|l| l.contains("rule=")).map(str::to_owned).collect()
+        self.text()
+            .lines()
+            .filter(|l| l.contains("rule="))
+            .map(str::to_owned)
+            .collect()
     }
 }
 
@@ -208,8 +231,16 @@ pub fn capture_logs() -> (Sink, tracing::subscriber::DefaultGuard) {
 /// Assert the log holds exactly one rule line, naming file `kite_token` and rule `rule`.
 pub fn assert_one_rule(sink: &Sink, rule: &str, ctx: &str) {
     let lines = sink.rule_lines();
-    assert_eq!(lines.len(), 1, "{ctx}: want exactly one rule line, got {lines:?}");
-    assert!(lines[0].contains("file=kite_token"), "{ctx}: file not named: {}", lines[0]);
+    assert_eq!(
+        lines.len(),
+        1,
+        "{ctx}: want exactly one rule line, got {lines:?}"
+    );
+    assert!(
+        lines[0].contains("file=kite_token"),
+        "{ctx}: file not named: {}",
+        lines[0]
+    );
     let want = format!("rule={rule}");
     let rest = lines[0].split(&want).nth(1);
     let exact = rest.is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
