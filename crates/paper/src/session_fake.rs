@@ -23,19 +23,16 @@ pub(crate) fn current<'a>(
 /// session, else `Other`, decided first. It must be for the active session, else `Conflict`.
 /// The caller writes nothing on either.
 pub(crate) fn check_append(events: &[u32], es: &[LedgerEntry]) -> Result<(), RepoError> {
-    let [charge, trade] = es else {
-        return Err(RepoError::Other);
-    };
-    let paired = charge.kind == "charge"
-        && matches!(trade.kind.as_str(), "buy" | "sell")
-        && charge.ref_id.is_some()
-        && charge.ref_id == trade.ref_id
-        && charge.epoch == trade.epoch;
+    let paired = es.len() == 2
+        && es[0].kind == "charge"
+        && matches!(es[1].kind.as_str(), "buy" | "sell")
+        && es[0].ref_id.is_some()
+        && (es[0].ref_id, es[0].epoch) == (es[1].ref_id, es[1].epoch);
     if !paired {
         return Err(RepoError::Other);
     }
     let a = active(events);
-    if a == 0 || charge.epoch != a {
+    if a == 0 || es.iter().any(|e| e.epoch != a) {
         return Err(RepoError::Conflict);
     }
     Ok(())
@@ -43,16 +40,12 @@ pub(crate) fn check_append(events: &[u32], es: &[LedgerEntry]) -> Result<(), Rep
 
 /// One well-shaped fill (charge, then buy) sharing `line`'s session, amount and time.
 pub(crate) fn pair(line: LedgerEntry) -> Vec<LedgerEntry> {
-    let charge = LedgerEntry {
-        kind: "charge".into(),
+    let of = |kind: &str| LedgerEntry {
+        kind: kind.into(),
         ref_id: Some(1),
-        ..line
+        ..line.clone()
     };
-    let buy = LedgerEntry {
-        kind: "buy".into(),
-        ..charge.clone()
-    };
-    vec![charge, buy]
+    vec![of("charge"), of("buy")]
 }
 
 /// The only id a new session may take: max + 1 over events and lines.
@@ -103,20 +96,16 @@ mod tests {
         assert_eq!(check_append(&[1], &fill), Ok(()));
         let sell = with(buy, |e| e.kind = "sell".into());
         assert_eq!(check_append(&[1], &[charge.clone(), sell]), Ok(()));
-        let opening = with(buy, |e| e.kind = "opening".into());
-        let other_ref = with(buy, |e| e.ref_id = Some(2));
-        let other_session = with(buy, |e| e.epoch = 2);
-        let no_ref = [charge, buy].map(|l| with(l, |e| e.ref_id = None));
         let bad = [
             vec![],
             vec![charge.clone()],
             vec![buy.clone()],
             vec![buy.clone(), charge.clone()],
             vec![charge.clone(), charge.clone()],
-            vec![charge.clone(), opening],
-            vec![charge.clone(), other_ref],
-            no_ref.to_vec(),
-            vec![charge.clone(), other_session],
+            vec![charge.clone(), with(buy, |e| e.kind = "opening".into())],
+            vec![charge.clone(), with(buy, |e| e.ref_id = Some(2))],
+            [charge, buy].map(|l| with(l, |e| e.ref_id = None)).to_vec(),
+            vec![charge.clone(), with(buy, |e| e.epoch = 2)],
             vec![charge.clone(), buy.clone(), buy.clone()],
         ];
         for batch in bad {

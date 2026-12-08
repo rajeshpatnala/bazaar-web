@@ -736,8 +736,8 @@ mod tests {
     async fn fake_active_session_follows_latest_event() {
         let r = rig("100000").await;
         let l = &r.ledger;
-        let seed = crate::session_fake::pair(line(1, "charge", "-30000"));
-        l.append_many(seed).await.unwrap();
+        let fill = |epoch| crate::session_fake::pair(line(epoch, "charge", "-1"));
+        l.append_many(fill(1)).await.unwrap();
         let draft = AuditDraft {
             ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
             actor: "t".into(),
@@ -763,7 +763,6 @@ mod tests {
         assert_eq!(held.len(), 3, "P#1 is active: opening and one fill");
         assert!(held.iter().all(|e| e.epoch == 1));
         let before = sizes(l);
-        let fill = |epoch| crate::session_fake::pair(line(epoch, "charge", "-1"));
         let refused = l.append_many(fill(2)).await;
         assert_eq!(refused, Err(RepoError::Conflict));
         let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
