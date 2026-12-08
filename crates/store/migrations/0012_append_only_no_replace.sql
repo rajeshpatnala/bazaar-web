@@ -1,6 +1,7 @@
 -- Triggers only: no row, id or sequence changes, no table rebuild, and stored rows are not judged.
 -- A REPLACE removes the old row without firing the DELETE trigger, so a reused primary or UNIQUE
 -- key is refused before the insert. approvals.rs reads the approvals text as "already decided".
+-- order_events is WITHOUT ROWID (0003), so (order_id, version) is its only key.
 CREATE TRIGGER paper_ledger_no_replace BEFORE INSERT ON paper_ledger
 WHEN EXISTS (SELECT 1 FROM paper_ledger WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'paper_ledger is append-only: key reuse refused'); END;

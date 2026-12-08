@@ -363,8 +363,8 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
         }
     }
     // An unknown kind breaks two rules (no fill, 2e's kind list); trigger order is not fixed.
-    // The exact kind rule is tested by `unknown_kind_cannot_dodge_fill_rule`
-    // (ledger_kind_sign_triggers.rs).
+    // Either refusal is right, and nothing may be written (tech lead, RISK-274-2). The exact kind
+    // rule is tested by `unknown_kind_cannot_dodge_fill_rule` (ledger_kind_sign_triggers.rs).
     for kind in ["BUY", "buy ", "x"] {
         for (symbol, qty, product) in [
             (Some("INFY"), None, None),
