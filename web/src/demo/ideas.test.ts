@@ -10,9 +10,10 @@ afterEach(() => vi.useRealTimers());
 const preview = async (id: string) =>
   parsePreview((await call("POST", `/api/v1/ideas/${id}/paper-preview`)).body);
 
+/** Every idea that can be previewed: a blocked idea has no preview (see the blocked test). */
 async function all() {
   const ideas: Json[] = (await get("/api/v1/ideas")).ideas;
-  return Promise.all(ideas.map(async (idea) => ({ idea, p: await preview(idea.id) })));
+  return Promise.all(ideas.filter((i) => !i.blocked).map(async (idea) => ({ idea, p: await preview(idea.id) })));
 }
 
 const MONEY = /^-?\d+\.\d{2}$/;
@@ -22,6 +23,20 @@ const paise = (s: string) => {
 };
 
 describe("demo ideas and previews", () => {
+  it("demo_blocked_idea_unsized: TCS is blocked, has no size and no preview", async () => {
+    const list = (await get("/api/v1/ideas")).ideas as Json[];
+    expect(list.map((i) => i.symbol).join()).toBe("RELIANCE,HDFCBANK,INFY,HINDUNILVR,MARUTI,TCS");
+    const tcs = list.find((i) => i.id === "demo-tcs")!;
+    expect(tcs).toMatchObject({ side: "buy", quantity: null, max_loss: null, blocked: { rule: "G07" } });
+    expect(tcs.blocked.reason).toBe(
+      "In this invented example, the company reports results today, so new entries are blocked.",
+    );
+    const res = await call("POST", "/api/v1/ideas/demo-tcs/paper-preview");
+    expect(res.status).toBe(404);
+    expect(res.body).toMatchObject({ code: "not_found", detail: "This demo idea is blocked, so there is nothing to review." });
+    expect((await get("/api/v1/overview")).ideas_today).toBe(list.length);
+  });
+
   it("demo_dataset_covers_every_state, and each preview names its rules", async () => {
     const rows = await all();
     const symbols = rows.map((r) => r.idea.symbol).join();
@@ -97,12 +112,12 @@ describe("demo ideas and previews", () => {
     const limits = riskLimits();
     const check = (maxLoss: number) => {
       const f = { quantity: 1, entry: "100.00", max_loss: (maxLoss / 100).toFixed(2) };
-      // Charges well under the floor, derived from it.
-      const charges = ((limits.minBuffer - 100) / 100).toFixed(2);
+      // One paisa under the floor, so any configured floor above zero works.
+      const charges = ((limits.minBuffer - 1) / 100).toFixed(2);
       const p = { gate: { verdict: "allow" }, order: { ...f, charges } };
       return limitProblems({ id: "x", ...f }, p, limits);
     };
-    expect(limits.minBuffer).toBeGreaterThan(100);
+    expect(limits.minBuffer).toBeGreaterThan(0);
     expect(check(limits.maxRisk - limits.minBuffer)).toEqual([]);
     expect(check(limits.maxRisk - limits.minBuffer + 1).join()).toContain("max loss");
   });
