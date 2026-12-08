@@ -91,6 +91,12 @@ fn has_default(code: &str, ty: &str) -> bool {
     implemented || derived
 }
 
+/// The code above the inline test module. Attributes may sit between `cfg(test)` and `mod tests`,
+/// and `cfg(test)` may mark a single function, so the cut is at the module line itself.
+fn production(code: &str) -> &str {
+    code.split("\nmod tests {").next().unwrap_or(code)
+}
+
 #[test]
 fn evidence_inputs_cost_basis_has_no_default() {
     let all = sources();
@@ -126,8 +132,7 @@ fn ac59_no_production_site_hardcodes_a_dated_cost_basis() {
         if !name.contains("/src/") || name.ends_with("tests.rs") {
             continue;
         }
-        let production = code.split("#[cfg(test)]\nmod tests").next().unwrap();
-        for body in literals(production) {
+        for body in literals(production(&code)) {
             let value = body.split("cost_basis").nth(1).unwrap_or("");
             let value = value.split(",\n").next().unwrap_or("");
             assert!(
@@ -146,7 +151,7 @@ fn scanner_evidence_cost_basis_not_fabricated() {
     let all = sources();
     for suffix in ["scanner/src/assemble.rs", "server/src/runtime.rs"] {
         let (_, code) = all.iter().find(|(n, _)| n.ends_with(suffix)).unwrap();
-        let unknown = literals(code)
+        let unknown = literals(production(code))
             .iter()
             .any(|b| b.contains("cost_basis: Tri::Unknown"));
         assert!(unknown, "{suffix} has no `cost_basis: Tri::Unknown` site");
