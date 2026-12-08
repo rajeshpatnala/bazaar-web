@@ -19,10 +19,10 @@ use bazaar_risk::override_::{
 };
 use bazaar_risk::rules::behaviour::EntryZone;
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{OrderIntent, Side, Tri};
-use bazaar_risk::verdict::RuleId;
+use bazaar_risk::verdict::{GateVerdict, RuleId, RuleResult};
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
@@ -133,6 +133,7 @@ fn data(oos: u32) -> DataInputs {
             profit_factor: Tri::Known(d("2")),
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
+            cost_basis: Tri::Known(CostBasis::Dated),
         },
         ban_list: Tri::Unknown,
         stock_fno_underlying: Tri::Known(None),
@@ -860,4 +861,205 @@ fn capped_qty_passes_g16_at_a_higher_reference_and_the_uncapped_one_fails_it() {
         .find(|r| r.rule() == RuleId::G16)
         .unwrap();
     assert!(g16.message().contains("per-order cap"), "{}", g16.message());
+}
+
+// ---- F9E s17a: G01 and the cost basis -----------------------------------------------------
+
+const NO_BASIS: &str = "Refused: cost basis unknown. (G01)";
+const PAPER_ONLY: &str = "Refused: approximate costs count for paper only. (G01)";
+const SHIPPED: &str = include_str!("../../../config/risk.toml");
+
+fn g01_of(e: &Evaluation) -> &RuleResult {
+    let found = e
+        .verdict()
+        .results()
+        .iter()
+        .find(|r| r.rule() == RuleId::G01);
+    found.expect("G01 result")
+}
+
+/// AC-28, AC-29, AC-30, AC-53 (with TL RG-D1): config mode x basis x live x side.
+#[test]
+fn g01_cost_basis_matrix() {
+    let dated = Tri::Known(CostBasis::Dated);
+    let approx = Tri::Known(CostBasis::Approximate);
+    let (yes, no, dunno) = (Tri::Known(true), Tri::Known(false), Tri::Unknown);
+    // Expected entry outcome per (basis, live) for the paper, semi_auto and auto configurations.
+    let (ok, nb, po) = (None, Some(NO_BASIS), Some(PAPER_ONLY));
+    let table = [
+        (dated, yes, [ok, ok, ok]),
+        (dated, no, [ok, ok, ok]),
+        (dated, dunno, [ok, ok, ok]),
+        (approx, yes, [po, po, po]),
+        (approx, no, [ok, po, po]),
+        (approx, dunno, [po, po, po]),
+        (Tri::Unknown, yes, [nb, nb, nb]),
+        (Tri::Unknown, no, [nb, nb, nb]),
+        (Tri::Unknown, dunno, [nb, nb, nb]),
+    ];
+    let auto = TEXT.replace("execution_mode = \"paper\"", "execution_mode = \"auto\"");
+    let texts = [TEXT.to_string(), semi_auto_text(), auto];
+    for (basis, live, wants) in table {
+        for (text, want) in texts.iter().zip(wants) {
+            let mut rig = Rig::new(text);
+            rig.data.evidence.cost_basis = basis;
+            rig.mode.live = live;
+            let case = format!("{basis:?} live={live:?} {want:?}");
+
+            let e = rig.eval(&intent(Side::Buy, 10), &snap());
+            let r = g01_of(&e);
+            assert_eq!(r.passed(), want.is_none(), "{case}: {}", r.message());
+            if let Some(text) = want {
+                assert_eq!(r.message(), text, "{case}");
+                assert!(r.is_input_missing(), "no override lifts it: {case}");
+            } else {
+                let says = r.message().contains("approximate charges");
+                assert_eq!(says, basis == approx, "{case}: {}", r.message());
+                assert_eq!(r.message().contains("approximate"), basis == approx);
+            }
+
+            // Exits and a tighter stop pass in every cell.
+            let mut held = snap();
+            held.positions = Tri::Known(vec![held_long(10)]);
+            let exit = rig.eval(&intent(Side::Sell, 10), &held);
+            assert!(g01_of(&exit).passed(), "exit {case}");
+            let mut tighten = intent(Side::Sell, 0);
+            tighten.new_stop = Some(d("495"));
+            let moved = rig.eval(&tighten, &held);
+            assert!(g01_of(&moved).passed(), "stop move {case}");
+        }
+    }
+}
+
+/// An order that closes and reverses opens exposure, so it is refused as an entry.
+#[test]
+fn ac29_a_reversing_order_is_refused_as_an_entry() {
+    let mut rig = Rig::new(TEXT);
+    rig.data.evidence.cost_basis = Tri::Unknown;
+    let mut held = snap();
+    held.positions = Tri::Known(vec![held_long(10)]);
+    let e = rig.eval(&intent(Side::Sell, 20), &held);
+    assert_eq!(g01_of(&e).message(), NO_BASIS);
+}
+
+/// Puts the real G01 result in an otherwise all-pass verdict, so no other rule (G16) can be the
+/// one that refuses the override.
+fn override_g01_alone(rig: &Rig) -> Result<(), OverrideError> {
+    let i = intent(Side::Buy, 10);
+    let s = snap();
+    let e = rig.eval(&i, &s);
+    let results: Vec<RuleResult> = e
+        .verdict()
+        .results()
+        .iter()
+        .map(|r| match r.rule() {
+            RuleId::G01 => r.clone(),
+            other => RuleResult::pass(other, "ok", "ok"),
+        })
+        .collect();
+    let v = GateVerdict::new(e.verdict().config_hash().clone(), &results)
+        .unwrap()
+        .bound_to(IntentDigest::of(&i));
+    assert!(!v.overridable(), "{}", g01_of(&e).message());
+    let wait = i64::from(e.ctx().limits.override_confirm_delay_secs);
+    let at = At(now() - Duration::seconds(wait));
+    let req = OverrideRequest {
+        challenge: OverrideChallenge::open(&at, &i, &v)?,
+        reason: ReasonType::NewInformation,
+        note: "Fresh results changed my view of the evidence here.".into(),
+    };
+    evaluate(req, &i, &v, &s, e.ctx(), e.clock()).map(|_| ())
+}
+
+#[test]
+fn g01_approximate_refusal_is_not_overridable() {
+    let approx = Tri::Known(CostBasis::Approximate);
+    for (text, basis, live) in [
+        (TEXT.to_string(), Tri::Unknown, Tri::Known(false)),
+        (TEXT.to_string(), approx, Tri::Known(true)),
+        (TEXT.to_string(), approx, Tri::Unknown),
+        (semi_auto_text(), approx, Tri::Known(true)),
+        (semi_auto_text(), approx, Tri::Unknown),
+        (semi_auto_text(), approx, Tri::Known(false)),
+    ] {
+        let mut rig = Rig::new(&text);
+        rig.data.evidence.cost_basis = basis;
+        rig.mode.live = live;
+        assert_eq!(
+            override_g01_alone(&rig),
+            Err(OverrideError::InputMissing(RuleId::G01)),
+            "{basis:?} {live:?}"
+        );
+    }
+    // Through the whole paper gate, G01 is the only failure.
+    let i = intent(Side::Buy, 10);
+    let mut rig = Rig::new(TEXT);
+    rig.data.evidence.cost_basis = Tri::Unknown;
+    let e = rig.eval(&i, &snap());
+    assert_eq!(failed(&e), vec![RuleId::G01]);
+    assert!(!e.verdict().overridable());
+    assert_eq!(
+        override_for(&e, &i, &snap()),
+        Err(OverrideError::InputMissing(RuleId::G01))
+    );
+}
+
+#[test]
+fn g01_cost_basis_refusal_survives_failing_figures() {
+    let weak = data(5).evidence;
+    let mut unknown = weak;
+    unknown.oos_trades = Tri::Unknown;
+    unknown.profit_factor = Tri::Unknown;
+    unknown.expectancy_r = Tri::Unknown;
+    unknown.walk_forward_pass = Tri::Unknown;
+    let mut bad_pf = weak;
+    bad_pf.profit_factor = Tri::Known(d("0.5"));
+    // `require_walk_forward_pass = false` is refused when the config loads, so it has no case here.
+    let approx = Tri::Known(CostBasis::Approximate);
+    for mut evidence in [weak, unknown, bad_pf] {
+        for (basis, live, want) in [
+            (Tri::Unknown, Tri::Known(false), NO_BASIS),
+            (approx, Tri::Known(true), PAPER_ONLY),
+            (approx, Tri::Unknown, PAPER_ONLY),
+        ] {
+            let mut rig = Rig::new(TEXT);
+            evidence.cost_basis = basis;
+            rig.data.evidence = evidence;
+            rig.mode.live = live;
+            let e = rig.eval(&intent(Side::Buy, 10), &snap());
+            assert_eq!(g01_of(&e).message(), want, "{evidence:?}");
+            assert!(g01_of(&e).is_input_missing());
+        }
+    }
+}
+
+/// AC-30: in paper an approximate basis changes the text only, never the bar or the override.
+#[test]
+fn g01_approximate_paper_pass_text_and_boundary() {
+    let run = |oos: u32, pf: &str, ex: &str, basis| {
+        let mut rig = Rig::new(SHIPPED);
+        rig.data.evidence.oos_trades = Tri::Known(oos);
+        rig.data.evidence.profit_factor = Tri::Known(d(pf));
+        rig.data.evidence.expectancy_r = Tri::Known(d(ex));
+        rig.data.evidence.cost_basis = Tri::Known(basis);
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        let r = g01_of(&e).clone();
+        r
+    };
+    let at = run(30, "1.3", "0.1", CostBasis::Approximate);
+    assert!(at.passed(), "{}", at.message());
+    assert!(at.message().contains("approximate charges"));
+    let dated = run(30, "1.3", "0.1", CostBasis::Dated);
+    assert!(dated.passed() && !dated.message().contains("approximate"));
+    for (oos, pf, ex) in [(29, "1.3", "0.1"), (30, "1.29", "0.1"), (30, "1.3", "0.09")] {
+        let r = run(oos, pf, ex, CostBasis::Approximate);
+        assert!(!r.passed() && !r.is_input_missing(), "{}", r.message());
+        assert!(r.message().contains("exploratory"), "{}", r.message());
+    }
+    let mut rig = Rig::new(TEXT);
+    rig.data = data(5);
+    rig.data.evidence.cost_basis = Tri::Known(CostBasis::Approximate);
+    let i = intent(Side::Buy, 10);
+    let e = rig.eval(&i, &snap());
+    assert_eq!(override_for(&e, &i, &snap()), Ok(()));
 }
