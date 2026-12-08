@@ -366,14 +366,22 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
     // The exact kind rule is tested by `unknown_kind_cannot_dodge_fill_rule`
     // (ledger_kind_sign_triggers.rs).
     for kind in ["BUY", "buy ", "x"] {
-        let before = triggered.counts().await;
-        let got = triggered.raw_insert(kind, Some("INFY"), Some(10), Some("cnc"));
-        let err = got.await.expect_err(kind);
-        assert!(
-            err.contains(OTHER_TEXT) || err.contains("paper_ledger unknown kind"),
-            "{kind}: {err}"
-        );
-        assert_eq!(triggered.counts().await, before, "{kind}");
+        for (symbol, qty, product) in [
+            (Some("INFY"), None, None),
+            (None, Some(10), None),
+            (None, None, Some("cnc")),
+            (Some("INFY"), Some(10), Some("cnc")),
+        ] {
+            let case = format!("{kind}: {symbol:?} {qty:?} {product:?}");
+            let before = triggered.counts().await;
+            let got = triggered.raw_insert(kind, symbol, qty, product).await;
+            let err = got.expect_err(&case);
+            assert!(
+                err.contains(OTHER_TEXT) || err.contains("paper_ledger unknown kind"),
+                "{case}: {err}"
+            );
+            assert_eq!(triggered.counts().await, before, "{case}");
+        }
     }
     assert_eq!(
         triggered.raw_insert("charge", None, None, None).await,
