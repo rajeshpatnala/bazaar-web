@@ -363,6 +363,8 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
         }
     }
     // An unknown kind breaks two rules (no fill, 2e's kind list); trigger order is not fixed.
+    // The exact kind rule is tested by `unknown_kind_cannot_dodge_fill_rule`
+    // (ledger_kind_sign_triggers.rs).
     for kind in ["BUY", "buy ", "x"] {
         let before = triggered.counts().await;
         let got = triggered.raw_insert(kind, Some("INFY"), Some(10), Some("cnc"));

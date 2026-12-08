@@ -101,23 +101,30 @@ fn line(kind: &str, amount: i64) -> LedgerEntry {
     }
 }
 
-/// A gain as the account books one: a sell leg and its (negative) charge leg.
-fn gain(proceeds: i64, order: u16) -> [LedgerEntry; 2] {
-    let mut sell = line("sell", proceeds);
-    sell.fill = Some(LedgerFill {
-        symbol: "INFY".into(),
-        qty: 1,
-        product: "cnc".into(),
-    });
-    let mut pair = [sell, line("charge", -1)];
-    for leg in &mut pair {
-        leg.ref_id = Some(order.into());
-    }
-    pair
+/// A closed round trip as the account books one: buy 1 at 100, sell it for `proceeds`, each order
+/// a [charge, trade] pair with its own `ref_id`. Nets `proceeds - 102`.
+fn round_trip(proceeds: i64, n: u16) -> [LedgerEntry; 4] {
+    let leg = |kind: &str, amount: i64, order: u16| {
+        let mut trade = line(kind, amount);
+        trade.fill = Some(LedgerFill {
+            symbol: "INFY".into(),
+            qty: 1,
+            product: "cnc".into(),
+        });
+        let mut pair = [line("charge", -1), trade];
+        for leg in &mut pair {
+            leg.ref_id = Some(order.into());
+        }
+        pair
+    };
+    let [buy_charge, buy] = leg("buy", -100, 2 * n);
+    let [sell_charge, sell] = leg("sell", proceeds, 2 * n + 1);
+    [buy_charge, buy, sell_charge, sell]
 }
 
 /// Allows a reset on the given tail. The real guard refuses one while the epoch has trade
-/// lines (`OpenLots`), so this carries the seeded gains into a past epoch.
+/// lines (`OpenLots`), even closed round trips, so this carries them into a past epoch: a state
+/// that session switches reach.
 struct Passes(u64);
 impl ResetGuard for Passes {
     fn check(&self) -> impl Future<Output = Result<u64, ResetRule>> + Send {
@@ -125,8 +132,8 @@ impl ResetGuard for Passes {
     }
 }
 
-/// An opened account. With `batches`, epoch 1 also gets `batches` x 500 gains of net +2, all
-/// dated today (1,000 lines a batch), and epoch 2 is then opened.
+/// An opened account. With `batches`, epoch 1 also gets `batches` x 250 round trips of net +4,
+/// all dated today (1,000 lines a batch), and epoch 2 is then opened.
 async fn opened(batches: u16) -> (SqliteStore, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("paper.db"))
@@ -135,7 +142,7 @@ async fn opened(batches: u16) -> (SqliteStore, TempDir) {
     let first = reset(&store, ResetReason::Initial, &RefuseAll).await;
     assert_eq!(first, Ok(1));
     for _ in 0..batches {
-        let batch = (0..500).flat_map(|n| gain(3, n)).collect();
+        let batch = (0..250).flat_map(|n| round_trip(106, n)).collect();
         PaperLedgerRepo::append_many(&store, batch).await.unwrap();
     }
     if batches > 0 {
@@ -254,11 +261,11 @@ async fn a_monday_loss_with_a_tuesday_gain_is_weekly_loss_on_the_real_store() {
     let (store, _dir) = opened(0).await;
     let mut loss = line("charge", -5_000);
     loss.ts_ist_rfc3339 = "2026-11-23T10:00:00+05:30".into();
-    let [sell, charge] = gain(3_001, 1);
-    let lines = vec![loss, sell, charge];
+    let mut lines = vec![loss];
+    lines.extend(round_trip(3_102, 1));
     PaperLedgerRepo::append_many(&store, lines).await.unwrap();
     let before = contents(&store).await;
-    assert_eq!((before.1, before.2), (4, 1));
+    assert_eq!((before.1, before.2), (6, 1));
     let guard = guard(&store, Duration::from_secs(5));
     assert_eq!(guard.check().await, Err(ResetRule::WeeklyLoss));
     let refused = AccountError::ResetRefused(ResetRule::WeeklyLoss);
