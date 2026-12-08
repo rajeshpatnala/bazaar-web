@@ -9,13 +9,13 @@ use bazaar_strategies::Signal;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use super::RunSpec;
 use super::state::{ov, snap};
+use super::{RunSpec, fill_params};
 use crate::fill::{FillParams, slip_amount};
 use crate::types::{BacktestError, Leg, LegInstrument, LegSide, Product};
 
 pub(super) fn cash_leg(
-    inst: &Instrument,
+    symbol: &str,
     token: u32,
     product: Product,
     side: LegSide,
@@ -25,7 +25,7 @@ pub(super) fn cash_leg(
 ) -> Leg {
     Leg {
         instrument_token: token,
-        symbol: inst.tradingsymbol.clone(),
+        symbol: symbol.to_owned(),
         segment: Segment::Equity,
         instrument: LegInstrument::Cash,
         product,
@@ -48,8 +48,8 @@ pub(crate) fn round_trip_cost(
     qty: u32,
     (token, date): (u32, NaiveDate),
 ) -> Result<Decimal, BacktestError> {
-    let inst = spec.instrument;
-    let leg = |side, price| cash_leg(inst, token, spec.product, side, Qty(qty), price, date);
+    let symbol = &spec.history.identity().symbol;
+    let leg = |side, price| cash_leg(symbol, token, spec.product, side, Qty(qty), price, date);
     let one = |l: &Leg, pct, ticks| -> Result<Decimal, BacktestError> {
         let slip = slip_amount(l.price.value(), pct, ticks, fp.tick, fp.slippage_multiplier)?;
         let charges = spec
@@ -75,18 +75,19 @@ pub(crate) fn round_trip_cost(
     Ok(total.max(spec.limits.min_charges_slippage_buffer))
 }
 
-/// Size a signal with `risk::size_with_cost`, priced by [`round_trip_cost`]. Cost-model errors
+/// Size a signal with `risk::size_with_cost`, priced by [`round_trip_cost`], with the lot and
+/// tick of `inst`, the decision bar's row (`date` is the fill day, for charge rates). Cost-model errors
 /// (`NoRateSet`, `Overflow`) propagate; only a real sizing refusal (budget or cap below one lot)
 /// is `None`.
 pub(super) fn size_entry(
     spec: &RunSpec<'_>,
-    fp: &FillParams<'_>,
+    inst: &Instrument,
     signal: &Signal,
     equity: Decimal,
     token: u32,
     date: NaiveDate,
 ) -> Result<Option<Sized>, BacktestError> {
-    let inst = spec.instrument;
+    let fp = &fill_params(spec, inst.tick_size);
     let entry = snap(inst.tick_size, signal.entry_high)?;
     let stop = snap(inst.tick_size, signal.stop)?;
     let estimate = |qty: u32| round_trip_cost(spec, fp, (entry, stop), qty, (token, date));

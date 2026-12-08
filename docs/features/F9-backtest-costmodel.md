@@ -1,6 +1,6 @@
 # F9: Backtest engine + CostModel
 
-Status: done (all slices merged; T2 SIGN-OFF with notes 2026-11-24, PR 158, test-only). One gap stays open: the as-of lot/tick lookup (AC 5, TS-F9-2) is not built. Plan: `.agents/plans/F9-backtest-costmodel.md`. Policy: `docs/strategy/F9-backtest-policy.md`. Not investment advice: a backtest is evidence, not a promise.
+Status: done (all slices merged; T2 SIGN-OFF with notes 2026-11-24, PR 158, test-only). The as-of lot/tick gap (AC 5, TS-F9-2) was closed later by F9E slices 13a/13b. Plan: `.agents/plans/F9-backtest-costmodel.md`. Policy: `docs/strategy/F9-backtest-policy.md`. Not investment advice: a backtest is evidence, not a promise.
 
 Summary: run a strategy over fixture candles net of real charges and slippage, with a rolling walk-forward and a trial count. Owner area: `crates/backtest`, `config/backtest.toml`, `fixtures/{charges,backtest}`.
 
@@ -10,7 +10,7 @@ Summary: run a strategy over fixture candles net of real charges and slippage, w
   - Q1 costs before 2026-11-20: confirm; `latest_for_all` is a per-run opt-in, such runs are "exploratory" and can never reach the evidence bar.
   - Q2 slippage: per class (equity max(0.05%, 1 tick) entry, max(0.10%, 1 tick) stop; index futures 1 / 2 ticks; index options max(2 ticks, 0.5%) / max(3 ticks, 1%)); an unknown class is a typed error; the evidence bar is re-run at 2x slippage and must keep expectancy above zero.
   - Q3 walk-forward: rolling, 24 months in-sample, 6 months out-of-sample, step 6 months, at least 4 folds, warm-up (250 bars) excluded; the trade minimum is pooled: at least 30 OOS trades across folds and instruments (equals risk.toml `min_oos_trades`, a hard floor); a fold under 5 trades is "thin" and left out of the profitable-folds vote. The plan's "30 per fold" is dropped.
-  - Q4 lot/tick history: latest snapshot at or before the trade date; none = typed error. **Policy only, not built** (see Known limits, TS-F9-2).
+  - Q4 lot/tick history: latest snapshot at or before the trade date; none = typed error. Built by F9E slices 13a/13b (TS-F9-2).
   - Fills: stop long = `min(stop, open)`, short = `max(stop, open)`, then stop slippage (QUAN-77-8); stop wins a tie; a target fills at the target only if the bar trades through it by 1 tick.
   - Trials: a trial is a distinct (strategy id, full parameter set) evaluated in-sample; `prior_trials` is owner-declared; penalty on the profit factor bar: 2-10 trials +0.1, 11-50 +0.2 and label capped at Provisional, over 50 +0.3 and capped. Never loosens.
   - Evidence: pass needs the pooled gate, OOS/IS >= 0.5, >= 60% of non-thin folds profitable, no single fold supplying all profit, profit factor >= 1.3 and expectancy >= 0.1R after costs. Labels: Low evidence < 30 trades, Provisional 30-99, Trusted >= 100 over at least 2 regimes.
@@ -25,7 +25,7 @@ Slice 7b3c (`crates/backtest/tests/golden.rs`, AC 1, 6, 7; no production change)
 
 ## Known limits
 Calculator estimate, not a contract note; no delivery minimum; per-unit futures/options samples; history before 2026-11-20 has no verified rate set; survivorship and corporate-action adjustment UNVERIFIED unless the data source says so.
-No as-of instrument lookup (TS-F9-2): `RunSpec` takes one `Instrument` for the whole run, so lot and tick history is not applied. Snapshots are stored (`instrument_snapshots`) but nothing reads them, and there is no typed error for a date without one. Code comments in `types.rs` and `fill/mod.rs` that mention an as-of lookup describe the caller's duty, which no caller does yet. No `bazaar-cli backtest` command exists, so no user sees a backtest result.
+TS-F9-2 (as-of lot and tick) is closed in the engine by F9E slices 13a and 13b (`docs/features/F9E-backtest-evidence.md`): `RunSpec` takes a dated `InstrumentHistory`. No `bazaar-cli backtest` command exists yet, so nothing builds that history from stored snapshots and no user sees a backtest result.
 
 ## What was built
 Slice 0: `types.rs` (`Leg`, `ChargeBreakdown`, `Fill`, `Trade`, `EquityPoint`, `Provenance`, `HistoryPolicy`, `EvidenceLabel`, `BacktestError`), `config.rs` (`BacktestConfig::load`, validation with `BacktestConfigError`, trial penalty helper), `config/backtest.toml`.
@@ -62,7 +62,7 @@ AC 1, 6 and 7 are verified in 7b3c (`crates/backtest/tests/golden.rs`, done): se
 QUAN-94-8: a runner must pass ALL `result.trades` legs (entry and exit) to `ChargesEvidence::from_legs` and build its engine from the same `CostModel`; `engine::run_with_stress` does this for the plain run (slice 7b3a); the walk-forward closure caller is done in 7b3b.
 Slice 7b3a (`engine/stress.rs`): `run_with_stress(spec, make)` runs the base (x1) and the stress (`fills.stress_slippage_multiplier`) runs from fresh strategy, regimes and policy each, and returns both plus one `ChargesEvidence` over every leg of both runs under the spec's own cost model.
 QUAN-94-5: exercise STT uncharged; whichever slice first lets the engine emit option legs must charge it and extend `used_verified_range`, or reject exercise legs with a typed error.
-TS-F9-2 (T2, AC 5): as-of instrument lookup unbuilt. defer: BZ-105 (`bazaar-cli backtest`, the first to build a run from stored data): add an as-of read over `instrument_snapshots` (core port and store), a typed error when no snapshot is at or before the trade date, and tests; settle per-trade-date lookup against one instrument per run. Required before any backtest result is shown to a user.
+TS-F9-2 (T2, AC 5): closed by F9E 13a/13b (lookup per trade date). Was: as-of instrument lookup unbuilt. defer: BZ-105 (`bazaar-cli backtest`, the first to build a run from stored data): add an as-of read over `instrument_snapshots` (core port and store), a typed error when no snapshot is at or before the trade date, and tests; settle per-trade-date lookup against one instrument per run. Required before any backtest result is shown to a user.
 QUAN-168-1 (F11 PR 168): `size_with_cost` also applies the G16 per-order cap, so backtests above Rs 1 lakh capital are capped (stricter only; default-capital results unchanged). The backtest test pinning this at capital 5,00,000 is not written. defer: BZ-105.
 RISK-91-2: done in slice 7a (`Provenance.gate_evidence`, set through `RunKind::of`).
 
