@@ -253,7 +253,7 @@ async fn append_only_tables_refuse_insert_or_replace() {
     for verb in ["INSERT OR REPLACE INTO", "REPLACE INTO", "INSERT INTO"] {
         for (table, what, columns, values) in REUSE {
             let sql = format!("{verb} {table} {columns} VALUES {values}");
-            let want = format!("{table} is append-only");
+            let want = format!("{table} is append-only: key reuse refused");
             match run(&db.raw, &sql).await {
                 Err(e) if e.contains(&want) => {}
                 other => holes.push(format!("{verb} {table} reusing {what}: {other:?}")),
@@ -288,7 +288,7 @@ async fn append_only_tables_refuse_insert_or_replace() {
         ),
     ] {
         let err = run(&db.raw, sql).await.expect_err(sql);
-        let want = format!("{table} is append-only");
+        let want = format!("{table} is append-only: key reuse refused");
         assert!(err.contains(&want), "{sql}: {err}");
     }
 
