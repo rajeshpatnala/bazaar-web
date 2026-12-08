@@ -1,5 +1,5 @@
-//! RISK-274-3: a key below 1 stored before 0012 would make later appends to that table fail, an
-//! exit's among them, so the store refuses to open instead.
+//! RISK-274-3: no writer stores a key below 1, and the append-only key triggers would make every
+//! later append to that table fail on one (an exit's among them), so the store refuses to open.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::borrow::Cow;
@@ -114,7 +114,7 @@ async fn nonpositive_key_row_refuses_store_open() {
             let old = file_at_0011(&path).await;
             run(&old, &insert.replace("KEY", &key.to_string())).await;
             old.close().await;
-            // The first open migrates to 0012; the second finds it already there.
+            // The first open runs any later migration; the second has none left to run.
             for open in ["migrating", "migrated"] {
                 let got = SqliteStore::open(&path).await.map(|_| ());
                 assert_eq!(got, Err(RepoError::Corrupt), "{table} {key} {open}");

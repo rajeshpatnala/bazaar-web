@@ -285,9 +285,9 @@ impl SqliteStore {
     }
 }
 
-/// 0012 refuses a new key below 1 but does not judge stored rows. A stored -1 is what an unset key
-/// reads as in its BEFORE INSERT triggers, so every later append to that table (an exit's among
-/// them) would fail: refuse at open instead, for any key below 1.
+/// No writer stores a key below 1. An unset key reads as -1 inside a BEFORE INSERT trigger, so
+/// with a key-reuse trigger one stored -1 would fail every later append to that table (an exit's
+/// among them): refuse at open instead, for any key below 1.
 async fn refuse_nonpositive_keys(pool: &SqlitePool) -> Result<(), RepoError> {
     for (table, sql) in [
         (
