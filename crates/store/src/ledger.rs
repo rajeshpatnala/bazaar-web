@@ -410,7 +410,7 @@ mod tests {
     async fn append_many_roundtrips_in_order_with_exact_decimals() {
         let s = opened().await;
         let es = vec![
-            entry(1, "debit", "-100000.00", None),
+            entry(1, "charge", "-100000.00", None),
             entry(1, "charge", "-12.345", Some(u128::MAX)),
         ];
         s.ledger_append_many(&es).await.unwrap();
@@ -420,18 +420,24 @@ mod tests {
     #[tokio::test]
     async fn append_many_is_all_or_nothing() {
         let s = opened().await;
-        let es = [entry(1, "a", "1", None), entry(0, "bad_epoch", "2", None)];
+        let es = [
+            entry(1, "charge", "-1", None),
+            entry(0, "charge", "-2", None),
+        ];
         assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other));
         assert_eq!(line_count(&s).await, 1);
         // A failure inside the transaction rolls the earlier rows back.
         sqlx::query(
-            "CREATE TRIGGER boom BEFORE INSERT ON paper_ledger WHEN NEW.kind = 'boom' \
+            "CREATE TRIGGER boom BEFORE INSERT ON paper_ledger WHEN NEW.amount = '-2' \
              BEGIN SELECT RAISE(ABORT, 'x'); END",
         )
         .execute(&s.pool)
         .await
         .unwrap();
-        let es = [entry(1, "a", "1", None), entry(1, "boom", "2", None)];
+        let es = [
+            entry(1, "charge", "-1", None),
+            entry(1, "charge", "-2", None),
+        ];
         assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other));
         assert_eq!(line_count(&s).await, 1);
     }
@@ -440,15 +446,19 @@ mod tests {
     async fn appends_must_target_the_current_epoch() {
         let s = opened().await;
         assert_eq!(
-            s.ledger_append(&entry(2, "x", "1", None)).await,
+            s.ledger_append(&entry(2, "charge", "-1", None)).await,
             Err(RepoError::Conflict)
         );
         assert_eq!(
-            s.ledger_append(&entry(u32::MAX, "x", "1", None)).await,
+            s.ledger_append(&entry(u32::MAX, "charge", "-1", None))
+                .await,
             Err(RepoError::Conflict)
         );
         // A mixed batch is refused whole.
-        let mixed = [entry(1, "ok", "1", None), entry(7, "bad", "1", None)];
+        let mixed = [
+            entry(1, "charge", "-1", None),
+            entry(7, "charge", "-1", None),
+        ];
         assert_eq!(s.ledger_append_many(&mixed).await, Err(RepoError::Conflict));
         assert_eq!(s.ledger_current_epoch().await.unwrap().len(), 1);
         s.ledger_new_epoch(
@@ -460,10 +470,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            s.ledger_append(&entry(1, "old", "1", None)).await,
+            s.ledger_append(&entry(1, "charge", "-1", None)).await,
             Err(RepoError::Conflict)
         );
-        assert_eq!(s.ledger_append(&entry(2, "new", "1", None)).await, Ok(()));
+        let current = entry(2, "charge", "-1", None);
+        assert_eq!(s.ledger_append(&current).await, Ok(()));
     }
 
     /// RISK-176-3 / CR-176-2 / SEC-176-1: no epoch can be started without an audit row.
@@ -493,14 +504,15 @@ mod tests {
     #[tokio::test]
     async fn new_epoch_requires_an_opening_line_and_a_paper_reset_audit_row() {
         let s = opened().await;
-        for (line, audit) in [
-            ("charge", "paper_reset"),
-            ("adjust", "paper_reset"),
-            ("opening", "approve"),
+        // The charge is a valid debit, so only the opening-line check can refuse it.
+        for (line, amount, audit) in [
+            ("charge", "-1", "paper_reset"),
+            ("adjust", "100000", "paper_reset"),
+            ("opening", "100000", "approve"),
         ] {
             assert_eq!(
                 s.ledger_new_epoch(
-                    &entry(2, line, "100000", None),
+                    &entry(2, line, amount, None),
                     1,
                     &AuditDraft {
                         kind: audit.into(),
@@ -583,13 +595,16 @@ mod tests {
     #[tokio::test]
     async fn caps_accept_exactly_the_maximum() {
         let s = opened().await;
-        let mut at_max = entry(1, &"k".repeat(MAX_KIND), "1", None);
+        // A kind at the cap passes the app's size check; the 0012 kind rule then refuses it.
+        let long_kind = entry(1, &"k".repeat(MAX_KIND), "-1", None);
+        assert_eq!(s.ledger_append(&long_kind).await, Err(RepoError::Other));
+        let mut at_max = entry(1, "charge", "-1", None);
         at_max.ts_ist_rfc3339 = "t".repeat(MAX_TS);
         assert_eq!(s.ledger_append(&at_max).await, Ok(()));
         let mut over_ts = at_max.clone();
         over_ts.ts_ist_rfc3339 = "t".repeat(MAX_TS + 1);
         assert_eq!(s.ledger_append(&over_ts).await, Err(RepoError::TooLarge));
-        let batch = vec![entry(1, "k", "1", None); MAX_BATCH];
+        let batch = vec![entry(1, "charge", "-1", None); MAX_BATCH];
         assert_eq!(s.ledger_append_many(&batch).await, Ok(()));
         assert_eq!(s.ledger_current_epoch().await.unwrap().len(), MAX_BATCH + 2);
     }
@@ -597,7 +612,7 @@ mod tests {
     async fn raw(s: &SqliteStore, epoch: i64, amount: &str, ref_id: Option<&str>) {
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) \
-             VALUES (?, 'k', ?, ?, 't')",
+             VALUES (?, 'opening', ?, ?, 't')",
         )
         .bind(epoch)
         .bind(amount)
@@ -688,16 +703,23 @@ mod tests {
     #[tokio::test]
     async fn sql_checks_back_the_app_caps() {
         let s = store().await;
-        let ins = |kind: String| {
+        let ins = |kind: String, ts: String| {
             sqlx::query(
-                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, '1', 't')",
+                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, '-1', ?)",
             )
             .bind(kind)
+            .bind(ts)
             .execute(&s.pool)
         };
-        assert!(ins(String::new()).await.is_err());
-        assert!(ins("k".repeat(MAX_KIND + 1)).await.is_err());
-        assert!(ins("k".repeat(MAX_KIND)).await.is_ok());
+        // Every kind outside the four known ones is refused, at any length.
+        for len in [0, MAX_KIND, MAX_KIND + 1] {
+            let got = ins("k".repeat(len), "t".into()).await;
+            let err = got.expect_err("kind").to_string();
+            assert!(err.contains("paper_ledger unknown kind"), "{len}: {err}");
+        }
+        let over = ins("charge".into(), "t".repeat(MAX_TS + 1)).await;
+        assert!(over.expect_err("ts").to_string().contains("CHECK"));
+        assert!(ins("charge".into(), "t".repeat(MAX_TS)).await.is_ok());
     }
 
     #[tokio::test]
@@ -752,7 +774,7 @@ mod tests {
 
     async fn raw_ts(s: &SqliteStore, ts: &str) {
         sqlx::query(
-            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, 'k', '1', ?)",
+            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, 'charge', '-1', ?)",
         )
         .bind(ts)
         .execute(&s.pool)
@@ -765,7 +787,7 @@ mod tests {
         sqlx::query(
             "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ?) \
              INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
-             SELECT 1, 'k', '1', ? FROM c",
+             SELECT 1, 'charge', '-1', ? FROM c",
         )
         .bind(i64::try_from(n).unwrap())
         .bind(ts)
@@ -804,6 +826,11 @@ mod tests {
     #[tokio::test]
     async fn new_epoch_with_a_negative_tail_is_corrupt() {
         let s = store().await;
+        // 0012 refuses such a key now; a database written before it can still hold one.
+        sqlx::query("DROP TRIGGER paper_ledger_key_positive")
+            .execute(&s.pool)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO paper_ledger (id, epoch, kind, amount, ts_ist) \
              VALUES (-1, 1, 'opening', '1', 't')",
@@ -905,7 +932,8 @@ mod tests {
         let s = opened().await;
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
-             VALUES (1, 'k', 'x', '2020-01-01T09:15:00+05:30')",
+             VALUES (1, 'charge', '-99999999999999999999999999999999999999', \
+             '2020-01-01T09:15:00+05:30')",
         )
         .execute(&s.pool)
         .await

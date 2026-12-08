@@ -13,7 +13,7 @@ use std::time::Duration;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::config::{CalendarConfig, load};
 use bazaar_core::ports::{
-    AuditDraft, AuditRepo, KillSwitchRepo, LedgerEntry, PaperLedgerRepo, SourceError,
+    AuditDraft, AuditRepo, KillSwitchRepo, LedgerEntry, LedgerFill, PaperLedgerRepo, SourceError,
 };
 use bazaar_core::testutil::FakeClock;
 use bazaar_execution::audit::{chain_hash, verify_chain};
@@ -101,8 +101,33 @@ fn line(kind: &str, amount: i64) -> LedgerEntry {
     }
 }
 
-/// An opened account followed by `batches` x 1,000 charge lines of +1, all dated today.
-async fn opened(batches: usize) -> (SqliteStore, TempDir) {
+/// A gain as the account books one: a sell leg and its (negative) charge leg.
+fn gain(proceeds: i64, order: u16) -> [LedgerEntry; 2] {
+    let mut sell = line("sell", proceeds);
+    sell.fill = Some(LedgerFill {
+        symbol: "INFY".into(),
+        qty: 1,
+        product: "cnc".into(),
+    });
+    let mut pair = [sell, line("charge", -1)];
+    for leg in &mut pair {
+        leg.ref_id = Some(order.into());
+    }
+    pair
+}
+
+/// Allows a reset on the given tail. The real guard refuses one while the epoch has trade
+/// lines (`OpenLots`), so this carries the seeded gains into a past epoch.
+struct Passes(u64);
+impl ResetGuard for Passes {
+    fn check(&self) -> impl Future<Output = Result<u64, ResetRule>> + Send {
+        std::future::ready(Ok(self.0))
+    }
+}
+
+/// An opened account. With `batches`, epoch 1 also gets `batches` x 500 gains of net +2, all
+/// dated today (1,000 lines a batch), and epoch 2 is then opened.
+async fn opened(batches: u16) -> (SqliteStore, TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(&dir.path().join("paper.db"))
         .await
@@ -110,8 +135,13 @@ async fn opened(batches: usize) -> (SqliteStore, TempDir) {
     let first = reset(&store, ResetReason::Initial, &RefuseAll).await;
     assert_eq!(first, Ok(1));
     for _ in 0..batches {
-        let batch = vec![line("charge", 1); 1_000];
+        let batch = (0..500).flat_map(|n| gain(3, n)).collect();
         PaperLedgerRepo::append_many(&store, batch).await.unwrap();
+    }
+    if batches > 0 {
+        let carry = Passes(1 + 1_000 * u64::from(batches));
+        let next = reset(&store, ResetReason::OwnerRequested, &carry).await;
+        assert_eq!(next, Ok(2));
     }
     (store, dir)
 }
@@ -208,7 +238,7 @@ async fn a_guard_deadline_refuses_and_leaves_the_store_usable() {
     let before = contents(&store).await;
     // Every input is readable and passes, so only the deadline can refuse below.
     let long = guard(&store, Duration::from_secs(5));
-    assert_eq!(long.check().await, Ok(9_001));
+    assert_eq!(long.check().await, Ok(9_002));
     let short = guard(&store, Duration::from_nanos(1));
     let got = tokio::time::timeout(Duration::from_secs(5), short.check()).await;
     assert_eq!(got, Ok(Err(ResetRule::GuardUnavailable)));
@@ -224,10 +254,11 @@ async fn a_monday_loss_with_a_tuesday_gain_is_weekly_loss_on_the_real_store() {
     let (store, _dir) = opened(0).await;
     let mut loss = line("charge", -5_000);
     loss.ts_ist_rfc3339 = "2026-11-23T10:00:00+05:30".into();
-    let lines = vec![loss, line("charge", 3_000)];
+    let [sell, charge] = gain(3_001, 1);
+    let lines = vec![loss, sell, charge];
     PaperLedgerRepo::append_many(&store, lines).await.unwrap();
     let before = contents(&store).await;
-    assert_eq!((before.1, before.2), (3, 1));
+    assert_eq!((before.1, before.2), (4, 1));
     let guard = guard(&store, Duration::from_secs(5));
     assert_eq!(guard.check().await, Err(ResetRule::WeeklyLoss));
     let refused = AccountError::ResetRefused(ResetRule::WeeklyLoss);
@@ -240,17 +271,17 @@ async fn a_monday_loss_with_a_tuesday_gain_is_weekly_loss_on_the_real_store() {
 async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
     let (store, _dir) = opened(1).await;
     let guard = guard(&store, Duration::from_secs(5));
-    assert_eq!(guard.check().await, Ok(1_001));
+    assert_eq!(guard.check().await, Ok(1_002));
     let owner = ResetReason::OwnerRequested;
-    assert_eq!(reset(&store, owner, &guard).await, Ok(2));
+    assert_eq!(reset(&store, owner, &guard).await, Ok(3));
     let rows = store.read_all().await.unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1].draft.kind, "paper_reset");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].draft.kind, "paper_reset");
     assert_eq!(verify_chain(&rows), Ok(()));
 
-    // Today's net is still +1000 across both epochs. A charge of 1001 turns it negative.
+    // Today's net is still +1000 across all epochs. A charge of 1001 turns it negative.
     let mut loss = line("charge", -1_001);
-    loss.epoch = 2;
+    loss.epoch = 3;
     PaperLedgerRepo::append(&store, loss).await.unwrap();
     let before = contents(&store).await;
     let refused = AccountError::ResetRefused(ResetRule::DailyLoss);
