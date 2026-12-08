@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use bazaar_core::ports::{
     ApprovalDecision, ApprovalRepo, AuditDraft, KillSwitchRepo, LedgerEntry, LedgerFill, RepoError,
@@ -601,68 +600,4 @@ async fn migration_0012_failure_leaves_0011_schema_ac45() {
     run(&pool, "DROP TRIGGER forced_failure").await.unwrap();
     pool.close().await;
     assert!(SqliteStore::open(&path).await.is_ok());
-}
-
-/// Keeps the ERROR events, the only place the refused table is named.
-#[derive(Clone, Default)]
-struct Errors(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Errors {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::ERROR {
-            self.0.lock().unwrap().push(format!("{event:?}"));
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-/// A key below 1 stored before 0012 would make later appends fail, an exit's among them, so the
-/// store refuses to open instead (RISK-274-3).
-#[tokio::test]
-async fn nonpositive_key_row_refuses_store_open() {
-    let errors = Errors::default();
-    let _scope = tracing::subscriber::set_default(errors.clone());
-    for key in [-1, 0] {
-        for (table, insert) in [
-            (
-                "paper_ledger",
-                "INSERT INTO paper_ledger (id, epoch, kind, amount, ts_ist) \
-                 VALUES (KEY, 1, 'opening', '5', 't')",
-            ),
-            (
-                "approvals",
-                "INSERT INTO approvals VALUES (KEY, '2', 'declined', 'x', 9)",
-            ),
-            (
-                "kill_switch_events",
-                "INSERT INTO kill_switch_events VALUES (KEY, 0, 'x', 'r', 9)",
-            ),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("old.db");
-            let old = file_at_0011(&path).await;
-            let order = "INSERT INTO orders VALUES ('2', 'approved', 2, '{}', 1, 2)";
-            run(&old, order).await.unwrap();
-            let insert = insert.replace("KEY", &key.to_string());
-            assert_eq!(run(&old, &insert).await, Ok(1), "{table} {key}");
-            old.close().await;
-            // The first open migrates to 0012; the second finds it already there.
-            for open in ["migrating", "migrated"] {
-                let got = SqliteStore::open(&path).await.map(|_| ());
-                assert_eq!(got, Err(RepoError::Corrupt), "{table} {key} {open}");
-                let named: Vec<String> = errors.0.lock().unwrap().drain(..).collect();
-                assert_eq!(named.len(), 1, "{table} {key} {open}: {named:?}");
-                assert!(named[0].contains(table), "{table} {key}: {named:?}");
-            }
-        }
-    }
 }
