@@ -280,8 +280,36 @@ impl SqliteStore {
             .await
             .map_err(|e| map_err(&e))?;
         migrator().run(&pool).await.map_err(|_| RepoError::Schema)?;
+        refuse_nonpositive_keys(&pool).await?;
         Ok(Self { pool, anchor: None })
     }
+}
+
+/// 0012 refuses a new key below 1 but does not judge stored rows. A stored -1 is what an unset key
+/// reads as in its BEFORE INSERT triggers, so every later append to that table (an exit's among
+/// them) would fail: refuse at open instead, for any key below 1.
+async fn refuse_nonpositive_keys(pool: &SqlitePool) -> Result<(), RepoError> {
+    for (table, sql) in [
+        (
+            "paper_ledger",
+            "SELECT 1 FROM paper_ledger WHERE id < 1 LIMIT 1",
+        ),
+        (
+            "approvals",
+            "SELECT 1 FROM approvals WHERE approval_id < 1 LIMIT 1",
+        ),
+        (
+            "kill_switch_events",
+            "SELECT 1 FROM kill_switch_events WHERE version < 1 LIMIT 1",
+        ),
+    ] {
+        let found = sqlx::query(sql).fetch_optional(pool).await;
+        if found.map_err(|e| map_err(&e))?.is_some() {
+            tracing::error!(table, "a stored row has a key below 1; store not opened");
+            return Err(RepoError::Corrupt);
+        }
+    }
+    Ok(())
 }
 
 impl InstrumentRepo for SqliteStore {
