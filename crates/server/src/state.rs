@@ -74,7 +74,7 @@ pub type DecisionReply = Result<crate::dto::DecisionOutcomeDto, crate::error::Ap
 type Remembered = (String, bool, DecisionReply);
 
 /// First reply per (actor, order, key), so a retried POST returns the first outcome. In memory
-/// only: lost on restart, and a key evicted at the cap replays as 409 (BZ-512 persists keys).
+/// only: lost on restart, and a key evicted at the cap replays as 409 (slice 27b persists keys).
 #[derive(Debug, Clone, Default)]
 pub struct IdempotencyCache(Arc<Mutex<VecDeque<Remembered>>>);
 

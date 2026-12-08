@@ -53,8 +53,9 @@ export interface paths {
          *     decision is 409. The same `Idempotency-Key` returns the first reply (status and body) for every
          *     outcome that finished the order, including 500 `decision_unconfirmed`. A 503
          *     `storage_unavailable` (order still pending) and a 404 are not remembered: retry them. The cache
-         *     is in memory: after a restart or an eviction at 256 keys a retry gets 409, as may the second of
-         *     two simultaneous requests; nothing is sent twice (persisted keys: slice 27b).
+         *     is in memory: after an eviction at 256 keys a retry gets 409, as may the second of two
+         *     simultaneous requests; after a restart a finished order is 404. Nothing is sent twice
+         *     (persisted keys: slice 27b).
          */
         post: operations["decide"];
         delete?: never;
