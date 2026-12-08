@@ -540,7 +540,7 @@ mod tests {
                 ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
                 fill: None,
             };
-            let fill = |epoch| crate::session_fake::pair(line(epoch));
+            let fill = |epoch| crate::session_fake::pair(&line(epoch));
             assert_eq!(repo.append_many(fill(2)).await, Err(RepoError::Conflict));
             let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
             assert_eq!(repo.append_many(mixed).await, Err(RepoError::Other));

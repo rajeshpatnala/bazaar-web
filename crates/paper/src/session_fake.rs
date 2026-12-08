@@ -39,7 +39,7 @@ pub(crate) fn check_append(events: &[u32], es: &[LedgerEntry]) -> Result<(), Rep
 }
 
 /// One well-shaped fill (charge, then buy) sharing `line`'s session, amount and time.
-pub(crate) fn pair(line: LedgerEntry) -> Vec<LedgerEntry> {
+pub(crate) fn pair(line: &LedgerEntry) -> Vec<LedgerEntry> {
     let of = |kind: &str| LedgerEntry {
         kind: kind.into(),
         ref_id: Some(1),
@@ -76,9 +76,9 @@ mod tests {
         assert_eq!(active(&events), 1);
         assert_eq!(current(lines.iter(), &events).len(), 2);
         let conflict = Err(RepoError::Conflict);
-        assert_eq!(check_append(&events, &pair(line(2))), conflict);
-        assert_eq!(check_append(&events, &pair(line(1))), Ok(()));
-        assert_eq!(check_append(&[], &pair(line(1))), conflict);
+        assert_eq!(check_append(&events, &pair(&line(2))), conflict);
+        assert_eq!(check_append(&events, &pair(&line(1))), Ok(()));
+        assert_eq!(check_append(&[], &pair(&line(1))), conflict);
         assert_eq!(next_id(lines.iter(), &events), 3);
         assert_eq!(next_id([].iter(), &[]), 1);
     }
@@ -86,7 +86,7 @@ mod tests {
     /// RISK-272-1 / AC-49: only one fill is taken, and the shape is judged before the session.
     #[test]
     fn fake_refuses_unpaired_batch_like_store() {
-        let fill = pair(line(1));
+        let fill = pair(&line(1));
         let (charge, buy) = (&fill[0], &fill[1]);
         let with = |base: &LedgerEntry, f: fn(&mut LedgerEntry)| {
             let mut e = base.clone();

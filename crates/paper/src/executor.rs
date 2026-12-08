@@ -736,7 +736,7 @@ mod tests {
     async fn fake_active_session_follows_latest_event() {
         let r = rig("100000").await;
         let l = &r.ledger;
-        let fill = |epoch| crate::session_fake::pair(line(epoch, "charge", "-1"));
+        let fill = |epoch| crate::session_fake::pair(&line(epoch, "charge", "-1"));
         l.append_many(fill(1)).await.unwrap();
         let draft = AuditDraft {
             ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
