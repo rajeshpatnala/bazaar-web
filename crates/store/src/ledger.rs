@@ -444,8 +444,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn append_many_is_all_or_nothing() {
         let s = opened().await;
-        let mut es = pair(entry(1, "charge", "1", None));
-        es[1].epoch = 0;
+        // Both lines name session 0, so only the line check can answer `Other`.
+        let es = pair(entry(0, "charge", "1", None));
         assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other));
         assert_eq!(line_count(&s).await, 1);
         // A failure inside the transaction rolls the earlier rows back.
@@ -498,9 +498,9 @@ pub(crate) mod tests {
     async fn append_refuses_an_opening_line_alone_or_in_a_batch() {
         for s in [store().await, opened().await] {
             let before = (line_count(&s).await, audit_count(&s).await);
-            let opening = entry(1, "opening", "100000", None);
+            let opening = entry(1, "opening", "100000", Some(1));
             assert_eq!(s.ledger_append(&opening).await, Err(RepoError::Other));
-            let mixed = [entry(1, "charge", "-1", None), opening];
+            let mixed = [entry(1, "charge", "-1", Some(1)), opening];
             assert_eq!(s.ledger_append_many(&mixed).await, Err(RepoError::Other));
             assert_eq!((line_count(&s).await, audit_count(&s).await), before);
         }
@@ -511,7 +511,7 @@ pub(crate) mod tests {
         let s = opened().await;
         for (line, audit) in [
             ("charge", "paper_reset"),
-            ("sell", "paper_reset"),
+            ("adjust", "paper_reset"),
             ("opening", "approve"),
         ] {
             assert_eq!(
@@ -723,10 +723,9 @@ pub(crate) mod tests {
         assert_eq!(s.ledger_append_many(&[]).await, Err(RepoError::Other));
         let long = entry(1, &"k".repeat(MAX_KIND + 1), "1", None);
         assert_eq!(s.ledger_append(&long).await, Err(RepoError::TooLarge));
-        assert_eq!(
-            s.ledger_append(&entry(1, "", "1", None)).await,
-            Err(RepoError::Other)
-        );
+        // The shape rule refuses an empty kind too, so the line check is asked directly.
+        let empty = entry(1, "", "1", None);
+        assert_eq!(check(&empty), Err(RepoError::Other));
     }
 
     #[tokio::test]
