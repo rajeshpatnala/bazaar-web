@@ -169,8 +169,8 @@ fn the_cost_basis_scan_catches_each_way_to_default_it() {
         assert_eq!(literals(code).len(), 1, "{code}");
         assert!(bad_literal(literals(code)[0]), "{code}");
     }
-    assert!(literals("pub struct EvidenceInputs { a: u8 }").is_empty());
-    assert!(literals("fn f() -> EvidenceInputs { g() }").is_empty());
+    assert_eq!(literals("pub struct EvidenceInputs { a: u8 }"), [""; 0]);
+    assert_eq!(literals("fn f() -> EvidenceInputs { g() }"), [""; 0]);
     let derived = "#[derive(Debug, Default)]\npub enum CostBasis { A }";
     assert!(has_default(derived, "CostBasis"));
     assert!(has_default("impl Default for CostBasis {}", "CostBasis"));

@@ -1043,8 +1043,7 @@ fn g01_approximate_paper_pass_text_and_boundary() {
         rig.data.evidence.expectancy_r = Tri::Known(d(ex));
         rig.data.evidence.cost_basis = Tri::Known(basis);
         let e = rig.eval(&intent(Side::Buy, 10), &snap());
-        let r = g01_of(&e).clone();
-        r
+        g01_of(&e).clone()
     };
     let at = run(30, "1.3", "0.1", CostBasis::Approximate);
     assert!(at.passed(), "{}", at.message());

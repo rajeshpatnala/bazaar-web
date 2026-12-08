@@ -205,12 +205,14 @@ fn overlay(mut data: DataInputs, s: &Scored) -> DataInputs {
             profit_factor: Decimal::from_f64(e.profit_factor).map_or(Tri::Unknown, Tri::Known),
             expectancy_r: Decimal::from_f64(e.avg_r).map_or(Tri::Unknown, Tri::Known),
             walk_forward_pass: data.evidence.walk_forward_pass,
+            cost_basis: data.evidence.cost_basis,
         },
         None => EvidenceInputs {
             oos_trades: Tri::Unknown,
             profit_factor: Tri::Unknown,
             expectancy_r: Tri::Unknown,
             walk_forward_pass: data.evidence.walk_forward_pass,
+            cost_basis: Tri::Unknown,
         },
     };
     // The stricter of the source and the scanner: Unknown beats Known(true) beats Known(false),

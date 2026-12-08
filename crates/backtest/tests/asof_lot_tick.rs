@@ -909,7 +909,7 @@ fn ac59_an_approximate_backtest_trades_as_a_dated_one_and_unknown_is_rejected() 
     assert_eq!(approx.equity, dated.equity);
 
     let (unknown, refused) = with_basis(Tri::Unknown);
-    assert!(unknown.trades.is_empty());
+    assert_eq!(unknown.trades, []);
     assert_eq!(refused[0].rules, [bazaar_risk::verdict::RuleId::G01]);
     assert!(
         refused[0]

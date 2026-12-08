@@ -13,10 +13,29 @@ use crate::money_fmt::rupees;
 use crate::snapshot::PortfolioSnapshot;
 use crate::types::Tri;
 use crate::verdict::{RuleId, RuleResult};
+use bazaar_core::backtest_run;
 use bazaar_core::mode::ExecutionMode;
 use chrono::DateTime;
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
+
+/// Which charge rates priced the evidence. No `Default`: `Tri::Unknown` when nothing says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostBasis {
+    /// Every leg used the rate set dated for its trade date.
+    Dated,
+    /// Some leg used today's rates for an earlier date: counts for paper only.
+    Approximate,
+}
+
+impl From<backtest_run::CostBasis> for CostBasis {
+    fn from(b: backtest_run::CostBasis) -> Self {
+        match b {
+            backtest_run::CostBasis::Dated => Self::Dated,
+            backtest_run::CostBasis::Approximate => Self::Approximate,
+        }
+    }
+}
 
 /// Cost-adjusted out-of-sample evidence for the strategy on this instrument and segment (F9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +44,8 @@ pub struct EvidenceInputs {
     pub profit_factor: Tri<Decimal>,
     pub expectancy_r: Tri<Decimal>,
     pub walk_forward_pass: Tri<bool>,
+    /// Charge rates behind the three figures above.
+    pub cost_basis: Tri<CostBasis>,
 }
 
 /// Today's F&O ban list as fetched from the exchange (F3).
@@ -103,8 +124,17 @@ fn no_exposure(rule: RuleId) -> RuleResult {
 
 /// G01: enough out-of-sample, cost-adjusted evidence. Entries only. Override level Paper: the
 /// override engine allows it in `paper` mode only; here the message says so.
+///
+/// The cost basis is judged first, and its two refusals are input-missing results, so no override
+/// lifts them: an unknown basis, and approximate costs anywhere but paper. Paper means BOTH
+/// `live` (the value G16 reads) is `Known(false)` and the configured mode is `paper`.
 #[must_use]
-pub fn g01(ctx: &RuleCtx, cls: &Classification, inputs: &DataInputs) -> RuleResult {
+pub fn g01(
+    ctx: &RuleCtx,
+    cls: &Classification,
+    inputs: &DataInputs,
+    live: Tri<bool>,
+) -> RuleResult {
     let rule = RuleId::G01;
     if cls.entry_qty == 0 {
         return no_exposure(rule);
@@ -121,6 +151,21 @@ pub fn g01(ctx: &RuleCtx, cls: &Classification, inputs: &DataInputs) -> RuleResu
             "not needed"
         }
     );
+    let paper = live == Tri::Known(false) && ctx.mode == ExecutionMode::Paper;
+    let refused = |observed: &str, why: &str| {
+        RuleResult::input_missing(rule, observed, &limit, &format!("Refused: {why}."))
+    };
+    let basis_note = match ev.cost_basis {
+        Tri::Unknown => return refused("unknown cost basis", "cost basis unknown"),
+        Tri::Known(CostBasis::Approximate) if !paper => {
+            return refused(
+                "approximate charges",
+                "approximate costs count for paper only",
+            );
+        }
+        Tri::Known(CostBasis::Approximate) => ", approximate charges",
+        Tri::Known(CostBasis::Dated) => "",
+    };
     let (Tri::Known(n), Tri::Known(pf), Tri::Known(ex)) =
         (ev.oos_trades, ev.profit_factor, ev.expectancy_r)
     else {
@@ -171,7 +216,11 @@ pub fn g01(ctx: &RuleCtx, cls: &Classification, inputs: &DataInputs) -> RuleResu
     }
     done(
         rule,
-        format!("{n} trades, PF {}, {} R", pf.normalize(), ex.normalize()),
+        format!(
+            "{n} trades, PF {}, {} R{basis_note}",
+            pf.normalize(),
+            ex.normalize()
+        ),
         limit,
         &why,
     )
@@ -473,6 +522,18 @@ mod tests {
         s.parse().unwrap()
     }
 
+    const NOT_LIVE: Tri<bool> = Tri::Known(false);
+
+    #[test]
+    fn core_cost_basis_maps_one_to_one() {
+        for (core, risk) in [
+            (backtest_run::CostBasis::Dated, CostBasis::Dated),
+            (backtest_run::CostBasis::Approximate, CostBasis::Approximate),
+        ] {
+            assert_eq!(CostBasis::from(core), risk);
+        }
+    }
+
     fn cls(entry_qty: u32) -> Classification {
         Classification {
             action: if entry_qty > 0 {
@@ -494,6 +555,7 @@ mod tests {
                 profit_factor: Tri::Known(d("1.3")),
                 expectancy_r: Tri::Known(d("0.1")),
                 walk_forward_pass: Tri::Known(true),
+                cost_basis: Tri::Known(CostBasis::Dated),
             },
             ban_list: Tri::Known(BanList {
                 banned_underlyings: vec!["XYZ".into()],
@@ -532,7 +594,7 @@ mod tests {
     #[test]
     fn g01_boundaries_and_each_failing_input() {
         let (now, c) = (at(11, 0), ctx(ExecutionMode::SemiAuto, at(11, 0)));
-        assert!(g01(&c, &cls(5), &good(now)).passed());
+        assert!(g01(&c, &cls(5), &good(now), NOT_LIVE).passed());
         let cases: [fn(&mut EvidenceInputs); 4] = [
             |e| e.oos_trades = Tri::Known(29),
             |e| e.profit_factor = Tri::Known(d("1.29")),
@@ -542,7 +604,7 @@ mod tests {
         for f in cases {
             let mut i = good(now);
             f(&mut i.evidence);
-            let r = g01(&c, &cls(5), &i);
+            let r = g01(&c, &cls(5), &i, NOT_LIVE);
             assert!(!r.passed());
             ends_with_id(&r);
         }
@@ -559,14 +621,14 @@ mod tests {
         ] {
             let mut i = good(now);
             f(&mut i.evidence);
-            let r = g01(&c, &cls(5), &i);
+            let r = g01(&c, &cls(5), &i, NOT_LIVE);
             assert!(
                 !r.passed() && r.message().contains("To pass"),
                 "{}",
                 r.message()
             );
         }
-        assert!(g01(&c, &cls(0), &good(now)).passed());
+        assert!(g01(&c, &cls(0), &good(now), NOT_LIVE).passed());
     }
 
     #[test]
@@ -574,8 +636,8 @@ mod tests {
         let now = at(11, 0);
         let mut i = good(now);
         i.evidence.oos_trades = Tri::Known(1);
-        let paper = g01(&ctx(ExecutionMode::Paper, now), &cls(5), &i);
-        let semi = g01(&ctx(ExecutionMode::SemiAuto, now), &cls(5), &i);
+        let paper = g01(&ctx(ExecutionMode::Paper, now), &cls(5), &i, NOT_LIVE);
+        let semi = g01(&ctx(ExecutionMode::SemiAuto, now), &cls(5), &i, NOT_LIVE);
         assert!(!paper.passed() && paper.message().contains("exploratory"));
         assert!(!semi.passed() && !semi.message().contains("exploratory"));
     }
@@ -704,7 +766,7 @@ mod tests {
         c.limits.require_walk_forward_pass = false;
         let mut i = good(now);
         i.evidence.walk_forward_pass = Tri::Unknown;
-        assert!(g01(&c, &cls(5), &i).passed());
+        assert!(g01(&c, &cls(5), &i, NOT_LIVE).passed());
     }
 
     #[test]
@@ -717,10 +779,10 @@ mod tests {
         assert_eq!(c.limits.min_oos_trades, 30);
         assert_eq!(c.limits.min_profit_factor, d("1.3"));
         assert_eq!(c.limits.min_expectancy_r, d("0.1"));
-        assert!(g01(&c, &cls(5), &good(now)).passed());
+        assert!(g01(&c, &cls(5), &good(now), NOT_LIVE).passed());
         let mut i = good(now);
         i.evidence.oos_trades = Tri::Known(29);
-        assert!(!g01(&c, &cls(5), &i).passed());
+        assert!(!g01(&c, &cls(5), &i, NOT_LIVE).passed());
     }
 
     #[test]
@@ -884,7 +946,7 @@ mod tests {
         i.ban_list = Tri::Unknown;
         i.quote_at = Tri::Unknown;
         for r in [
-            g01(&c, &cls(5), &i),
+            g01(&c, &cls(5), &i, NOT_LIVE),
             g06(&c, &cls(5), &i),
             g07(&c, &cls(5), &i),
             g15(&c, &cls(5), &snap(now), &i),
@@ -896,7 +958,7 @@ mod tests {
         let mut real = good(now);
         real.evidence.oos_trades = Tri::Known(1);
         real.session_open = Tri::Known(false);
-        assert!(!g01(&c, &cls(5), &real).is_input_missing());
+        assert!(!g01(&c, &cls(5), &real, NOT_LIVE).is_input_missing());
         assert!(!x01(&real).is_input_missing());
     }
 }

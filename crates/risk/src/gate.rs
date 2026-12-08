@@ -340,7 +340,7 @@ impl<'a> Gate<'a> {
                 RuleId::G14 => g14(&ctx, intent, &cls, snapshot, ref_price),
                 RuleId::G04a => g04a(&ctx, intent, &cls, snapshot),
                 RuleId::G04b => g04b(&ctx, intent, &cls, snapshot, risk_ref),
-                RuleId::G01 => g01(&ctx, &cls, d),
+                RuleId::G01 => g01(&ctx, &cls, d, m.live),
                 RuleId::G05 => g05.clone(),
             });
         }

@@ -260,8 +260,8 @@ fn ac29_a_scan_refuses_approximate_costs_unless_known_paper() {
     }
     let r = scan(Tri::Known(false), approx);
     assert_eq!(r.ideas().len(), 1, "{:?}", r.blocked());
-    assert!(r.ideas()[0].gate().hard_failures.is_empty());
-    assert!(r.ideas()[0].gate().paper_only.is_empty());
+    assert_eq!(r.ideas()[0].gate().hard_failures, []);
+    assert_eq!(r.ideas()[0].gate().paper_only, []);
 }
 
 #[test]
