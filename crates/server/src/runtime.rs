@@ -888,23 +888,28 @@ mod tests {
         );
         let store = bazaar_cli::compose::open_store(&db).await.unwrap();
         let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
-        PaperLedgerRepo::append(
-            &store,
-            LedgerEntry {
-                epoch,
-                kind: "buy".into(),
-                amount: Decimal::from(-500),
-                ref_id: Some(9),
-                ts_ist_rfc3339: c.now_ist().to_rfc3339(),
-                fill: Some(bazaar_core::ports::LedgerFill {
-                    symbol: "INFY".into(),
-                    qty: 1,
-                    product: "cnc".into(),
-                }),
-            },
-        )
-        .await
-        .unwrap();
+        let charge = LedgerEntry {
+            epoch,
+            kind: "charge".into(),
+            amount: Decimal::from(-1),
+            ref_id: Some(9),
+            ts_ist_rfc3339: c.now_ist().to_rfc3339(),
+            fill: None,
+        };
+        let (symbol, product) = ("INFY".into(), "cnc".into());
+        let buy = LedgerEntry {
+            kind: "buy".into(),
+            amount: Decimal::from(-500),
+            fill: Some(bazaar_core::ports::LedgerFill {
+                symbol,
+                qty: 5,
+                product,
+            }),
+            ..charge.clone()
+        };
+        PaperLedgerRepo::append_many(&store, vec![charge, buy])
+            .await
+            .unwrap();
         drop(store);
         let e = start(&db, RISK, &cfg(), c, calendar()).await;
         match e {
@@ -916,7 +921,6 @@ mod tests {
     /// RISK-142-7: charge lines alone are fine; an unknown line kind is refused.
     #[tokio::test]
     async fn reopen_accepts_charge_lines_and_refuses_an_unknown_kind() {
-        use bazaar_core::ports::LedgerEntry;
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("x.db");
         let c = clock();
@@ -927,21 +931,18 @@ mod tests {
         );
         let store = bazaar_cli::compose::open_store(&db).await.unwrap();
         let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
-        let add = |kind: &str| LedgerEntry {
-            epoch,
-            kind: kind.into(),
-            amount: Decimal::from(-1),
-            ref_id: Some(3),
-            ts_ist_rfc3339: c.now_ist().to_rfc3339(),
-            fill: None,
+        // The store appends neither on its own, so both lines are written past it.
+        let url = format!("sqlite://{}", db.display());
+        let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let add = |kind: &'static str| {
+            let sql =
+                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, ?, '-1', ?)";
+            let query = sqlx::query(sql).bind(epoch).bind(kind);
+            query.bind(c.now_ist().to_rfc3339()).execute(&raw)
         };
-        PaperLedgerRepo::append(&store, add("charge"))
-            .await
-            .unwrap();
+        add("charge").await.unwrap();
         assert!(ensure_no_open_lots(&store).await.is_ok());
-        PaperLedgerRepo::append(&store, add("mystery"))
-            .await
-            .unwrap();
+        add("mystery").await.unwrap();
         match ensure_no_open_lots(&store).await {
             Err(StartError::Paper(m)) => assert_eq!(m, "ledger has an unknown line kind"),
             other => panic!("expected a refusal, got {other:?}"),
