@@ -30,7 +30,7 @@ use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeFit, RegimeState};
 use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
-use bazaar_risk::rules::inputs::{EventFlags, EvidenceInputs};
+use bazaar_risk::rules::inputs::{CostBasis, EventFlags, EvidenceInputs};
 use bazaar_risk::sizing::Sized;
 use bazaar_risk::types::Tri;
 use bazaar_strategies::{
@@ -634,6 +634,7 @@ fn gate_env() -> GateEnv<'static> {
             profit_factor: Tri::Known(d("3")),
             expectancy_r: Tri::Known(d("1")),
             walk_forward_pass: Tri::Known(true),
+            cost_basis: Tri::Known(CostBasis::Dated),
         },
         sector: "IT".into(),
         events: &quiet,
@@ -882,5 +883,39 @@ fn a_signal_not_stamped_with_the_decision_bar_is_refused() {
         Err(BacktestError::Invalid(
             "signal bar time is not the decision bar".into()
         ))
+    );
+}
+
+// ---------------------------------------------------------------- F9E s17a AC-59
+
+#[test]
+fn ac59_an_approximate_backtest_trades_as_a_dated_one_and_unknown_is_rejected() {
+    let r = rig(&[FLAT; 5]);
+    let h = history(&[(r.day(0), "0.05", 1)]);
+    let spec = r.spec(&h);
+    let with_basis = |basis| {
+        let mut env = gate_env();
+        env.evidence.cost_basis = basis;
+        let mut p = GatePolicy::new(&spec, &r.gate, env).unwrap();
+        let out = run(&spec, &mut fire(1, HUNDRED), &r.regimes(), &mut p).unwrap();
+        (out, p.rejections().to_vec())
+    };
+    let (dated, none) = with_basis(Tri::Known(CostBasis::Dated));
+    assert!(!dated.trades.is_empty() && none.is_empty(), "{none:?}");
+    // The backtest gate is not live, so Approximate changes no number.
+    let (approx, none) = with_basis(Tri::Known(CostBasis::Approximate));
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(approx.trades, dated.trades);
+    assert_eq!(approx.equity, dated.equity);
+
+    let (unknown, refused) = with_basis(Tri::Unknown);
+    assert!(unknown.trades.is_empty());
+    assert_eq!(refused[0].rules, [bazaar_risk::verdict::RuleId::G01]);
+    assert!(
+        refused[0]
+            .reasons
+            .iter()
+            .any(|x| x.contains("cost basis unknown")),
+        "{refused:?}"
     );
 }

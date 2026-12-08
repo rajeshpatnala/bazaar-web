@@ -39,7 +39,7 @@ use bazaar_risk::config::Baseline;
 use bazaar_risk::gate::{CostModel, ModeEvidence};
 use bazaar_risk::rules::behaviour::EntryZone;
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{Side, Tri};
 use bazaar_store::SqliteStore;
@@ -62,7 +62,15 @@ fn t0() -> DateTime<Tz> {
 // ---- fakes ---------------------------------------------------------------------------------
 
 #[derive(Default)]
-struct Held(Mutex<Vec<Position>>, AtomicBool);
+struct Held(
+    Mutex<Vec<Position>>,
+    /// Orders would go to the live broker.
+    AtomicBool,
+    /// The cost basis behind the evidence; `None` means dated.
+    Mutex<Option<Tri<CostBasis>>>,
+    /// The gate cannot tell whether orders would go live.
+    AtomicBool,
+);
 
 fn long(qty: u32) -> Position {
     Position {
@@ -125,6 +133,7 @@ impl GateContext for Base {
                     profit_factor: Tri::Known(d("2")),
                     expectancy_r: Tri::Known(d("0.3")),
                     walk_forward_pass: Tri::Known(true),
+                    cost_basis: (self.0.2.lock().unwrap()).unwrap_or(Tri::Known(CostBasis::Dated)),
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Known(None),
@@ -142,7 +151,11 @@ impl GateContext for Base {
                 },
             },
             mode: ModeEvidence {
-                live: Tri::Known(self.0.1.load(SeqCst)),
+                live: if self.0.3.load(SeqCst) {
+                    Tri::Unknown
+                } else {
+                    Tri::Known(self.0.1.load(SeqCst))
+                },
                 ..prod_mode_evidence()
             },
             entry_zone: Tri::Known(EntryZone {
@@ -1131,4 +1144,82 @@ async fn an_unreadable_kill_switch_state_blocks_with_the_kill_switch_reason() {
     let out = h.submit(env.intent(1, Side::Buy, 10, false)).await.unwrap();
     assert!(reason(&out).contains("kill switch engaged"), "{out:?}");
     assert_eq!(env.placed(), Vec::<u128>::new());
+}
+
+// ---- F9E s17a: the cost basis at propose and at approval -----------------------------------
+
+const PAPER_ONLY: &str = "approximate costs count for paper only";
+
+fn set_basis(env: &Env, basis: Tri<CostBasis>) {
+    *env.held.2.lock().unwrap() = Some(basis);
+}
+
+/// `Some(true)` goes live, `None` is "cannot tell".
+fn set_live(env: &Env, live: Option<bool>) {
+    env.held.1.store(live == Some(true), SeqCst);
+    env.held.3.store(live.is_none(), SeqCst);
+}
+
+async fn approve(h: &PipelineHandle, id: u128) -> Outcome {
+    h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ac29_approximate_costs_are_refused_at_propose_and_at_approval() {
+    for live in [Some(true), None] {
+        let env = Env::new();
+        let (store, h, _) = boot(&env).await;
+        set_basis(&env, Tri::Known(CostBasis::Approximate));
+        set_live(&env, live);
+        let out = h.submit(env.intent(1, Side::Buy, 10, false)).await.unwrap();
+        assert!(blocked(&out, "G01") && blocked(&out, PAPER_ONLY), "{out:?}");
+
+        // Queued while it is paper, refused when the approval re-run no longer knows that.
+        set_live(&env, Some(false));
+        let out = h.submit(env.intent(2, Side::Buy, 10, false)).await.unwrap();
+        assert_eq!(out, Outcome::Queued);
+        set_live(&env, live);
+        env.advance(2);
+        let out = approve(&h, 2).await;
+        assert!(blocked(&out, "G01") && blocked(&out, PAPER_ONLY), "{out:?}");
+        assert_eq!(state(&store, 2).await, "blocked");
+        assert_eq!(env.placed(), Vec::<u128>::new());
+    }
+}
+
+#[tokio::test]
+async fn ac28_a_cost_basis_that_turns_unknown_before_approval_is_refused() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    let out = h.submit(env.intent(1, Side::Buy, 10, false)).await.unwrap();
+    assert_eq!(out, Outcome::Queued);
+    set_basis(&env, Tri::Unknown);
+    env.advance(2);
+    let out = approve(&h, 1).await;
+    assert!(
+        blocked(&out, "G01") && blocked(&out, "cost basis unknown"),
+        "{out:?}"
+    );
+    assert_eq!(state(&store, 1).await, "blocked");
+    assert_eq!(env.placed(), Vec::<u128>::new());
+}
+
+#[tokio::test]
+async fn ac30_an_approximate_paper_entry_is_sent_and_an_exit_ignores_the_basis() {
+    let env = Env::new();
+    let (_s, h, _) = boot(&env).await;
+    set_basis(&env, Tri::Known(CostBasis::Approximate));
+    let out = h.submit(env.intent(1, Side::Buy, 10, false)).await.unwrap();
+    assert_eq!(out, Outcome::Queued);
+    env.advance(2);
+    let out = approve(&h, 1).await;
+    assert!(!matches!(out, Outcome::GateBlocked(_)), "{out:?}");
+    assert_eq!(env.placed(), vec![1]);
+
+    set_basis(&env, Tri::Unknown);
+    env.advance(2);
+    let out = h.submit(env.intent(2, Side::Sell, 10, true)).await.unwrap();
+    assert_eq!(out, Outcome::Queued);
 }
