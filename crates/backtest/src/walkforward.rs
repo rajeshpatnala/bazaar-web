@@ -236,7 +236,8 @@ pub(crate) fn measurement_evidence(is: &Metrics, basis: CostBasis) -> EvidenceIn
 /// selection-only policy: IS trades are never pooled and never reach a verdict. Never reuse it.
 /// Only G01 reads these fields (a test runs the real gate on them); if another rule ever reads
 /// the evidence, these sentinels must be revisited. `cost_basis` is not a sentinel: it is the
-/// run's own.
+/// run's own, so an approximate one passes G01 only under a paper gate config
+/// (`GatePolicy::new` refuses any other).
 fn selection_evidence(basis: CostBasis) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(u32::MAX),

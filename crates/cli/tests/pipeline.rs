@@ -1222,4 +1222,8 @@ async fn ac30_an_approximate_paper_entry_is_sent_and_an_exit_ignores_the_basis()
     env.advance(2);
     let out = h.submit(env.intent(2, Side::Sell, 10, true)).await.unwrap();
     assert_eq!(out, Outcome::Queued);
+    env.advance(2);
+    let out = approve(&h, 2).await;
+    assert!(!matches!(out, Outcome::GateBlocked(_)), "{out:?}");
+    assert_eq!(env.placed(), vec![1, 2]);
 }

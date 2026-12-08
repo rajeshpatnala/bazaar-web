@@ -210,6 +210,13 @@ impl<'a> GatePolicy<'a> {
                 "run limits differ from the gate config".into(),
             ));
         }
+        // G01 passes approximate charges in paper only: refuse here, before the run, or it ends
+        // as a strategy that never trades. `walk_forward_gated` has no config of its own.
+        let approximate = Tri::Known(bazaar_risk::rules::inputs::CostBasis::Approximate);
+        let paper = bazaar_core::mode::ExecutionMode::Paper;
+        if env.evidence.cost_basis == approximate && cfg.mode() != paper {
+            return Err(BacktestError::ApproximateNeedsPaper(cfg.mode()));
+        }
         Ok(Self {
             spec,
             cfg,

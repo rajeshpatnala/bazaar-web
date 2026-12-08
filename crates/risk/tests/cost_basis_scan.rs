@@ -97,6 +97,10 @@ fn production(code: &str) -> &str {
     code.split("\nmod tests {").next().unwrap_or(code)
 }
 
+fn names_dated(code: &str) -> bool {
+    production(code).contains("CostBasis::Dated")
+}
+
 #[test]
 fn evidence_inputs_cost_basis_has_no_default() {
     let all = sources();
@@ -132,6 +136,12 @@ fn ac59_no_production_site_hardcodes_a_dated_cost_basis() {
         if !name.contains("/src/") || name.ends_with("tests.rs") {
             continue;
         }
+        // SEC-273-2: these crates only pass a basis on, however the assignment is spelled.
+        let passes_on = ["/scanner/", "/server/", "/execution/", "/cli/"];
+        assert!(
+            !(passes_on.iter().any(|c| name.contains(c)) && names_dated(&code)),
+            "{name}: names CostBasis::Dated"
+        );
         for body in literals(production(&code)) {
             let value = body.split("cost_basis").nth(1).unwrap_or("");
             let value = value.split(",\n").next().unwrap_or("");
@@ -149,11 +159,15 @@ fn ac59_no_production_site_hardcodes_a_dated_cost_basis() {
 #[test]
 fn scanner_evidence_cost_basis_not_fabricated() {
     let all = sources();
-    for suffix in ["scanner/src/assemble.rs", "server/src/runtime.rs"] {
+    for (suffix, arm) in [
+        ("scanner/src/assemble.rs", "None => EvidenceInputs {"),
+        ("server/src/runtime.rs", "EvidenceInputs {"),
+    ] {
         let (_, code) = all.iter().find(|(n, _)| n.ends_with(suffix)).unwrap();
-        let unknown = literals(production(code))
-            .iter()
-            .any(|b| b.contains("cost_basis: Tri::Unknown"));
+        let code = production(code);
+        let unknown = literals(&code[code.find(arm).unwrap()..])
+            .first()
+            .is_some_and(|b| b.contains("cost_basis: Tri::Unknown"));
         assert!(unknown, "{suffix} has no `cost_basis: Tri::Unknown` site");
     }
 }
@@ -169,6 +183,7 @@ fn the_cost_basis_scan_catches_each_way_to_default_it() {
         assert_eq!(literals(code).len(), 1, "{code}");
         assert!(bad_literal(literals(code)[0]), "{code}");
     }
+    assert!(names_dated("e.cost_basis = Tri::Known(CostBasis::Dated);"));
     assert_eq!(literals("pub struct EvidenceInputs { a: u8 }"), [""; 0]);
     assert_eq!(literals("fn f() -> EvidenceInputs { g() }"), [""; 0]);
     let derived = "#[derive(Debug, Default)]\npub enum CostBasis { A }";
