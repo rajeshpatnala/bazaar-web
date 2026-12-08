@@ -97,6 +97,7 @@ fn line(kind: &str, amount: i64) -> LedgerEntry {
         amount: Decimal::from(amount),
         ref_id: None,
         ts_ist_rfc3339: TS.into(),
+        fill: None,
     }
 }
 

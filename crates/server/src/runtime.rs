@@ -896,6 +896,11 @@ mod tests {
                 amount: Decimal::from(-500),
                 ref_id: Some(9),
                 ts_ist_rfc3339: c.now_ist().to_rfc3339(),
+                fill: Some(bazaar_core::ports::LedgerFill {
+                    symbol: "INFY".into(),
+                    qty: 1,
+                    product: "cnc".into(),
+                }),
             },
         )
         .await
@@ -928,6 +933,7 @@ mod tests {
             amount: Decimal::from(-1),
             ref_id: Some(3),
             ts_ist_rfc3339: c.now_ist().to_rfc3339(),
+            fill: None,
         };
         PaperLedgerRepo::append(&store, add("charge"))
             .await

@@ -45,6 +45,7 @@ mod tests {
             amount: 1.into(),
             ref_id: None,
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+            fill: None,
         }
     }
 

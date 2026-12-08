@@ -4,8 +4,8 @@
 use std::str::FromStr;
 
 use bazaar_core::ports::{
-    AuditDraft, ChainFn, LEDGER_OPENING_KIND, LedgerEntry, LedgerSince, PAPER_RESET_AUDIT_KIND,
-    RepoError,
+    AuditDraft, ChainFn, LEDGER_OPENING_KIND, LedgerEntry, LedgerFill, LedgerSince,
+    PAPER_RESET_AUDIT_KIND, RepoError,
 };
 use chrono::{DateTime, NaiveDate};
 use rust_decimal::Decimal;
@@ -14,6 +14,7 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use crate::audit::append_in_tx;
+use crate::parquet::safe_symbol;
 use crate::sqlite::{SqliteStore, map_err};
 
 const MAX_BATCH: usize = 1_000;
@@ -21,11 +22,22 @@ const MAX_KIND: usize = 64;
 const MAX_TS: usize = 64;
 const MAX_SINCE: usize = 10_000;
 const SINCE_PAGE: i64 = 1_000;
+/// `execution::Product` labels (this crate cannot see the type); the 0011 trigger repeats them.
+const PRODUCTS: [&str; 3] = ["cnc", "mis", "nrml"];
 
-const INSERT: &str =
-    "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) VALUES (?, ?, ?, ?, ?)";
+const INSERT: &str = "INSERT INTO paper_ledger \
+    (epoch, kind, amount, ref_id, ts_ist, symbol, qty, product) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 const INSERT_OPENED: &str = "INSERT INTO paper_session_events \
     (session, event, ts_ist, actor, audit_seq) VALUES (?, 'opened', ?, ?, ?)";
+
+fn is_trade(kind: &str) -> bool {
+    matches!(kind, "buy" | "sell")
+}
+
+/// Only a trade line carries a fill, and only a valid one.
+fn fill_ok(kind: &str, f: &LedgerFill) -> bool {
+    is_trade(kind) && f.qty > 0 && PRODUCTS.contains(&f.product.as_str()) && safe_symbol(&f.symbol)
+}
 
 fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     if e.kind.is_empty() || e.epoch == 0 {
@@ -33,6 +45,11 @@ fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     }
     if e.kind.len() > MAX_KIND || e.ts_ist_rfc3339.len() > MAX_TS {
         return Err(RepoError::TooLarge);
+    }
+    // A new trade line must carry its fill; only old rows may lack one.
+    let fill = e.fill.as_ref();
+    if !fill.map_or(!is_trade(&e.kind), |f| fill_ok(&e.kind, f)) {
+        return Err(RepoError::Other);
     }
     Ok(())
 }
@@ -46,6 +63,9 @@ fn bind<'q>(
         .bind(e.amount.to_string())
         .bind(e.ref_id.map(|v| v.to_string()))
         .bind(e.ts_ist_rfc3339.clone())
+        .bind(e.fill.as_ref().map(|f| f.symbol.clone()))
+        .bind(e.fill.as_ref().map(|f| i64::from(f.qty)))
+        .bind(e.fill.as_ref().map(|f| f.product.clone()))
 }
 
 /// Highest ledger line id, 0 on an empty ledger. A negative id is `Corrupt`.
@@ -143,14 +163,32 @@ fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
     let epoch: i64 = r.try_get("epoch").map_err(g)?;
     let amount: String = r.try_get("amount").map_err(g)?;
     let ref_id: Option<String> = r.try_get("ref_id").map_err(g)?;
+    let kind: String = r.try_get("kind").map_err(g)?;
+    let symbol: Option<String> = r.try_get("symbol").map_err(g)?;
+    let qty: Option<i64> = r.try_get("qty").map_err(g)?;
+    let product: Option<String> = r.try_get("product").map_err(g)?;
+    // All three or none; a trade line from before 0011 reads as `None`.
+    let fill = match (symbol, qty, product) {
+        (None, None, None) => None,
+        (Some(symbol), Some(qty), Some(product)) => Some(LedgerFill {
+            symbol,
+            qty: u32::try_from(qty).map_err(|_| RepoError::Corrupt)?,
+            product,
+        }),
+        _ => return Err(RepoError::Corrupt),
+    };
+    if fill.as_ref().is_some_and(|f| !fill_ok(&kind, f)) {
+        return Err(RepoError::Corrupt);
+    }
     Ok(LedgerEntry {
         epoch: u32::try_from(epoch).map_err(|_| RepoError::Corrupt)?,
-        kind: r.try_get("kind").map_err(g)?,
+        kind,
         amount: Decimal::from_str(&amount).map_err(|_| RepoError::Corrupt)?,
         ref_id: ref_id
             .map(|s| s.parse::<u128>().map_err(|_| RepoError::Corrupt))
             .transpose()?,
         ts_ist_rfc3339: r.try_get("ts_ist").map_err(g)?,
+        fill,
     })
 }
 
@@ -198,8 +236,8 @@ impl SqliteStore {
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
         let active = ledger_session_events(&mut tx).await?.active;
         let rows = sqlx::query(
-            "SELECT epoch, kind, amount, ref_id, ts_ist FROM paper_ledger \
-             WHERE epoch = ? ORDER BY id",
+            "SELECT epoch, kind, amount, ref_id, ts_ist, symbol, qty, product \
+             FROM paper_ledger WHERE epoch = ? ORDER BY id",
         )
         .bind(active)
         .fetch_all(&mut *tx)
@@ -221,8 +259,8 @@ impl SqliteStore {
         let mut from = i64::MIN;
         loop {
             let rows = sqlx::query(
-                "SELECT id, epoch, kind, amount, ref_id, ts_ist FROM paper_ledger \
-                 WHERE id >= ? ORDER BY id LIMIT ?",
+                "SELECT id, epoch, kind, amount, ref_id, ts_ist, symbol, qty, product \
+                 FROM paper_ledger WHERE id >= ? ORDER BY id LIMIT ?",
             )
             .bind(from)
             .bind(SINCE_PAGE)
@@ -307,6 +345,7 @@ mod tests {
             amount: Decimal::from_str(amt).unwrap(),
             ref_id: r,
             ts_ist_rfc3339: "2026-11-22T09:15:00+05:30".into(),
+            fill: None,
         }
     }
 
@@ -371,7 +410,7 @@ mod tests {
     async fn append_many_roundtrips_in_order_with_exact_decimals() {
         let s = opened().await;
         let es = vec![
-            entry(1, "buy", "-100000.00", None),
+            entry(1, "debit", "-100000.00", None),
             entry(1, "charge", "-12.345", Some(u128::MAX)),
         ];
         s.ledger_append_many(&es).await.unwrap();
@@ -456,7 +495,7 @@ mod tests {
         let s = opened().await;
         for (line, audit) in [
             ("charge", "paper_reset"),
-            ("sell", "paper_reset"),
+            ("adjust", "paper_reset"),
             ("opening", "approve"),
         ] {
             assert_eq!(

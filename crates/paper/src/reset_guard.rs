@@ -293,6 +293,7 @@ mod tests {
                 amount: amount.parse().unwrap(),
                 ref_id: None,
                 ts_ist_rfc3339: ts.into(),
+                fill: None,
             });
         }
         fn trip_row(&self, payload: &str) {
@@ -537,6 +538,7 @@ mod tests {
                 amount: Decimal::from(-1),
                 ref_id: None,
                 ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
+                fill: None,
             };
             assert_eq!(
                 repo.append_many(vec![line(2)]).await,

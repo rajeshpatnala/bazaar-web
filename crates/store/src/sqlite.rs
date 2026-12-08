@@ -131,6 +131,15 @@ fn migrations() -> Vec<Migration> {
             SqlStr::from_static(include_str!("../migrations/0010_paper_session_events.sql")),
             false,
         ),
+        Migration::new(
+            11,
+            Cow::Borrowed("paper_ledger_fill_fields"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!(
+                "../migrations/0011_paper_ledger_fill_fields.sql"
+            )),
+            false,
+        ),
     ]
 }
 
