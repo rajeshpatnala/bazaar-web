@@ -772,6 +772,36 @@ mod tests {
         );
     }
 
+    /// A debit or credit is plain decimal text: a point needs a digit each side, and only one.
+    #[tokio::test]
+    async fn amount_sign_trigger_refuses_malformed_decimal_text() {
+        let s = store().await;
+        let ins = |kind: &'static str, amount: &'static str| {
+            let sql = match kind {
+                "sell" => {
+                    "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist, symbol, qty, product) \
+                     VALUES (1, ?, ?, 't', 'INFY', 1, 'cnc')"
+                }
+                _ => "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, ?, 't')",
+            };
+            sqlx::query(sql).bind(kind).bind(amount).execute(&s.pool)
+        };
+        ins("charge", "-0.5").await.expect("debit control");
+        ins("sell", "0.5").await.expect("credit control");
+        for (kind, amount) in [
+            ("charge", "-.5"),
+            ("charge", "-1.2.3"),
+            ("charge", "-1."),
+            ("sell", ".5"),
+            ("sell", "1.2.3"),
+            ("sell", "1."),
+        ] {
+            let err = ins(kind, amount).await.expect_err(amount).to_string();
+            let why = "paper_ledger amount sign invalid";
+            assert!(err.contains(why), "{kind} {amount}: {err}");
+        }
+    }
+
     async fn raw_ts(s: &SqliteStore, ts: &str) {
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, 'charge', '-1', ?)",
