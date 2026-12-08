@@ -276,9 +276,6 @@ pub enum BacktestError {
     Overflow(&'static str),
     #[error("invalid input: {0}")]
     Invalid(String),
-    /// The gate config's mode cannot judge a run on approximate charges.
-    #[error("approximate costs count for paper only: the gate config's mode is {0:?}")]
-    ApproximateNeedsPaper(bazaar_core::mode::ExecutionMode),
     /// No instrument snapshot at or before `on`; today's row is never used for the past.
     #[error("no instrument snapshot for {symbol} on {on} (first snapshot: {})", fmt_first(*first))]
     NoInstrumentSnapshot {

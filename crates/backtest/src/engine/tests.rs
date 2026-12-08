@@ -1266,8 +1266,11 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
         if mode == Paper {
             assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
         } else {
-            assert_eq!(out.unwrap_err(), BacktestError::ApproximateNeedsPaper(mode));
-            assert_eq!(ran, 0, "{name}: a run started");
+            let why = format!(
+                "approximate costs count for paper only: the gate config's mode is {mode:?}"
+            );
+            assert_eq!(out.unwrap_err(), BacktestError::Invalid(why));
+            assert_eq!(ran, 0);
         }
     }
 }

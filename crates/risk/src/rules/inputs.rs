@@ -19,12 +19,12 @@ use chrono::DateTime;
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
 
-/// Which charge rates priced the evidence. No `Default`: `Tri::Unknown` when nothing says.
+/// Which charge rates priced the evidence. No `Default`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostBasis {
-    /// Every leg used the rate set dated for its trade date.
+    /// Every leg's rates are dated for its trade.
     Dated,
-    /// Some leg used today's rates for an earlier date: counts for paper only.
+    /// Today's rates on an earlier leg.
     Approximate,
 }
 
@@ -125,9 +125,8 @@ fn no_exposure(rule: RuleId) -> RuleResult {
 /// G01: enough out-of-sample, cost-adjusted evidence. Entries only. Override level Paper: the
 /// override engine allows it in `paper` mode only; here the message says so.
 ///
-/// The cost basis is judged first, and its two refusals are input-missing results, so no override
-/// lifts them: an unknown basis, and approximate costs anywhere but paper. Paper means BOTH
-/// `live` (the value G16 reads) is `Known(false)` and the configured mode is `paper`.
+/// Not overridable: an unknown cost basis, and approximate costs unless `live` is `Known(false)`
+/// AND the mode is `paper`.
 #[must_use]
 pub fn g01(
     ctx: &RuleCtx,

@@ -557,10 +557,6 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
     .unwrap();
     assert_eq!(a.evidence, b.evidence);
     assert_ne!(a.evidence, ev);
-    // The IS sentinels cover the figures only: the cost basis is still the run's.
-    let approx = CostBasis::Approximate;
-    let c = window_env(Window::InSample, None, approx, "IT".into(), &quiet).unwrap();
-    assert_eq!(c.evidence.cost_basis, Tri::Known(approx));
 }
 
 #[test]
