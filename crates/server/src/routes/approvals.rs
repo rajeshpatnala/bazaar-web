@@ -5,7 +5,11 @@
 
 use axum::{Extension, Json, extract::State, http::HeaderMap};
 use bazaar_core::ports::ApprovalDecision;
-use bazaar_execution::{approval::Outcome, executor::ExecError, types::IntentId};
+use bazaar_execution::{
+    approval::{Outcome, error_category},
+    executor::ExecError,
+    types::IntentId,
+};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
@@ -15,7 +19,7 @@ use crate::{
     },
     error::{ApiError, ApiJson, ApiPath, FieldError, Problem, reject_repeat},
     security::Session,
-    state::AppState,
+    state::{AppState, DecisionReply},
 };
 
 /// Header that makes a retried decision return the first reply.
@@ -73,36 +77,42 @@ fn outcome_dto(o: Outcome) -> DecisionOutcomeDto {
         Outcome::Placed(_) => reply(OutcomeKind::Placed, None),
         Outcome::PlacedUnrecorded(_) => reply(OutcomeKind::PlacedUnrecorded, None),
         // A fixed category, never the executor's raw text (RISK-144-6).
-        Outcome::ExecFailed(e) => reply(OutcomeKind::ExecFailed, Some(error_category(&e))),
+        Outcome::ExecFailed(e) => reply(OutcomeKind::ExecFailed, Some(error_category(&e).into())),
         // Unreachable after `reject_repeat`; shown as an error, never as success.
         Outcome::AlreadyDecided(_) => reply(OutcomeKind::Error, Some("already decided".into())),
-        Outcome::Error(e) => reply(OutcomeKind::Error, Some(error_category(&e))),
+        // `finish` answers `Unconfirmed` as a Problem; shown as an error if it ever lands here.
+        Outcome::Error(e) | Outcome::Unconfirmed(e) => {
+            reply(OutcomeKind::Error, Some(error_category(&e).into()))
+        }
     }
 }
 
-fn error_category(e: &ExecError) -> String {
-    match e {
-        ExecError::Storage => "storage".to_owned(),
-        _ => "execution".to_owned(),
-    }
-}
-
-/// Reply plus whether it may be remembered under the `Idempotency-Key`. Only final outcomes are:
-/// a refusal or error the user may retry must run again, not replay (SEC-144-1). A storage
-/// failure is 503 (the pipeline put the intent back) and an unknown intent is 404.
-fn finish(o: Outcome) -> Result<(DecisionOutcomeDto, bool), ApiError> {
-    match reject_repeat(o)? {
-        Outcome::Error(ExecError::Storage) => Err(ApiError::StorageUnavailable),
-        Outcome::Error(ExecError::InvalidInput("unknown intent")) => Err(ApiError::NotFound),
-        o => {
-            let is_final = matches!(
+/// The reply for a decision, and whether it is remembered under the `Idempotency-Key`. Every
+/// outcome that finished the intent is (declined, expired, placed, `placed_unrecorded`, blocked,
+/// `quote_drifted`, `guard_blocked`, `exec_failed` and the 500 `decision_unconfirmed`). Not remembered,
+/// so a retry runs again: a storage failure while still pending (503, the intent is re-queued) and
+/// an unknown intent (404). A repeat decision (409) is not remembered either.
+fn finish(o: Outcome) -> (DecisionReply, bool) {
+    match reject_repeat(o) {
+        Err(e) => (Err(e), false),
+        Ok(Outcome::Error(ExecError::Storage)) => (Err(ApiError::StorageUnavailable), false),
+        Ok(Outcome::Error(ExecError::InvalidInput("unknown intent"))) => {
+            (Err(ApiError::NotFound), false)
+        }
+        Ok(Outcome::Unconfirmed(_)) => (Err(ApiError::DecisionUnconfirmed), true),
+        Ok(o) => {
+            let finished = matches!(
                 o,
                 Outcome::Declined
                     | Outcome::Expired
+                    | Outcome::GateBlocked(_)
+                    | Outcome::QuoteDrifted { .. }
+                    | Outcome::GuardBlocked(_)
                     | Outcome::Placed(_)
                     | Outcome::PlacedUnrecorded(_)
+                    | Outcome::ExecFailed(_)
             );
-            Ok((outcome_dto(o), is_final))
+            (Ok(outcome_dto(o)), finished)
         }
     }
 }
@@ -127,10 +137,11 @@ async fn list_approvals(State(s): State<AppState>) -> Result<Json<ApprovalListDt
 
 /// Approve or decline one pending order. Approve re-checks the TTL and re-runs the gate with a
 /// fresh quote; with no quote source every approve ends `blocked` and nothing is sent. A second
-/// decision is 409; the same `Idempotency-Key` returns the first reply, but only for final
-/// outcomes (declined, expired, placed). The cache is in memory: a restart or an eviction at 256
-/// keys turns a replay into 409, and two simultaneous requests with one key race (the second
-/// may get 409); BZ-512 persists keys.
+/// decision is 409. The same `Idempotency-Key` returns the first reply (status and body) for every
+/// outcome that finished the order, including 500 `decision_unconfirmed`. A 503
+/// `storage_unavailable` (order still pending) and a 404 are not remembered: retry them. The cache
+/// is in memory: after a restart or an eviction at 256 keys a retry gets 409, as may the second of
+/// two simultaneous requests; nothing is sent twice (persisted keys: slice 27b).
 #[utoipa::path(post, path = "/approvals/{id}/decision", tag = "approvals",
     params(("id" = String, Path, description = "Intent id, 32 hex digits"),
            ("Idempotency-Key" = String, Header, description = "8 to 64 printable characters")),
@@ -141,6 +152,7 @@ async fn list_approvals(State(s): State<AppState>) -> Result<Json<ApprovalListDt
         (status = 404, body = Problem, content_type = "application/problem+json"),
         (status = 409, body = Problem, content_type = "application/problem+json"),
         (status = 422, body = Problem, content_type = "application/problem+json"),
+        (status = 500, body = Problem, content_type = "application/problem+json"),
         (status = 503, body = Problem, content_type = "application/problem+json"),
     ))]
 async fn decide(
@@ -161,14 +173,24 @@ async fn decide(
                 "Already used with a different decision.",
             ));
         }
-        return Ok(Json(first));
+        return first.map(Json);
     }
-    let out = s.pipeline()?.decide(id, decision, &sess.actor).await?;
-    let (dto, is_final) = finish(out)?;
-    if is_final {
-        s.idempotency().put(key, approve, dto.clone());
-    }
-    Ok(Json(dto))
+    let pipeline = s.pipeline()?.clone();
+    let cache = s.idempotency().clone();
+    // Its own task: a dropped request (client gone, timeout layer) must not lose the reply.
+    let task = tokio::spawn(async move {
+        let out = pipeline.decide(id, decision, &sess.actor).await?;
+        let (reply, remember) = finish(out);
+        if remember {
+            cache.put(key, approve, reply.clone());
+        }
+        reply
+    });
+    let reply = task.await.map_err(|_| {
+        tracing::error!(intent = %id, "decision task failed");
+        ApiError::Internal
+    })?;
+    reply.map(Json)
 }
 
 /// Routes of this module, relative to `/api/v1`.
@@ -186,33 +208,28 @@ mod tests {
     #[test]
     fn storage_failure_is_retryable_503_and_unknown_intent_is_404() {
         assert_eq!(
-            finish(Outcome::Error(ExecError::Storage)).unwrap_err(),
-            ApiError::StorageUnavailable
+            finish(Outcome::Error(ExecError::Storage)),
+            (Err(ApiError::StorageUnavailable), false)
         );
         assert_eq!(
-            finish(Outcome::Error(ExecError::InvalidInput("unknown intent"))).unwrap_err(),
-            ApiError::NotFound
+            finish(Outcome::Error(ExecError::InvalidInput("unknown intent"))),
+            (Err(ApiError::NotFound), false)
         );
         assert_eq!(
-            finish(Outcome::AlreadyDecided(Box::new(Outcome::Declined))).unwrap_err(),
-            ApiError::AlreadyDecided
+            finish(Outcome::AlreadyDecided(Box::new(Outcome::Declined))),
+            (Err(ApiError::AlreadyDecided), false)
         );
     }
 
     #[test]
-    fn only_final_outcomes_are_remembered() {
-        let resolved = ExecError::InvalidInput("order already resolved");
-        for (o, kept) in [
-            (Outcome::Declined, true),
-            (Outcome::Expired, true),
-            (Outcome::GateBlocked("x".into()), false),
-            (Outcome::GuardBlocked(ExecError::KillSwitch), false),
-            (Outcome::Error(ExecError::Unknown), false),
-            (Outcome::Error(resolved), false),
-        ] {
-            let label = format!("{o:?}");
-            assert_eq!(finish(o).unwrap().1, kept, "{label}");
+    fn unfinished_outcomes_are_not_remembered_and_unconfirmed_is() {
+        for o in [Outcome::Queued, Outcome::Error(ExecError::Unknown)] {
+            assert!(!finish(o).1);
         }
+        assert_eq!(
+            finish(Outcome::Unconfirmed(ExecError::Storage)),
+            (Err(ApiError::DecisionUnconfirmed), true)
+        );
     }
 
     #[test]

@@ -68,7 +68,10 @@ pub trait PendingRead: Send + Sync {
 /// Cap on remembered `Idempotency-Key` replies; the oldest is dropped first.
 pub const IDEMPOTENCY_CAP: usize = 256;
 
-type Remembered = (String, bool, crate::dto::DecisionOutcomeDto);
+/// One decision reply as sent: the outcome, or the Problem (`decision_unconfirmed`).
+pub type DecisionReply = Result<crate::dto::DecisionOutcomeDto, crate::error::ApiError>;
+
+type Remembered = (String, bool, DecisionReply);
 
 /// First reply per (actor, order, key), so a retried POST returns the first outcome. In memory
 /// only: lost on restart, and a key evicted at the cap replays as 409 (BZ-512 persists keys).
@@ -78,13 +81,13 @@ pub struct IdempotencyCache(Arc<Mutex<VecDeque<Remembered>>>);
 impl IdempotencyCache {
     /// The remembered reply for `key` with the decision that produced it (`true` = approve).
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<(bool, crate::dto::DecisionOutcomeDto)> {
+    pub fn get(&self, key: &str) -> Option<(bool, DecisionReply)> {
         let q = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         q.iter().find(|e| e.0 == key).map(|e| (e.1, e.2.clone()))
     }
 
     /// Remember the first reply for `key`; a later `put` of the same key is ignored.
-    pub fn put(&self, key: String, approve: bool, reply: crate::dto::DecisionOutcomeDto) {
+    pub fn put(&self, key: String, approve: bool, reply: DecisionReply) {
         let mut q = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if q.iter().any(|e| e.0 == key) {
             return;
