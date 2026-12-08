@@ -901,6 +901,15 @@ fn post_pending_cases() -> Vec<PostPending> {
             placed: 0,
         },
         PostPending {
+            name: "kill switch refusal write fails",
+            arrange: |r| {
+                r.refuse_peek(Some(ExecError::KillSwitch));
+                r.fail_advance(Some("blocked"));
+            },
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
             name: "reject write fails after the send",
             arrange: |r| {
                 r.fail_place(Some(ExecError::InvalidInput("raw-exec-text-7z")));
