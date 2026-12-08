@@ -540,12 +540,10 @@ mod tests {
                 ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),
                 fill: None,
             };
-            assert_eq!(
-                repo.append_many(vec![line(2)]).await,
-                Err(RepoError::Conflict)
-            );
-            let mixed = repo.append_many(vec![line(1), line(2)]).await;
-            assert_eq!(mixed, Err(RepoError::Conflict));
+            let fill = |epoch| crate::session_fake::pair(line(epoch));
+            assert_eq!(repo.append_many(fill(2)).await, Err(RepoError::Conflict));
+            let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
+            assert_eq!(repo.append_many(mixed).await, Err(RepoError::Other));
             assert_eq!(self.fake.snapshot(), before);
             let audit = AuditDraft {
                 ts_ist_rfc3339: format!("{TUE}T10:00:00+05:30"),

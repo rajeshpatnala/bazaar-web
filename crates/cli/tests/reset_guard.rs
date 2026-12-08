@@ -90,7 +90,9 @@ fn guard(
     )
 }
 
-/// `count` charge lines written past the store, which appends a charge only with its trade.
+/// `count` lone `charge` lines written past the store, which appends a charge only with its
+/// trade. Sign-unchecked test seeds: a positive "charge" stands in for a gain. Slice 2e rewrites
+/// them as fills; its sign trigger is never loosened for them.
 async fn charges(dir: &TempDir, epoch: u32, amount: i64, ts: &str, count: u32) {
     let url = format!("sqlite://{}", dir.path().join("paper.db").display());
     let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
