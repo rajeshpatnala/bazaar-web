@@ -100,12 +100,9 @@ fn ac2_today_row_is_never_used_for_an_earlier_date() {
 fn ac4_empty_list_is_refused() {
     let err = InstrumentHistory::new(vec![]).unwrap_err();
     // No date to name for an empty list; it must still be a typed error, not a panic.
-    assert!(
-        matches!(
-            err,
-            BacktestError::NoInstrumentSnapshot { first: None, .. } | BacktestError::Invalid(_)
-        ),
-        "{err:?}"
+    assert_eq!(
+        err,
+        BacktestError::Invalid("instrument history needs at least one snapshot".to_owned())
     );
 }
 

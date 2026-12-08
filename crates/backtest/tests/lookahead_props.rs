@@ -11,12 +11,15 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput, RunSpec, run};
-use bazaar_backtest::{BacktestConfig, BacktestError, CostModel, FillKind, HistoryPolicy, Product};
+use bazaar_backtest::{
+    BacktestConfig, BacktestError, CostModel, FillKind, HistoryPolicy, InstrumentHistory, Product,
+};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig};
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeFit, RegimeState, Trend};
 use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
@@ -206,7 +209,7 @@ impl EntryPolicy for ApproveAll {
 
 struct Env {
     cal: MarketCalendar,
-    inst: Instrument,
+    history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
     limits: EffectiveLimits,
@@ -216,19 +219,24 @@ fn env() -> Env {
     let risk = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
     Env {
         cal: MarketCalendar::from_config(&config::load::<CalendarConfig>(&dir()).unwrap()),
-        inst: Instrument {
-            instrument_token: 7,
-            exchange_token: 7,
-            tradingsymbol: "ABC".into(),
-            name: "ABC".into(),
-            exchange: Exchange::parse("NSE"),
-            instrument_type: InstrumentType::parse("EQ"),
-            segment: "NSE".into(),
-            expiry: None,
-            strike: None,
-            tick_size: d("0.05"),
-            lot_size: 1,
-        },
+        // One snapshot dated on the first bar covers the whole series.
+        history: InstrumentHistory::single(InstrumentSnapshot {
+            fetched_on: NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(),
+            instrument: Instrument {
+                instrument_token: 7,
+                exchange_token: 7,
+                tradingsymbol: "ABC".into(),
+                name: "ABC".into(),
+                exchange: Exchange::parse("NSE"),
+                instrument_type: InstrumentType::parse("EQ"),
+                segment: "NSE".into(),
+                expiry: None,
+                strike: None,
+                tick_size: d("0.05"),
+                lot_size: 1,
+            },
+        })
+        .unwrap(),
         cfg: BacktestConfig::load(&dir()).unwrap(),
         charges: config::load::<ChargesConfig>(&dir()).unwrap(),
         limits: GateConfig::from_toml_str(&risk)
@@ -247,7 +255,7 @@ fn exec(e: &Env, bars: &[Candle], mode: Mode, future_regime: bool) -> Exec {
 fn exec_w(e: &Env, bars: &[Candle], mode: Mode, future_regime: bool, warmup: usize) -> Exec {
     let spec = RunSpec {
         bars,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: CostModel::new(&e.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
@@ -324,6 +332,46 @@ proptest! {
         prop_assert_eq!(curve(&ra), curve(&rb));
     }
 
+    /// F9E 13b: a snapshot dated on a later bar changes nothing before that date.
+    #[test]
+    fn lookahead_later_snapshot_does_not_change_earlier_bars(
+        rows in series(),
+        cut in 1usize..8,
+        tick in prop::sample::select(vec!["0.05", "0.10", "0.50"]),
+        lot in prop::sample::select(vec![1u32, 5, 50]),
+    ) {
+        let e = env();
+        let mut other = env();
+        let bars = candles(&e.cal, &rows);
+        let first = bars[0].close_time().date_naive();
+        let row = e.history.as_of(first).unwrap().clone();
+        let mut later = row.clone();
+        later.tick_size = d(tick);
+        later.lot_size = lot;
+        other.history = InstrumentHistory::new(vec![
+            InstrumentSnapshot { fetched_on: first, instrument: row },
+            InstrumentSnapshot {
+                fetched_on: bars[cut].close_time().date_naive(),
+                instrument: later,
+            },
+        ])
+        .unwrap();
+        let (ra, sa, _) = exec(&e, &bars, Mode::PastUp, false);
+        let (rb, sb, _) = exec(&other, &bars, Mode::PastUp, false);
+        let (ra, rb) = (ra.unwrap(), rb.unwrap());
+        let from = bars[cut].close_time();
+        let upto = |s: &Seen| s.iter().filter(|(n, _)| *n <= cut).copied().collect::<Seen>();
+        prop_assert_eq!(upto(&sa), upto(&sb));
+        let done = |o: &RunOutput| {
+            o.trades.iter().filter(|t| t.exit.bar_time < from).cloned().collect::<Vec<_>>()
+        };
+        prop_assert_eq!(done(&ra), done(&rb));
+        let curve = |o: &RunOutput| {
+            o.equity.iter().filter(|p| p.time < from).cloned().collect::<Vec<_>>()
+        };
+        prop_assert_eq!(curve(&ra), curve(&rb));
+    }
+
     /// Even a strategy that peeks at the next close fills at the next open plus adverse
     /// slippage, never at the close that produced the signal, and sees only closed-bar views.
     #[test]
@@ -344,7 +392,8 @@ proptest! {
             // Adverse, non-zero and tick-aligned: the fill is exactly open plus the slippage.
             let slip = t.entry.slippage_per_unit;
             prop_assert!(slip > Decimal::ZERO);
-            prop_assert_eq!(slip % e.inst.tick_size, Decimal::ZERO);
+            let tick = e.history.as_of(bars[idx].close_time().date_naive()).unwrap().tick_size;
+            prop_assert_eq!(slip % tick, Decimal::ZERO);
             prop_assert_eq!(t.entry.leg.price.value(), bars[idx].open() + slip);
         }
     }

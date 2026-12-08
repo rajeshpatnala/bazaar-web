@@ -154,7 +154,7 @@ impl GateCostModel for GateCost<'_, '_> {
         if side != Side::Buy {
             return Tri::Unknown;
         }
-        let Ok(entry) = snap(self.spec.instrument.tick_size, price) else {
+        let Ok(entry) = snap(self.fp.tick, price) else {
             return Tri::Unknown;
         };
         round_trip_cost(
@@ -196,7 +196,7 @@ impl<'a> GatePolicy<'a> {
         cfg: &'a GateConfig,
         env: GateEnv<'a>,
     ) -> Result<Self, BacktestError> {
-        let inst = spec.instrument;
+        let inst = spec.history.identity();
         if inst.instrument_type != InstrumentType::Equity
             || !matches!(inst.exchange, Exchange::Nse | Exchange::Bse)
         {
@@ -294,7 +294,12 @@ impl<'a> GatePolicy<'a> {
     fn judge(&self, signal: &Signal, sized: &Sized, equity: Decimal) -> Result<(), Rejection> {
         let (spec, now) = (self.spec, signal.signal_bar_time);
         let fail = |why: String| Rejection::error(now, why);
-        let tick = spec.instrument.tick_size;
+        // The decision bar's row: the same one the engine sized with.
+        let inst = spec
+            .history
+            .as_of(trade_date(now))
+            .map_err(|e| fail(e.to_string()))?;
+        let tick = inst.tick_size;
         let idx = spec.bars.partition_point(|b| b.close_time() <= now);
         let bar = idx
             .checked_sub(1)
@@ -302,13 +307,13 @@ impl<'a> GatePolicy<'a> {
             .filter(|b| b.close_time() == now)
             .ok_or_else(|| fail("the decision bar is not in the run's bars".into()))?;
         let fill_day = trade_date(spec.bars.get(idx).map_or(now, Candle::close_time));
-        let token = u32::try_from(spec.instrument.instrument_token)
+        let token = u32::try_from(inst.instrument_token)
             .map_err(|_| fail("instrument token too large".into()))?;
         let entry = snap(tick, signal.entry_high).map_err(|e| fail(e.to_string()))?;
         let stop = snap(tick, signal.stop).map_err(|e| fail(e.to_string()))?;
         let cost = GateCost {
             spec,
-            fp: fill_params(spec),
+            fp: fill_params(spec, tick),
             stop,
             token,
             date: fill_day,
@@ -339,16 +344,13 @@ impl<'a> GatePolicy<'a> {
             live: Tri::Known(false),
         };
         let exposure = ExposureInputs {
-            sectors: BTreeMap::from([(
-                spec.instrument.tradingsymbol.clone(),
-                self.env.sector.clone(),
-            )]),
+            sectors: BTreeMap::from([(inst.tradingsymbol.clone(), self.env.sector.clone())]),
             returns: BTreeMap::new(),
         };
         let inputs = GateInputs {
             cost: &cost,
             data: &data,
-            instrument: Some(spec.instrument),
+            instrument: Some(inst),
             defined_max_loss: None,
             mode: &mode,
             entry_zone: Tri::Known(EntryZone {
@@ -359,13 +361,13 @@ impl<'a> GatePolicy<'a> {
             exposure: Some(&exposure),
         };
         let intent = OrderIntent {
-            symbol: spec.instrument.tradingsymbol.clone(),
+            symbol: inst.tradingsymbol.clone(),
             side: Side::Buy,
             qty: Qty(sized.qty),
             price: entry.value(),
             stop: Some(stop.value()),
             new_stop: None,
-            lot_size: spec.instrument.lot_size,
+            lot_size: inst.lot_size,
             tick_size: tick,
         };
         let (clock, store) = (SimClock(now), MemoryBaseline::new());
