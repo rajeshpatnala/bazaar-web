@@ -940,7 +940,8 @@ mod tests {
             .unwrap();
         assert!(ensure_no_open_lots(&store).await.is_ok());
         let refused = PaperLedgerRepo::append(&store, add("mystery")).await;
-        assert!(refused.is_err(), "the store takes no unknown kind");
+        let other = bazaar_core::ports::RepoError::Other;
+        assert!(matches!(refused, Err(e) if e == other), "unknown kind");
         // A row from before that rule (0012) must still stop the start.
         {
             use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
