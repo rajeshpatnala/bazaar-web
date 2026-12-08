@@ -169,7 +169,8 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 ## BZ-F10-S10 slice 2e (append-only tables, migration 0012)
 - `paper_ledger`, `approvals`, `order_events` and `kill_switch_events` refuse an insert that reuses a primary or UNIQUE key, so `INSERT OR REPLACE` cannot rewrite a row. Their integer keys must be 1 or more. A second approval decision is still "already decided".
 - `paper_ledger` also refuses, on any insert, a kind outside opening, charge, buy and sell, and a wrong-sign or zero charge, buy or sell amount. Rows stored earlier are not judged.
-- Known limits: someone who can write the database file can still drop a trigger; an explicit huge ledger or approval id would use up the id sequence (appends then fail).- Forward only: a build without 0012 refuses to open an upgraded database.
+- Known limits: someone who can write the database file can still drop a trigger; an explicit huge ledger or approval id would use up the id sequence (appends then fail).
+- Forward only: a build without 0012 refuses to open an upgraded database.
 
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
