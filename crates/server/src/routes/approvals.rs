@@ -55,6 +55,11 @@ fn idempotency_key(h: &HeaderMap) -> Result<String, ApiError> {
     Ok(k.to_owned())
 }
 
+/// Idempotency cache key: one entry per actor, order and header value.
+fn cache_key(actor: &str, id: IntentId, key: &str) -> String {
+    format!("{actor}:{id}:{key}")
+}
+
 fn reply(outcome: OutcomeKind, detail: Option<String>) -> DecisionOutcomeDto {
     DecisionOutcomeDto {
         outcome,
@@ -141,8 +146,10 @@ async fn list_approvals(State(s): State<AppState>) -> Result<Json<ApprovalListDt
 /// outcome that finished the order, including 500 `decision_unconfirmed`. A 503
 /// `storage_unavailable` (order still pending) and a 404 are not remembered: retry them. The cache
 /// is in memory: after an eviction at 256 keys a retry gets 409, as may the second of two
-/// simultaneous requests; after a restart a finished order is 404. Nothing is sent twice
-/// (persisted keys: slice 27b).
+/// simultaneous requests; after a restart a finished order is 404, except one that ended
+/// `decision_unconfirmed` while still `approved`: the restart resumes it and may send it if the
+/// TTL, gate and guard checks pass. Nothing is sent twice (persisted keys: slice 27b). A decision
+/// that timed out (408) may still be carried out.
 #[utoipa::path(post, path = "/approvals/{id}/decision", tag = "approvals",
     params(("id" = String, Path, description = "Intent id, 32 hex digits"),
            ("Idempotency-Key" = String, Header, description = "8 to 64 printable characters")),
@@ -164,7 +171,7 @@ async fn decide(
     ApiJson(body): ApiJson<DecisionRequestDto>,
 ) -> Result<Json<DecisionOutcomeDto>, ApiError> {
     let id = parse_id(&id)?;
-    let key = format!("{}:{id}:{}", sess.actor, idempotency_key(&headers)?);
+    let key = cache_key(&sess.actor, id, &idempotency_key(&headers)?);
     let decision = ApprovalDecision::from(body.decision);
     let approve = decision == ApprovalDecision::Approve;
     if let Some((first_approve, first)) = s.idempotency().get(&key) {
@@ -231,6 +238,17 @@ mod tests {
             finish(Outcome::Unconfirmed(ExecError::Storage)),
             (Err(ApiError::DecisionUnconfirmed), true)
         );
+    }
+
+    #[test]
+    fn cache_key_is_scoped_to_actor() {
+        let id = parse_id(&"a".repeat(32)).unwrap();
+        let k = cache_key("owner", id, "key-0001");
+        assert_ne!(k, cache_key("other", id, "key-0001"));
+        assert_ne!(k, cache_key("owner", id, "key-0002"));
+        let other = parse_id(&"b".repeat(32)).unwrap();
+        assert_ne!(k, cache_key("owner", other, "key-0001"));
+        assert_eq!(k, cache_key("owner", id, "key-0001"));
     }
 
     #[test]
