@@ -149,6 +149,13 @@ fn migrations() -> Vec<Migration> {
             )),
             false,
         ),
+        Migration::new(
+            14,
+            Cow::Borrowed("backtest_runs"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0014_backtest_runs.sql")),
+            false,
+        ),
     ]
 }
 

@@ -37,6 +37,9 @@ pub enum RepoError {
     /// tick <= 0, lot 0). The row is never skipped.
     #[error("stored instrument snapshot dated {0} is unreadable")]
     CorruptSnapshot(NaiveDate),
+    /// An argument was refused before any query; the field is named, never the value.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
 }
 
 impl RepoError {
@@ -52,6 +55,7 @@ impl RepoError {
             Self::Other => "other",
             Self::InvalidRange => "invalid_range",
             Self::CorruptSnapshot(_) => "corrupt_snapshot",
+            Self::InvalidArgument(_) => "invalid_argument",
         }
     }
 }

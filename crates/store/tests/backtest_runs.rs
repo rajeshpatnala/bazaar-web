@@ -4,7 +4,15 @@
 //! `cost_basis`, `kind`, `universe`, `strategy_id`, `pooled_trades`, `pooled_net_after_charges`
 //! (runs), `fold_index`, `oos_from`, `oos_to`, `net_after_charges` (folds);
 //! `RepoError::InvalidArgument(&'static str)`. Adjust the consts/SQL in ONE place if a name moves.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::format_collect,
+    clippy::panic,
+    clippy::single_match_else
+)]
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -98,7 +106,10 @@ fn input(strategy: &str, text: &str) -> BacktestRunInput {
 fn fail_input(strategy: &str, text: &str) -> BacktestRunInput {
     let mut i = input(strategy, text);
     i.verdict = Verdict::Fail {
-        reasons: vec!["folds 3 below 4".into(), "profit factor 1.1 below 1.3".into()],
+        reasons: vec![
+            "folds 3 below 4".into(),
+            "profit factor 1.1 below 1.3".into(),
+        ],
     };
     i
 }
@@ -232,7 +243,10 @@ async fn insert_run_is_all_or_nothing() {
         .unwrap();
     let before = counts(&db.raw).await;
     for (table, when) in [
-        (FOLDS, format!("(SELECT count(*) FROM {FOLDS}) >= {}", before[1] + 1)),
+        (
+            FOLDS,
+            format!("(SELECT count(*) FROM {FOLDS}) >= {}", before[1] + 1),
+        ),
         (VERDICTS, "1".to_string()),
     ] {
         run_text(
@@ -249,7 +263,11 @@ async fn insert_run_is_all_or_nothing() {
             .insert_run(&record(fail_input("orb", "k=1.5"), 10))
             .await;
         assert!(r.is_err(), "{table}: the injected failure must surface");
-        assert_eq!(counts(&db.raw).await, before, "{table}: a failed insert left rows");
+        assert_eq!(
+            counts(&db.raw).await,
+            before,
+            "{table}: a failed insert left rows"
+        );
         run_text(&db.raw, "DROP TRIGGER inject_fail").await.unwrap();
         let got = db
             .store
@@ -257,7 +275,10 @@ async fn insert_run_is_all_or_nothing() {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(got.verdict(), Verdict::Pass { .. }), "old Pass must still be current");
+        assert!(
+            matches!(got.verdict(), Verdict::Pass { .. }),
+            "old Pass must still be current"
+        );
     }
     // Usable afterwards, and ids keep rising.
     let r2 = db
@@ -290,14 +311,12 @@ async fn ac12_decimal_columns_are_text_not_real() {
         (RUNS, "pooled_net_after_charges"),
         (FOLDS, "net_after_charges"),
     ] {
-        let ty: String = sqlx::query_scalar(
-            "SELECT type FROM pragma_table_info(?) WHERE name = ?",
-        )
-        .bind(t)
-        .bind(c)
-        .fetch_one(&db.raw)
-        .await
-        .unwrap();
+        let ty: String = sqlx::query_scalar("SELECT type FROM pragma_table_info(?) WHERE name = ?")
+            .bind(t)
+            .bind(c)
+            .fetch_one(&db.raw)
+            .await
+            .unwrap();
         assert_eq!(ty.to_uppercase(), "TEXT", "{t}.{c}");
     }
 }
@@ -313,8 +332,17 @@ async fn append_only_refuses_update_delete_replace() {
         .insert_run(&record(fail_input("orb", "k=1.5"), 10))
         .await
         .unwrap();
-    let newest = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
-    for (t, c) in [(RUNS, "universe"), (FOLDS, "oos_from"), (VERDICTS, "run_id")] {
+    let newest = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
+    for (t, c) in [
+        (RUNS, "universe"),
+        (FOLDS, "oos_from"),
+        (VERDICTS, "run_id"),
+    ] {
         let dump = format!("SELECT quote({c}) FROM {t} ORDER BY rowid");
         let before: Vec<String> = sqlx::query_scalar(AssertSqlSafe(dump.clone()))
             .fetch_all(&db.raw)
@@ -327,18 +355,33 @@ async fn append_only_refuses_update_delete_replace() {
             format!("DELETE FROM {t}"),
             format!("INSERT OR REPLACE INTO {t} SELECT * FROM {t}"),
         ] {
-            let e = run_text(&db.raw, &sql).await.expect_err(&sql).to_string().to_lowercase();
+            let e = run_text(&db.raw, &sql)
+                .await
+                .expect_err(&sql)
+                .to_string()
+                .to_lowercase();
             assert!(
                 e.contains("append") || e.contains("refus") || e.contains("immutable"),
                 "{sql}: refused, but not by an append-only trigger: {e}"
             );
-            assert!(e.contains(t), "{sql}: the trigger message must name its table {t}: {e}");
+            assert!(
+                e.contains(t),
+                "{sql}: the trigger message must name its table {t}: {e}"
+            );
         }
-        let after: Vec<String> = sqlx::query_scalar(AssertSqlSafe(dump)).fetch_all(&db.raw).await.unwrap();
+        let after: Vec<String> = sqlx::query_scalar(AssertSqlSafe(dump))
+            .fetch_all(&db.raw)
+            .await
+            .unwrap();
         assert_eq!(before, after, "{t} changed");
     }
     // The newest assessed record is unchanged.
-    let again = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
+    let again = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(again.verdict(), newest.verdict());
 }
 
@@ -374,7 +417,12 @@ async fn second_verdict_row_for_a_run_is_refused() {
         "refused, but not by UNIQUE(run_id): {e}"
     );
     assert_eq!(count(&db.raw, VERDICTS).await, 1);
-    let got = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
+    let got = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(matches!(got.verdict(), Verdict::Fail { .. }));
 }
 
@@ -508,14 +556,26 @@ async fn ac12_upgrade_from_previous_latest_leaves_existing_rows_unchanged() {
     raw.close().await;
 
     let store = SqliteStore::open(&path).await.unwrap(); // applies the new migration
-    assert_eq!(store.audit_verify(chain).await, Ok(()), "audit chain must still verify");
+    assert_eq!(
+        store.audit_verify(chain).await,
+        Ok(()),
+        "audit chain must still verify"
+    );
     let ks = store.kill_switch_get().await.unwrap();
-    assert!(ks.engaged && ks.version == 3, "kill-switch state must be unchanged");
+    assert!(
+        ks.engaged && ks.version == 3,
+        "kill-switch state must be unchanged"
+    );
     drop(store);
     let raw = raw_pool(&path).await;
     let mut after = Vec::new();
     for q in dumps {
-        after.push(sqlx::query_scalar::<_, String>(q).fetch_all(&raw).await.unwrap());
+        after.push(
+            sqlx::query_scalar::<_, String>(q)
+                .fetch_all(&raw)
+                .await
+                .unwrap(),
+        );
     }
     assert_eq!(before, after);
     assert_eq!(count(&raw, RUNS).await, 0, "the new table starts empty");
@@ -534,40 +594,99 @@ async fn latest_assessed_orders_by_run_id_not_time() {
     let id1 = db.store.insert_run(&record(first, 15)).await.unwrap();
     let id2 = db.store.insert_run(&record(second, 9)).await.unwrap();
     assert!(id2 > id1);
-    let got = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
-    assert_eq!(got.trials(), 22, "highest run id wins, not the latest created_at");
+    let got = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        got.trials(),
+        22,
+        "highest run id wins, not the latest created_at"
+    );
     // A later NotAssessed run is skipped: still run 2.
     db.store
         .insert_run(&record(plain_input("orb", "k=1.5"), 8))
         .await
         .unwrap();
-    let got = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
+    let got = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(got.trials(), 22);
 }
 
 #[tokio::test]
 async fn latest_assessed_newer_fail_hides_older_pass() {
     let db = db().await;
-    assert!(db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().is_none());
-    db.store.insert_run(&record(plain_input("orb", "k=1.5"), 8)).await.unwrap();
     assert!(
-        db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().is_none(),
+        db.store
+            .latest_assessed("orb", 3, &sha("k=1.5"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.store
+        .insert_run(&record(plain_input("orb", "k=1.5"), 8))
+        .await
+        .unwrap();
+    assert!(
+        db.store
+            .latest_assessed("orb", 3, &sha("k=1.5"))
+            .await
+            .unwrap()
+            .is_none(),
         "only NotAssessed rows = no evidence"
     );
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
-    db.store.insert_run(&record(fail_input("orb", "k=1.5"), 10)).await.unwrap();
-    let got = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
+    db.store
+        .insert_run(&record(input("orb", "k=1.5"), 9))
+        .await
+        .unwrap();
+    db.store
+        .insert_run(&record(fail_input("orb", "k=1.5"), 10))
+        .await
+        .unwrap();
+    let got = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         got.verdict(),
         &Verdict::Fail {
-            reasons: vec!["folds 3 below 4".into(), "profit factor 1.1 below 1.3".into()]
+            reasons: vec![
+                "folds 3 below 4".into(),
+                "profit factor 1.1 below 1.3".into()
+            ]
         },
         "a newer Fail must never be hidden by an older Pass"
     );
     // Another version or hash is never returned.
-    assert!(db.store.latest_assessed("orb", 4, &sha("k=1.5")).await.unwrap().is_none());
-    assert!(db.store.latest_assessed("orb", 3, &sha("k=2")).await.unwrap().is_none());
-    assert!(db.store.latest_assessed("other", 3, &sha("k=1.5")).await.unwrap().is_none());
+    assert!(
+        db.store
+            .latest_assessed("orb", 4, &sha("k=1.5"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.store
+            .latest_assessed("orb", 3, &sha("k=2"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.store
+            .latest_assessed("other", 3, &sha("k=1.5"))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -583,24 +702,52 @@ async fn latest_assessed_decimals_round_trip_exactly() {
     i.pooled.profit_factor = Some(dec("1.2999999999999999999"));
     i.pooled.expectancy_r = Some(dec("0"));
     db.store.insert_run(&record(i.clone(), 9)).await.unwrap();
-    let got = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
+    let got = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
     for (a, b) in got.folds().iter().zip(&i.folds) {
         assert_eq!(a.net_before_charges, b.net_before_charges);
-        assert_eq!(a.net_before_charges.to_string(), b.net_before_charges.to_string());
-        assert_eq!(a.net_after_charges.to_string(), b.net_after_charges.to_string());
-        assert_eq!((a.index, a.oos_from, a.oos_to, a.trades), (b.index, b.oos_from, b.oos_to, b.trades));
+        assert_eq!(
+            a.net_before_charges.to_string(),
+            b.net_before_charges.to_string()
+        );
+        assert_eq!(
+            a.net_after_charges.to_string(),
+            b.net_after_charges.to_string()
+        );
+        assert_eq!(
+            (a.index, a.oos_from, a.oos_to, a.trades),
+            (b.index, b.oos_from, b.oos_to, b.trades)
+        );
     }
     let (p, q) = (got.pooled(), &i.pooled);
-    assert_eq!(p.net_before_charges.to_string(), q.net_before_charges.to_string());
-    assert_eq!(p.net_after_charges.to_string(), q.net_after_charges.to_string());
-    assert_eq!(p.profit_factor.map(|x| x.to_string()), q.profit_factor.map(|x| x.to_string()));
+    assert_eq!(
+        p.net_before_charges.to_string(),
+        q.net_before_charges.to_string()
+    );
+    assert_eq!(
+        p.net_after_charges.to_string(),
+        q.net_after_charges.to_string()
+    );
+    assert_eq!(
+        p.profit_factor.map(|x| x.to_string()),
+        q.profit_factor.map(|x| x.to_string())
+    );
     assert_eq!(p.expectancy_r.map(|x| x.to_string()), Some("0".to_string()));
     // None reads back None (never swapped or defaulted).
     let mut n = input("orb2", "k=2");
     n.pooled.profit_factor = None;
     n.pooled.expectancy_r = Some(dec("0.5"));
     db.store.insert_run(&record(n, 9)).await.unwrap();
-    let got = db.store.latest_assessed("orb2", 3, &sha("k=2")).await.unwrap().unwrap();
+    let got = db
+        .store
+        .latest_assessed("orb2", 3, &sha("k=2"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(got.pooled().profit_factor, None);
     assert_eq!(got.pooled().expectancy_r, Some(dec("0.5")));
     // expectancy_r None reads back None while profit_factor stays Some.
@@ -608,7 +755,12 @@ async fn latest_assessed_decimals_round_trip_exactly() {
     m.pooled.profit_factor = Some(dec("1.45"));
     m.pooled.expectancy_r = None;
     db.store.insert_run(&record(m, 9)).await.unwrap();
-    let got = db.store.latest_assessed("orb3", 3, &sha("k=3")).await.unwrap().unwrap();
+    let got = db
+        .store
+        .latest_assessed("orb3", 3, &sha("k=3"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(got.pooled().expectancy_r, None);
     assert_eq!(got.pooled().profit_factor, Some(dec("1.45")));
 }
@@ -623,21 +775,49 @@ async fn approximate_basis_never_upgrades_on_read() {
     a.pooled.trades = 0;
     a.folds = vec![fold(0, d(2024, 1, 1), d(2024, 6, 28))];
     a.folds[0].trades = 0;
-    a.verdict = Verdict::Pass { basis: CostBasis::Approximate };
+    a.verdict = Verdict::Pass {
+        basis: CostBasis::Approximate,
+    };
     db.store.insert_run(&record(a, 9)).await.unwrap();
-    db.store.insert_run(&record(input("dated", "k=2"), 9)).await.unwrap();
-    let a = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
+    db.store
+        .insert_run(&record(input("dated", "k=2"), 9))
+        .await
+        .unwrap();
+    let a = db
+        .store
+        .latest_assessed("orb", 3, &sha("k=1.5"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(a.cost_basis(), CostBasis::Approximate);
     assert_eq!(a.instrument_basis(), InstrumentBasis::Approximate);
-    assert_eq!(a.verdict(), &Verdict::Pass { basis: CostBasis::Approximate });
+    assert_eq!(
+        a.verdict(),
+        &Verdict::Pass {
+            basis: CostBasis::Approximate
+        }
+    );
     assert_eq!(a.charges(), ChargesRange::NoneLevied);
-    let b = db.store.latest_assessed("dated", 3, &sha("k=2")).await.unwrap().unwrap();
+    let b = db
+        .store
+        .latest_assessed("dated", 3, &sha("k=2"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(b.cost_basis(), CostBasis::Dated);
     assert_eq!(b.instrument_basis(), InstrumentBasis::AsOf);
-    assert_eq!(b.verdict(), &Verdict::Pass { basis: CostBasis::Dated });
+    assert_eq!(
+        b.verdict(),
+        &Verdict::Pass {
+            basis: CostBasis::Dated
+        }
+    );
     assert_eq!(
         b.charges(),
-        ChargesRange::Range { from: d(2026, 1, 5), to: d(2026, 11, 20) }
+        ChargesRange::Range {
+            from: d(2026, 1, 5),
+            to: d(2026, 11, 20)
+        }
     );
     // Every other field, field for field.
     let i = input("dated", "k=2");
@@ -651,27 +831,46 @@ async fn approximate_basis_never_upgrades_on_read() {
     assert_eq!(b.charges_config_sha256(), i.charges_config_sha256);
     assert_eq!(b.backtest_config_sha256(), i.backtest_config_sha256);
     assert_eq!(b.trials(), i.trials);
-    assert_eq!(b.created_at(), Kolkata.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap());
+    assert_eq!(
+        b.created_at(),
+        Kolkata.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap()
+    );
     assert_eq!(b.folds().len(), 2);
 }
 
 #[tokio::test]
 async fn ac13_bad_pooled_decimal_is_corrupt() {
     for bad in ["not-a-number", "1e3", "abc"] {
-        assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET pooled_net_after_charges = '{bad}'")).await;
+        assert_corrupt(
+            RUNS,
+            &format!("UPDATE {RUNS} SET pooled_net_after_charges = '{bad}'"),
+        )
+        .await;
     }
 }
 
 #[tokio::test]
 async fn ac13_bad_fold_decimal_is_corrupt() {
-    assert_corrupt(FOLDS, &format!("UPDATE {FOLDS} SET net_after_charges = '1,5'")).await;
+    assert_corrupt(
+        FOLDS,
+        &format!("UPDATE {FOLDS} SET net_after_charges = '1,5'"),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn ac13_unknown_enum_text_is_corrupt() {
     assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET kind = 'bogus'")).await;
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET cost_basis = upper(cost_basis)")).await;
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET cost_basis = cost_basis || ' '")).await;
+    assert_corrupt(
+        RUNS,
+        &format!("UPDATE {RUNS} SET cost_basis = upper(cost_basis)"),
+    )
+    .await;
+    assert_corrupt(
+        RUNS,
+        &format!("UPDATE {RUNS} SET cost_basis = cost_basis || ' '"),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -682,12 +881,18 @@ async fn ac13_null_cost_basis_is_corrupt() {
 
 async fn null_or_corrupt(table: &str, col: &str) {
     let db = db().await;
-    db.store.insert_run(&record(input("orb", "k=1.5,n=20"), 9)).await.unwrap();
+    db.store
+        .insert_run(&record(input("orb", "k=1.5,n=20"), 9))
+        .await
+        .unwrap();
     drop_triggers(&db.raw, table).await;
     match run_text(&db.raw, &format!("UPDATE {table} SET {col} = NULL")).await {
         Err(e) => {
             let m = e.to_string();
-            assert!(m.contains("NOT NULL") && m.contains(col), "{table}.{col}: {m}");
+            assert!(
+                m.contains("NOT NULL") && m.contains(col),
+                "{table}.{col}: {m}"
+            );
         }
         Ok(()) => {
             let r = db.store.latest_assessed("orb", 3, &sha("k=1.5,n=20")).await;
@@ -701,16 +906,26 @@ async fn null_or_corrupt(table: &str, col: &str) {
 #[tokio::test]
 async fn unreadable_verdict_basis_created_at_and_reasons_are_corrupt() {
     // created_at without an offset.
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET created_at = '2026-12-08T09:00:00'")).await;
+    assert_corrupt(
+        RUNS,
+        &format!("UPDATE {RUNS} SET created_at = '2026-12-08T09:00:00'"),
+    )
+    .await;
     // Pass verdict with a NULL basis.
     null_or_corrupt(VERDICTS, "basis").await;
     // Control character in a Fail reason (Fail run, reasons text damaged).
     let db = db().await;
-    db.store.insert_run(&record(fail_input("orb", "k=1.5,n=20"), 9)).await.unwrap();
-    drop_triggers(&db.raw, VERDICTS).await;
-    run_text(&db.raw, &format!("UPDATE {VERDICTS} SET reasons = 'a' || char(7) || 'b'"))
+    db.store
+        .insert_run(&record(fail_input("orb", "k=1.5,n=20"), 9))
         .await
-        .unwrap_or_else(|e| panic!("damage refused or column misnamed, test vacuous: {e}"));
+        .unwrap();
+    drop_triggers(&db.raw, VERDICTS).await;
+    run_text(
+        &db.raw,
+        &format!("UPDATE {VERDICTS} SET reasons = 'a' || char(7) || 'b'"),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("damage refused or column misnamed, test vacuous: {e}"));
     let r = db.store.latest_assessed("orb", 3, &sha("k=1.5,n=20")).await;
     assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
 }
@@ -731,7 +946,12 @@ async fn basis_cross_combinations_round_trip() {
         i.instrument_basis = inst;
         i.verdict = Verdict::Pass { basis: cost };
         db.store.insert_run(&record(i, 9)).await.unwrap();
-        let got = db.store.latest_assessed("cross", 3, &sha(&text)).await.unwrap().unwrap();
+        let got = db
+            .store
+            .latest_assessed("cross", 3, &sha(&text))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got.cost_basis(), cost);
         assert_eq!(got.instrument_basis(), inst);
         assert_eq!(got.verdict(), &Verdict::Pass { basis: cost });
@@ -745,38 +965,97 @@ async fn corrupt_newest_row_returns_corrupt_with_no_fallback() {
     // Assumed: the verdict kind text is `backtest_verdicts.verdict`.
     let newest = |t: &str| format!("run_id = (SELECT max(run_id) FROM {t})");
     let cases: Vec<(&str, String)> = vec![
-        (VERDICTS, format!("UPDATE {VERDICTS} SET verdict = 'bogus' WHERE {}", newest(VERDICTS))),
-        (RUNS, format!("UPDATE {RUNS} SET pooled_net_after_charges = '' WHERE {}", newest(RUNS))),
-        (RUNS, format!("UPDATE {RUNS} SET pooled_net_after_charges = 'abc' WHERE {}", newest(RUNS))),
-        (RUNS, format!("UPDATE {RUNS} SET cost_basis = upper(cost_basis) WHERE {}", newest(RUNS))),
-        (RUNS, format!("UPDATE {RUNS} SET cost_basis = cost_basis || ' ' WHERE {}", newest(RUNS))),
-        (RUNS, format!("UPDATE {RUNS} SET trials = 0 WHERE {}", newest(RUNS))),
-        (RUNS, format!("UPDATE {RUNS} SET pooled_net_after_charges = '0' WHERE {}", newest(RUNS))),
+        (
+            VERDICTS,
+            format!(
+                "UPDATE {VERDICTS} SET verdict = 'bogus' WHERE {}",
+                newest(VERDICTS)
+            ),
+        ),
+        (
+            RUNS,
+            format!(
+                "UPDATE {RUNS} SET pooled_net_after_charges = '' WHERE {}",
+                newest(RUNS)
+            ),
+        ),
+        (
+            RUNS,
+            format!(
+                "UPDATE {RUNS} SET pooled_net_after_charges = 'abc' WHERE {}",
+                newest(RUNS)
+            ),
+        ),
+        (
+            RUNS,
+            format!(
+                "UPDATE {RUNS} SET cost_basis = upper(cost_basis) WHERE {}",
+                newest(RUNS)
+            ),
+        ),
+        (
+            RUNS,
+            format!(
+                "UPDATE {RUNS} SET cost_basis = cost_basis || ' ' WHERE {}",
+                newest(RUNS)
+            ),
+        ),
+        (
+            RUNS,
+            format!("UPDATE {RUNS} SET trials = 0 WHERE {}", newest(RUNS)),
+        ),
+        (
+            RUNS,
+            format!(
+                "UPDATE {RUNS} SET pooled_net_after_charges = '0' WHERE {}",
+                newest(RUNS)
+            ),
+        ),
     ];
     for (table, sql) in cases {
         let db = db().await;
-        let id1 = db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
-        let id2 = db.store.insert_run(&record(input("orb", "k=1.5"), 10)).await.unwrap();
+        let id1 = db
+            .store
+            .insert_run(&record(input("orb", "k=1.5"), 9))
+            .await
+            .unwrap();
+        let id2 = db
+            .store
+            .insert_run(&record(input("orb", "k=1.5"), 10))
+            .await
+            .unwrap();
         assert!(id2 > id1);
         drop_triggers(&db.raw, table).await;
-        run_text(&db.raw, &sql)
-            .await
-            .unwrap_or_else(|e| panic!("damage refused or column misnamed, test vacuous: {sql}: {e}"));
+        run_text(&db.raw, &sql).await.unwrap_or_else(|e| {
+            panic!("damage refused or column misnamed, test vacuous: {sql}: {e}")
+        });
         let r = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await;
-        assert!(matches!(r, Err(RepoError::Corrupt)), "{sql}: no fall-back to the older Pass: {r:?}");
+        assert!(
+            matches!(r, Err(RepoError::Corrupt)),
+            "{sql}: no fall-back to the older Pass: {r:?}"
+        );
     }
 }
 
 #[tokio::test]
 async fn run_row_without_verdict_row_is_corrupt() {
     let db = db().await;
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
-    db.store.insert_run(&record(fail_input("orb", "k=1.5"), 10)).await.unwrap();
-    drop_triggers(&db.raw, VERDICTS).await;
-    // Remove the newest run's verdict row.
-    run_text(&db.raw, &format!("DELETE FROM {VERDICTS} WHERE run_id = (SELECT max(run_id) FROM {VERDICTS})"))
+    db.store
+        .insert_run(&record(input("orb", "k=1.5"), 9))
         .await
         .unwrap();
+    db.store
+        .insert_run(&record(fail_input("orb", "k=1.5"), 10))
+        .await
+        .unwrap();
+    drop_triggers(&db.raw, VERDICTS).await;
+    // Remove the newest run's verdict row.
+    run_text(
+        &db.raw,
+        &format!("DELETE FROM {VERDICTS} WHERE run_id = (SELECT max(run_id) FROM {VERDICTS})"),
+    )
+    .await
+    .unwrap();
     let r = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await;
     assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
 }
@@ -784,7 +1063,10 @@ async fn run_row_without_verdict_row_is_corrupt() {
 #[tokio::test]
 async fn extra_fold_row_is_never_served() {
     let db = db().await;
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
+    db.store
+        .insert_run(&record(input("orb", "k=1.5"), 9))
+        .await
+        .unwrap();
     drop_triggers(&db.raw, FOLDS).await;
     // A third fold copied from fold 1 with a later window: the fold sum no longer equals pooled.
     let sql = format!(
@@ -792,7 +1074,10 @@ async fn extra_fold_row_is_never_served() {
          UPDATE x SET fold_index = 2, oos_from = '2025-01-01', oos_to = '2025-02-01'; \
          INSERT INTO {FOLDS} SELECT * FROM x;"
     );
-    sqlx::raw_sql(AssertSqlSafe(sql)).execute(&db.raw).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(&db.raw)
+        .await
+        .unwrap();
     let r = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await;
     assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
 }
@@ -806,7 +1091,10 @@ fn is_arg(r: &Read, name: &str) -> bool {
 #[tokio::test]
 async fn latest_assessed_refuses_bad_hash() {
     let db = db().await;
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
+    db.store
+        .insert_run(&record(input("orb", "k=1.5"), 9))
+        .await
+        .unwrap();
     for bad in [
         String::new(),
         "A".repeat(64),
@@ -819,7 +1107,9 @@ async fn latest_assessed_refuses_bad_hash() {
         assert!(is_arg(&r, "params_hash"), "{bad:?}: {r:?}");
     }
     // Before any query: even with the table gone, the refusal is still InvalidArgument.
-    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone")).await.ok();
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
+        .await
+        .ok();
     let r = db.store.latest_assessed("orb", 3, &"A".repeat(64)).await;
     assert!(is_arg(&r, "params_hash"), "{r:?}");
 }
@@ -838,7 +1128,9 @@ async fn latest_assessed_refuses_bad_strategy_id() {
         let r = db.store.latest_assessed(&bad, 3, &good).await;
         assert!(is_arg(&r, "strategy_id"), "{bad:?}: {r:?}");
     }
-    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone")).await.ok();
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
+        .await
+        .ok();
     let r = db.store.latest_assessed("", 3, &good).await;
     assert!(is_arg(&r, "strategy_id"), "{r:?}");
 }
@@ -846,8 +1138,15 @@ async fn latest_assessed_refuses_bad_strategy_id() {
 #[tokio::test]
 async fn latest_assessed_binds_every_value() {
     let db = db().await;
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
-    for id in ["x' OR '1'='1", "orb' --", "orb'; DROP TABLE backtest_runs; --"] {
+    db.store
+        .insert_run(&record(input("orb", "k=1.5"), 9))
+        .await
+        .unwrap();
+    for id in [
+        "x' OR '1'='1",
+        "orb' --",
+        "orb'; DROP TABLE backtest_runs; --",
+    ] {
         let r = db.store.latest_assessed(id, 3, &sha("k=1.5")).await;
         assert!(matches!(r, Ok(None)), "{id}: {r:?}");
     }
@@ -862,13 +1161,20 @@ async fn insert_run_refuses_hash_not_matching_params_text() {
     let mut i = input("orb", "k=1.5");
     i.params_sha256 = "a".repeat(64); // well-formed, but not the hash of the text
     let r = db.store.insert_run(&record(i, 9)).await;
-    assert!(matches!(r, Err(RepoError::InvalidArgument("params_sha256"))), "{r:?}");
+    assert!(
+        matches!(r, Err(RepoError::InvalidArgument("params_sha256"))),
+        "{r:?}"
+    );
     assert_eq!(counts(&db.raw).await, [0, 0, 0]);
 }
 
 #[tokio::test]
 async fn stored_params_hash_is_sha256_of_params_text() {
-    assert_eq!(sha("abc"), ABC, "the test's own helper must match the known vector");
+    assert_eq!(
+        sha("abc"),
+        ABC,
+        "the test's own helper must match the known vector"
+    );
     let db = db().await;
     let mut i = input("orb", "abc");
     i.params_sha256 = ABC.into();
@@ -902,7 +1208,11 @@ async fn stored_hash_mismatch_reads_corrupt() {
 #[tokio::test]
 async fn stored_row_breaking_record_rule_is_corrupt() {
     // Pooled trades no longer the fold sum.
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET pooled_trades = pooled_trades + 1")).await;
+    assert_corrupt(
+        RUNS,
+        &format!("UPDATE {RUNS} SET pooled_trades = pooled_trades + 1"),
+    )
+    .await;
     // Overlapping fold windows (fold 1 starts inside fold 0).
     assert_corrupt(
         FOLDS,
@@ -910,10 +1220,18 @@ async fn stored_row_breaking_record_rule_is_corrupt() {
     )
     .await;
     // Control character in stored text.
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET universe = 'a' || char(10) || 'b'")).await;
+    assert_corrupt(
+        RUNS,
+        &format!("UPDATE {RUNS} SET universe = 'a' || char(10) || 'b'"),
+    )
+    .await;
     // Pass with zero or negative net after charges.
     for net in ["0", "-5.00"] {
-        assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET pooled_net_after_charges = '{net}'")).await;
+        assert_corrupt(
+            RUNS,
+            &format!("UPDATE {RUNS} SET pooled_net_after_charges = '{net}'"),
+        )
+        .await;
     }
 }
 
@@ -923,9 +1241,14 @@ async fn stored_row_breaking_record_rule_pass_basis_is_corrupt() {
     let db = db().await;
     let mut other = input("other", "k=2");
     other.cost_basis = CostBasis::Approximate;
-    other.verdict = Verdict::Pass { basis: CostBasis::Approximate };
+    other.verdict = Verdict::Pass {
+        basis: CostBasis::Approximate,
+    };
     db.store.insert_run(&record(other, 9)).await.unwrap();
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
+    db.store
+        .insert_run(&record(input("orb", "k=1.5"), 9))
+        .await
+        .unwrap();
     let approx: String = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT cost_basis FROM {RUNS} WHERE strategy_id = 'other'"
     )))
@@ -945,16 +1268,27 @@ async fn stored_row_breaking_record_rule_pass_basis_is_corrupt() {
 
 #[test]
 fn backtest_runs_has_no_mutating_sql_and_private_writers() {
-    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backtest_runs.rs")).unwrap();
+    let src =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backtest_runs.rs"))
+            .unwrap();
     let prod = src.split("#[cfg(test)]").next().unwrap().to_uppercase();
     for bad in ["UPDATE ", "DELETE ", "REPLACE "] {
         assert!(!prod.contains(bad), "production SQL mentions {bad}");
     }
-    for line in src.lines().filter(|l| l.contains("fn ") && (l.contains("fold") || l.contains("verdict"))) {
+    for line in src
+        .lines()
+        .filter(|l| l.contains("fn ") && (l.contains("fold") || l.contains("verdict")))
+    {
         if line.contains("insert") || line.contains("write") {
             assert!(!line.contains("pub"), "writer must stay private: {line}");
-            assert!(line.contains("Transaction") || line.contains("tx"), "writer must take the open transaction: {line}");
+            assert!(
+                line.contains("Transaction") || line.contains("tx"),
+                "writer must take the open transaction: {line}"
+            );
         }
     }
-    assert!(src.contains("sha2"), "the hash check must use the workspace sha2");
+    assert!(
+        src.contains("sha2"),
+        "the hash check must use the workspace sha2"
+    );
 }
