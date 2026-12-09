@@ -109,12 +109,16 @@ impl DecisionReplayRepo for SqliteStore {
         let mut skipped: u64 = 0;
         for r in &rows {
             let id: i64 = r.try_get("rowid").map_err(|e| db_err(&e))?;
-            let at: String = r.try_get("written_at").map_err(|e| db_err(&e))?;
-            // An unreadable row is kept and counted, never deleted, and never stops the purge.
-            match parse_at(&at) {
-                Ok(t) if t < cutoff => old.push(id),
-                Ok(_) => {}
-                Err(_) => skipped = skipped.saturating_add(1),
+            // An unreadable row (bad text or undecodable value) is kept and counted, never
+            // deleted, and never stops the purge.
+            match r
+                .try_get::<String, _>("written_at")
+                .ok()
+                .map(|a| parse_at(&a))
+            {
+                Some(Ok(t)) if t < cutoff => old.push(id),
+                Some(Ok(_)) => {}
+                _ => skipped = skipped.saturating_add(1),
             }
         }
         if skipped > 0 {
