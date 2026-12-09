@@ -112,12 +112,12 @@ describe("demo ideas and previews", () => {
     const limits = riskLimits();
     const check = (maxLoss: number) => {
       const f = { quantity: 1, entry: "100.00", max_loss: (maxLoss / 100).toFixed(2) };
-      // Charges well under the floor, derived from it.
-      const charges = ((limits.minBuffer - 100) / 100).toFixed(2);
+      // One paisa under the floor, so any configured floor above zero works.
+      const charges = ((limits.minBuffer - 1) / 100).toFixed(2);
       const p = { gate: { verdict: "allow" }, order: { ...f, charges } };
       return limitProblems({ id: "x", ...f }, p, limits);
     };
-    expect(limits.minBuffer).toBeGreaterThan(100);
+    expect(limits.minBuffer).toBeGreaterThan(0);
     expect(check(limits.maxRisk - limits.minBuffer)).toEqual([]);
     expect(check(limits.maxRisk - limits.minBuffer + 1).join()).toContain("max loss");
   });

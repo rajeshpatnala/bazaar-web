@@ -5676,7 +5676,9 @@ def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: t
     """merge-check: the verdict approves when it is an approving word with no open blocker, or (approve_with_minors =
     pass) a WITH MINORS verdict of this review's own kind whose rows are only minors/nits already triaged (no
     unresolved_rows). Unlike approving_verdict (which judges a saved file by any WITH MINORS word), this is the
-    merge-check gate and checks the kind: code-review APPROVE WITH MINORS, security PASS WITH MINORS; a domain review
+    merge-check gate and checks the kind: code-review APPROVE WITH MINORS, security PASS WITH MINORS, tests SIGN-OFF
+    WITH MINORS; a safety domain review (risk) also passes when every open point is a minor/nit decided `defer: backlog
+    (owner Qn)` with the owner's answered accept option for that finding id (owner_cleared); a domain review
     (no kind) takes "<its pass word> WITH MINORS"."""
     verdict = clean_verdict(verdict)
     if bad:
@@ -5690,7 +5692,17 @@ def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: t
     for r in rows:  # every point needs a triage decision (or be fixed); a safety/security point is never set aside
         if r.get("severity") == "info" or truly_fixed(r):
             continue
-        if is_safety(fname, r) or not r.get("tech-lead decision", r.get("decision", "")).strip():
+        dec = r.get("tech-lead decision", r.get("decision", "")).strip()
+        if is_safety(fname, r):
+            # a safety domain review (risk) may carry a minor/nit only as `defer: backlog (owner Qn)` where the owner
+            # answered Qn (asked by the kit with this finding id) with the accept option in their own words; the
+            # reviewer's own cell never counts. Security and tests files never take this path.
+            if verdict_kind(fname) or pathlib.Path(fname).stem.startswith(("security", "tests")) \
+                    or str(r.get("id", "")).upper().startswith("SEC-") \
+                    or r.get("severity", "").lower() not in ("minor", "low", "nit") \
+                    or not dec.lower().startswith(BACKLOG_TAG) or not owner_cleared(dec.lower(), r.get("id", "")):
+                return False
+        elif not dec:
             return False
     return True
 
@@ -6739,7 +6751,8 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
             res.append((f"{dr['name']} review ({dr['agent']}) passed", False, f"no {relpath(f)}"))
     if "tests" in required:
         tests = sorted(d.glob("tests*.md"))
-        signed = [p.name for p in tests if findings(p)[0] == "SIGN-OFF" and not open_blockers(findings(p)[1], {"blocker", "major", "critical", "high"})]
+        signed = [p.name for p in tests if review_approves(p.name, findings(p)[0], findings(p)[1], open_blockers(
+            findings(p)[1], {"blocker", "major", "critical", "high"}), ("SIGN-OFF",))]
         unsigned = [p.name for p in tests if p.name not in signed]
         res.append(("tester sign-off", bool(signed) and not unsigned,
                     (f"not signed off: {', '.join(unsigned)}" if unsigned else ", ".join(signed)) or "no tests-*.md with Verdict: SIGN-OFF"))

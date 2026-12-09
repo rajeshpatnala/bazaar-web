@@ -62,6 +62,8 @@ pub struct ProvenanceInputs<'a> {
     /// there is no whole-file fallback, "no charges" cannot be claimed for a run that traded, and
     /// `costs_approximate` cannot disagree with the policy the legs were costed under.
     pub charges_used: ChargesEvidence,
+    /// `RunOutput::snapshot_dates` of the run (of every run, when several are pooled).
+    pub snapshot_dates: &'a [NaiveDate],
 }
 
 /// The charges `verified_on` range a run used, or the explicit fact that it levied none.
@@ -147,7 +149,7 @@ impl<'a> RunKind<'a> {
 /// name (deterministic); `costs_approximate` follows the history policy.
 ///
 /// # Errors
-/// `Invalid` if the charges file has no `verified_on` date or the data or charges range is reversed;
+/// `Invalid` for no `verified_on` date, a reversed range, or a charged run with no snapshot date;
 /// `Overflow` if the parameter set count does not fit.
 pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
     if i.data_from > i.data_to {
@@ -158,6 +160,10 @@ pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
     let used = match i.charges_used.used {
         ChargesUsed::NoneLevied => None,
         ChargesUsed::Range(from, to) => {
+            if i.snapshot_dates.is_empty() {
+                let why = "a traded run needs its snapshot dates";
+                return Err(BacktestError::Invalid(why.into()));
+            }
             if from > to {
                 return Err(BacktestError::Invalid("charges range is reversed".into()));
             }
@@ -190,6 +196,9 @@ pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
         .iter()
         .map(|(n, b)| ((*n).to_owned(), hash_hex(b)))
         .collect();
+    let mut snapshot_dates = i.snapshot_dates.to_vec();
+    snapshot_dates.sort_unstable();
+    snapshot_dates.dedup();
     Ok(Provenance {
         config_hashes,
         charges_verified_from: used.map(|r| r.0),
@@ -204,6 +213,7 @@ pub fn build(i: &ProvenanceInputs<'_>) -> Result<Provenance, BacktestError> {
         trial_penalty_pf: i.trials.profit_factor_penalty(in_run),
         trials: i.trials.total_trials(in_run),
         gate_evidence: gate_evidence.map(str::to_owned),
+        snapshot_dates,
     })
 }
 

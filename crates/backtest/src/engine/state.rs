@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use bazaar_core::candle::Candle;
 use bazaar_core::dataview::DataView;
+use bazaar_core::instrument::Instrument;
 use bazaar_core::money::{Price, Qty};
 use bazaar_regime::Trend;
 use bazaar_strategies::{
@@ -12,9 +13,11 @@ use bazaar_strategies::{
 use rust_decimal::Decimal;
 
 use super::sizing::{cash_leg, size_entry};
-use super::{EntryPolicy, EntryVerdict, RegimeProvider, RunSpec};
+use super::{EntryPolicy, EntryVerdict, LotSkip, RegimeProvider, RunSpec, fill_params};
 use crate::fill::trade_date;
-use crate::fill::{Direction, FillParams, SimFill, check_exit, fill_entry, fill_time_exit};
+use crate::fill::{
+    Direction, SimFill, check_resting_exit, fill_entry, fill_time_exit, long_stop_level,
+};
 use crate::ledger::Ledger;
 use crate::types::{BacktestError, Fill, Leg, LegSide, Product, Trade};
 
@@ -22,11 +25,16 @@ pub(super) struct Pending {
     signal: Signal,
     qty: Qty,
     regime: Option<String>,
+    signal_date: chrono::NaiveDate,
 }
 
 pub(super) struct Open {
     entry: Price,
+    /// What the strategy set and sees.
     stop: Decimal,
+    /// The resting order: `stop` rounded down on the tick it was set at. A later tick change
+    /// does not move it.
+    trigger: Decimal,
     target: Option<Decimal>,
     time_stop_bars: u32,
     bars_held: u32,
@@ -85,7 +93,6 @@ pub(crate) fn snap(tick: Decimal, v: Decimal) -> Result<Price, BacktestError> {
 /// The loop's state; one per run.
 pub(super) struct Engine<'a, 'b> {
     pub(super) spec: &'b RunSpec<'a>,
-    pub(super) fp: FillParams<'b>,
     pub(super) ledger: Ledger<'a>,
     pub(super) token: u32,
     pub(super) sid: &'static str,
@@ -93,13 +100,10 @@ pub(super) struct Engine<'a, 'b> {
     pub(super) open: Option<Open>,
     pub(super) exit_next: bool,
     pub(super) skipped: u32,
+    pub(super) lot_skips: Vec<LotSkip>,
 }
 
 impl Engine<'_, '_> {
-    fn tick(&self) -> Decimal {
-        self.spec.instrument.tick_size
-    }
-
     fn held_leg(&self) -> Result<Leg, BacktestError> {
         self.ledger
             .open_position(self.token)
@@ -115,8 +119,9 @@ impl Engine<'_, '_> {
         Ok(())
     }
 
-    /// Fill the pending entry (if any) at `bar`'s open: dropped when stale or gapped past the zone.
-    pub(super) fn enter(&mut self, bar: &Candle) -> Result<(), BacktestError> {
+    /// Fill the pending entry (if any) at `bar`'s open: dropped when stale, when the quantity is
+    /// not whole lots of `row` (never resized), or when gapped past the zone.
+    pub(super) fn enter(&mut self, bar: &Candle, row: &Instrument) -> Result<(), BacktestError> {
         let Some(p) = self.pending.take() else {
             return Ok(());
         };
@@ -124,13 +129,21 @@ impl Engine<'_, '_> {
             self.skipped += 1;
             return Ok(());
         }
-        let Some(sim) = fill_entry(bar, Direction::Long, Some(p.signal.entry_high), &self.fp)?
-        else {
+        if !p.qty.0.is_multiple_of(row.lot_size) {
+            self.skipped += 1;
+            self.lot_skips.push(LotSkip {
+                signal_date: p.signal_date,
+                fill_date: trade_date(bar.close_time()),
+            });
+            return Ok(());
+        }
+        let fp = fill_params(self.spec, row.tick_size);
+        let Some(sim) = fill_entry(bar, Direction::Long, Some(p.signal.entry_high), &fp)? else {
             self.skipped += 1;
             return Ok(());
         };
         let leg = cash_leg(
-            self.spec.instrument,
+            &row.tradingsymbol,
             self.token,
             self.spec.product,
             LegSide::Buy,
@@ -138,12 +151,14 @@ impl Engine<'_, '_> {
             sim.price,
             trade_date(bar.close_time()),
         );
-        let stop = snap(self.tick(), p.signal.stop)?;
+        let trigger = long_stop_level(p.signal.stop, row.tick_size)?;
+        let stop = snap(row.tick_size, trigger)?;
         book(&mut self.ledger, self.sid, sim, &leg, bar, Some(stop))?;
         self.ledger.tag_open(self.token, p.regime)?;
         self.open = Some(Open {
             entry: sim.price,
             stop: p.signal.stop,
+            trigger,
             target: p.signal.targets.first().copied(),
             time_stop_bars: p.signal.exit_plan.time_stop_bars,
             bars_held: 0,
@@ -153,32 +168,50 @@ impl Engine<'_, '_> {
     }
 
     /// A strategy or time-stop exit decided on the previous close fills at this open.
-    pub(super) fn exit_at_open(&mut self, bar: &Candle) -> Result<(), BacktestError> {
+    pub(super) fn exit_at_open(
+        &mut self,
+        bar: &Candle,
+        row: &Instrument,
+    ) -> Result<(), BacktestError> {
         if std::mem::take(&mut self.exit_next) && self.open.is_some() {
-            let sim = fill_time_exit(bar, Direction::Long, &self.fp)?;
+            let fp = fill_params(self.spec, row.tick_size);
+            let sim = fill_time_exit(bar, Direction::Long, &fp)?;
             self.close(sim, bar)?;
         }
         Ok(())
     }
 
-    pub(super) fn check_stops(&mut self, bar: &Candle) -> Result<(), BacktestError> {
+    pub(super) fn check_stops(
+        &mut self,
+        bar: &Candle,
+        row: &Instrument,
+    ) -> Result<(), BacktestError> {
         let Some(o) = &self.open else { return Ok(()) };
         // `entry` only validates the stop's side: a trailed stop may sit above the fill.
-        let above = o.stop.checked_add(self.tick()).ok_or_else(|| ov("stop"))?;
-        let side_ref = snap(self.tick(), o.entry.value().max(above))?;
-        if let Some(sim) = check_exit(bar, Direction::Long, side_ref, o.stop, o.target, &self.fp)? {
+        let above = o
+            .trigger
+            .checked_add(row.tick_size)
+            .ok_or_else(|| ov("stop"))?;
+        let side_ref = o.entry.value().max(above);
+        let fp = fill_params(self.spec, row.tick_size);
+        let exit = check_resting_exit(bar, Direction::Long, side_ref, o.trigger, o.target, &fp)?;
+        if let Some(sim) = exit {
             self.close(sim, bar)?;
         }
         Ok(())
     }
 
     /// Intraday (daily-bar approximation): out at the close of the entry bar.
-    pub(super) fn square_off(&mut self, bar: &Candle) -> Result<(), BacktestError> {
+    pub(super) fn square_off(
+        &mut self,
+        bar: &Candle,
+        row: &Instrument,
+    ) -> Result<(), BacktestError> {
         if self.open.is_none() || self.spec.product != Product::Intraday {
             return Ok(());
         }
         let cb = close_bar(bar)?;
-        let fp = &self.fp;
+        let fp = &fill_params(self.spec, row.tick_size);
         self.ledger
             .square_off_intraday(trade_date(bar.close_time()), |p| {
                 let sim = fill_time_exit(&cb, Direction::Long, fp)?;
@@ -192,13 +225,19 @@ impl Engine<'_, '_> {
 
     /// Close any open position at the last close, then record the bar's equity (so the final
     /// point includes the exit's slippage and charges).
-    pub(super) fn end_of_bar(&mut self, bar: &Candle, last: bool) -> Result<(), BacktestError> {
+    pub(super) fn end_of_bar(
+        &mut self,
+        bar: &Candle,
+        row: &Instrument,
+        last: bool,
+    ) -> Result<(), BacktestError> {
         if last && self.open.is_some() {
             let cb = close_bar(bar)?;
-            let sim = fill_time_exit(&cb, Direction::Long, &self.fp)?;
+            let fp = fill_params(self.spec, row.tick_size);
+            let sim = fill_time_exit(&cb, Direction::Long, &fp)?;
             self.close(sim, &cb)?;
         }
-        let marks = BTreeMap::from([(self.token, snap(self.tick(), bar.close())?)]);
+        let marks = BTreeMap::from([(self.token, snap(row.tick_size, bar.close())?)]);
         self.ledger.mark(bar.close_time(), &marks)?;
         if let Some(o) = &mut self.open {
             o.bars_held += 1;
@@ -206,10 +245,12 @@ impl Engine<'_, '_> {
         Ok(())
     }
 
-    /// The decision at the close of bar `i`: manage the position or look for an entry.
+    /// The decision at the close of bar `i` (whose row is `row`): manage the position or look
+    /// for an entry.
     pub(super) fn decide(
         &mut self,
         i: usize,
+        row: &Instrument,
         strategy: &mut dyn Strategy,
         regimes: &dyn RegimeProvider,
         policy: &mut dyn EntryPolicy,
@@ -222,7 +263,7 @@ impl Engine<'_, '_> {
                 .open
                 .iter()
                 .map(|o| OpenPosition {
-                    instrument_token: spec.instrument.instrument_token,
+                    instrument_token: row.instrument_token,
                     entry_price: o.entry.value(),
                     stop: o.stop,
                     opened_at: o.opened_at,
@@ -230,7 +271,7 @@ impl Engine<'_, '_> {
                 })
                 .collect(),
         };
-        let ctx = regimes.context(&view, spec.instrument, &portfolio, spec.calendar);
+        let ctx = regimes.context(&view, row, &portfolio, spec.calendar);
         if let Some(c) = &ctx {
             // Structural guard: a regime from the future or another session is a hard error.
             c.check_closed_bar(&view)
@@ -246,7 +287,13 @@ impl Engine<'_, '_> {
                     ExitAction::Hold => {}
                     ExitAction::Exit(_) => self.exit_next = true,
                     ExitAction::TightenStop(s) => {
-                        o.stop = snap(spec.instrument.tick_size, s)?.value();
+                        let tightened = snap(row.tick_size, s)?.value();
+                        // On a coarser tick the nearest level can fall below the resting stop:
+                        // a "tighten" never loosens it.
+                        if tightened >= o.trigger {
+                            o.stop = tightened;
+                            o.trigger = tightened;
+                        }
                     }
                 }
             }
@@ -260,6 +307,9 @@ impl Engine<'_, '_> {
                 .capital
                 .checked_add(self.ledger.realised_net())
                 .ok_or_else(|| ov("equity"))?;
+            if view.last().map(Candle::close_time) != Some(signal.signal_bar_time) {
+                return Err(invalid("signal bar time is not the decision bar"));
+            }
             // Charges are priced on the fill day (the next bar), not the decision day.
             let fill_day = spec
                 .bars
@@ -268,12 +318,14 @@ impl Engine<'_, '_> {
                 .map(|b| trade_date(b.close_time()))
                 .ok_or_else(|| invalid("no bar"))?;
             let regime = ctx.as_ref().and_then(regime_tag);
-            match size_entry(spec, &self.fp, &signal, equity, self.token, fill_day)? {
+            let signal_date = trade_date(signal.signal_bar_time);
+            match size_entry(spec, row, &signal, equity, self.token, fill_day)? {
                 Some(sized) if policy.decide(&signal, &sized, equity) == EntryVerdict::Approve => {
                     self.pending = Some(Pending {
                         signal,
                         qty: Qty(sized.qty),
                         regime,
+                        signal_date,
                     });
                 }
                 _ => self.skipped += 1,

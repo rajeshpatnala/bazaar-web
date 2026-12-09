@@ -15,7 +15,7 @@ it("the demo release phrase is the one shipped in config/risk.toml", () => {
 
 it.each([
   ["\u0085", "unspecified"],
-  ["﻿", "\\u{feff}"],
+  ["\uFEFF", "\\u{feff}"],
   [" x\u0085", "x"],
 ])("ac463 the demo kill switch trims %j as the server does", (reason, stored) => {
   demoRelease('{"phrase":"RELEASE KILL SWITCH"}');

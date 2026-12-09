@@ -167,7 +167,11 @@ async fn migration_0010_upgrades_two_epoch_file_without_touching_rows() {
     let s = SqliteStore::open(&path).await.unwrap();
 
     assert_eq!(ledger_bytes(&s.pool).await, rows);
-    assert_eq!(ledger_schema(&s.pool).await, table);
+    // 0011 appends three columns and two triggers; nothing older changes.
+    let now = ledger_schema(&s.pool).await;
+    let cols = "\n, symbol TEXT, qty INTEGER, product TEXT) STRICT";
+    assert_eq!(now[0], table[0].replace("\n) STRICT", cols));
+    assert!(table[1..].iter().all(|t| now.contains(t)), "{now:?}");
     assert_eq!(ledger_sequence(&s.pool).await, ["paper_ledger 40"]);
     let backfill = [
         migrated(1, "2026-03-02T09:00:00+05:30"),
@@ -398,6 +402,7 @@ fn opening(epoch: u32) -> LedgerEntry {
         amount: Decimal::ONE_HUNDRED,
         ref_id: None,
         ts_ist_rfc3339: "2026-03-02T09:00:00+05:30".into(),
+        fill: None,
     }
 }
 

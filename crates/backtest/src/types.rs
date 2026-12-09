@@ -261,6 +261,8 @@ pub struct Provenance {
     /// Walk-forward runs: how the gate's evidence was produced (`walk_forward_pass` is assumed
     /// true in OOS windows; measurement context only). `None` for a plain run.
     pub gate_evidence: Option<String>,
+    /// Dates of the instrument snapshots whose lot and tick the run read, ascending.
+    pub snapshot_dates: Vec<NaiveDate>,
 }
 
 /// Errors of the backtest crate. Typed; never a silent default.
@@ -281,7 +283,8 @@ pub enum BacktestError {
         on: NaiveDate,
         first: Option<NaiveDate>,
     },
-    /// Snapshots that disagree on token, exchange or symbol, or repeat a date.
+    /// Snapshots that disagree on token, exchange or symbol, repeat a date, or carry a zero lot
+    /// or a non-positive tick.
     #[error("inconsistent instrument snapshots on {on}: {reason}")]
     InconsistentSnapshots { on: NaiveDate, reason: String },
 }

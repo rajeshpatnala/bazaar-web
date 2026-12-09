@@ -43,6 +43,7 @@ fn entry(epoch: u32, kind: &str, amount: i64) -> LedgerEntry {
         amount,
         ref_id: None,
         ts_ist_rfc3339,
+        fill: None,
     }
 }
 

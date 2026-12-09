@@ -251,6 +251,11 @@ pub fn fill_time_exit(
     )
 }
 
+/// The resting level of a long stop on `tick`: rounded down, against the trader.
+pub(crate) fn long_stop_level(stop: Decimal, tick: Decimal) -> Result<Decimal, BacktestError> {
+    level(stop, tick, false).map(Price::value)
+}
+
 /// Check the stop and target of an open position against `bar` (the levels were fixed on closed
 /// data before it). Returns the exit if one happens. `entry` is the slipped entry fill price,
 /// used only to validate level sides.
@@ -278,7 +283,37 @@ pub fn check_exit(
     p: &FillParams<'_>,
 ) -> Result<Option<SimFill>, BacktestError> {
     check_tick(p.tick)?;
-    let e = entry.value();
+    // Stop rounds against the trader: a long sells lower, a short buys higher.
+    let stop_lvl = level(stop, p.tick, dir != Direction::Long)?.value();
+    check_levels(bar, dir, entry.value(), (stop, stop_lvl), target, p)
+}
+
+/// [`check_exit`] for a stop order already resting at `stop_level`, which may be off `p.tick`'s
+/// grid after a tick change: it triggers at that level and the fill rounds against the trader.
+///
+/// # Errors
+/// As [`check_exit`].
+pub(crate) fn check_resting_exit(
+    bar: &Candle,
+    dir: Direction,
+    entry: Decimal,
+    stop_level: Decimal,
+    target: Option<Decimal>,
+    p: &FillParams<'_>,
+) -> Result<Option<SimFill>, BacktestError> {
+    check_tick(p.tick)?;
+    check_levels(bar, dir, entry, (stop_level, stop_level), target, p)
+}
+
+/// `stop` is only side-checked against `e`; `stop_lvl` is the level that triggers.
+fn check_levels(
+    bar: &Candle,
+    dir: Direction,
+    e: Decimal,
+    (stop, stop_lvl): (Decimal, Decimal),
+    target: Option<Decimal>,
+    p: &FillParams<'_>,
+) -> Result<Option<SimFill>, BacktestError> {
     let long = dir == Direction::Long;
     let (stop_ok, target_ok) = if long {
         (stop < e, target.is_none_or(|t| t > e))
@@ -296,23 +331,27 @@ pub fn check_exit(
         ));
     }
     let (open, high, low) = (bar.open(), bar.high(), bar.low());
-    // Stop rounds against the trader: a long sells lower, a short buys higher.
-    let stop_lvl = level(stop, p.tick, !long)?.value();
     let stop_hit = if long {
         low <= stop_lvl
     } else {
         high >= stop_lvl
     };
     if stop_hit {
-        let raw = if long {
-            stop_lvl.min(open)
+        // A gap through the stop fills at the open. The level is re-rounded against the trader
+        // in case it rests off this bar's grid.
+        let rounded = level(stop_lvl, p.tick, !long)?;
+        let gap = reference(open, p.tick)?;
+        let from = if (long && gap.value() < rounded.value())
+            || (!long && gap.value() > rounded.value())
+        {
+            gap
         } else {
-            stop_lvl.max(open)
+            rounded
         };
         return slipped(
             FillKind::Stop,
             dir.exit_side(),
-            reference(raw, p.tick)?,
+            from,
             p.slippage.stop_pct,
             p.slippage.stop_min_ticks,
             p.tick,
