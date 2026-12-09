@@ -1545,7 +1545,12 @@ async fn concurrent_pair_second_gets_the_winners_first_outcome_ac2710() {
     assert_eq!(won.status, 200, "{}", won.json());
     assert_already_decided(lost, "loser");
     assert_eq!(lost.json()["first_outcome"], won.json()["outcome"]);
-    assert!(r.placed() <= 1);
+    // Exact: a winner that placed sent once, a winner that declined sent nothing; one order row.
+    let expected_sent = usize::from(won.json()["outcome"] == "placed");
+    assert_eq!(r.placed(), expected_sent, "winner {}", won.json());
+    let m = r.moved().await;
+    assert_eq!(m.orders.len(), 1, "one order row: {:?}", m.orders);
+    assert_eq!(m.placed.len(), expected_sent);
 }
 
 #[tokio::test]
@@ -1588,33 +1593,266 @@ async fn first_outcome_omitted_on_other_problems_ac2712() {
     let anon = r.send(2, "key-27b3-other-002", APPROVE, false, true).await;
     assert_eq!(anon.status, 401);
     assert_no_first_outcome(&anon, "401");
+    // The same-key replay of the 500 is the stored Problem: still no first_outcome.
+    let replay = r.post(2, "key-27b3-other-001", APPROVE).await;
+    assert_eq!(replay, lost, "500 replays byte for byte");
+    assert_no_first_outcome(&replay, "500 replay");
+    // The kill-switch refusal Problem (code kill_switch_engaged) never carries it either.
+    let kill = render(bazaar_server::error::ApiError::KillSwitchEngaged).await;
+    assert_eq!(kill.status, 409);
+    assert_eq!(kill.json()["code"], "kill_switch_engaged");
+    assert_no_first_outcome(&kill, "kill_switch_engaged");
+    for e in [
+        bazaar_server::error::ApiError::PipelineClosed,
+        bazaar_server::error::ApiError::StorageUnavailable,
+    ] {
+        let reply = render(e).await;
+        assert_eq!(reply.status, 503);
+        assert_no_first_outcome(&reply, "503");
+    }
+}
+
+async fn render(e: bazaar_server::error::ApiError) -> Reply {
+    use axum::response::IntoResponse;
+    let res = e.into_response();
+    Reply {
+        status: res.status().as_u16(),
+        content_type: String::new(),
+        retry_after: None,
+        body: body_bytes(res).await,
+    }
+}
+
+const FIRST_OUTCOMES: [&str; 9] = [
+    "declined",
+    "expired",
+    "placed",
+    "placed_unrecorded",
+    "blocked",
+    "quote_drifted",
+    "guard_blocked",
+    "exec_failed",
+    "decision_unconfirmed",
+];
+
+/// Every string value of `enum` / `const` reachable from `node`, following local `$ref`s.
+fn enum_values(root: &Value, node: &Value, out: &mut Vec<String>) {
+    match node {
+        Value::Object(m) => {
+            if let Some(r) = m.get("$ref").and_then(Value::as_str) {
+                let target = r
+                    .trim_start_matches("#/")
+                    .split('/')
+                    .fold(root, |v, k| &v[k]);
+                enum_values(root, target, out);
+            }
+            for (k, v) in m {
+                match (k.as_str(), v) {
+                    ("enum", Value::Array(a)) => {
+                        out.extend(a.iter().filter_map(|x| x.as_str().map(str::to_owned)));
+                    }
+                    ("const", Value::String(c)) => out.push(c.clone()),
+                    ("$ref", _) => {}
+                    _ => enum_values(root, v, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| enum_values(root, v, out)),
+        _ => {}
+    }
+}
+
+fn assert_exact_first_outcome_enum(root: &Value, label: &str) {
+    let problem = &root["components"]["schemas"]["Problem"];
+    let prop = &problem["properties"]["first_outcome"];
+    assert!(prop.is_object(), "{label}: first_outcome declared");
+    let mut got = Vec::new();
+    enum_values(root, prop, &mut got);
+    got.sort();
+    got.dedup();
+    let mut want: Vec<String> = FIRST_OUTCOMES.iter().map(|s| (*s).to_owned()).collect();
+    want.sort();
+    assert_eq!(got, want, "{label}: exactly the closed list: {prop}");
+    let required = problem["required"].as_array().unwrap();
+    assert!(
+        !required.iter().any(|k| k == "first_outcome"),
+        "{label}: optional"
+    );
 }
 
 #[test]
 fn first_outcome_is_optional_and_a_closed_enum_in_openapi_ac2712() {
     let doc = serde_json::to_value(bazaar_server::openapi::document()).unwrap();
-    let problem = &doc["components"]["schemas"]["Problem"];
-    let prop = &problem["properties"]["first_outcome"];
-    assert!(
-        prop.is_object(),
-        "Problem.first_outcome is declared: {problem}"
+    assert_exact_first_outcome_enum(&doc, "server document");
+    let shipped: Value = serde_json::from_str(include_str!("../../../web/openapi.json")).unwrap();
+    assert_exact_first_outcome_enum(&shipped, "web/openapi.json");
+    let ts = include_str!("../../../web/src/api/schema.d.ts");
+    assert!(ts.contains("first_outcome"));
+    for kind in FIRST_OUTCOMES {
+        assert!(
+            ts.contains(&format!("\"{kind}\"")),
+            "schema.d.ts lacks {kind}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn first_outcome_leaks_no_first_reply_text_ac2710() {
+    for c in finishing_cases() {
+        let name = c.name;
+        let r = rig(&[1]).await;
+        (c.arrange)(&r);
+        assert_eq!(r.post(1, KEY, c.body).await.status, 200, "{name}");
+        r.heal();
+        let second = r.post(1, "key-27b3-other-000", APPROVE).await;
+        assert_already_decided(&second, name);
+        let v = second.json();
+        let kind = v["first_outcome"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: {v}"));
+        assert!(FIRST_OUTCOMES.contains(&kind), "{name}: {kind}");
+        let text = String::from_utf8(second.body.clone()).unwrap();
+        for banned in [BLOCK_REASON, "position cap", "new_risk=612.50", "612.50"] {
+            assert!(!text.contains(banned), "{name}: 409 body holds {banned}");
+        }
+    }
+}
+
+/// Second post under a new key B after the first decision: 409 each time with the same
+/// `first_outcome`, and nothing is stored under B or moved.
+#[tokio::test]
+async fn already_decided_is_not_stored_under_new_key_ac2710() {
+    let r = rig(&[1]).await;
+    assert_eq!(r.post(1, KEY, APPROVE).await.json()["outcome"], "placed");
+    let before = r.moved().await;
+    let b1 = r.post(1, "key-27b3-keyb-001", APPROVE).await;
+    assert_already_decided(&b1, "B first");
+    assert_eq!(b1.json()["first_outcome"], "placed");
+    let b2 = r.post(1, "key-27b3-keyb-001", APPROVE).await;
+    assert_already_decided(&b2, "B second");
+    assert_eq!(b2.json()["first_outcome"], "placed");
+    assert_eq!(b2, b1, "the same 409 each time");
+    // Even a different decision under B is a 409 (not a 422 from a stored B reply).
+    let b3 = r.post(1, "key-27b3-keyb-001", DECLINE).await;
+    assert_already_decided(&b3, "B other decision");
+    assert_eq!(b3.json()["first_outcome"], "placed");
+    assert_eq!(r.moved().await, before);
+    assert_eq!(r.placed(), 1);
+}
+
+/// D1: the store row is already approved/filled but the pipeline's memory of the decision is gone
+/// (in-process restart). The 409 says decision_unconfirmed, never a "nothing sent" kind.
+#[tokio::test]
+async fn conflict_prior_resolved_first_outcome_is_not_nothing_sent_ac2710() {
+    let r = rig(&[1]).await;
+    assert_eq!(r.post(1, KEY, APPROVE).await.json()["outcome"], "placed");
+    let r = restart(r).await;
+    let before = r.moved().await;
+    for (n, body) in [APPROVE, DECLINE].into_iter().enumerate() {
+        let second = r.post(1, &format!("key-27b3-restart-{n:03}"), body).await;
+        assert_already_decided(&second, "after restart");
+        let v = second.json();
+        assert_eq!(v["first_outcome"], "decision_unconfirmed", "{v}");
+        for nothing_sent in [
+            "declined",
+            "expired",
+            "blocked",
+            "quote_drifted",
+            "guard_blocked",
+        ] {
+            assert_ne!(v["first_outcome"], nothing_sent);
+        }
+    }
+    assert_eq!(r.moved().await, before, "nothing new sent or moved");
+    assert_eq!(r.placed(), 1);
+}
+
+/// A new app and pipeline over the same database, executor and gate: the in-process memory of
+/// finished decisions is gone, the stored rows stay.
+async fn restart(old: Rig) -> Rig {
+    let Rig {
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        _dir,
+        ..
+    } = old;
+    let inner = open_store(&db).await.unwrap();
+    let risk: RiskConfig = parse_str(RISK).unwrap();
+    let store = FaultStore {
+        inner,
+        faults: faults.clone(),
+    };
+    let mut pipe = Pipeline::new(
+        exec.clone(),
+        gate.clone(),
+        quotes.clone(),
+        Arc::new(store.clone()),
+        store,
+        PipelineConfig::from_section(&risk.execution),
+        clock.clone(),
     );
-    let required = problem["required"].as_array().unwrap();
-    assert!(!required.iter().any(|k| k == "first_outcome"));
-    let text = prop.to_string();
-    assert!(
-        text.contains("placed") || text.contains("OutcomeKind"),
-        "a closed enum of outcome kinds, not free text: {text}"
+    pipe.reload().await.unwrap();
+    let handle = pipe.spawn();
+    let wired = handle.clone();
+    let app = TestApp::with_state(false, |s| s.with_pipeline(wired, Arc::new(QuietKill)));
+    let cookie = app.login().await;
+    let me = common::body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
+    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
+    Rig {
+        app,
+        cookie,
+        csrf,
+        handle,
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        _dir,
+    }
+}
+
+#[test]
+fn reply_lost_maps_like_closed_on_other_routes_ac2711() {
+    use axum::response::IntoResponse;
+    use bazaar_execution::pipeline::PipelineError;
+    let lost = bazaar_server::error::ApiError::from(PipelineError::ReplyLost);
+    let closed = bazaar_server::error::ApiError::from(PipelineError::Closed);
+    assert_eq!(lost, closed, "every route but decide maps them alike");
+    assert_eq!(lost, bazaar_server::error::ApiError::PipelineClosed);
+    assert_eq!(
+        lost.into_response().status(),
+        closed.into_response().status()
     );
-    assert!(include_str!("../../../web/openapi.json").contains("first_outcome"));
-    assert!(include_str!("../../../web/src/api/schema.d.ts").contains("first_outcome"));
 }
 
 #[tokio::test]
 async fn closed_after_accept_is_decision_unconfirmed_ac2711() {
+    capture_logs();
     let r = rig(&[1]).await;
     r.exec.0.panic_place.store(true, SeqCst);
     let lost = r.post(1, KEY, APPROVE).await;
+    let intent = IntentId(1).to_string();
+    let errors: Vec<String> = events()
+        .into_iter()
+        .filter(|(l, line)| *l == tracing::Level::ERROR && line.contains(&intent))
+        .map(|(_, line)| line)
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "one error line with the intent id: {errors:?}"
+    );
+    assert!(
+        !errors[0].contains(KEY),
+        "no key value in the log: {}",
+        errors[0]
+    );
     assert_unconfirmed(&lost, "reply lost after accept");
     assert!(!lost.json().to_string().contains("Nothing was done"));
     assert_eq!(r.placed(), 1, "the actor took it and reached the executor");
