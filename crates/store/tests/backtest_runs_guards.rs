@@ -168,3 +168,26 @@ async fn replace_by_reused_rowid_is_refused() {
         .unwrap();
     assert_eq!(n, 2);
 }
+
+#[tokio::test]
+async fn walk_forward_not_assessed_newest_is_corrupt_not_skipped() {
+    // Older WF Pass (run 1), newer WF run (run 2) whose verdict row is rewritten to a clean
+    // not_assessed. Only plain runs may be NotAssessed, so the newest is Corrupt, never skipped.
+    let (_dir, store, raw) = setup().await;
+    let pass = Verdict::Pass {
+        basis: CostBasis::Dated,
+    };
+    store.insert_run(&record(pass)).await.unwrap();
+    exec(&raw, "DROP TRIGGER backtest_verdicts_no_update")
+        .await
+        .unwrap();
+    exec(
+        &raw,
+        "UPDATE backtest_verdicts SET verdict = 'not_assessed', basis = NULL, reasons = NULL \
+         WHERE run_id = 2",
+    )
+    .await
+    .unwrap();
+    let r = store.latest_assessed("orb", 1, &sha(TEXT)).await;
+    assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
+}

@@ -4,7 +4,9 @@
 //! refuses a record whose `params_sha256` is not the SHA-256 of its `params_text`. Every read goes
 //! through `BacktestRunRecord::from_stored`, so a row that breaks a record rule, an unknown enum
 //! text, a bad decimal or a hash that no longer matches its text is `RepoError::Corrupt`: never
-//! served, skipped or defaulted, and never replaced by an older row. Ordering is by run id.
+//! served, skipped or defaulted. This detects accidental or partial damage to the matched row; it
+//! is not tamper evidence (a row whose key columns are damaged no longer matches the lookup).
+//! Ordering is by run id.
 //! Decimals are stored as text and decoded exactly. There is no statement here that changes or
 //! removes a stored row; the migration's triggers refuse them too.
 
@@ -42,7 +44,7 @@ const SELECT_LATEST: &str = "SELECT r.run_id, r.strategy_id, r.strategy_version,
     v.verdict, v.basis, v.reasons \
     FROM backtest_runs r LEFT JOIN backtest_verdicts v ON v.run_id = r.run_id \
     WHERE r.strategy_id = ? AND r.strategy_version = ? AND r.params_sha256 = ? \
-    AND NOT (v.verdict IS 'not_assessed' AND v.basis IS NULL AND v.reasons IS NULL) \
+    AND NOT (r.kind = 'plain' AND v.verdict IS 'not_assessed' AND v.basis IS NULL AND v.reasons IS NULL) \
     ORDER BY r.run_id DESC LIMIT 1";
 const SELECT_FOLDS: &str = "SELECT fold_index, oos_from, oos_to, trades, net_before_charges, \
     net_after_charges FROM backtest_folds WHERE run_id = ? ORDER BY fold_index LIMIT ?";
