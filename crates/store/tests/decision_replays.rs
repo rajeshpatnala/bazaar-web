@@ -16,8 +16,8 @@ use bazaar_store::SqliteStore;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono_tz::{Asia::Kolkata, Tz};
+use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{AssertSqlSafe, SqlitePool};
 
 const KEY: &str = "key-aaaa-0001";
 const INTENT: &str = "intent-1";
@@ -79,7 +79,7 @@ impl Db {
     }
 
     async fn exec(&self, sql: &str) {
-        sqlx::query(AssertSqlSafe(sql.to_owned()))
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&self.raw)
             .await
             .unwrap();
@@ -239,7 +239,7 @@ async fn ac2701_schema_outcome_check_refuses_an_unknown_code() {
         "{INSERT}('a','i','key-aaaa-0001','approve','made_up',NULL,'2026-03-02T10:00:00+05:30')"
     );
     assert!(
-        sqlx::query(AssertSqlSafe(sql.clone()))
+        sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .execute(&db.raw)
             .await
             .is_err(),
@@ -257,7 +257,7 @@ async fn ac2701_queued_and_error_are_never_stored() {
             "{INSERT}('a','i','key-qe-000{i}','approve','{code}',NULL,'2026-03-02T10:00:00+05:30')"
         );
         assert!(
-            sqlx::query(AssertSqlSafe(sql.clone()))
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
                 .execute(&db.raw)
                 .await
                 .is_err(),
@@ -426,7 +426,7 @@ async fn forged_at(
         .await
         .unwrap();
     let sql = format!("{INSERT}('alice', ?, ?, ?, ?, ?, ?)");
-    sqlx::query(AssertSqlSafe(sql.clone()))
+    sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
         .bind(INTENT)
         .bind(key.to_owned())
         .bind(decision.to_owned())
@@ -478,7 +478,7 @@ async fn unreadable_row_is_an_error_with_empty_actor_or_del_in_detail() {
     let sql = format!(
         "{INSERT}('', ?, 'key-emptyact-1', 'approve', 'blocked', NULL, '2026-03-02T10:00:00+05:30')"
     );
-    sqlx::query(AssertSqlSafe(sql.clone()))
+    sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
         .bind(INTENT)
         .execute(&mut *c)
         .await
@@ -720,7 +720,7 @@ async fn ac2704_schema_shape() {
     );
     db.exec(&ok).await;
     assert!(
-        sqlx::query(AssertSqlSafe(ok.clone()))
+        sqlx::query(sqlx::AssertSqlSafe(ok.clone()))
             .execute(&db.raw)
             .await
             .is_err()
@@ -729,11 +729,12 @@ async fn ac2704_schema_shape() {
         "{INSERT}('a','i','key-aaaa-0002','approve',NULL,NULL,'2026-03-02T10:00:00+05:30')"
     );
     assert!(
-        sqlx::query(AssertSqlSafe(null_outcome.clone()))
+        sqlx::query(sqlx::AssertSqlSafe(null_outcome.clone()))
             .execute(&db.raw)
             .await
             .is_err()
     );
+}
 }
 
 // ---- fix round 279 ----
@@ -778,7 +779,7 @@ async fn update_on_decision_replays_is_refused() {
         "{INSERT}('alice','','key-fixr-0009','approve','blocked',NULL,'2026-03-02T10:00:00+05:30')"
     );
     assert!(
-        sqlx::query(AssertSqlSafe(empty))
+        sqlx::query(sqlx::AssertSqlSafe(empty))
             .execute(&db.raw)
             .await
             .is_err()
@@ -789,4 +790,3 @@ async fn update_on_decision_replays_is_refused() {
 fn route_and_store_share_key_bounds() {
     use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN};
     assert_eq!((KEY_MIN, KEY_MAX), (8, 64));
-}
