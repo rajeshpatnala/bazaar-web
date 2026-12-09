@@ -820,6 +820,28 @@ async fn insert_or_replace_cannot_overwrite_a_stored_reply() {
 }
 
 #[tokio::test]
+async fn insert_or_replace_with_a_reused_rowid_is_refused() {
+    let db = Db::new().await;
+    db.store
+        .put_first(base(ReplayOutcome::Blocked))
+        .await
+        .unwrap();
+    let rid: i64 = sqlx::query_scalar("SELECT rowid FROM decision_replays")
+        .fetch_one(&db.raw)
+        .await
+        .unwrap();
+    let sql = format!(
+        "INSERT OR REPLACE INTO decision_replays \
+         (rowid, actor, intent_id, idem_key, decision, outcome, detail, written_at) VALUES \
+         ({rid},'alice','intent-1','key-bbbb-0002','approve','placed',NULL,'2026-03-02T10:00:00+05:30')"
+    );
+    let msg = refusal(&db, sql).await;
+    assert!(msg.contains("never replaced"), "{msg}");
+    assert_eq!(db.count().await, 1);
+    assert!(db.store.get("alice", INTENT, KEY).await.unwrap().is_some());
+}
+
+#[tokio::test]
 async fn schema_checks_refuse_bad_decision_key_length_and_actor() {
     let db = Db::new().await;
     let row = |actor: &str, key: &str, decision: &str| {
