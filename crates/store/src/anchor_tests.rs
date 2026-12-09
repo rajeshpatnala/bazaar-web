@@ -554,8 +554,10 @@ async fn a_moved_ledger_tail_leaves_the_anchor_unmoved() {
     settle(&s).await;
     let before = std::fs::read(&ap).unwrap();
     line.kind = "charge".into();
+    line.amount = rust_decimal::Decimal::NEGATIVE_ONE;
     s.ledger_append(&line).await.unwrap();
     line.kind = "opening".into();
+    line.amount = rust_decimal::Decimal::ONE;
     line.epoch = 2;
     assert_eq!(
         s.ledger_new_epoch(&line, 1, &draft, test_chain).await,

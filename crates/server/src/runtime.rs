@@ -939,6 +939,20 @@ mod tests {
             .await
             .unwrap();
         assert!(ensure_no_open_lots(&store).await.is_ok());
+        let refused = PaperLedgerRepo::append(&store, add("mystery")).await;
+        let other = bazaar_core::ports::RepoError::Other;
+        assert!(matches!(refused, Err(e) if e == other), "unknown kind");
+        // A row from before that rule (0012) must still stop the start.
+        {
+            use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
+            let options = SqliteConnectOptions::new().filename(&db);
+            let mut conn = options.connect().await.unwrap();
+            sqlx::query("DROP TRIGGER paper_ledger_known_kind")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+        }
         PaperLedgerRepo::append(&store, add("mystery"))
             .await
             .unwrap();

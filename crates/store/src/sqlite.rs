@@ -140,6 +140,15 @@ fn migrations() -> Vec<Migration> {
             )),
             false,
         ),
+        Migration::new(
+            12,
+            Cow::Borrowed("append_only_no_replace"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!(
+                "../migrations/0012_append_only_no_replace.sql"
+            )),
+            false,
+        ),
     ]
 }
 

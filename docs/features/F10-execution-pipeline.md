@@ -166,6 +166,12 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - The store's batch-shape refusal is not in 2c (slice 2c2, see Deferred).
 - Forward only: a build without 0011 refuses to open an upgraded database.
 
+## BZ-F10-S10 slice 2e (append-only tables, migration 0012)
+- `paper_ledger`, `approvals`, `order_events` and `kill_switch_events` refuse an insert that reuses a primary or UNIQUE key, so `INSERT OR REPLACE` cannot rewrite a row. Their integer keys must be 1 or more. A second approval decision is still "already decided".
+- `paper_ledger` also refuses, on any insert, a kind outside opening, charge, buy and sell, and a wrong-sign or zero charge, buy or sell amount. Rows stored earlier are not judged.
+- Known limits: someone who can write the database file can still drop a trigger; an explicit huge ledger or approval id would use up the id sequence (appends then fail); a row with a key below 1, e.g. -1, written by hand before 0012 into `paper_ledger`, `approvals` or `kill_switch_events` makes every later auto-key insert into that table fail (closed, not silent).
+- Forward only: a build without 0012 refuses to open an upgraded database.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
@@ -185,10 +191,10 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - ROADMAP Part A slice 19 (portfolio snapshot a, with 20), HARD CONDITION (plan F10-slice10 AC-41, P7): cooloff, losing streak, entries per day, override count and re-entry lock are counted across all paper sessions; two losses in P#1, then P#2, still apply them, with the test `cooloff_survives_session_switch`. Not testable in S10 (the gate snapshot is not built).
 - BZ-F10-S10 slice 3 (P17, 2026-11-30): session line cap. At 9,000 lines new buy orders are refused by name and an alarm shows; fills of orders already sent are booked; past 10,000 lines partial exit orders are refused; square-off and full exits are never refused for line count; reads have only a memory bound far above any legitimate exit. Slice 3 is re-split before dispatch.
 - BZ-F10-S10 slice 8 (P18, AC-42): extend the session events read-time check (`opened`: done in slice 2b) to the switch audit kind and accept `resumed` only after an earlier `opened`.
-- BZ-F10-S10 slice 2e (RG-217-1, SEC-217-1, CR-217-2): append-only tables accept INSERT OR REPLACE; AC-45, before the first production fill
-- BZ-F10-S10 slice 2c tests, TL-4 (risk-guardian kind whitelist): the 0011 insert trigger does not refuse a kind outside opening, charge, buy, sell on a raw INSERT (the store append path refuses it in 2c2 by AC-49): defer: slice 2e (unknown_kind_cannot_dodge_fill_rule)
+- BZ-F10-S10 slice 2e (RG-217-1, SEC-217-1, CR-217-2), DONE in 2e: append-only tables accept INSERT OR REPLACE; AC-45, before the first production fill
+- BZ-F10-S10 slice 2c tests, TL-4 (risk-guardian kind whitelist): the 0011 insert trigger does not refuse a kind outside opening, charge, buy, sell on a raw INSERT (the store append path refuses it in 2c2 by AC-49): defer: slice 2e (unknown_kind_cannot_dodge_fill_rule). DONE in 2e.
 - BZ-F10-S10 slice 2c tests, TL-5 (risk-guardian amount sign): account and store `check()` do not refuse a zero/positive buy, zero/negative sell or non-negative charge at write: defer: slice 2d (fill_amount_sign_refused_before_append)
-- BZ-F10-S10 slice 2c tests, TL-5 (trigger part): the insert trigger does not refuse a wrong-sign amount on a raw INSERT: defer: slice 2e (fill_amount_sign_refused_by_trigger)
+- BZ-F10-S10 slice 2c tests, TL-5 (trigger part): the insert trigger does not refuse a wrong-sign amount on a raw INSERT: defer: slice 2e (fill_amount_sign_refused_by_trigger). DONE in 2e.
 - BZ-F10-S10 slice 2c, TL-7 size fallback (tech lead ruling, applied: 516 counted lines against the 300 cap): the store batch-shape refusal of AC-20 is NOT in 2c. Until 2c2 the store accepts a lone, reordered or unpaired line and an unknown kind; the account side of AC-20 (one [charge, trade] batch) is in 2c. The guard and the tester's crates/store/tests/ledger_batch_shape.rs are kept unchanged on branch feat/F10-slice10-s2c2-batch-shape: defer: slice 2c2 (append_refuses_unpaired_charge_trade_batch)
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
   - Ledger lines carry symbol, qty and product, so positions restore and open P&L is marked (RISK-136-4 follow-up, RISK-142-4).
