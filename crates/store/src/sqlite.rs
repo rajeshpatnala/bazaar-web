@@ -297,6 +297,8 @@ impl SqliteStore {
 /// No writer stores a key below 1. An unset key reads as -1 inside a BEFORE INSERT trigger, so
 /// with a key-reuse trigger one stored -1 would fail every later append to that table (an exit's
 /// among them): refuse at open instead, for any key below 1.
+/// Any auto-key table that gets a BEFORE INSERT key-reuse trigger must be added here, or carry
+/// `CHECK (key >= 1)` as 0010 does.
 async fn refuse_nonpositive_keys(pool: &SqlitePool) -> Result<(), RepoError> {
     for (table, sql) in [
         (
