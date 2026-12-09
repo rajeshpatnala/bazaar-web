@@ -176,7 +176,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
 ## Store open key check (RISK-274-3)
-- Opening the store is refused (`Corrupt`, the table named in the error log) when `paper_ledger`, `approvals` or `kill_switch_events` holds a key below 1. No writer stores such a key; only a hand-written row can.
+- Opening the store is refused (`Corrupt`, the table named in the error log) when `paper_ledger`, `approvals` or `kill_switch_events` holds a key below 1. No writer stores such a key; only a hand-written row can. `order_events` is not checked: its key is (order_id text, version), and a version below 1 does not break its trigger.
 
 ## Deferred
 - BZ-F10-S10 slice 8 (SEC-240-1, with the AC-42 extension): the highest event id decides the active session, but event rows are not hash-chained. Return `Corrupt` when linked events ordered by id do not have strictly increasing `audit_seq` (NULL backfill rows exempt). Test: two linked events whose `audit_seq` order is the reverse of their id order give `Corrupt`; the out-of-order forging in `store/tests/active_session.rs` then appends its audit rows in event order.

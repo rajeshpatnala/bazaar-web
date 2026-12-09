@@ -90,6 +90,22 @@ impl tracing::Subscriber for Errors {
 }
 
 #[tokio::test]
+async fn key_one_rows_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let old = file_at_0011(&path).await;
+    for insert in [
+        "INSERT INTO paper_ledger (id, epoch, kind, amount, ts_ist) VALUES (1, 1, 'opening', '5', 't')",
+        "INSERT INTO approvals VALUES (1, '2', 'declined', 'x', 9)",
+        "INSERT INTO kill_switch_events VALUES (1, 0, 'x', 'r', 9)",
+    ] {
+        run(&old, insert).await;
+    }
+    old.close().await;
+    assert!(SqliteStore::open(&path).await.is_ok());
+}
+
+#[tokio::test]
 async fn nonpositive_key_row_refuses_store_open() {
     let errors = Errors::default();
     let _scope = tracing::subscriber::set_default(errors.clone());
