@@ -41,7 +41,7 @@ fn entry(epoch: u32, kind: &str) -> LedgerEntry {
     LedgerEntry {
         epoch,
         kind: kind.into(),
-        amount: 100_000.into(),
+        amount: if kind == "charge" { -1 } else { 100_000 }.into(),
         ref_id: None,
         ts_ist_rfc3339: TS.into(),
         fill: None,
@@ -74,9 +74,10 @@ impl Db {
     }
 
     async fn line(&self, epoch: u32, kind: &str) {
-        sqlx::query("INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, ?, '1', ?)")
+        sqlx::query("INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, ?, ?, ?)")
             .bind(epoch)
             .bind(kind.to_owned())
+            .bind(if kind == "charge" { "-1" } else { "1" })
             .bind(TS)
             .execute(&self.raw)
             .await

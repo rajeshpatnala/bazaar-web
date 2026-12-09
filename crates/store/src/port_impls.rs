@@ -285,7 +285,7 @@ mod tests {
     fn entry(epoch: u32, amt: &str) -> LedgerEntry {
         LedgerEntry {
             epoch,
-            kind: "fill".into(),
+            kind: "charge".into(),
             amount: Decimal::from_str(amt).unwrap(),
             ref_id: Some(7),
             ts_ist_rfc3339: "2026-11-22T09:15:00+05:30".into(),
