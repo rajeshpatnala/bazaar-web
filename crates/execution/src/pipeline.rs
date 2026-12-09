@@ -419,7 +419,7 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
 
     /// Resolve a user decision. First wins; later calls get `AlreadyDecided`. A storage failure
     /// before anything was persisted puts the intent back in the queue so the user can retry; after
-    /// that point the intent is finished as `Error` (its stored state is what reconciliation uses).
+    /// that point it is finished as `Unconfirmed` (its stored state is what reconciliation uses).
     pub(crate) async fn decide(
         &mut self,
         id: IntentId,
@@ -439,8 +439,10 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                     Outcome::Error(e)
                 }
                 Err(e) => {
-                    self.queue.finish(id, Outcome::Error(e.clone()));
-                    Outcome::Error(e)
+                    let category = crate::approval::error_category(&e);
+                    tracing::error!(intent = %id, category, "decided, but result not saved");
+                    self.queue.finish(id, Outcome::Unconfirmed(e.clone()));
+                    Outcome::Unconfirmed(e)
                 }
             },
         }
