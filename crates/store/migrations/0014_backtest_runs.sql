@@ -65,9 +65,10 @@ CREATE TRIGGER backtest_folds_no_update BEFORE UPDATE ON backtest_folds
 BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only'); END;
 CREATE TRIGGER backtest_folds_no_delete BEFORE DELETE ON backtest_folds
 BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only'); END;
+-- A rowid table: an explicit reused rowid would also replace a row (an unset rowid reads as -1).
 CREATE TRIGGER backtest_folds_no_replace BEFORE INSERT ON backtest_folds
 WHEN EXISTS (SELECT 1 FROM backtest_folds
-             WHERE run_id = NEW.run_id AND fold_index = NEW.fold_index)
+             WHERE (run_id = NEW.run_id AND fold_index = NEW.fold_index) OR rowid = NEW.rowid)
 BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only: key reuse refused'); END;
 
 CREATE TRIGGER backtest_verdicts_no_update BEFORE UPDATE ON backtest_verdicts

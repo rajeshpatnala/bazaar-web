@@ -8,8 +8,6 @@
 //! Decimals are stored as text and decoded exactly. There is no statement here that changes or
 //! removes a stored row; the migration's triggers refuse them too.
 
-use std::str::FromStr;
-
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
     InstrumentBasis, MAX_FOLDS, MAX_LABEL_LEN, Pooled, RunId, RunInterval, RunKind, Verdict,
@@ -44,7 +42,7 @@ const SELECT_LATEST: &str = "SELECT r.run_id, r.strategy_id, r.strategy_version,
     v.verdict, v.basis, v.reasons \
     FROM backtest_runs r LEFT JOIN backtest_verdicts v ON v.run_id = r.run_id \
     WHERE r.strategy_id = ? AND r.strategy_version = ? AND r.params_sha256 = ? \
-    AND (v.verdict IS NULL OR v.verdict <> 'not_assessed') \
+    AND NOT (v.verdict IS 'not_assessed' AND v.basis IS NULL AND v.reasons IS NULL) \
     ORDER BY r.run_id DESC LIMIT 1";
 const SELECT_FOLDS: &str = "SELECT fold_index, oos_from, oos_to, trades, net_before_charges, \
     net_after_charges FROM backtest_folds WHERE run_id = ? ORDER BY fold_index LIMIT ?";
@@ -92,7 +90,7 @@ fn dec_from(s: &str) -> Result<Decimal, RepoError> {
     if !digits(int) || !digits(frac) {
         return Err(corrupt("decimal"));
     }
-    Decimal::from_str(s).map_err(|_| corrupt("decimal"))
+    Decimal::from_str_exact(s).map_err(|_| corrupt("decimal"))
 }
 
 fn opt_dec_from(s: Option<&str>) -> Result<Option<Decimal>, RepoError> {
