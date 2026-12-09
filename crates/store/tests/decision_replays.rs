@@ -5,7 +5,7 @@
 //! PutOutcome, ReplayError, ReplayStoreError, DecisionReplayRepo, MAX_TEXT}`; the decision is the
 //! existing `bazaar_core::ports::ApprovalDecision`; `StoredReply::new(actor, intent_id, key,
 //! decision, outcome, detail, written_at)`; table `decision_replays` with columns actor,
-//! intent_id, idem_key, decision, outcome, detail, written_at.
+//! `intent_id`, `idem_key`, decision, outcome, detail, `written_at`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use bazaar_core::decision_replay::{
