@@ -1,0 +1,15 @@
+-- BZ-512 b1: first finished reply to an approval decision, keyed by actor, intent and key.
+-- written_at is RFC3339 text in IST (+05:30) from the caller's Clock; no database default.
+-- The outcome set is the finishing outcomes only: never queued, never error.
+CREATE TABLE decision_replays (
+    actor      TEXT NOT NULL CHECK (length(actor) > 0),
+    intent_id  TEXT NOT NULL,
+    idem_key   TEXT NOT NULL CHECK (length(idem_key) BETWEEN 8 AND 64),
+    decision   TEXT NOT NULL CHECK (decision IN ('approve', 'decline')),
+    outcome    TEXT NOT NULL CHECK (outcome IN ('declined', 'expired', 'blocked', 'quote_drifted',
+        'guard_blocked', 'placed', 'placed_unrecorded', 'exec_failed', 'decision_unconfirmed')),
+    detail     TEXT,
+    written_at TEXT NOT NULL,
+    PRIMARY KEY (actor, intent_id, idem_key)
+);
+CREATE INDEX written_at ON decision_replays (written_at);
