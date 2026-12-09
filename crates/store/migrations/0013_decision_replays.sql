@@ -3,7 +3,7 @@
 -- The outcome set is the finishing outcomes only: never queued, never error.
 CREATE TABLE decision_replays (
     actor      TEXT NOT NULL CHECK (length(actor) > 0),
-    intent_id  TEXT NOT NULL,
+    intent_id  TEXT NOT NULL CHECK (length(intent_id) > 0),
     idem_key   TEXT NOT NULL CHECK (length(idem_key) BETWEEN 8 AND 64),
     decision   TEXT NOT NULL CHECK (decision IN ('approve', 'decline')),
     outcome    TEXT NOT NULL CHECK (outcome IN ('declined', 'expired', 'blocked', 'quote_drifted',
@@ -12,4 +12,9 @@ CREATE TABLE decision_replays (
     written_at TEXT NOT NULL,
     PRIMARY KEY (actor, intent_id, idem_key)
 );
-CREATE INDEX written_at ON decision_replays (written_at);
+CREATE INDEX decision_replays_written_at ON decision_replays (written_at);
+-- A stored reply is never changed: only the first write counts.
+CREATE TRIGGER decision_replays_no_update BEFORE UPDATE ON decision_replays
+BEGIN
+    SELECT RAISE(ABORT, 'decision_replays rows are never updated');
+END;

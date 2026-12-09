@@ -13,8 +13,10 @@ use crate::ports::ApprovalDecision;
 
 /// Longest actor or detail text, in bytes.
 pub const MAX_TEXT: usize = 500;
-const KEY_MIN: usize = 8;
-const KEY_MAX: usize = 64;
+/// Shortest idempotency key, in bytes.
+pub const KEY_MIN: usize = 8;
+/// Longest idempotency key, in bytes.
+pub const KEY_MAX: usize = 64;
 
 /// How a decision finished. Only finishing outcomes exist: a not-finished reply (queued) or a
 /// retryable failure (error) can never be stored, so a retry that must run again is not frozen.

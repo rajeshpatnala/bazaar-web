@@ -106,12 +106,19 @@ impl DecisionReplayRepo for SqliteStore {
             .await
             .map_err(|e| db_err(&e))?;
         let mut old = Vec::new();
+        let mut skipped: u64 = 0;
         for r in &rows {
             let id: i64 = r.try_get("rowid").map_err(|e| db_err(&e))?;
             let at: String = r.try_get("written_at").map_err(|e| db_err(&e))?;
-            if parse_at(&at)? < cutoff {
-                old.push(id);
+            // An unreadable row is kept and counted, never deleted, and never stops the purge.
+            match parse_at(&at) {
+                Ok(t) if t < cutoff => old.push(id),
+                Ok(_) => {}
+                Err(_) => skipped = skipped.saturating_add(1),
             }
+        }
+        if skipped > 0 {
+            tracing::warn!(skipped, "decision_replays purge skipped unreadable rows");
         }
         for id in &old {
             sqlx::query("DELETE FROM decision_replays WHERE rowid = ?")

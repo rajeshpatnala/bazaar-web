@@ -16,8 +16,8 @@ use bazaar_store::SqliteStore;
 use chrono::DateTime;
 use chrono::TimeZone;
 use chrono_tz::{Asia::Kolkata, Tz};
-use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{AssertSqlSafe, SqlitePool};
 
 const KEY: &str = "key-aaaa-0001";
 const INTENT: &str = "intent-1";
@@ -79,7 +79,10 @@ impl Db {
     }
 
     async fn exec(&self, sql: &str) {
-        sqlx::query(sql).execute(&self.raw).await.unwrap();
+        sqlx::query(AssertSqlSafe(sql.to_owned()))
+            .execute(&self.raw)
+            .await
+            .unwrap();
     }
 }
 
@@ -118,11 +121,26 @@ async fn put_first_keeps_the_first_reply() {
 async fn ac2701_placed_first_then_exec_failed_keeps_placed() {
     let db = Db::new().await;
     let first = base(ReplayOutcome::Placed);
-    assert_eq!(db.store.put_first(first.clone()).await.unwrap(), PutOutcome::Stored);
-    let second = reply("alice", INTENT, KEY, ReplayOutcome::ExecFailed, at(10, 5, 0));
-    assert_eq!(db.store.put_first(second).await.unwrap(), PutOutcome::AlreadyStored);
+    assert_eq!(
+        db.store.put_first(first.clone()).await.unwrap(),
+        PutOutcome::Stored
+    );
+    let second = reply(
+        "alice",
+        INTENT,
+        KEY,
+        ReplayOutcome::ExecFailed,
+        at(10, 5, 0),
+    );
+    assert_eq!(
+        db.store.put_first(second).await.unwrap(),
+        PutOutcome::AlreadyStored
+    );
     assert_eq!(db.count().await, 1);
-    assert_eq!(db.store.get("alice", INTENT, KEY).await.unwrap().unwrap(), first);
+    assert_eq!(
+        db.store.get("alice", INTENT, KEY).await.unwrap().unwrap(),
+        first
+    );
 }
 
 #[tokio::test]
@@ -221,7 +239,10 @@ async fn ac2701_schema_outcome_check_refuses_an_unknown_code() {
         "{INSERT}('a','i','key-aaaa-0001','approve','made_up',NULL,'2026-03-02T10:00:00+05:30')"
     );
     assert!(
-        sqlx::query(&sql).execute(&db.raw).await.is_err(),
+        sqlx::query(AssertSqlSafe(sql.clone()))
+            .execute(&db.raw)
+            .await
+            .is_err(),
         "CHECK on the outcome code set must refuse"
     );
 }
@@ -236,7 +257,10 @@ async fn ac2701_queued_and_error_are_never_stored() {
             "{INSERT}('a','i','key-qe-000{i}','approve','{code}',NULL,'2026-03-02T10:00:00+05:30')"
         );
         assert!(
-            sqlx::query(&sql).execute(&db.raw).await.is_err(),
+            sqlx::query(AssertSqlSafe(sql.clone()))
+                .execute(&db.raw)
+                .await
+                .is_err(),
             "CHECK refuses {code}"
         );
         let err = forged(&db, "approve", code, None, &format!("key-qe-forge{i}")).await;
@@ -402,7 +426,7 @@ async fn forged_at(
         .await
         .unwrap();
     let sql = format!("{INSERT}('alice', ?, ?, ?, ?, ?, ?)");
-    sqlx::query(&sql)
+    sqlx::query(AssertSqlSafe(sql.clone()))
         .bind(INTENT)
         .bind(key.to_owned())
         .bind(decision.to_owned())
@@ -454,7 +478,7 @@ async fn unreadable_row_is_an_error_with_empty_actor_or_del_in_detail() {
     let sql = format!(
         "{INSERT}('', ?, 'key-emptyact-1', 'approve', 'blocked', NULL, '2026-03-02T10:00:00+05:30')"
     );
-    sqlx::query(&sql)
+    sqlx::query(AssertSqlSafe(sql.clone()))
         .bind(INTENT)
         .execute(&mut *c)
         .await
@@ -695,9 +719,74 @@ async fn ac2704_schema_shape() {
         "{INSERT}('a','i','key-aaaa-0001','approve','placed',NULL,'2026-03-02T10:00:00+05:30')"
     );
     db.exec(&ok).await;
-    assert!(sqlx::query(&ok).execute(&db.raw).await.is_err());
+    assert!(
+        sqlx::query(AssertSqlSafe(ok.clone()))
+            .execute(&db.raw)
+            .await
+            .is_err()
+    );
     let null_outcome = format!(
         "{INSERT}('a','i','key-aaaa-0002','approve',NULL,NULL,'2026-03-02T10:00:00+05:30')"
     );
-    assert!(sqlx::query(&null_outcome).execute(&db.raw).await.is_err());
+    assert!(
+        sqlx::query(AssertSqlSafe(null_outcome.clone()))
+            .execute(&db.raw)
+            .await
+            .is_err()
+    );
+}
+
+// ---- fix round 279 ----
+
+#[tokio::test]
+async fn purge_skips_unreadable_row_and_removes_old_rows() {
+    let db = Db::new().await;
+    for (k, t) in [
+        ("key-fixr-0001", at(9, 0, 0)),
+        ("key-fixr-0002", at(9, 30, 0)),
+    ] {
+        db.store
+            .put_first(reply("alice", INTENT, k, ReplayOutcome::Blocked, t))
+            .await
+            .unwrap();
+    }
+    let bad = format!(
+        "{INSERT}('alice','intent-1','key-fixr-0003','approve','blocked',NULL,'not-a-time')"
+    );
+    db.exec(&bad).await;
+    assert_eq!(db.store.purge_older_than(at(10, 0, 0)).await.unwrap(), 2);
+    assert_eq!(db.count().await, 1);
+}
+
+#[tokio::test]
+async fn update_on_decision_replays_is_refused() {
+    let db = Db::new().await;
+    db.store
+        .put_first(base(ReplayOutcome::Blocked))
+        .await
+        .unwrap();
+    let r = sqlx::query("UPDATE decision_replays SET outcome = 'placed'")
+        .execute(&db.raw)
+        .await;
+    assert!(r.is_err());
+    let o: String = sqlx::query_scalar("SELECT outcome FROM decision_replays")
+        .fetch_one(&db.raw)
+        .await
+        .unwrap();
+    assert_eq!(o, "blocked");
+    let empty = format!(
+        "{INSERT}('alice','','key-fixr-0009','approve','blocked',NULL,'2026-03-02T10:00:00+05:30')"
+    );
+    assert!(
+        sqlx::query(AssertSqlSafe(empty))
+            .execute(&db.raw)
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn route_and_store_share_key_bounds() {
+    use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN};
+    assert_eq!((KEY_MIN, KEY_MAX), (8, 64));
 }
