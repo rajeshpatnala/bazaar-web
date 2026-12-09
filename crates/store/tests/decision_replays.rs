@@ -735,7 +735,6 @@ async fn ac2704_schema_shape() {
             .is_err()
     );
 }
-}
 
 // ---- fix round 279 ----
 
@@ -790,3 +789,4 @@ async fn update_on_decision_replays_is_refused() {
 fn route_and_store_share_key_bounds() {
     use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN};
     assert_eq!((KEY_MIN, KEY_MAX), (8, 64));
+}
