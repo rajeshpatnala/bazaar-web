@@ -1740,30 +1740,60 @@ async fn already_decided_is_not_stored_under_new_key_ac2710() {
     assert_eq!(r.placed(), 1);
 }
 
-/// D1: the store row is already approved/filled but the pipeline's memory of the decision is gone
-/// (in-process restart). The 409 says decision_unconfirmed, never a "nothing sent" kind.
+impl Rig {
+    /// Advance the stored order row behind the pipeline's back (another process or an earlier
+    /// run got there first). The pipeline still holds the intent as pending.
+    async fn advance_row_directly(&self, id: u128, state: &str) {
+        let mut c = SqliteConnectOptions::new()
+            .filename(&self.db)
+            .connect()
+            .await
+            .unwrap();
+        // Test-only SQL built from constants and numbers made in this file.
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE orders SET state = '{state}', version = version + 1 WHERE order_id = '{id}'"
+        )))
+        .execute(&mut c)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+}
+
+/// D1: the stored row is already approved, sent or filled while the pipeline still holds the
+/// intent as pending, so the decision takes the after_conflict path. The 409 says
+/// decision_unconfirmed, never a "nothing sent" kind.
 #[tokio::test]
 async fn conflict_prior_resolved_first_outcome_is_not_nothing_sent_ac2710() {
+    for state in ["approved", "sent", "filled"] {
+        for body in [APPROVE, DECLINE] {
+            let r = rig(&[1]).await;
+            r.advance_row_directly(1, state).await;
+            let before = r.moved().await;
+            let second = r.post(1, "key-27b3-conflict-000", body).await;
+            let label = format!("{state} {body}");
+            assert_already_decided(&second, &label);
+            let v = second.json();
+            assert_eq!(v["first_outcome"], "decision_unconfirmed", "{label}: {v}");
+            assert_eq!(r.moved().await, before, "{label}: nothing sent or moved");
+            assert_eq!(r.placed(), 0, "{label}");
+        }
+    }
+}
+
+/// After an in-process restart a filled order is not reloaded: the route answers 404 (AC-2710
+/// bullet 4), not a 409 and not stored under the key.
+#[tokio::test]
+async fn decision_after_restart_of_a_filled_order_is_404_ac2710() {
     let r = rig(&[1]).await;
     assert_eq!(r.post(1, KEY, APPROVE).await.json()["outcome"], "placed");
     let r = restart(r).await;
     let before = r.moved().await;
-    for (n, body) in [APPROVE, DECLINE].into_iter().enumerate() {
-        let second = r.post(1, &format!("key-27b3-restart-{n:03}"), body).await;
-        assert_already_decided(&second, "after restart");
-        let v = second.json();
-        assert_eq!(v["first_outcome"], "decision_unconfirmed", "{v}");
-        for nothing_sent in [
-            "declined",
-            "expired",
-            "blocked",
-            "quote_drifted",
-            "guard_blocked",
-        ] {
-            assert_ne!(v["first_outcome"], nothing_sent);
-        }
-    }
-    assert_eq!(r.moved().await, before, "nothing new sent or moved");
+    let second = r.post(1, "key-27b3-restart-000", APPROVE).await;
+    assert_eq!(second.status, 404, "{}", second.json());
+    assert_eq!(second.json()["code"], "not_found");
+    assert_no_first_outcome(&second, "404 after restart");
+    assert_eq!(r.moved().await, before);
     assert_eq!(r.placed(), 1);
 }
 
