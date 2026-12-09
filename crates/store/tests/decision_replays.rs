@@ -115,6 +115,17 @@ async fn put_first_keeps_the_first_reply() {
 }
 
 #[tokio::test]
+async fn ac2701_placed_first_then_exec_failed_keeps_placed() {
+    let db = Db::new().await;
+    let first = base(ReplayOutcome::Placed);
+    assert_eq!(db.store.put_first(first.clone()).await.unwrap(), PutOutcome::Stored);
+    let second = reply("alice", INTENT, KEY, ReplayOutcome::ExecFailed, at(10, 5, 0));
+    assert_eq!(db.store.put_first(second).await.unwrap(), PutOutcome::AlreadyStored);
+    assert_eq!(db.count().await, 1);
+    assert_eq!(db.store.get("alice", INTENT, KEY).await.unwrap().unwrap(), first);
+}
+
+#[tokio::test]
 async fn ac2701_two_puts_at_once_keep_exactly_one_row() {
     let db = Db::new().await;
     let a = base(ReplayOutcome::Blocked);
