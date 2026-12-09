@@ -942,6 +942,13 @@ mod tests {
         };
         add("charge").await.unwrap();
         assert!(ensure_no_open_lots(&store).await.is_ok());
+        // The 0012 kind rule refuses an unknown kind even on a raw INSERT.
+        assert!(add("mystery").await.is_err(), "unknown kind");
+        // A row from before that rule must still stop the start.
+        sqlx::query("DROP TRIGGER paper_ledger_known_kind")
+            .execute(&raw)
+            .await
+            .unwrap();
         add("mystery").await.unwrap();
         match ensure_no_open_lots(&store).await {
             Err(StartError::Paper(m)) => assert_eq!(m, "ledger has an unknown line kind"),

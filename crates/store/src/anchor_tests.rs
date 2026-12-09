@@ -553,7 +553,9 @@ async fn a_moved_ledger_tail_leaves_the_anchor_unmoved() {
         .unwrap();
     settle(&s).await;
     let before = std::fs::read(&ap).unwrap();
-    let fill = crate::ledger::tests::pair(line.clone());
+    let mut debit = line.clone();
+    debit.amount = rust_decimal::Decimal::NEGATIVE_ONE;
+    let fill = crate::ledger::tests::pair(debit);
     s.ledger_append_many(&fill).await.unwrap();
     line.epoch = 2;
     assert_eq!(
