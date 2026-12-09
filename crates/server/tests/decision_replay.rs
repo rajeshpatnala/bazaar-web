@@ -1782,6 +1782,7 @@ async fn conflict_prior_resolved_first_outcome_is_not_nothing_sent_ac2710() {
             assert_eq!(after.orders, before.orders, "{label}: orders");
             assert_eq!(after.ledger, before.ledger, "{label}: ledger");
             assert_eq!(after.audit, before.audit, "{label}: audit");
+            assert_eq!(after.approvals, before.approvals, "{label}: approvals");
             assert_eq!(r.placed(), 0, "{label}");
         }
     }
