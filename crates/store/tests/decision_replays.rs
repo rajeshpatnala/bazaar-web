@@ -93,8 +93,18 @@ async fn put_first_keeps_the_first_reply() {
         db.store.put_first(first.clone()).await.unwrap(),
         PutOutcome::Stored
     );
-    // Same triple, different outcome, detail and time: AlreadyStored, row unchanged.
-    let second = reply("alice", INTENT, KEY, ReplayOutcome::Placed, at(10, 5, 0));
+    // Same triple, different decision, outcome, detail and time: AlreadyStored, row unchanged.
+    let second = StoredReply::new(
+        "alice",
+        INTENT,
+        KEY,
+        ApprovalDecision::Decline,
+        ReplayOutcome::Declined,
+        Some("a different detail"),
+        at(10, 5, 0),
+    )
+    .unwrap();
+    assert_ne!(second, first);
     assert_eq!(
         db.store.put_first(second).await.unwrap(),
         PutOutcome::AlreadyStored
@@ -123,7 +133,13 @@ async fn persisted_key_is_scoped_to_actor() {
     let db = Db::new().await;
     let alice = base(ReplayOutcome::Blocked);
     let bob = reply("bob", INTENT, KEY, ReplayOutcome::Placed, at(10, 0, 0));
-    let other_intent = reply("alice", "intent-2", KEY, ReplayOutcome::Expired, at(10, 0, 0));
+    let other_intent = reply(
+        "alice",
+        "intent-2",
+        KEY,
+        ReplayOutcome::Expired,
+        at(10, 0, 0),
+    );
     let other_key = reply(
         "alice",
         INTENT,
@@ -145,7 +161,10 @@ async fn persisted_key_is_scoped_to_actor() {
     assert_eq!(g("alice", INTENT, KEY).await.unwrap(), alice);
     assert_eq!(g("bob", INTENT, KEY).await.unwrap(), bob);
     assert_eq!(g("alice", "intent-2", KEY).await.unwrap(), other_intent);
-    assert_eq!(g("alice", INTENT, "key-aaaa-0002").await.unwrap(), other_key);
+    assert_eq!(
+        g("alice", INTENT, "key-aaaa-0002").await.unwrap(),
+        other_key
+    );
     // A triple never stored is None: not an error and not a neighbour's row.
     assert!(g("carol", INTENT, KEY).await.is_none());
 }
@@ -167,9 +186,16 @@ async fn ac2701_every_outcome_round_trips_with_and_without_detail() {
     for (i, o) in all.into_iter().enumerate() {
         let key = format!("key-round-{i:04}");
         let detail = (i % 2 == 0).then_some("reason text");
-        let r =
-            StoredReply::new("alice", INTENT, &key, decision_for(o), o, detail, at(9, 15, 0))
-                .unwrap();
+        let r = StoredReply::new(
+            "alice",
+            INTENT,
+            &key,
+            decision_for(o),
+            o,
+            detail,
+            at(9, 15, 0),
+        )
+        .unwrap();
         db.store.put_first(r.clone()).await.unwrap();
         let got = db.store.get("alice", INTENT, &key).await.unwrap().unwrap();
         assert_eq!(got, r);
@@ -187,6 +213,25 @@ async fn ac2701_schema_outcome_check_refuses_an_unknown_code() {
         sqlx::query(&sql).execute(&db.raw).await.is_err(),
         "CHECK on the outcome code set must refuse"
     );
+}
+
+#[tokio::test]
+async fn ac2701_queued_and_error_are_never_stored() {
+    // ReplayOutcome has no Queued or Error value (the enum is the finishing set only);
+    // the migration CHECK refuses them on a raw insert, and a forged row reads Unreadable.
+    let db = Db::new().await;
+    for (i, code) in ["queued", "error"].into_iter().enumerate() {
+        let sql = format!(
+            "{INSERT}('a','i','key-qe-000{i}','approve','{code}',NULL,'2026-03-02T10:00:00+05:30')"
+        );
+        assert!(
+            sqlx::query(&sql).execute(&db.raw).await.is_err(),
+            "CHECK refuses {code}"
+        );
+        let err = forged(&db, "approve", code, None, &format!("key-qe-forge{i}")).await;
+        assert_eq!(err, ReplayStoreError::Unreadable, "{code}");
+    }
+    assert_eq!(db.count().await, 2, "only the two forged rows exist");
 }
 
 // ---- AC-2702 ----
@@ -207,21 +252,45 @@ fn mk(actor: &str, key: &str, detail: Option<&str>) -> Result<StoredReply, Repla
 fn stored_reply_refuses_control_chars_per_field() {
     assert!(mk("alice", KEY, Some("ok")).is_ok());
     assert!(mk("alice", KEY, None).is_ok());
-    for bad in ["", "ali\nce", "ali\tce", "ali\u{0}ce", "ali\u{7f}ce"] {
-        assert_eq!(mk(bad, KEY, None).unwrap_err(), ReplayError::InvalidActor, "{bad:?}");
+    for bad in [
+        "",
+        "ali\nce",
+        "ali\rce",
+        "ali\tce",
+        "ali\u{0}ce",
+        "ali\u{7f}ce",
+    ] {
+        assert_eq!(
+            mk(bad, KEY, None).unwrap_err(),
+            ReplayError::InvalidActor,
+            "{bad:?}"
+        );
     }
     // key: 8..=64 printable ASCII, as the route.
     for bad in [
         "",
         "short12",
         "key-with\nnewline",
+        "key-with\rreturn",
         "key with space",
         "key-\u{e9}-0001",
         "ke\u{7f}y-00001",
     ] {
-        assert_eq!(mk("alice", bad, None).unwrap_err(), ReplayError::InvalidKey, "{bad:?}");
+        assert_eq!(
+            mk("alice", bad, None).unwrap_err(),
+            ReplayError::InvalidKey,
+            "{bad:?}"
+        );
     }
-    for bad in ["", "line\nbreak", "tab\there", "nul\u{0}", "esc\u{1b}[0m"] {
+    for bad in [
+        "",
+        "line\nbreak",
+        "cr\rhere",
+        "tab\there",
+        "nul\u{0}",
+        "del\u{7f}",
+        "esc\u{1b}[0m",
+    ] {
         assert_eq!(
             mk("alice", KEY, Some(bad)).unwrap_err(),
             ReplayError::InvalidDetail,
@@ -234,8 +303,14 @@ fn stored_reply_refuses_control_chars_per_field() {
 fn ac2702_key_and_text_bounds_are_exact() {
     assert!(mk("a", &"k".repeat(8), None).is_ok());
     assert!(mk("a", &"k".repeat(64), None).is_ok());
-    assert_eq!(mk("a", &"k".repeat(7), None).unwrap_err(), ReplayError::InvalidKey);
-    assert_eq!(mk("a", &"k".repeat(65), None).unwrap_err(), ReplayError::InvalidKey);
+    assert_eq!(
+        mk("a", &"k".repeat(7), None).unwrap_err(),
+        ReplayError::InvalidKey
+    );
+    assert_eq!(
+        mk("a", &"k".repeat(65), None).unwrap_err(),
+        ReplayError::InvalidKey
+    );
     let max = bazaar_core::decision_replay::MAX_TEXT;
     assert!(mk(&"a".repeat(max), KEY, Some(&"d".repeat(max))).is_ok());
     assert_eq!(
@@ -256,7 +331,14 @@ fn stored_reply_outcome_agrees_with_decision() {
         PlacedUnrecorded, QuoteDrifted,
     };
     let mk = |d, o| StoredReply::new("alice", INTENT, KEY, d, o, None, at(10, 0, 0));
-    let approve_only = [Placed, PlacedUnrecorded, Blocked, QuoteDrifted, GuardBlocked, ExecFailed];
+    let approve_only = [
+        Placed,
+        PlacedUnrecorded,
+        Blocked,
+        QuoteDrifted,
+        GuardBlocked,
+        ExecFailed,
+    ];
     for o in approve_only {
         assert!(mk(Approve, o).is_ok(), "{o:?} with approve");
         assert_eq!(
@@ -266,7 +348,10 @@ fn stored_reply_outcome_agrees_with_decision() {
         );
     }
     assert!(mk(Decline, Declined).is_ok());
-    assert_eq!(mk(Approve, Declined).unwrap_err(), ReplayError::OutcomeDisagrees);
+    assert_eq!(
+        mk(Approve, Declined).unwrap_err(),
+        ReplayError::OutcomeDisagrees
+    );
     for d in [Approve, Decline] {
         assert!(mk(d, Expired).is_ok());
         assert!(mk(d, DecisionUnconfirmed).is_ok());
@@ -281,18 +366,38 @@ async fn forged(
     detail: Option<&str>,
     key: &str,
 ) -> ReplayStoreError {
+    forged_at(
+        db,
+        decision,
+        outcome,
+        detail,
+        key,
+        "2026-03-02T10:00:00+05:30",
+    )
+    .await
+}
+
+async fn forged_at(
+    db: &Db,
+    decision: &str,
+    outcome: &str,
+    detail: Option<&str>,
+    key: &str,
+    written: &str,
+) -> ReplayStoreError {
     let mut c = db.raw.acquire().await.unwrap();
     sqlx::query("PRAGMA ignore_check_constraints = ON")
         .execute(&mut *c)
         .await
         .unwrap();
-    let sql = format!("{INSERT}('alice', ?, ?, ?, ?, ?, '2026-03-02T10:00:00+05:30')");
+    let sql = format!("{INSERT}('alice', ?, ?, ?, ?, ?, ?)");
     sqlx::query(&sql)
         .bind(INTENT)
         .bind(key.to_owned())
         .bind(decision.to_owned())
         .bind(outcome.to_owned())
         .bind(detail.map(str::to_owned))
+        .bind(written.to_owned())
         .execute(&mut *c)
         .await
         .unwrap();
@@ -313,14 +418,121 @@ async fn unreadable_row_is_an_error_not_a_default() {
     ];
     for (d, o, detail, key) in cases {
         let err = forged(&db, d, o, detail, key).await;
-        assert_eq!(err, ReplayStoreError::Unreadable, "{d} {o} {detail:?} {key}");
+        assert_eq!(
+            err,
+            ReplayStoreError::Unreadable,
+            "{d} {o} {detail:?} {key}"
+        );
     }
     // A healthy row beside the bad ones still reads.
-    db.store.put_first(base(ReplayOutcome::Blocked)).await.unwrap();
+    db.store
+        .put_first(base(ReplayOutcome::Blocked))
+        .await
+        .unwrap();
     assert!(db.store.get("alice", INTENT, KEY).await.unwrap().is_some());
 }
 
+#[tokio::test]
+async fn unreadable_row_is_an_error_with_empty_actor_or_del_in_detail() {
+    let db = Db::new().await;
+    let mut c = db.raw.acquire().await.unwrap();
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    let sql = format!(
+        "{INSERT}('', ?, 'key-emptyact-1', 'approve', 'blocked', NULL, '2026-03-02T10:00:00+05:30')"
+    );
+    sqlx::query(&sql)
+        .bind(INTENT)
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    drop(c);
+    let err = db
+        .store
+        .get("", INTENT, "key-emptyact-1")
+        .await
+        .unwrap_err();
+    assert_eq!(err, ReplayStoreError::Unreadable, "empty actor");
+    let err = forged(
+        &db,
+        "approve",
+        "blocked",
+        Some("de\u{7f}l"),
+        "key-deldetail1",
+    )
+    .await;
+    assert_eq!(err, ReplayStoreError::Unreadable, "DEL in detail");
+}
+
+#[tokio::test]
+async fn unreadable_row_is_an_error_when_written_at_is_bad() {
+    let db = Db::new().await;
+    let bad = [
+        "not-a-time",                // unparseable
+        "",                          // empty
+        "2026-03-02T04:30:00+00:00", // right instant, not +05:30
+        "2026-03-02T10:00:00",       // no offset
+    ];
+    for (i, w) in bad.into_iter().enumerate() {
+        let key = format!("key-badtime-{i:02}");
+        let err = forged_at(&db, "approve", "blocked", None, &key, w).await;
+        assert_eq!(err, ReplayStoreError::Unreadable, "written_at {w:?}");
+    }
+}
+
 // ---- AC-2703 ----
+
+#[tokio::test]
+async fn ac2703_purge_boundary_holds_with_sub_second_times() {
+    // Cutoff 10:00:00.000; rows at -1 ms, +0, +1 ns, +1 ms. Instants, not text order:
+    // only the -1 ms row goes.
+    let db = Db::new().await;
+    let cutoff = at(10, 0, 0);
+    let ms = chrono::Duration::milliseconds;
+    let ns = chrono::Duration::nanoseconds;
+    let rows = [
+        ("key-subsec-0001", cutoff - ms(1)), // removed
+        ("key-subsec-0002", cutoff),         // kept
+        ("key-subsec-0003", cutoff + ns(1)), // kept
+        ("key-subsec-0004", cutoff + ms(1)), // kept
+    ];
+    for (k, w) in rows {
+        db.store
+            .put_first(reply("alice", INTENT, k, ReplayOutcome::Blocked, w))
+            .await
+            .unwrap();
+    }
+    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap(), 1);
+    assert!(
+        db.store
+            .get("alice", INTENT, "key-subsec-0001")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for k in ["key-subsec-0002", "key-subsec-0003", "key-subsec-0004"] {
+        assert!(
+            db.store.get("alice", INTENT, k).await.unwrap().is_some(),
+            "{k}"
+        );
+    }
+    // A cutoff 1 ns later now passes the whole-second row.
+    assert_eq!(db.store.purge_older_than(cutoff + ns(1)).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn ac2703_written_at_round_trips_to_the_nanosecond() {
+    let db = Db::new().await;
+    let w = at(10, 0, 0) + chrono::Duration::nanoseconds(123_456_789);
+    db.store
+        .put_first(reply("alice", INTENT, KEY, ReplayOutcome::Blocked, w))
+        .await
+        .unwrap();
+    let got = db.store.get("alice", INTENT, KEY).await.unwrap().unwrap();
+    assert_eq!(got.written_at, w);
+}
 
 #[tokio::test]
 async fn purge_removes_only_rows_before_cutoff() {
@@ -340,10 +552,16 @@ async fn purge_removes_only_rows_before_cutoff() {
     assert_eq!(db.store.purge_older_than(cutoff).await.unwrap(), 2);
     assert_eq!(db.count().await, 3);
     for k in ["key-purge-0001", "key-purge-0002"] {
-        assert!(db.store.get("alice", INTENT, k).await.unwrap().is_none(), "{k}");
+        assert!(
+            db.store.get("alice", INTENT, k).await.unwrap().is_none(),
+            "{k}"
+        );
     }
     for k in ["key-purge-0003", "key-purge-0004", "key-purge-0005"] {
-        assert!(db.store.get("alice", INTENT, k).await.unwrap().is_some(), "{k}");
+        assert!(
+            db.store.get("alice", INTENT, k).await.unwrap().is_some(),
+            "{k}"
+        );
     }
     assert_eq!(db.store.purge_older_than(cutoff).await.unwrap(), 0);
 }
@@ -367,7 +585,10 @@ async fn ac2703_purge_on_an_empty_table_removes_zero() {
 #[tokio::test]
 async fn ac2703_written_at_is_the_callers_clock_in_ist() {
     let db = Db::new().await;
-    db.store.put_first(base(ReplayOutcome::Blocked)).await.unwrap();
+    db.store
+        .put_first(base(ReplayOutcome::Blocked))
+        .await
+        .unwrap();
     let w: String = sqlx::query_scalar("SELECT written_at FROM decision_replays")
         .fetch_one(&db.raw)
         .await
@@ -391,12 +612,19 @@ async fn put_failure_leaves_no_row() {
         .put_first(base(ReplayOutcome::Blocked))
         .await
         .unwrap_err();
-    assert_ne!(err, ReplayStoreError::Unreadable, "a write failure is not an unreadable row");
+    assert_ne!(
+        err,
+        ReplayStoreError::Unreadable,
+        "a write failure is not an unreadable row"
+    );
     assert_eq!(db.count().await, 0);
     // The triple is free afterwards: once the fault is gone the first put stores.
     db.exec("DROP TRIGGER fail_put").await;
     assert_eq!(
-        db.store.put_first(base(ReplayOutcome::Blocked)).await.unwrap(),
+        db.store
+            .put_first(base(ReplayOutcome::Blocked))
+            .await
+            .unwrap(),
         PutOutcome::Stored
     );
 }
@@ -404,7 +632,10 @@ async fn put_failure_leaves_no_row() {
 #[tokio::test]
 async fn ac2704_get_and_purge_failures_are_typed_and_remove_nothing() {
     let db = Db::new().await;
-    db.store.put_first(base(ReplayOutcome::Blocked)).await.unwrap();
+    db.store
+        .put_first(base(ReplayOutcome::Blocked))
+        .await
+        .unwrap();
     db.exec(
         "CREATE TRIGGER fail_del BEFORE DELETE ON decision_replays \
          BEGIN SELECT RAISE(ABORT, 'forced'); END",
@@ -444,7 +675,10 @@ async fn ac2704_schema_shape() {
     .fetch_all(&db.raw)
     .await
     .unwrap();
-    assert!(idx.iter().any(|n| n == "written_at"), "index on written_at: {idx:?}");
+    assert!(
+        idx.iter().any(|n| n == "written_at"),
+        "index on written_at: {idx:?}"
+    );
     // The database itself refuses a duplicate triple and a NULL outcome.
     let ok = format!(
         "{INSERT}('a','i','key-aaaa-0001','approve','placed',NULL,'2026-03-02T10:00:00+05:30')"
