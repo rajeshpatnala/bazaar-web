@@ -111,13 +111,13 @@ pub enum PutOutcome {
 /// A validated reply; the only way to build one is `new`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredReply {
-    pub actor: String,
-    pub intent_id: String,
-    pub key: String,
-    pub decision: ApprovalDecision,
-    pub outcome: ReplayOutcome,
-    pub detail: Option<String>,
-    pub written_at: DateTime<Tz>,
+    actor: String,
+    intent_id: String,
+    key: String,
+    decision: ApprovalDecision,
+    outcome: ReplayOutcome,
+    detail: Option<String>,
+    written_at: DateTime<Tz>,
 }
 
 fn text_ok(s: &str) -> bool {
@@ -160,6 +160,35 @@ impl StoredReply {
             detail: detail.map(str::to_owned),
             written_at,
         })
+    }
+
+    #[must_use]
+    pub fn actor(&self) -> &str {
+        &self.actor
+    }
+    #[must_use]
+    pub fn intent_id(&self) -> &str {
+        &self.intent_id
+    }
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+    #[must_use]
+    pub fn decision(&self) -> ApprovalDecision {
+        self.decision
+    }
+    #[must_use]
+    pub fn outcome(&self) -> ReplayOutcome {
+        self.outcome
+    }
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+    #[must_use]
+    pub fn written_at(&self) -> DateTime<Tz> {
+        self.written_at
     }
 }
 

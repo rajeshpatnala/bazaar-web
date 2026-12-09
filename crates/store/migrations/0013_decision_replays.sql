@@ -18,3 +18,12 @@ CREATE TRIGGER decision_replays_no_update BEFORE UPDATE ON decision_replays
 BEGIN
     SELECT RAISE(ABORT, 'decision_replays rows are never updated');
 END;
+-- INSERT OR REPLACE removes the old row without firing a delete or update trigger: refuse a
+-- reused key or rowid. put_first inserts only when the key is absent, so it never trips this.
+CREATE TRIGGER decision_replays_no_replace BEFORE INSERT ON decision_replays
+WHEN EXISTS (SELECT 1 FROM decision_replays
+             WHERE (actor = NEW.actor AND intent_id = NEW.intent_id AND idem_key = NEW.idem_key)
+                OR rowid = NEW.rowid)
+BEGIN
+    SELECT RAISE(ABORT, 'decision_replays rows are never replaced');
+END;

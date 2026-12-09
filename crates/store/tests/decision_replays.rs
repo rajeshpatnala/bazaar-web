@@ -566,7 +566,7 @@ async fn ac2703_written_at_round_trips_to_the_nanosecond() {
         .await
         .unwrap();
     let got = db.store.get("alice", INTENT, KEY).await.unwrap().unwrap();
-    assert_eq!(got.written_at, w);
+    assert_eq!(got.written_at(), w);
 }
 
 #[tokio::test]
@@ -783,6 +783,59 @@ async fn update_on_decision_replays_is_refused() {
             .await
             .is_err()
     );
+}
+
+async fn refusal(db: &Db, sql: String) -> String {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&db.raw)
+        .await
+        .unwrap_err()
+        .to_string()
+}
+
+#[tokio::test]
+async fn insert_or_replace_cannot_overwrite_a_stored_reply() {
+    let db = Db::new().await;
+    db.store
+        .put_first(base(ReplayOutcome::Blocked))
+        .await
+        .unwrap();
+    let sql = "INSERT OR REPLACE INTO decision_replays \
+        (actor, intent_id, idem_key, decision, outcome, detail, written_at) VALUES \
+        ('alice','intent-1','key-aaaa-0001','approve','placed',NULL,'2026-03-02T10:00:00+05:30')";
+    let msg = refusal(&db, sql.to_owned()).await;
+    assert!(msg.contains("never replaced"), "{msg}");
+    let o: String = sqlx::query_scalar("SELECT outcome FROM decision_replays")
+        .fetch_one(&db.raw)
+        .await
+        .unwrap();
+    assert_eq!(o, "blocked");
+    // The normal path still reports AlreadyStored.
+    let again = db
+        .store
+        .put_first(base(ReplayOutcome::Placed))
+        .await
+        .unwrap();
+    assert_eq!(again, PutOutcome::AlreadyStored);
+}
+
+#[tokio::test]
+async fn schema_checks_refuse_bad_decision_key_length_and_actor() {
+    let db = Db::new().await;
+    let row = |actor: &str, key: &str, decision: &str| {
+        format!(
+            "{INSERT}('{actor}','intent-1','{key}','{decision}','blocked',NULL,'2026-03-02T10:00:00+05:30')"
+        )
+    };
+    let m = refusal(&db, row("alice", "key-aaaa-0001", "maybe")).await;
+    assert!(m.contains("decision"), "{m}");
+    let m = refusal(&db, row("alice", "1234567", "approve")).await;
+    assert!(m.contains("idem_key"), "{m}");
+    let m = refusal(&db, row("alice", &"k".repeat(65), "approve")).await;
+    assert!(m.contains("idem_key"), "{m}");
+    let m = refusal(&db, row("", "key-aaaa-0001", "approve")).await;
+    assert!(m.contains("actor"), "{m}");
+    assert_eq!(db.count().await, 0);
 }
 
 #[test]

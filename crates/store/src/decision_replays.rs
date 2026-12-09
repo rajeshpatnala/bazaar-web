@@ -61,15 +61,16 @@ impl DecisionReplayRepo for SqliteStore {
         let done = sqlx::query(
             "INSERT INTO decision_replays \
              (actor, intent_id, idem_key, decision, outcome, detail, written_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (actor, intent_id, idem_key) DO NOTHING",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS \
+             (SELECT 1 FROM decision_replays WHERE actor = ?1 AND intent_id = ?2 AND idem_key = ?3)",
         )
-        .bind(&reply.actor)
-        .bind(&reply.intent_id)
-        .bind(&reply.key)
-        .bind(reply.decision.as_str())
-        .bind(reply.outcome.as_str())
-        .bind(reply.detail.as_deref())
-        .bind(fmt_at(reply.written_at))
+        .bind(reply.actor())
+        .bind(reply.intent_id())
+        .bind(reply.key())
+        .bind(reply.decision().as_str())
+        .bind(reply.outcome().as_str())
+        .bind(reply.detail())
+        .bind(fmt_at(reply.written_at()))
         .execute(&self.pool)
         .await
         .map_err(|e| db_err(&e))?;
@@ -100,7 +101,11 @@ impl DecisionReplayRepo for SqliteStore {
     }
 
     async fn purge_older_than(&self, cutoff: DateTime<Tz>) -> Result<u64, ReplayStoreError> {
-        let mut tx = self.pool.begin().await.map_err(|e| db_err(&e))?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| db_err(&e))?;
         let rows = sqlx::query("SELECT rowid, written_at FROM decision_replays")
             .fetch_all(&mut *tx)
             .await
