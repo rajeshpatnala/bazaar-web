@@ -71,6 +71,11 @@ fn pair(kind: &str, f: Option<LedgerFill>) -> [LedgerEntry; 2] {
     [line(1, "charge", Some(7), None), line(1, kind, Some(7), f)]
 }
 
+/// A raw line's amount: a sell is a credit; every other line written here is a debit.
+fn signed(kind: &str) -> &'static str {
+    if kind == "sell" { "1" } else { "-1" }
+}
+
 /// A temp file database with session 1 open: the store and a raw connection to it.
 struct Db {
     _dir: tempfile::TempDir,
@@ -138,9 +143,10 @@ impl Db {
     ) -> Result<(), String> {
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist, symbol, qty, product) \
-             VALUES (1, ?, '-1', '7', ?, ?, ?, ?)",
+             VALUES (1, ?, ?, '7', ?, ?, ?, ?)",
         )
         .bind(kind.to_owned())
+        .bind(signed(kind))
         .bind(TS)
         .bind(symbol.map(str::to_owned))
         .bind(qty)
@@ -281,8 +287,9 @@ async fn trade_line_without_fill_fields_refused_by_store_and_trigger_ac18() {
         // A fractional quantity: the trigger or the STRICT column type refuses it.
         let before = db.counts().await;
         let sql = "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist, symbol, qty, \
-                   product) VALUES (1, ?, '-1', '7', '', 'INFY', 1.5, 'cnc')";
-        let err = sqlx::query(sql).bind(kind).execute(&db.raw).await;
+                   product) VALUES (1, ?, ?, '7', '', 'INFY', 1.5, 'cnc')";
+        let insert = sqlx::query(sql).bind(kind).bind(signed(kind));
+        let err = insert.execute(&db.raw).await;
         let err = err.expect_err("qty 1.5").to_string();
         assert!(
             err.contains(TRADE_TEXT) || err.contains("cannot store REAL"),
@@ -343,7 +350,7 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
     }
 
     let triggered = Db::new().await;
-    for kind in ["charge", "opening", "BUY", "buy ", "x"] {
+    for kind in ["charge", "opening"] {
         for (symbol, qty, product) in [
             (Some("INFY"), None, None),
             (None, Some(10), None),
@@ -354,6 +361,17 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
                 .trigger_refuses(kind, symbol, qty, product, OTHER_TEXT)
                 .await;
         }
+    }
+    // An unknown kind breaks two rules (no fill, 2e's kind list); trigger order is not fixed.
+    for kind in ["BUY", "buy ", "x"] {
+        let before = triggered.counts().await;
+        let got = triggered.raw_insert(kind, Some("INFY"), Some(10), Some("cnc"));
+        let err = got.await.expect_err(kind);
+        assert!(
+            err.contains(OTHER_TEXT) || err.contains("paper_ledger unknown kind"),
+            "{kind}: {err}"
+        );
+        assert_eq!(triggered.counts().await, before, "{kind}");
     }
     assert_eq!(
         triggered.raw_insert("charge", None, None, None).await,
