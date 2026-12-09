@@ -1775,7 +1775,14 @@ async fn conflict_prior_resolved_first_outcome_is_not_nothing_sent_ac2710() {
             assert_already_decided(&second, &label);
             let v = second.json();
             assert_eq!(v["first_outcome"], "decision_unconfirmed", "{label}: {v}");
-            assert_eq!(r.moved().await, before, "{label}: nothing sent or moved");
+            // Not the whole `moved()`: this path runs the gate, quote and decide call before
+            // the conflict, so those counters are 1. Only what must not move is compared.
+            let after = r.moved().await;
+            assert_eq!(after.placed, before.placed, "{label}: nothing sent");
+            assert_eq!(after.orders, before.orders, "{label}: orders");
+            assert_eq!(after.ledger, before.ledger, "{label}: ledger");
+            assert_eq!(after.audit, before.audit, "{label}: audit");
+            assert_eq!(after.approvals, before.approvals, "{label}: approvals");
             assert_eq!(r.placed(), 0, "{label}");
         }
     }
