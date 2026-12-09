@@ -1,6 +1,6 @@
 //! Approval decisions. The rule (F10 record, slice 6): a decision, its order transition, the
 //! order event and the audit row are ONE transaction (`approval_decide`); any failure rolls
-//! all of it back. The unique index on `order_id` makes the first decision win; a second one
+//! all of it back. One decision per `order_id` (unique index, 0012 trigger): the first wins, a second
 //! gets `RepoError::Conflict` and the caller reads the stored outcome with `approval_get`.
 //! Startup guard (`approvals_reconcile`): an approval row whose order is still pending cannot
 //! happen now; if it is ever seen it is never re-presented, it is expired with an audit row.
@@ -80,7 +80,20 @@ fn json_escape(s: &str) -> String {
     o
 }
 
-/// A unique violation, or a busy/snapshot failure on the first write (another writer committed
+/// The 0012 `approvals_no_replace` text. That trigger fires before the unique index, so it is what
+/// a second decision now meets.
+const KEY_REUSE: &str = "approvals is append-only: key reuse refused";
+
+/// `Conflict` for exactly that refusal or a unique violation. Any other trigger abort is a fault
+/// and must never read as "already decided".
+fn already_decided_or(e: &sqlx::Error) -> RepoError {
+    match e {
+        sqlx::Error::Database(d) if d.message() == KEY_REUSE => RepoError::Conflict,
+        _ => conflict_or(e),
+    }
+}
+
+/// An existing decision, or a busy/snapshot failure on the first write (another writer committed
 /// between our state read and our write: we lost the race), is `Conflict`.
 fn lost_race_or_conflict(e: &sqlx::Error) -> RepoError {
     if let sqlx::Error::Database(d) = e
@@ -89,7 +102,7 @@ fn lost_race_or_conflict(e: &sqlx::Error) -> RepoError {
     {
         return RepoError::Conflict;
     }
-    conflict_or(e)
+    already_decided_or(e)
 }
 
 impl SqliteStore {
@@ -181,7 +194,7 @@ impl SqliteStore {
             .bind(at_ns)
             .execute(&self.pool)
             .await
-            .map_err(|e| conflict_or(&e))?;
+            .map_err(|e| already_decided_or(&e))?;
         Ok(())
     }
 

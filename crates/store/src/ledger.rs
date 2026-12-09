@@ -4,8 +4,8 @@
 use std::str::FromStr;
 
 use bazaar_core::ports::{
-    AuditDraft, ChainFn, LEDGER_OPENING_KIND, LedgerEntry, LedgerSince, PAPER_RESET_AUDIT_KIND,
-    RepoError,
+    AuditDraft, ChainFn, LEDGER_OPENING_KIND, LedgerEntry, LedgerFill, LedgerSince,
+    PAPER_RESET_AUDIT_KIND, RepoError,
 };
 use chrono::{DateTime, NaiveDate};
 use rust_decimal::Decimal;
@@ -14,6 +14,7 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use crate::audit::append_in_tx;
+use crate::parquet::safe_symbol;
 use crate::sqlite::{SqliteStore, map_err};
 
 const MAX_BATCH: usize = 1_000;
@@ -21,11 +22,22 @@ const MAX_KIND: usize = 64;
 const MAX_TS: usize = 64;
 const MAX_SINCE: usize = 10_000;
 const SINCE_PAGE: i64 = 1_000;
+/// `execution::Product` labels (this crate cannot see the type); the 0011 trigger repeats them.
+const PRODUCTS: [&str; 3] = ["cnc", "mis", "nrml"];
 
-const INSERT: &str =
-    "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) VALUES (?, ?, ?, ?, ?)";
+const INSERT: &str = "INSERT INTO paper_ledger \
+    (epoch, kind, amount, ref_id, ts_ist, symbol, qty, product) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 const INSERT_OPENED: &str = "INSERT INTO paper_session_events \
     (session, event, ts_ist, actor, audit_seq) VALUES (?, 'opened', ?, ?, ?)";
+
+fn is_trade(kind: &str) -> bool {
+    matches!(kind, "buy" | "sell")
+}
+
+/// Only a trade line carries a fill, and only a valid one.
+fn fill_ok(kind: &str, f: &LedgerFill) -> bool {
+    is_trade(kind) && f.qty > 0 && PRODUCTS.contains(&f.product.as_str()) && safe_symbol(&f.symbol)
+}
 
 fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     if e.kind.is_empty() || e.epoch == 0 {
@@ -33,6 +45,11 @@ fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     }
     if e.kind.len() > MAX_KIND || e.ts_ist_rfc3339.len() > MAX_TS {
         return Err(RepoError::TooLarge);
+    }
+    // A new trade line must carry its fill; only old rows may lack one.
+    let fill = e.fill.as_ref();
+    if !fill.map_or(!is_trade(&e.kind), |f| fill_ok(&e.kind, f)) {
+        return Err(RepoError::Other);
     }
     Ok(())
 }
@@ -46,6 +63,9 @@ fn bind<'q>(
         .bind(e.amount.to_string())
         .bind(e.ref_id.map(|v| v.to_string()))
         .bind(e.ts_ist_rfc3339.clone())
+        .bind(e.fill.as_ref().map(|f| f.symbol.clone()))
+        .bind(e.fill.as_ref().map(|f| i64::from(f.qty)))
+        .bind(e.fill.as_ref().map(|f| f.product.clone()))
 }
 
 /// Highest ledger line id, 0 on an empty ledger. A negative id is `Corrupt`.
@@ -143,14 +163,32 @@ fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
     let epoch: i64 = r.try_get("epoch").map_err(g)?;
     let amount: String = r.try_get("amount").map_err(g)?;
     let ref_id: Option<String> = r.try_get("ref_id").map_err(g)?;
+    let kind: String = r.try_get("kind").map_err(g)?;
+    let symbol: Option<String> = r.try_get("symbol").map_err(g)?;
+    let qty: Option<i64> = r.try_get("qty").map_err(g)?;
+    let product: Option<String> = r.try_get("product").map_err(g)?;
+    // All three or none; a trade line from before 0011 reads as `None`.
+    let fill = match (symbol, qty, product) {
+        (None, None, None) => None,
+        (Some(symbol), Some(qty), Some(product)) => Some(LedgerFill {
+            symbol,
+            qty: u32::try_from(qty).map_err(|_| RepoError::Corrupt)?,
+            product,
+        }),
+        _ => return Err(RepoError::Corrupt),
+    };
+    if fill.as_ref().is_some_and(|f| !fill_ok(&kind, f)) {
+        return Err(RepoError::Corrupt);
+    }
     Ok(LedgerEntry {
         epoch: u32::try_from(epoch).map_err(|_| RepoError::Corrupt)?,
-        kind: r.try_get("kind").map_err(g)?,
+        kind,
         amount: Decimal::from_str(&amount).map_err(|_| RepoError::Corrupt)?,
         ref_id: ref_id
             .map(|s| s.parse::<u128>().map_err(|_| RepoError::Corrupt))
             .transpose()?,
         ts_ist_rfc3339: r.try_get("ts_ist").map_err(g)?,
+        fill,
     })
 }
 
@@ -198,8 +236,8 @@ impl SqliteStore {
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
         let active = ledger_session_events(&mut tx).await?.active;
         let rows = sqlx::query(
-            "SELECT epoch, kind, amount, ref_id, ts_ist FROM paper_ledger \
-             WHERE epoch = ? ORDER BY id",
+            "SELECT epoch, kind, amount, ref_id, ts_ist, symbol, qty, product \
+             FROM paper_ledger WHERE epoch = ? ORDER BY id",
         )
         .bind(active)
         .fetch_all(&mut *tx)
@@ -221,8 +259,8 @@ impl SqliteStore {
         let mut from = i64::MIN;
         loop {
             let rows = sqlx::query(
-                "SELECT id, epoch, kind, amount, ref_id, ts_ist FROM paper_ledger \
-                 WHERE id >= ? ORDER BY id LIMIT ?",
+                "SELECT id, epoch, kind, amount, ref_id, ts_ist, symbol, qty, product \
+                 FROM paper_ledger WHERE id >= ? ORDER BY id LIMIT ?",
             )
             .bind(from)
             .bind(SINCE_PAGE)
@@ -307,6 +345,7 @@ mod tests {
             amount: Decimal::from_str(amt).unwrap(),
             ref_id: r,
             ts_ist_rfc3339: "2026-11-22T09:15:00+05:30".into(),
+            fill: None,
         }
     }
 
@@ -371,7 +410,7 @@ mod tests {
     async fn append_many_roundtrips_in_order_with_exact_decimals() {
         let s = opened().await;
         let es = vec![
-            entry(1, "buy", "-100000.00", None),
+            entry(1, "charge", "-100000.00", None),
             entry(1, "charge", "-12.345", Some(u128::MAX)),
         ];
         s.ledger_append_many(&es).await.unwrap();
@@ -381,18 +420,24 @@ mod tests {
     #[tokio::test]
     async fn append_many_is_all_or_nothing() {
         let s = opened().await;
-        let es = [entry(1, "a", "1", None), entry(0, "bad_epoch", "2", None)];
+        let es = [
+            entry(1, "charge", "-1", None),
+            entry(0, "charge", "-2", None),
+        ];
         assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other));
         assert_eq!(line_count(&s).await, 1);
         // A failure inside the transaction rolls the earlier rows back.
         sqlx::query(
-            "CREATE TRIGGER boom BEFORE INSERT ON paper_ledger WHEN NEW.kind = 'boom' \
+            "CREATE TRIGGER boom BEFORE INSERT ON paper_ledger WHEN NEW.amount = '-2' \
              BEGIN SELECT RAISE(ABORT, 'x'); END",
         )
         .execute(&s.pool)
         .await
         .unwrap();
-        let es = [entry(1, "a", "1", None), entry(1, "boom", "2", None)];
+        let es = [
+            entry(1, "charge", "-1", None),
+            entry(1, "charge", "-2", None),
+        ];
         assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other));
         assert_eq!(line_count(&s).await, 1);
     }
@@ -401,15 +446,19 @@ mod tests {
     async fn appends_must_target_the_current_epoch() {
         let s = opened().await;
         assert_eq!(
-            s.ledger_append(&entry(2, "x", "1", None)).await,
+            s.ledger_append(&entry(2, "charge", "-1", None)).await,
             Err(RepoError::Conflict)
         );
         assert_eq!(
-            s.ledger_append(&entry(u32::MAX, "x", "1", None)).await,
+            s.ledger_append(&entry(u32::MAX, "charge", "-1", None))
+                .await,
             Err(RepoError::Conflict)
         );
         // A mixed batch is refused whole.
-        let mixed = [entry(1, "ok", "1", None), entry(7, "bad", "1", None)];
+        let mixed = [
+            entry(1, "charge", "-1", None),
+            entry(7, "charge", "-1", None),
+        ];
         assert_eq!(s.ledger_append_many(&mixed).await, Err(RepoError::Conflict));
         assert_eq!(s.ledger_current_epoch().await.unwrap().len(), 1);
         s.ledger_new_epoch(
@@ -421,10 +470,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            s.ledger_append(&entry(1, "old", "1", None)).await,
+            s.ledger_append(&entry(1, "charge", "-1", None)).await,
             Err(RepoError::Conflict)
         );
-        assert_eq!(s.ledger_append(&entry(2, "new", "1", None)).await, Ok(()));
+        let current = entry(2, "charge", "-1", None);
+        assert_eq!(s.ledger_append(&current).await, Ok(()));
     }
 
     /// RISK-176-3 / CR-176-2 / SEC-176-1: no epoch can be started without an audit row.
@@ -454,14 +504,15 @@ mod tests {
     #[tokio::test]
     async fn new_epoch_requires_an_opening_line_and_a_paper_reset_audit_row() {
         let s = opened().await;
-        for (line, audit) in [
-            ("charge", "paper_reset"),
-            ("sell", "paper_reset"),
-            ("opening", "approve"),
+        // The charge is a valid debit, so only the opening-line check can refuse it.
+        for (line, amount, audit) in [
+            ("charge", "-1", "paper_reset"),
+            ("adjust", "100000", "paper_reset"),
+            ("opening", "100000", "approve"),
         ] {
             assert_eq!(
                 s.ledger_new_epoch(
-                    &entry(2, line, "100000", None),
+                    &entry(2, line, amount, None),
                     1,
                     &AuditDraft {
                         kind: audit.into(),
@@ -544,13 +595,16 @@ mod tests {
     #[tokio::test]
     async fn caps_accept_exactly_the_maximum() {
         let s = opened().await;
-        let mut at_max = entry(1, &"k".repeat(MAX_KIND), "1", None);
+        // A kind at the cap passes the app's size check; the 0012 kind rule then refuses it.
+        let long_kind = entry(1, &"k".repeat(MAX_KIND), "-1", None);
+        assert_eq!(s.ledger_append(&long_kind).await, Err(RepoError::Other));
+        let mut at_max = entry(1, "charge", "-1", None);
         at_max.ts_ist_rfc3339 = "t".repeat(MAX_TS);
         assert_eq!(s.ledger_append(&at_max).await, Ok(()));
         let mut over_ts = at_max.clone();
         over_ts.ts_ist_rfc3339 = "t".repeat(MAX_TS + 1);
         assert_eq!(s.ledger_append(&over_ts).await, Err(RepoError::TooLarge));
-        let batch = vec![entry(1, "k", "1", None); MAX_BATCH];
+        let batch = vec![entry(1, "charge", "-1", None); MAX_BATCH];
         assert_eq!(s.ledger_append_many(&batch).await, Ok(()));
         assert_eq!(s.ledger_current_epoch().await.unwrap().len(), MAX_BATCH + 2);
     }
@@ -558,7 +612,7 @@ mod tests {
     async fn raw(s: &SqliteStore, epoch: i64, amount: &str, ref_id: Option<&str>) {
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) \
-             VALUES (?, 'k', ?, ?, 't')",
+             VALUES (?, 'opening', ?, ?, 't')",
         )
         .bind(epoch)
         .bind(amount)
@@ -649,16 +703,23 @@ mod tests {
     #[tokio::test]
     async fn sql_checks_back_the_app_caps() {
         let s = store().await;
-        let ins = |kind: String| {
+        let ins = |kind: String, ts: String| {
             sqlx::query(
-                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, '1', 't')",
+                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, '-1', ?)",
             )
             .bind(kind)
+            .bind(ts)
             .execute(&s.pool)
         };
-        assert!(ins(String::new()).await.is_err());
-        assert!(ins("k".repeat(MAX_KIND + 1)).await.is_err());
-        assert!(ins("k".repeat(MAX_KIND)).await.is_ok());
+        // Every kind outside the four known ones is refused, at any length.
+        for len in [0, MAX_KIND, MAX_KIND + 1] {
+            let got = ins("k".repeat(len), "t".into()).await;
+            let err = got.expect_err("kind").to_string();
+            assert!(err.contains("paper_ledger unknown kind"), "{len}: {err}");
+        }
+        let over = ins("charge".into(), "t".repeat(MAX_TS + 1)).await;
+        assert!(over.expect_err("ts").to_string().contains("CHECK"));
+        assert!(ins("charge".into(), "t".repeat(MAX_TS)).await.is_ok());
     }
 
     #[tokio::test]
@@ -711,9 +772,39 @@ mod tests {
         );
     }
 
+    /// A debit or credit is plain decimal text: a point needs a digit each side, and only one.
+    #[tokio::test]
+    async fn amount_sign_trigger_refuses_malformed_decimal_text() {
+        let s = store().await;
+        let ins = |kind: &'static str, amount: &'static str| {
+            let sql = match kind {
+                "sell" => {
+                    "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist, symbol, qty, product) \
+                     VALUES (1, ?, ?, 't', 'INFY', 1, 'cnc')"
+                }
+                _ => "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, ?, ?, 't')",
+            };
+            sqlx::query(sql).bind(kind).bind(amount).execute(&s.pool)
+        };
+        ins("charge", "-0.5").await.expect("debit control");
+        ins("sell", "0.5").await.expect("credit control");
+        for (kind, amount) in [
+            ("charge", "-.5"),
+            ("charge", "-1.2.3"),
+            ("charge", "-1."),
+            ("sell", ".5"),
+            ("sell", "1.2.3"),
+            ("sell", "1."),
+        ] {
+            let err = ins(kind, amount).await.expect_err(amount).to_string();
+            let why = "paper_ledger amount sign invalid";
+            assert!(err.contains(why), "{kind} {amount}: {err}");
+        }
+    }
+
     async fn raw_ts(s: &SqliteStore, ts: &str) {
         sqlx::query(
-            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, 'k', '1', ?)",
+            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (1, 'charge', '-1', ?)",
         )
         .bind(ts)
         .execute(&s.pool)
@@ -726,7 +817,7 @@ mod tests {
         sqlx::query(
             "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ?) \
              INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
-             SELECT 1, 'k', '1', ? FROM c",
+             SELECT 1, 'charge', '-1', ? FROM c",
         )
         .bind(i64::try_from(n).unwrap())
         .bind(ts)
@@ -765,6 +856,11 @@ mod tests {
     #[tokio::test]
     async fn new_epoch_with_a_negative_tail_is_corrupt() {
         let s = store().await;
+        // 0012 refuses such a key now; a database written before it can still hold one.
+        sqlx::query("DROP TRIGGER paper_ledger_key_positive")
+            .execute(&s.pool)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO paper_ledger (id, epoch, kind, amount, ts_ist) \
              VALUES (-1, 1, 'opening', '1', 't')",
@@ -866,7 +962,8 @@ mod tests {
         let s = opened().await;
         sqlx::query(
             "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
-             VALUES (1, 'k', 'x', '2020-01-01T09:15:00+05:30')",
+             VALUES (1, 'charge', '-99999999999999999999999999999999999999', \
+             '2020-01-01T09:15:00+05:30')",
         )
         .execute(&s.pool)
         .await

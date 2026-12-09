@@ -642,6 +642,11 @@ mod tests {
                 amount: Decimal::from(amount),
                 ref_id: Some(1),
                 ts_ist_rfc3339: ts,
+                fill: (kind != "charge").then(|| bazaar_core::ports::LedgerFill {
+                    symbol: "INFY".into(),
+                    qty: 1,
+                    product: "cnc".into(),
+                }),
             },
         )
         .await

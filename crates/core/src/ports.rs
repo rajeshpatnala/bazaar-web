@@ -306,6 +306,17 @@ pub const LEDGER_OPENING_KIND: &str = "opening";
 /// Audit row kind that [`PaperLedgerRepo::new_epoch`] requires.
 pub const PAPER_RESET_AUDIT_KIND: &str = "paper_reset";
 
+/// What a `buy` or `sell` line traded; no other kind of line carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerFill {
+    /// The position book's key.
+    pub symbol: String,
+    /// This fill's own quantity, never the order's running total.
+    pub qty: u32,
+    /// Product label: `cnc`, `mis` or `nrml`.
+    pub product: String,
+}
+
 /// One append-only paper ledger line; balances are derived by replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerEntry {
@@ -315,6 +326,8 @@ pub struct LedgerEntry {
     pub amount: rust_decimal::Decimal,
     pub ref_id: Option<u128>,
     pub ts_ist_rfc3339: String,
+    /// `None` also on a trade line stored before these fields existed.
+    pub fill: Option<LedgerFill>,
 }
 
 /// Cross-epoch ledger read for the reset guard; both fields come from ONE read transaction.
