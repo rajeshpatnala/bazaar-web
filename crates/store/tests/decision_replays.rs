@@ -79,7 +79,10 @@ impl Db {
     }
 
     async fn exec(&self, sql: &str) {
-        sqlx::query(sql).execute(&self.raw).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&self.raw)
+            .await
+            .unwrap();
     }
 }
 
@@ -118,11 +121,26 @@ async fn put_first_keeps_the_first_reply() {
 async fn ac2701_placed_first_then_exec_failed_keeps_placed() {
     let db = Db::new().await;
     let first = base(ReplayOutcome::Placed);
-    assert_eq!(db.store.put_first(first.clone()).await.unwrap(), PutOutcome::Stored);
-    let second = reply("alice", INTENT, KEY, ReplayOutcome::ExecFailed, at(10, 5, 0));
-    assert_eq!(db.store.put_first(second).await.unwrap(), PutOutcome::AlreadyStored);
+    assert_eq!(
+        db.store.put_first(first.clone()).await.unwrap(),
+        PutOutcome::Stored
+    );
+    let second = reply(
+        "alice",
+        INTENT,
+        KEY,
+        ReplayOutcome::ExecFailed,
+        at(10, 5, 0),
+    );
+    assert_eq!(
+        db.store.put_first(second).await.unwrap(),
+        PutOutcome::AlreadyStored
+    );
     assert_eq!(db.count().await, 1);
-    assert_eq!(db.store.get("alice", INTENT, KEY).await.unwrap().unwrap(), first);
+    assert_eq!(
+        db.store.get("alice", INTENT, KEY).await.unwrap().unwrap(),
+        first
+    );
 }
 
 #[tokio::test]
@@ -221,7 +239,10 @@ async fn ac2701_schema_outcome_check_refuses_an_unknown_code() {
         "{INSERT}('a','i','key-aaaa-0001','approve','made_up',NULL,'2026-03-02T10:00:00+05:30')"
     );
     assert!(
-        sqlx::query(&sql).execute(&db.raw).await.is_err(),
+        sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .execute(&db.raw)
+            .await
+            .is_err(),
         "CHECK on the outcome code set must refuse"
     );
 }
@@ -236,7 +257,10 @@ async fn ac2701_queued_and_error_are_never_stored() {
             "{INSERT}('a','i','key-qe-000{i}','approve','{code}',NULL,'2026-03-02T10:00:00+05:30')"
         );
         assert!(
-            sqlx::query(&sql).execute(&db.raw).await.is_err(),
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&db.raw)
+                .await
+                .is_err(),
             "CHECK refuses {code}"
         );
         let err = forged(&db, "approve", code, None, &format!("key-qe-forge{i}")).await;
@@ -402,7 +426,7 @@ async fn forged_at(
         .await
         .unwrap();
     let sql = format!("{INSERT}('alice', ?, ?, ?, ?, ?, ?)");
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
         .bind(INTENT)
         .bind(key.to_owned())
         .bind(decision.to_owned())
@@ -454,7 +478,7 @@ async fn unreadable_row_is_an_error_with_empty_actor_or_del_in_detail() {
     let sql = format!(
         "{INSERT}('', ?, 'key-emptyact-1', 'approve', 'blocked', NULL, '2026-03-02T10:00:00+05:30')"
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
         .bind(INTENT)
         .execute(&mut *c)
         .await
@@ -695,9 +719,19 @@ async fn ac2704_schema_shape() {
         "{INSERT}('a','i','key-aaaa-0001','approve','placed',NULL,'2026-03-02T10:00:00+05:30')"
     );
     db.exec(&ok).await;
-    assert!(sqlx::query(&ok).execute(&db.raw).await.is_err());
+    assert!(
+        sqlx::query(sqlx::AssertSqlSafe(ok.clone()))
+            .execute(&db.raw)
+            .await
+            .is_err()
+    );
     let null_outcome = format!(
         "{INSERT}('a','i','key-aaaa-0002','approve',NULL,NULL,'2026-03-02T10:00:00+05:30')"
     );
-    assert!(sqlx::query(&null_outcome).execute(&db.raw).await.is_err());
+    assert!(
+        sqlx::query(sqlx::AssertSqlSafe(null_outcome.clone()))
+            .execute(&db.raw)
+            .await
+            .is_err()
+    );
 }
