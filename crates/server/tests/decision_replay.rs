@@ -1606,9 +1606,9 @@ async fn first_outcome_omitted_on_other_problems_ac2712() {
         bazaar_server::error::ApiError::PipelineClosed,
         bazaar_server::error::ApiError::StorageUnavailable,
     ] {
-        let reply = render(e).await;
-        assert_eq!(reply.status, 503);
-        assert_no_first_outcome(&reply, "503");
+        let rendered = render(e).await;
+        assert_eq!(rendered.status, 503);
+        assert_no_first_outcome(&rendered, "503");
     }
 }
 
@@ -1761,8 +1761,8 @@ impl Rig {
 }
 
 /// D1: the stored row is already approved, sent or filled while the pipeline still holds the
-/// intent as pending, so the decision takes the after_conflict path. The 409 says
-/// decision_unconfirmed, never a "nothing sent" kind.
+/// intent as pending, so the decision takes the `after_conflict` path. The 409 says
+/// `decision_unconfirmed`, never a "nothing sent" kind.
 #[tokio::test]
 async fn conflict_prior_resolved_first_outcome_is_not_nothing_sent_ac2710() {
     for state in ["approved", "sent", "filled"] {
@@ -1807,7 +1807,7 @@ async fn restart(old: Rig) -> Rig {
         faults,
         clock,
         db,
-        _dir,
+        _dir: dir,
         ..
     } = old;
     let inner = open_store(&db).await.unwrap();
@@ -1843,7 +1843,7 @@ async fn restart(old: Rig) -> Rig {
         faults,
         clock,
         db,
-        _dir,
+        _dir: dir,
     }
 }
 

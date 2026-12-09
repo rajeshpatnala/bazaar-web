@@ -5,6 +5,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     clippy::unused_async_trait_impl,
     clippy::too_many_arguments
 )]

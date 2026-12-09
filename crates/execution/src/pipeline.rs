@@ -123,6 +123,9 @@ pub enum PipelineError {
     TooLong,
     #[error("pipeline stopped")]
     Closed,
+    /// The task took the command and then died before it replied: the effect is unknown.
+    #[error("pipeline stopped after it took the request; the result is unknown")]
+    ReplyLost,
     #[error(transparent)]
     Exec(#[from] ExecError),
     #[error(transparent)]
@@ -208,7 +211,8 @@ impl PipelineHandle {
             .send(make(r))
             .await
             .map_err(|_| PipelineError::Closed)?;
-        rx.await.map_err(|_| PipelineError::Closed)
+        // Accepted, then no reply: the actor may have acted (ReplyLost), unlike Closed.
+        rx.await.map_err(|_| PipelineError::ReplyLost)
     }
 
     /// Gate an intent and queue it for approval.
