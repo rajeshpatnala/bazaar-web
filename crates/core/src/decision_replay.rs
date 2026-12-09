@@ -79,6 +79,8 @@ impl ReplayOutcome {
 pub enum ReplayError {
     #[error("actor is empty, too long or has a control character")]
     InvalidActor,
+    #[error("intent id is empty, too long or has a control character")]
+    InvalidIntentId,
     #[error("key must be 8 to 64 printable ASCII characters")]
     InvalidKey,
     #[error("detail is empty, too long or has a control character")]
@@ -135,6 +137,9 @@ impl StoredReply {
         if !text_ok(actor) {
             return Err(ReplayError::InvalidActor);
         }
+        if !text_ok(intent_id) {
+            return Err(ReplayError::InvalidIntentId);
+        }
         if !(KEY_MIN..=KEY_MAX).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(ReplayError::InvalidKey);
         }
@@ -182,6 +187,7 @@ pub trait DecisionReplayRepo: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn outcome_codes_round_trip_and_unknown_is_none() {
@@ -200,6 +206,28 @@ mod tests {
         }
         for bad in ["queued", "error", "", "Placed"] {
             assert_eq!(ReplayOutcome::parse(bad), None);
+        }
+    }
+
+    #[test]
+    fn intent_id_must_be_text_ok() {
+        let at = chrono_tz::Asia::Kolkata
+            .with_ymd_and_hms(2026, 1, 5, 10, 0, 0)
+            .unwrap();
+        let mk = |i: &str| {
+            StoredReply::new(
+                "alice",
+                i,
+                "key-12345",
+                ApprovalDecision::Decline,
+                ReplayOutcome::Declined,
+                None,
+                at,
+            )
+        };
+        assert!(mk("intent-1").is_ok());
+        for bad in ["", "a\nb", "a\u{7f}b", &"x".repeat(MAX_TEXT + 1)] {
+            assert_eq!(mk(bad).unwrap_err(), ReplayError::InvalidIntentId);
         }
     }
 }
