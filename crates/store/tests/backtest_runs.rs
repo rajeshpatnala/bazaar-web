@@ -14,7 +14,7 @@ use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
     InstrumentBasis, Pooled, RunInterval, RunKind, Verdict,
 };
-use bazaar_core::ports::RepoError;
+use bazaar_core::ports::{AuditDraft, RepoError};
 use bazaar_core::testutil::FakeClock;
 use bazaar_store::SqliteStore;
 use chrono::{NaiveDate, TimeZone};
@@ -183,24 +183,27 @@ async fn drop_triggers(raw: &SqlitePool, table: &str) {
 type Read = Result<Option<BacktestRunRecord>, RepoError>;
 
 /// Insert one valid run, damage the stored row with `sql` (triggers dropped first), read it back.
-/// `None` when the file itself refused the damage (NOT NULL / type constraint): the guard held.
-async fn damaged_read(table: &str, sql: &str) -> Option<Read> {
+/// The damaging UPDATE must succeed: a refused or misnamed one panics, so no test is vacuous.
+async fn damaged_read(table: &str, sql: &str) -> Read {
+    damaged_read_with(table, sql, &sha("k=1.5,n=20")).await
+}
+
+async fn damaged_read_with(table: &str, sql: &str, lookup_hash: &str) -> Read {
     let db = db().await;
     db.store
         .insert_run(&record(input("orb", "k=1.5,n=20"), 9))
         .await
         .unwrap();
     drop_triggers(&db.raw, table).await;
-    if run_text(&db.raw, sql).await.is_err() {
-        return None;
-    }
-    Some(db.store.latest_assessed("orb", 3, &sha("k=1.5,n=20")).await)
+    run_text(&db.raw, sql)
+        .await
+        .unwrap_or_else(|e| panic!("damage refused or column misnamed, test vacuous: {sql}: {e}"));
+    db.store.latest_assessed("orb", 3, lookup_hash).await
 }
 
 async fn assert_corrupt(table: &str, sql: &str) {
-    if let Some(r) = damaged_read(table, sql).await {
-        assert!(matches!(r, Err(RepoError::Corrupt)), "{sql}: got {r:?}");
-    }
+    let r = damaged_read(table, sql).await;
+    assert!(matches!(r, Err(RepoError::Corrupt)), "{sql}: got {r:?}");
 }
 
 // ---- AC-11 ------------------------------------------------------------------------------
@@ -329,6 +332,7 @@ async fn append_only_refuses_update_delete_replace() {
                 e.contains("append") || e.contains("refus") || e.contains("immutable"),
                 "{sql}: refused, but not by an append-only trigger: {e}"
             );
+            assert!(e.contains(t), "{sql}: the trigger message must name its table {t}: {e}");
         }
         let after: Vec<String> = sqlx::query_scalar(AssertSqlSafe(dump)).fetch_all(&db.raw).await.unwrap();
         assert_eq!(before, after, "{t} changed");
@@ -345,11 +349,30 @@ async fn second_verdict_row_for_a_run_is_refused() {
         .insert_run(&record(fail_input("orb", "k=1.5"), 10))
         .await
         .unwrap();
-    // A second verdict for the same run, copied from the first (a Pass by hand edit would be the same).
-    let e = run_text(&db.raw, &format!("INSERT INTO {VERDICTS} SELECT * FROM {VERDICTS}"))
-        .await
-        .expect_err("a second verdict row must be refused");
-    let _ = e;
+    // Triggers dropped, so only the schema (UNIQUE(run_id)) can refuse. Copy the verdict with every
+    // column except a surrogate primary key (when the PK is run_id itself the copy hits it, which is
+    // the same rule). The error must name run_id, not some other column.
+    drop_triggers(&db.raw, VERDICTS).await;
+    let cols: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) WHERE pk = 0 OR name = 'run_id' ORDER BY cid",
+    )
+    .bind(VERDICTS)
+    .fetch_all(&db.raw)
+    .await
+    .unwrap();
+    assert!(cols.iter().any(|c| c == "run_id"), "{cols:?}");
+    let list = cols.join(", ");
+    let e = run_text(
+        &db.raw,
+        &format!("INSERT INTO {VERDICTS} ({list}) SELECT {list} FROM {VERDICTS}"),
+    )
+    .await
+    .expect_err("a second verdict row must be refused")
+    .to_string();
+    assert!(
+        e.contains("UNIQUE") && e.contains("run_id"),
+        "refused, but not by UNIQUE(run_id): {e}"
+    );
     assert_eq!(count(&db.raw, VERDICTS).await, 1);
     let got = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await.unwrap().unwrap();
     assert!(matches!(got.verdict(), Verdict::Fail { .. }));
@@ -374,6 +397,18 @@ const OLD: [&str; 12] = [
     sql!("0011_paper_ledger_fill_fields.sql"),
     sql!("0012_append_only_no_replace.sql"),
 ];
+
+/// Test-side audit hash: sha256(prev || seq || ts || actor || kind || payload).
+fn chain(prev: &[u8; 32], seq: u64, d: &AuditDraft) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(prev);
+    h.update(seq.to_be_bytes());
+    for s in [&d.ts_ist_rfc3339, &d.actor, &d.kind, &d.payload] {
+        h.update(s.as_bytes());
+        h.update([0]);
+    }
+    h.finalize().into()
+}
 
 #[tokio::test]
 async fn ac12_upgrade_from_previous_latest_leaves_existing_rows_unchanged() {
@@ -409,15 +444,79 @@ async fn ac12_upgrade_from_previous_latest_leaves_existing_rows_unchanged() {
         .await
         .unwrap();
     }
-    let dump = "SELECT typeof(id)||hex(id)||'|'||hex(epoch)||'|'||hex(kind)||'|'||hex(amount)||'|'||\
-                typeof(ref_id)||hex(ref_id)||'|'||hex(ts_ist) FROM paper_ledger ORDER BY id";
-    let before: Vec<String> = sqlx::query_scalar(dump).fetch_all(&raw).await.unwrap();
+    // A real audit chain (own hash fn) and kill-switch history.
+    let mut prev = [0_u8; 32];
+    for seq in 1_u64..=3 {
+        let draft = AuditDraft {
+            ts_ist_rfc3339: "2026-03-02T09:00:00+05:30".into(),
+            actor: "tester".into(),
+            kind: "order_approved".into(),
+            payload: format!("{{\"n\":{seq}}}"),
+        };
+        let h = chain(&prev, seq, &draft);
+        sqlx::query(
+            "INSERT INTO audit_log (seq, ts_ist, actor, kind, payload, prev_hash, hash) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(i64::try_from(seq).unwrap())
+        .bind(&draft.ts_ist_rfc3339)
+        .bind(&draft.actor)
+        .bind(&draft.kind)
+        .bind(&draft.payload)
+        .bind(prev.to_vec())
+        .bind(h.to_vec())
+        .execute(&raw)
+        .await
+        .unwrap();
+        prev = h;
+    }
+    for (v, engaged) in [(1_i64, 1_i64), (2, 0), (3, 1)] {
+        sqlx::query(
+            "INSERT INTO kill_switch_events (version, engaged, actor, reason, changed_ns) \
+             VALUES (?, ?, 'owner', 'drill', ?)",
+        )
+        .bind(v)
+        .bind(engaged)
+        .bind(v * 1_000)
+        .execute(&raw)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "UPDATE kill_switch SET engaged = 1, version = 3, actor = 'owner', reason = 'drill', \
+         changed_ns = 3000 WHERE id = 1",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    let dumps = [
+        "SELECT typeof(id)||hex(id)||'|'||hex(epoch)||'|'||hex(kind)||'|'||hex(amount)||'|'||\
+         typeof(ref_id)||hex(ref_id)||'|'||hex(ts_ist) FROM paper_ledger ORDER BY id",
+        "SELECT seq||'|'||hex(ts_ist)||'|'||hex(actor)||'|'||hex(kind)||'|'||hex(payload)||'|'||\
+         hex(prev_hash)||'|'||hex(hash) FROM audit_log ORDER BY seq",
+        "SELECT version||'|'||engaged||'|'||hex(actor)||'|'||hex(reason)||'|'||changed_ns \
+         FROM kill_switch_events ORDER BY version",
+        "SELECT id||'|'||engaged||'|'||version||'|'||hex(actor)||'|'||hex(reason)||'|'||changed_ns \
+         FROM kill_switch",
+    ];
+    let mut before = Vec::new();
+    for q in dumps {
+        let rows: Vec<String> = sqlx::query_scalar(q).fetch_all(&raw).await.unwrap();
+        assert!(!rows.is_empty(), "seed missing for {q}");
+        before.push(rows);
+    }
     raw.close().await;
 
     let store = SqliteStore::open(&path).await.unwrap(); // applies the new migration
+    assert_eq!(store.audit_verify(chain).await, Ok(()), "audit chain must still verify");
+    let ks = store.kill_switch_get().await.unwrap();
+    assert!(ks.engaged && ks.version == 3, "kill-switch state must be unchanged");
     drop(store);
     let raw = raw_pool(&path).await;
-    let after: Vec<String> = sqlx::query_scalar(dump).fetch_all(&raw).await.unwrap();
+    let mut after = Vec::new();
+    for q in dumps {
+        after.push(sqlx::query_scalar::<_, String>(q).fetch_all(&raw).await.unwrap());
+    }
     assert_eq!(before, after);
     assert_eq!(count(&raw, RUNS).await, 0, "the new table starts empty");
 }
@@ -475,12 +574,12 @@ async fn latest_assessed_newer_fail_hides_older_pass() {
 async fn latest_assessed_decimals_round_trip_exactly() {
     let db = db().await;
     let mut i = input("orb", "k=1.5");
-    i.folds[0].net_before_charges = dec("0.1");
-    i.folds[0].net_after_charges = dec("0.2");
+    i.folds[0].net_before_charges = dec("-1234567.89"); // negative
+    i.folds[0].net_after_charges = dec("0.1");
     i.folds[1].net_before_charges = dec("1.10");
     i.folds[1].net_after_charges = dec("12345678.9012");
-    i.pooled.net_before_charges = dec("0.3");
-    i.pooled.net_after_charges = dec("4800.10");
+    i.pooled.net_before_charges = dec("1234567890.123456789012345678"); // 28 significant digits
+    i.pooled.net_after_charges = dec("0.3");
     i.pooled.profit_factor = Some(dec("1.2999999999999999999"));
     i.pooled.expectancy_r = Some(dec("0"));
     db.store.insert_run(&record(i.clone(), 9)).await.unwrap();
@@ -504,6 +603,14 @@ async fn latest_assessed_decimals_round_trip_exactly() {
     let got = db.store.latest_assessed("orb2", 3, &sha("k=2")).await.unwrap().unwrap();
     assert_eq!(got.pooled().profit_factor, None);
     assert_eq!(got.pooled().expectancy_r, Some(dec("0.5")));
+    // expectancy_r None reads back None while profit_factor stays Some.
+    let mut m = input("orb3", "k=3");
+    m.pooled.profit_factor = Some(dec("1.45"));
+    m.pooled.expectancy_r = None;
+    db.store.insert_run(&record(m, 9)).await.unwrap();
+    let got = db.store.latest_assessed("orb3", 3, &sha("k=3")).await.unwrap().unwrap();
+    assert_eq!(got.pooled().expectancy_r, None);
+    assert_eq!(got.pooled().profit_factor, Some(dec("1.45")));
 }
 
 #[tokio::test]
@@ -569,22 +676,94 @@ async fn ac13_unknown_enum_text_is_corrupt() {
 
 #[tokio::test]
 async fn ac13_null_cost_basis_is_corrupt() {
-    // If the schema forbids NULL the damage cannot be made at all (helper returns early): also fine.
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET cost_basis = NULL")).await;
+    // Either the schema refuses NULL (error names NOT NULL and the column) or the read is Corrupt.
+    null_or_corrupt(RUNS, "cost_basis").await;
+}
+
+async fn null_or_corrupt(table: &str, col: &str) {
+    let db = db().await;
+    db.store.insert_run(&record(input("orb", "k=1.5,n=20"), 9)).await.unwrap();
+    drop_triggers(&db.raw, table).await;
+    match run_text(&db.raw, &format!("UPDATE {table} SET {col} = NULL")).await {
+        Err(e) => {
+            let m = e.to_string();
+            assert!(m.contains("NOT NULL") && m.contains(col), "{table}.{col}: {m}");
+        }
+        Ok(()) => {
+            let r = db.store.latest_assessed("orb", 3, &sha("k=1.5,n=20")).await;
+            assert!(matches!(r, Err(RepoError::Corrupt)), "{table}.{col}: {r:?}");
+        }
+    }
+}
+
+// Assumed verdict columns: `backtest_verdicts.verdict` (kind text), `.basis` (Pass basis, NULL for
+// non-Pass) and `.reasons` (Fail reasons text); `backtest_runs.created_at`. Adjust here.
+#[tokio::test]
+async fn unreadable_verdict_basis_created_at_and_reasons_are_corrupt() {
+    // created_at without an offset.
+    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET created_at = '2026-12-08T09:00:00'")).await;
+    // Pass verdict with a NULL basis.
+    null_or_corrupt(VERDICTS, "basis").await;
+    // Control character in a Fail reason (Fail run, reasons text damaged).
+    let db = db().await;
+    db.store.insert_run(&record(fail_input("orb", "k=1.5,n=20"), 9)).await.unwrap();
+    drop_triggers(&db.raw, VERDICTS).await;
+    run_text(&db.raw, &format!("UPDATE {VERDICTS} SET reasons = 'a' || char(7) || 'b'"))
+        .await
+        .unwrap_or_else(|e| panic!("damage refused or column misnamed, test vacuous: {e}"));
+    let r = db.store.latest_assessed("orb", 3, &sha("k=1.5,n=20")).await;
+    assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
+}
+
+#[tokio::test]
+async fn basis_cross_combinations_round_trip() {
+    let db = db().await;
+    for (n, (cost, inst)) in [
+        (CostBasis::Dated, InstrumentBasis::Approximate),
+        (CostBasis::Approximate, InstrumentBasis::AsOf),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("x={n}");
+        let mut i = input("cross", &text);
+        i.cost_basis = cost;
+        i.instrument_basis = inst;
+        i.verdict = Verdict::Pass { basis: cost };
+        db.store.insert_run(&record(i, 9)).await.unwrap();
+        let got = db.store.latest_assessed("cross", 3, &sha(&text)).await.unwrap().unwrap();
+        assert_eq!(got.cost_basis(), cost);
+        assert_eq!(got.instrument_basis(), inst);
+        assert_eq!(got.verdict(), &Verdict::Pass { basis: cost });
+    }
 }
 
 #[tokio::test]
 async fn corrupt_newest_row_returns_corrupt_with_no_fallback() {
-    let db = db().await;
-    db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap(); // good older Pass
-    let id2 = db.store.insert_run(&record(fail_input("orb", "k=1.5"), 10)).await.unwrap();
-    drop_triggers(&db.raw, RUNS).await;
-    if run_text(&db.raw, &format!("UPDATE {RUNS} SET kind = 'bogus' WHERE rowid = {}", id2.get()))
-        .await
-        .is_ok()
-    {
+    // Older valid Pass (run 1) kept; every damage hits run 2 (a valid Pass) with triggers dropped.
+    // The UPDATE must succeed (no vacuous pass); the read must be exactly Corrupt, never run 1.
+    // Assumed: the verdict kind text is `backtest_verdicts.verdict`.
+    let newest = |t: &str| format!("run_id = (SELECT max(run_id) FROM {t})");
+    let cases: Vec<(&str, String)> = vec![
+        (VERDICTS, format!("UPDATE {VERDICTS} SET verdict = 'bogus' WHERE {}", newest(VERDICTS))),
+        (RUNS, format!("UPDATE {RUNS} SET pooled_net_after_charges = '' WHERE {}", newest(RUNS))),
+        (RUNS, format!("UPDATE {RUNS} SET pooled_net_after_charges = 'abc' WHERE {}", newest(RUNS))),
+        (RUNS, format!("UPDATE {RUNS} SET cost_basis = upper(cost_basis) WHERE {}", newest(RUNS))),
+        (RUNS, format!("UPDATE {RUNS} SET cost_basis = cost_basis || ' ' WHERE {}", newest(RUNS))),
+        (RUNS, format!("UPDATE {RUNS} SET trials = 0 WHERE {}", newest(RUNS))),
+        (RUNS, format!("UPDATE {RUNS} SET pooled_net_after_charges = '0' WHERE {}", newest(RUNS))),
+    ];
+    for (table, sql) in cases {
+        let db = db().await;
+        let id1 = db.store.insert_run(&record(input("orb", "k=1.5"), 9)).await.unwrap();
+        let id2 = db.store.insert_run(&record(input("orb", "k=1.5"), 10)).await.unwrap();
+        assert!(id2 > id1);
+        drop_triggers(&db.raw, table).await;
+        run_text(&db.raw, &sql)
+            .await
+            .unwrap_or_else(|e| panic!("damage refused or column misnamed, test vacuous: {sql}: {e}"));
         let r = db.store.latest_assessed("orb", 3, &sha("k=1.5")).await;
-        assert!(matches!(r, Err(RepoError::Corrupt)), "no fall-back to the older Pass: {r:?}");
+        assert!(matches!(r, Err(RepoError::Corrupt)), "{sql}: no fall-back to the older Pass: {r:?}");
     }
 }
 
@@ -707,7 +886,15 @@ async fn stored_hash_mismatch_reads_corrupt() {
     // Text changed under an unchanged hash: the lookup hash still equals the stored one.
     assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET params_text = 'k=9'")).await;
     // Hash changed to another well-formed value, text unchanged.
-    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET params_sha256 = '{}'", "d".repeat(64))).await;
+    // The lookup uses the NEW stored hash, so the row is found and the mismatch must be caught.
+    let d64 = "d".repeat(64);
+    let r = damaged_read_with(
+        RUNS,
+        &format!("UPDATE {RUNS} SET params_sha256 = '{d64}'"),
+        &d64,
+    )
+    .await;
+    assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
 }
 
 // ---- AC-42 ------------------------------------------------------------------------------
