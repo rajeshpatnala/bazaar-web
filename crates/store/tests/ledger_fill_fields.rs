@@ -362,9 +362,9 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
                 .await;
         }
     }
-    // An unknown kind breaks two rules (no fill, 2e's kind list); trigger order is not fixed.
-    // Either refusal is right, and nothing may be written (tech lead, RISK-274-2). The exact kind
-    // rule is tested by `unknown_kind_cannot_dodge_fill_rule` (ledger_kind_sign_triggers.rs).
+    // An unknown kind breaks two rules (no fill, 2e's kind list). SQLite fires the newest trigger
+    // first, so the kind list (0012) refuses before the fill rule (0011): assert that exact text.
+    // The exact fill rule is proven above on known kinds (charge, opening) with fill fields.
     for kind in ["BUY", "buy ", "x"] {
         for (symbol, qty, product) in [
             (Some("INFY"), None, None),
@@ -377,7 +377,7 @@ async fn non_trade_lines_carrying_a_fill_field_are_refused_ac18() {
             let got = triggered.raw_insert(kind, symbol, qty, product).await;
             let err = got.expect_err(&case);
             assert!(
-                err.contains(OTHER_TEXT) || err.contains("paper_ledger unknown kind"),
+                err.contains("paper_ledger unknown kind") && !err.contains(OTHER_TEXT),
                 "{case}: {err}"
             );
             assert_eq!(triggered.counts().await, before, "{case}");
