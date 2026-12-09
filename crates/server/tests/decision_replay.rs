@@ -131,6 +131,8 @@ struct ExecState {
     /// `Some` makes the pre-send guard refuse.
     refuse_peek: Mutex<Option<ExecError>>,
     hold: AtomicBool,
+    /// Makes `place` panic: the pipeline task dies after it took the decision (27b3).
+    panic_place: AtomicBool,
     entered: Notify,
     release: Notify,
 }
@@ -145,6 +147,10 @@ impl Executor for FakeExec {
             self.0.entered.notify_one();
             self.0.release.notified().await;
         }
+        assert!(
+            !self.0.panic_place.load(SeqCst),
+            "test: the pipeline task dies mid-send"
+        );
         if let Some(e) = self.0.fail_place.lock().unwrap().clone() {
             return Err(e);
         }
@@ -1469,4 +1475,207 @@ fn route_docs_and_old_unit_test_are_updated_ac275() {
     );
     let text = format!("{} {}", post["summary"], post["description"]).to_lowercase();
     assert!(!text.contains("only for final"), "stale route doc: {text}");
+}
+
+// ---- slice 27b3 (AC-2710..AC-2712) ------------------------------------------------------------
+
+fn assert_no_first_outcome(r: &Reply, label: &str) {
+    let v = r.json();
+    assert!(
+        v.get("first_outcome").is_none(),
+        "{label}: first_outcome must be absent (not null) here: {v}"
+    );
+}
+
+#[tokio::test]
+async fn already_decided_carries_first_outcome_ac2710() {
+    for c in finishing_cases() {
+        let name = c.name;
+        let r = rig(&[1]).await;
+        (c.arrange)(&r);
+        let first = r.post(1, KEY, c.body).await;
+        assert_eq!(first.status, 200, "{name}: {}", first.json());
+        let first_kind = first.json()["outcome"].as_str().unwrap().to_owned();
+        r.heal();
+        let before = r.moved().await;
+        for (n, body) in [APPROVE, DECLINE].into_iter().enumerate() {
+            let second = r.post(1, &format!("key-27b3-other-{n:03}"), body).await;
+            assert_already_decided(&second, name);
+            let v = second.json();
+            assert_eq!(v["first_outcome"], first_kind.as_str(), "{name}: {v}");
+            assert_eq!(
+                v["detail"], "This approval was already decided; nothing was sent again.",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            r.moved().await,
+            before,
+            "{name}: a 409 never calls the executor"
+        );
+    }
+}
+
+#[tokio::test]
+async fn already_decided_after_unconfirmed_names_a_first_outcome_ac2710() {
+    let r = rig(&[1]).await;
+    r.fail_advance(Some("sent"));
+    assert_unconfirmed(&r.post(1, KEY, APPROVE).await, "first");
+    r.heal();
+    let before = r.moved().await;
+    let second = r.post(1, "key-27b3-other-000", APPROVE).await;
+    assert_already_decided(&second, "after unconfirmed");
+    let v = second.json();
+    assert!(
+        v["first_outcome"].is_string() && v["first_outcome"] != "placed",
+        "an unconfirmed first decision is never reported as placed: {v}"
+    );
+    assert_eq!(r.moved().await, before);
+}
+
+#[tokio::test]
+async fn concurrent_pair_second_gets_the_winners_first_outcome_ac2710() {
+    let r = rig(&[1]).await;
+    let (a, b) = tokio::join!(
+        r.post(1, "key-27b3-pair-001", APPROVE),
+        r.post(1, "key-27b3-pair-002", DECLINE)
+    );
+    let (won, lost) = if a.status == 200 { (&a, &b) } else { (&b, &a) };
+    assert_eq!(won.status, 200, "{}", won.json());
+    assert_already_decided(lost, "loser");
+    assert_eq!(lost.json()["first_outcome"], won.json()["outcome"]);
+    assert!(r.placed() <= 1);
+}
+
+#[tokio::test]
+async fn aged_out_key_retry_names_first_outcome_ac2710() {
+    let fill: Vec<u128> = (0..IDEMPOTENCY_CAP as u128).map(|n| 1000 + n).collect();
+    let mut seed = vec![1];
+    seed.extend(&fill);
+    let r = rig(&seed).await;
+    assert_eq!(r.post(1, KEY, APPROVE).await.json()["outcome"], "placed");
+    for (n, id) in fill.iter().enumerate() {
+        let res = r.post(*id, &format!("evict-{n:08}"), DECLINE).await;
+        assert_eq!(res.status, 200, "fill {n}");
+    }
+    let before = r.moved().await;
+    let again = r.post(1, KEY, APPROVE).await;
+    assert_already_decided(&again, "evicted");
+    assert_eq!(again.json()["first_outcome"], "placed");
+    assert_eq!(r.moved().await, before);
+}
+
+#[tokio::test]
+async fn first_outcome_omitted_on_other_problems_ac2712() {
+    let r = rig(&[1, 2]).await;
+    let unknown = r.post(99, KEY, APPROVE).await;
+    assert_eq!(unknown.status, 404);
+    assert_no_first_outcome(&unknown, "404");
+    assert_eq!(r.post(1, KEY, DECLINE).await.status, 200);
+    let other = r.post(1, KEY, APPROVE).await;
+    assert_eq!(other.status, 422, "{}", other.json());
+    assert_no_first_outcome(&other, "422");
+    r.fail_decide(Some(RepoError::Unavailable));
+    let requeued = r.post(2, "key-27b3-other-000", APPROVE).await;
+    assert_requeued(&requeued, "503");
+    assert_no_first_outcome(&requeued, "503");
+    r.heal();
+    r.fail_advance(Some("sent"));
+    let lost = r.post(2, "key-27b3-other-001", APPROVE).await;
+    assert_unconfirmed(&lost, "500");
+    assert_no_first_outcome(&lost, "500");
+    let anon = r.send(2, "key-27b3-other-002", APPROVE, false, true).await;
+    assert_eq!(anon.status, 401);
+    assert_no_first_outcome(&anon, "401");
+}
+
+#[test]
+fn first_outcome_is_optional_and_a_closed_enum_in_openapi_ac2712() {
+    let doc = serde_json::to_value(bazaar_server::openapi::document()).unwrap();
+    let problem = &doc["components"]["schemas"]["Problem"];
+    let prop = &problem["properties"]["first_outcome"];
+    assert!(
+        prop.is_object(),
+        "Problem.first_outcome is declared: {problem}"
+    );
+    let required = problem["required"].as_array().unwrap();
+    assert!(!required.iter().any(|k| k == "first_outcome"));
+    let text = prop.to_string();
+    assert!(
+        text.contains("placed") || text.contains("OutcomeKind"),
+        "a closed enum of outcome kinds, not free text: {text}"
+    );
+    assert!(include_str!("../../../web/openapi.json").contains("first_outcome"));
+    assert!(include_str!("../../../web/src/api/schema.d.ts").contains("first_outcome"));
+}
+
+#[tokio::test]
+async fn closed_after_accept_is_decision_unconfirmed_ac2711() {
+    let r = rig(&[1]).await;
+    r.exec.0.panic_place.store(true, SeqCst);
+    let lost = r.post(1, KEY, APPROVE).await;
+    assert_unconfirmed(&lost, "reply lost after accept");
+    assert!(!lost.json().to_string().contains("Nothing was done"));
+    assert_eq!(r.placed(), 1, "the actor took it and reached the executor");
+    // Stored through the 27b2 store: the same key replays the same 500.
+    let again = r.post(1, KEY, APPROVE).await;
+    assert_eq!(again, lost, "stored under the key");
+    assert_eq!(r.placed(), 1);
+}
+
+#[tokio::test]
+async fn closed_before_accept_stays_pipeline_closed_ac2711() {
+    let r = rig(&[1]).await;
+    r.exec.0.panic_place.store(true, SeqCst);
+    let _ = r.post(1, KEY, APPROVE).await;
+    let res = r.post(1, "key-27b3-other-000", APPROVE).await;
+    assert_eq!(res.status, 503, "{}", res.json());
+    let v = res.json();
+    assert_eq!(v["code"], "pipeline_closed", "{v}");
+    assert!(v["detail"].as_str().unwrap().contains("Nothing was done"));
+    assert_no_first_outcome(&res, "closed before accept");
+    // A failed hand-off is not stored: same key answers the same 503, not a replayed 500.
+    let res2 = r.post(1, "key-27b3-other-000", APPROVE).await;
+    assert_eq!(res2.json()["code"], "pipeline_closed");
+    assert_eq!(r.placed(), 1);
+}
+
+#[tokio::test]
+async fn reply_lost_only_after_accept_ac2712() {
+    use bazaar_execution::pipeline::PipelineError;
+    let r = rig(&[1]).await;
+    r.exec.0.panic_place.store(true, SeqCst);
+    let first = r
+        .handle
+        .decide(IntentId(1), ApprovalDecision::Approve, "u")
+        .await;
+    assert!(
+        matches!(first, Err(PipelineError::ReplyLost)),
+        "accepted, then the reply dropped: {first:?}"
+    );
+    let second = r
+        .handle
+        .decide(IntentId(1), ApprovalDecision::Approve, "u")
+        .await;
+    assert!(
+        matches!(second, Err(PipelineError::Closed)),
+        "never accepted: {second:?}"
+    );
+    assert!(matches!(
+        r.handle.expire_stale().await,
+        Err(PipelineError::Closed)
+    ));
+}
+
+#[test]
+fn f10_record_marks_27b3_leftovers_ac2712() {
+    let record = include_str!("../../../docs/features/F10-execution-pipeline.md");
+    for id in ["RISK-271-4", "CR-271-1", "TS-271-2", "SEC-271-2"] {
+        assert!(
+            record
+                .lines()
+                .any(|l| l.contains(id) && l.contains("done in 27b3")),
+            "{id} is not marked done in 27b3 in the F10 record"
+        );
+    }
 }
