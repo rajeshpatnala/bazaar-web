@@ -302,8 +302,9 @@ async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
     assert_eq!(rows[2].draft.kind, "paper_reset");
     assert_eq!(verify_chain(&rows), Ok(()));
 
-    // Today's net is still +1000 across all epochs. A charge of 1001 turns it negative.
-    for mut pair in round_trip_at(1_200, 100, 900).chunks(2).map(<[_]>::to_vec) {
+    // A round trip netting -1,001 (buy 1,100, sell 101, 2 in charges) makes the day's net
+    // negative across all epochs, so the reset is refused as DailyLoss.
+    for mut pair in round_trip_at(1_100, 101, 900).chunks(2).map(<[_]>::to_vec) {
         for l in &mut pair {
             l.epoch = 3;
         }
