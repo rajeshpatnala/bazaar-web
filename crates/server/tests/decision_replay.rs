@@ -29,15 +29,15 @@ use bazaar_core::{
     clock::Clock,
     config::{RiskConfig, parse_str},
     ports::{
-        ApprovalDecision, ApprovalRepo, AuditDraft, ChainFn, OrderRecord, OrderRepo, QuoteSnapshot,
-        QuoteSource, RepoError, SourceError,
+        ApprovalDecision, ApprovalRepo, AuditDraft, ChainFn, KillSwitchRepo, OrderRecord,
+        OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError,
     },
     testutil::FakeClock,
 };
 use bazaar_execution::{
     audit::chain_hash,
     executor::{ApprovedOrder, ExecAck, ExecError, Executor},
-    killswitch::ReleaseError,
+    killswitch::{EngageCounter, KillSwitch, ReleaseError},
     pipeline::{GateOutcome, GatePort, Guarded, Pipeline, PipelineConfig, PipelineHandle},
     types::{IntentId, OrderIntent, OrderKind, Product},
 };
@@ -172,6 +172,17 @@ impl Executor for FakeExec {
     }
 }
 
+/// Stub repo: an `EngageCounter` can only be made inside a `KillSwitch`.
+struct NoKillRepo;
+impl KillSwitchRepo for NoKillRepo {
+    async fn is_engaged(&self) -> Result<bool, RepoError> {
+        Ok(false)
+    }
+    async fn set(&self, _: bool, _: &str, _: AuditDraft, _: ChainFn) -> Result<(), RepoError> {
+        Ok(())
+    }
+}
+
 impl Guarded for FakeExec {
     async fn peek(&self, _: &OrderIntent, _: DateTime<Tz>) -> Result<(), ExecError> {
         self.0
@@ -186,6 +197,23 @@ impl Guarded for FakeExec {
     }
     async fn release(&self, _: &str, _: &str) -> Result<(), ReleaseError> {
         Ok(())
+    }
+    async fn release_if(&self, _: &str, _: &str, _: &str) -> Result<(), ReleaseError> {
+        Ok(())
+    }
+    fn engage_counter(&self) -> Arc<EngageCounter> {
+        KillSwitch::new(
+            NoKillRepo,
+            Arc::new(FakeClock::at(
+                chrono_tz::Asia::Kolkata
+                    .with_ymd_and_hms(2026, 11, 19, 11, 0, 0)
+                    .unwrap(),
+            )),
+            "RELEASE KILL SWITCH".into(),
+            true,
+        )
+        .expect("test kill switch")
+        .engage_counter()
     }
     fn latch_flag(&self) -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))

@@ -224,10 +224,15 @@ pub struct KillSwitchDto {
     /// Reason the stored switch is engaged, with control characters escaped (SEC-130-2); `null`
     /// when the stored switch is off (also if only the latch is set) or unreadable.
     pub reason: Option<String>,
+    /// Opaque string (boot id and engage count); changes on every engage, also a repeat one, and
+    /// never matches a value from before a restart. Only passed back, never parsed.
+    pub engage_count: String,
 }
 
-impl From<KillSwitchReading> for KillSwitchDto {
-    fn from(r: KillSwitchReading) -> Self {
+impl KillSwitchDto {
+    /// Build from a reading and the pipeline's `engage_count` (read before the reading).
+    #[must_use]
+    pub fn new(r: KillSwitchReading, engage_count: String) -> Self {
         let KillSwitchReading {
             engaged,
             reason,
@@ -241,6 +246,7 @@ impl From<KillSwitchReading> for KillSwitchDto {
             readable,
             latched,
             reason: reason.filter(|_| readable).map(|r| escape_control(&r)),
+            engage_count,
         }
     }
 }
@@ -303,9 +309,13 @@ mod tests {
         assert_eq!(escape_control("plain ₹ text"), "plain ₹ text");
     }
 
+    fn dto_of(r: KillSwitchReading) -> KillSwitchDto {
+        KillSwitchDto::new(r, "boot.1".into())
+    }
+
     #[test]
     fn kill_switch_dto_escapes_reason() {
-        let d = KillSwitchDto::from(KillSwitchReading {
+        let d = dto_of(KillSwitchReading {
             engaged: true,
             reason: Some("\x1b[31mx\x07".into()),
             readable: true,
@@ -317,7 +327,7 @@ mod tests {
 
     #[test]
     fn unreadable_kill_switch_is_engaged_even_if_port_said_not() {
-        let d = KillSwitchDto::from(KillSwitchReading {
+        let d = dto_of(KillSwitchReading {
             engaged: false,
             reason: None,
             readable: false,
@@ -328,7 +338,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_kill_switch_has_no_reason_even_if_the_port_sent_one() {
-        let d = KillSwitchDto::from(KillSwitchReading {
+        let d = dto_of(KillSwitchReading {
             engaged: true,
             reason: Some("stale".into()),
             readable: false,
@@ -339,7 +349,7 @@ mod tests {
 
     #[test]
     fn a_latched_switch_is_engaged_even_if_the_port_said_off() {
-        let d = KillSwitchDto::from(KillSwitchReading {
+        let d = dto_of(KillSwitchReading {
             engaged: false,
             reason: None,
             readable: true,

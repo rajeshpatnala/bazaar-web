@@ -40,6 +40,8 @@ export const demoKillSwitch = (): S["KillSwitchDto"] => ({
   latched: engagedFor !== null,
   readable: true,
   reason: engagedFor === null ? null : escapeControl(engagedFor),
+  // Placeholder: the demo release checks the count in slice 43b (AC-434).
+  engage_count: "demo.0",
 });
 
 export type KillAnswer = { status: 200; body: S["KillSwitchDto"] } | { status: 400 | 403 | 422; body: S["Problem"] };

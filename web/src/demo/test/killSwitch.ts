@@ -5,8 +5,9 @@ import { PHRASE } from "./demo";
 
 export { loadDemo } from "./demo";
 
-export const OFF = { engaged: false, readable: true, latched: false, reason: null };
-export const on = (reason: string) => ({ engaged: true, readable: true, latched: true, reason });
+// engage_count is a placeholder until slice 43b (AC-434) makes the demo count real.
+export const OFF = { engaged: false, readable: true, latched: false, reason: null, engage_count: "demo.0" };
+export const on = (reason: string) => ({ engaged: true, readable: true, latched: true, reason, engage_count: "demo.0" });
 
 export async function send(method: "GET" | "POST", path: string, raw?: string) {
   const res = await fetch(new URL(`/api/v1/killswitch${path}`, location.origin), {
