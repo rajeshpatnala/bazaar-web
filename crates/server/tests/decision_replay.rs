@@ -1526,9 +1526,10 @@ async fn already_decided_after_unconfirmed_names_a_first_outcome_ac2710() {
     let second = r.post(1, "key-27b3-other-000", APPROVE).await;
     assert_already_decided(&second, "after unconfirmed");
     let v = second.json();
-    assert!(
-        v["first_outcome"].is_string() && v["first_outcome"] != "placed",
-        "an unconfirmed first decision is never reported as placed: {v}"
+    // Tech lead ruling D1: exactly this string, not just "not placed".
+    assert_eq!(
+        v["first_outcome"], "decision_unconfirmed",
+        "an unconfirmed first decision (Outcome::Error) maps to decision_unconfirmed: {v}"
     );
     assert_eq!(r.moved().await, before);
 }
