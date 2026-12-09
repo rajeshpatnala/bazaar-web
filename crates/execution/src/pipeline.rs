@@ -211,7 +211,7 @@ impl PipelineHandle {
             .send(make(r))
             .await
             .map_err(|_| PipelineError::Closed)?;
-        // Accepted, then no reply: the actor may have acted (ReplyLost), unlike Closed.
+        // Queued, then no reply: effect unknown (ReplyLost; the actor may or may not have acted), unlike Closed.
         rx.await.map_err(|_| PipelineError::ReplyLost)
     }
 

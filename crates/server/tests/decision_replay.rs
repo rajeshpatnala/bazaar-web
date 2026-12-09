@@ -1913,6 +1913,10 @@ async fn closed_before_accept_stays_pipeline_closed_ac2711() {
     // A failed hand-off is not stored: same key answers the same 503, not a replayed 500.
     let res2 = r.post(1, "key-27b3-other-000", APPROVE).await;
     assert_eq!(res2.json()["code"], "pipeline_closed");
+    // Other decision on the same key: still 503, so nothing was stored (a stored entry is 422).
+    let res3 = r.post(1, "key-27b3-other-000", DECLINE).await;
+    assert_eq!(res3.status, 503, "{}", res3.json());
+    assert_eq!(res3.json()["code"], "pipeline_closed");
     assert_eq!(r.placed(), 1);
 }
 
