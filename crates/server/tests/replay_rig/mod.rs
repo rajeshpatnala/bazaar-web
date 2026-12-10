@@ -5,9 +5,10 @@
 #![allow(dead_code, unreachable_pub)]
 
 use std::{
+    cell::RefCell,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, Once, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
     },
 };
@@ -672,4 +673,365 @@ pub fn assert_already_decided(r: &Reply, label: &str) {
 pub fn assert_requeued(r: &Reply, label: &str) {
     assert_eq!(r.status, 503, "{label}: {}", r.json());
     assert_eq!(r.json()["code"], "storage_unavailable", "{label}");
+}
+
+// ---- log capture (event fields only, so a request span cannot satisfy an assertion) ----------
+
+thread_local! {
+    pub static EVENTS: RefCell<Vec<(tracing::Level, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct Capture;
+
+pub struct Line(String);
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value:?};", field.name());
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        EVENTS.with(|e| e.borrow_mut().push((*event.metadata().level(), line.0)));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Start capturing on this test's thread (the current-thread runtime runs the router and the
+/// pipeline task on it).
+pub fn capture_logs() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing::subscriber::set_global_default(Capture).expect("only subscriber in this binary");
+    });
+    EVENTS.with(|e| e.borrow_mut().clear());
+}
+
+pub fn events() -> Vec<(tracing::Level, String)> {
+    EVENTS.with(|e| e.borrow().clone())
+}
+
+pub struct Finishing {
+    pub name: &'static str,
+    pub body: &'static str,
+    pub arrange: fn(&Rig),
+    pub outcome: &'static str,
+    pub detail: Option<&'static str>,
+    pub state: &'static str,
+    pub placed: usize,
+    pub approval_rows: usize,
+}
+
+pub fn finishing_cases() -> Vec<Finishing> {
+    let case = |name, body, arrange, outcome, detail, state, placed, approval_rows| Finishing {
+        name,
+        body,
+        arrange,
+        outcome,
+        detail,
+        state,
+        placed,
+        approval_rows,
+    };
+    vec![
+        case(
+            "declined",
+            DECLINE,
+            |_| {},
+            "declined",
+            None,
+            "declined",
+            0,
+            1,
+        ),
+        case(
+            "expired",
+            APPROVE,
+            |r| r.clock.advance(chrono::Duration::seconds(301)),
+            "expired",
+            None,
+            "expired",
+            0,
+            0,
+        ),
+        case("placed", APPROVE, |_| {}, "placed", None, "filled", 1, 1),
+        case(
+            "placed_unrecorded",
+            APPROVE,
+            |r| r.fail_advance(Some("filled")),
+            "placed_unrecorded",
+            None,
+            "sent",
+            1,
+            1,
+        ),
+        case(
+            "blocked",
+            APPROVE,
+            |r| r.set_gate(GateOutcome::Block(BLOCK_REASON.into())),
+            "blocked",
+            Some(BLOCK_REASON),
+            "blocked",
+            0,
+            0,
+        ),
+        case(
+            "quote_drifted",
+            APPROVE,
+            |r| {
+                r.set_gate(GateOutcome::Drifted {
+                    new_risk: Decimal::new(61250, 2),
+                });
+            },
+            "quote_drifted",
+            Some("new_risk=612.50"),
+            "blocked",
+            0,
+            0,
+        ),
+        case(
+            "guard_blocked",
+            APPROVE,
+            |r| r.refuse_peek(Some(ExecError::KillSwitch)),
+            "guard_blocked",
+            Some("kill switch engaged"),
+            "blocked",
+            0,
+            1,
+        ),
+        case(
+            "exec_failed rejected",
+            APPROVE,
+            |r| r.fail_place(Some(ExecError::InsufficientFunds)),
+            "exec_failed",
+            Some("execution"),
+            "rejected",
+            1,
+            1,
+        ),
+        case(
+            "exec_failed unknown send",
+            APPROVE,
+            |r| r.fail_place(Some(ExecError::Unknown)),
+            "exec_failed",
+            Some("execution"),
+            "unknown",
+            1,
+            1,
+        ),
+    ]
+}
+
+/// A failure after the order left `pending_approval`, by the write that fails.
+pub struct PostPending {
+    pub name: &'static str,
+    pub arrange: fn(&Rig),
+    pub state: &'static str,
+    pub placed: usize,
+}
+
+pub fn post_pending_cases() -> Vec<PostPending> {
+    vec![
+        PostPending {
+            name: "send write fails",
+            arrange: |r| r.fail_advance(Some("sent")),
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
+            name: "guard refusal write fails",
+            arrange: |r| {
+                r.refuse_peek(Some(ExecError::InvalidInput("raw-guard-text-9q")));
+                r.fail_advance(Some("blocked"));
+            },
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
+            name: "kill switch refusal write fails",
+            arrange: |r| {
+                r.refuse_peek(Some(ExecError::KillSwitch));
+                r.fail_advance(Some("blocked"));
+            },
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
+            name: "reject write fails after the send",
+            arrange: |r| {
+                r.fail_place(Some(ExecError::InvalidInput("raw-exec-text-7z")));
+                r.fail_advance(Some("rejected"));
+            },
+            state: "sent",
+            placed: 1,
+        },
+        PostPending {
+            name: "unknown-outcome write fails after the send",
+            arrange: |r| {
+                r.fail_place(Some(ExecError::Unknown));
+                r.fail_advance(Some("unknown"));
+            },
+            state: "sent",
+            placed: 1,
+        },
+    ]
+}
+
+impl Rig {
+    /// Advance the stored order row behind the pipeline's back (another process or an earlier
+    /// run got there first). The pipeline still holds the intent as pending.
+    pub async fn advance_row_directly(&self, id: u128, state: &str) {
+        let mut c = SqliteConnectOptions::new()
+            .filename(&self.db)
+            .connect()
+            .await
+            .unwrap();
+        // Test-only SQL built from constants and numbers made in this file.
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE orders SET state = '{state}', version = version + 1 WHERE order_id = '{id}'"
+        )))
+        .execute(&mut c)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+}
+
+/// A new app and pipeline over the same database, executor and gate: the in-process memory of
+/// finished decisions is gone, the stored rows stay.
+pub async fn restart(old: Rig) -> Rig {
+    let Rig {
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        risk_toml,
+        _dir: dir,
+        ..
+    } = old;
+    let inner = open_store(&db).await.unwrap();
+    let risk: RiskConfig = parse_str(&risk_toml).unwrap();
+    let store = FaultStore {
+        inner,
+        faults: faults.clone(),
+    };
+    let mut pipe = Pipeline::new(
+        exec.clone(),
+        gate.clone(),
+        quotes.clone(),
+        Arc::new(store.clone()),
+        store,
+        PipelineConfig::from_section(&risk.execution),
+        clock.clone(),
+    );
+    pipe.reload().await.unwrap();
+    let handle = pipe.spawn();
+    let wired = handle.clone();
+    let app = TestApp::with_state(false, |s| s.with_pipeline(wired, Arc::new(QuietKill)));
+    let cookie = app.login().await;
+    let me = common::body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
+    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
+    Rig {
+        app,
+        cookie,
+        csrf,
+        handle,
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        risk_toml,
+        _dir: dir,
+    }
+}
+
+// ---- the persisted replay table (27b2) ----------------------------------------------------------
+
+/// One `decision_replays` row, every column.
+pub const REPLAY_ROW_SQL: &str = "SELECT quote(actor) || '|' || quote(intent_id) || '|' || \
+     quote(idem_key) || '|' || quote(decision) || '|' || quote(outcome) || '|' || \
+     quote(detail) || '|' || quote(written_at), '' FROM decision_replays ORDER BY rowid";
+
+impl Rig {
+    /// Every stored reply, whole rows as text, oldest first.
+    pub async fn replay_rows(&self) -> Vec<String> {
+        self.rows(REPLAY_ROW_SQL)
+            .await
+            .into_iter()
+            .map(|r| r.0)
+            .collect()
+    }
+
+    /// Run test SQL on one writable connection, in order (faults are injected this way, so no
+    /// test depends on how the server calls the store).
+    pub async fn sql(&self, statements: &[&str]) {
+        let mut c = SqliteConnectOptions::new()
+            .filename(&self.db)
+            .connect()
+            .await
+            .unwrap();
+        for s in statements {
+            // Test-only SQL built from constants and values made by these tests.
+            sqlx::query(sqlx::AssertSqlSafe((*s).to_owned()))
+                .execute(&mut c)
+                .await
+                .unwrap_or_else(|e| panic!("{s}: {e}"));
+        }
+    }
+
+    /// Rewrite stored rows. Rows are append-only (a trigger refuses updates), so the trigger is
+    /// dropped and put back around the change.
+    pub async fn tamper_replays(&self, set: &str) {
+        let update = format!("UPDATE decision_replays SET {set}");
+        self.sql(&[
+            "PRAGMA ignore_check_constraints = ON",
+            "DROP TRIGGER decision_replays_no_update",
+            &update,
+            "CREATE TRIGGER decision_replays_no_update BEFORE UPDATE ON decision_replays \
+             BEGIN SELECT RAISE(ABORT, 'decision_replays rows are never updated'); END",
+        ])
+        .await;
+    }
+
+    /// Every later insert of a stored reply fails.
+    pub async fn break_replay_writes(&self) {
+        self.sql(&[
+            "CREATE TRIGGER test_fail_put BEFORE INSERT ON decision_replays \
+             BEGIN SELECT RAISE(ABORT, 'forced-write-failure-text'); END",
+        ])
+        .await;
+    }
+
+    pub async fn heal_replay_writes(&self) {
+        self.sql(&["DROP TRIGGER test_fail_put"]).await;
+    }
+
+    /// Every later delete of a stored reply (the purge) fails.
+    pub async fn break_replay_purge(&self) {
+        self.sql(&[
+            "CREATE TRIGGER test_fail_purge BEFORE DELETE ON decision_replays \
+             BEGIN SELECT RAISE(ABORT, 'forced-purge-failure-text'); END",
+        ])
+        .await;
+    }
+
+    pub async fn heal_replay_purge(&self) {
+        self.sql(&["DROP TRIGGER test_fail_purge"]).await;
+    }
 }
