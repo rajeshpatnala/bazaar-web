@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
+use crate::text_guard::is_hidden;
 
 /// Exchange an instrument trades on. Unknown codes are kept, never dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,8 +166,8 @@ impl Instrument {
         }
     }
 
-    /// Check the invariants the cleaning step enforces: no control character in a text
-    /// field, positive tick and lot size, a derivative has an expiry (an equity has none), an
+    /// Check the invariants the cleaning step enforces: no control or hidden character
+    /// ([`is_hidden`]) in a text field, positive tick and lot size, a derivative has an expiry (an equity has none), an
     /// option has a positive strike and nothing else has one. Other types are not checked for
     /// expiry or strike.
     pub fn validate(&self) -> Result<(), DomainError> {
@@ -177,7 +178,8 @@ impl Instrument {
             ("exchange", self.exchange.as_str()),
             ("instrument_type", self.instrument_type.as_str()),
         ];
-        if let Some((field, _)) = text.iter().find(|(_, v)| v.chars().any(char::is_control)) {
+        let bad = |c: char| c.is_control() || is_hidden(c);
+        if let Some((field, _)) = text.iter().find(|(_, v)| v.chars().any(bad)) {
             return Err(DomainError::ControlCharacter { field });
         }
         if self.tick_size <= Decimal::ZERO {
@@ -342,6 +344,20 @@ mod tests {
         );
         let other = InstrumentType::Other("X".into());
         assert_eq!(opt(other, k, false).validate(), Ok(()));
+    }
+
+    #[test]
+    fn constructor_refuses_hidden_characters() {
+        for c in ['\u{202E}', '\u{200B}', '\u{2028}', '\u{2066}', '\u{FEFF}'] {
+            let mut i = sample();
+            i.tradingsymbol = format!("AB{c}C");
+            let field = "tradingsymbol";
+            assert_eq!(
+                Instrument::new(i),
+                Err(DomainError::ControlCharacter { field }),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub enum DomainError {
     /// An option had no positive strike, or a non-option carried one.
     #[error("strike missing, not positive, or not applicable")]
     InvalidStrike,
-    /// A text field of an instrument held a control character.
+    /// A text field of an instrument held a control or hidden character.
     #[error("control character in {field}")]
     ControlCharacter { field: &'static str },
     /// A price was negative.
