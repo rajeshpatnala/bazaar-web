@@ -595,10 +595,8 @@ fn approximate_costs_need_a_paper_gate_config_and_say_so() {
         let approximate = with_basis(Tri::Known(CostBasis::Approximate));
         if mode == Paper {
             assert!(approximate.is_ok(), "{approximate:?}");
-            let evidence = EvidenceInputs {
-                cost_basis: Tri::Known(CostBasis::Approximate),
-                ..good_evidence()
-            };
+            let mut evidence = good_evidence();
+            evidence.cost_basis = Tri::Known(CostBasis::Approximate);
             let (out, p) = go(&r, &spec, &[1], env(evidence, &quiet));
             assert_eq!(
                 (p.approved(), out.trades.len()),
