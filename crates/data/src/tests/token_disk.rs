@@ -206,6 +206,7 @@ fn save_missing_parent_dir_returns_io() {
 fn ac48_failed_parent_fsync_is_error() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("secrets");
+    // `tmp.path()` twice on purpose: the first save creates `dir`, the second retries with it there.
     for synced in [tmp.path(), tmp.path(), &dir] {
         let failure = disk::save(&dir, NEW, &FailSyncOf(synced.into())).unwrap_err();
         assert_eq!(failure.rule, Rule::Io, "{synced:?}");
