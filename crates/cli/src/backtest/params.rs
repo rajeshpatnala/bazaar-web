@@ -56,8 +56,12 @@ fn canonical(set: &[(String, String)]) -> Result<String, AssembleError> {
 ///
 /// # Errors
 /// `Param` naming the key for a blank key, a repeated key, whitespace or a control character, or
-/// a key or value holding `,`, `;` or `=`.
+/// a key or value holding `,`, `;` or `=`; `InvalidRequest { field: "params" }` for no sets at
+/// all, so "nothing tried" never shares the hash of one parameterless set.
 pub fn params_text(sets: &[Vec<(String, String)>]) -> Result<String, AssembleError> {
+    if sets.is_empty() {
+        return Err(AssembleError::InvalidRequest { field: "params" });
+    }
     let texts = sets
         .iter()
         .map(|s| canonical(s))
@@ -105,6 +109,20 @@ mod tests {
         for kept in ["1_0", "+5", "1e3", "1.2.3", "-", "."] {
             assert_eq!(text(kept), Some(format!("n={kept}")), "{kept}");
         }
+    }
+
+    /// SEC-309-1: "nothing tried" must not share the hash of one parameterless set.
+    #[test]
+    fn params_text_refuses_an_empty_list_of_sets() {
+        assert!(
+            matches!(
+                params_text(&[]),
+                Err(AssembleError::InvalidRequest { field: "params" })
+            ),
+            "{:?}",
+            params_text(&[])
+        );
+        assert_eq!(params_text(&[vec![]]).ok().as_deref(), Some(""));
     }
 
     #[test]

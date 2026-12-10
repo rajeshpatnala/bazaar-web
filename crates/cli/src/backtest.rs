@@ -109,11 +109,13 @@ impl Assembly {
     }
 
     /// One plain engine run of `symbol` over the assembled range: its bars and dated history,
-    /// `risk.toml` limits and today's charge rates for every date.
+    /// `risk.toml` limits and today's charge rates for every date. This is the plain, ungated run:
+    /// its output is always recorded as `NotAssessed`, never as evidence (that is `walk_forward_gated`).
     ///
     /// # Errors
-    /// `InvalidRequest { field: "symbol" }` for a symbol that was not assembled (nothing runs);
-    /// the engine's own errors unchanged as `Backtest`.
+    /// `InvalidRequest { field: "symbol" }` for a symbol that was not assembled, or
+    /// `{ field: "capital" }` for a capital of zero or less (nothing runs); the engine's own
+    /// errors unchanged as `Backtest`.
     pub fn run(
         &self,
         symbol: &str,
@@ -127,6 +129,9 @@ impl Assembly {
             .symbols
             .get(symbol)
             .ok_or(AssembleError::InvalidRequest { field: "symbol" })?;
+        if capital <= Decimal::ZERO {
+            return Err(AssembleError::InvalidRequest { field: "capital" });
+        }
         let spec = RunSpec {
             bars: &inputs.bars,
             history: &inputs.history,
