@@ -80,14 +80,8 @@ async fn unknown_derivative_and_non_equity_symbols_have_no_spec() {
     );
 }
 
-#[tokio::test]
-async fn stale_master_gives_an_empty_snapshot_with_the_check_connections_category() {
-    let (_d, cfg, store) = setup(&["TESTEQ"]).await;
-    // The same rule as `check-connections`: a week later the master is stale.
-    let (snap, warnings) = InstrumentSnapshot::load(&store, cfg.path(), &clock(20)).await;
-    assert!(snap.is_empty());
-    assert_eq!(warnings, ["instrument specs unavailable: master stale"]);
-}
+/// AC-97: the stale-master cases.
+mod stale;
 
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
@@ -145,6 +139,10 @@ async fn over_the_bound_loads_nothing_never_a_partial_set() {
     assert!(snap.is_empty());
     assert_eq!(w.len(), 1);
     assert!(w[0].contains("more than"), "{w:?}");
+    // AC-97: nor on a stale master.
+    let (snap, w) = InstrumentSnapshot::load(&store, cfg.path(), &clock(20)).await;
+    assert!(snap.is_empty());
+    assert!(w.iter().any(|w| w.contains("more than")), "{w:?}");
 }
 
 fn row() -> Instrument {
