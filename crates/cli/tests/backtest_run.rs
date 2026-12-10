@@ -7,7 +7,12 @@
 //! the assembly is `AssembleError::InvalidRequest { field: "symbol" }`; an engine error is
 //! `AssembleError::Backtest(_)` carrying the engine's own `BacktestError`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::many_single_char_names
+)]
 
 mod backtest_support;
 #[path = "backtest_support/run.rs"]
@@ -193,7 +198,7 @@ async fn capital_5_lakh_is_capped_by_g16_so_a_lot_above_the_cap_takes_no_trade()
     assert!(out.trades.is_empty(), "{:?}", out.trades);
     // A sizing refusal is counted; the engine gives no reason text, and it is not a lot change.
     assert_eq!(out.skipped, 1);
-    assert!(out.lot_skips.is_empty());
+    assert_eq!(out.lot_skips, Vec::new());
 }
 
 // ---------------------------------------------------------------- the run uses the assembly

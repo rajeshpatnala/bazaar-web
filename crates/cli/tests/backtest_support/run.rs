@@ -7,7 +7,8 @@
     clippy::expect_used,
     clippy::panic,
     dead_code,
-    unreachable_pub
+    unreachable_pub,
+    clippy::struct_field_names
 )]
 
 use bazaar_backtest::Product;
