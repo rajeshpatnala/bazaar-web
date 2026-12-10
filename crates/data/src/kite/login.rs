@@ -143,8 +143,7 @@ impl<S: TokenStore> KiteLogin<S> {
         if !bool::from(pending.as_bytes().ct_eq(state.as_bytes())) {
             return Err(LoginError::StateMismatch);
         }
-        if request_token.is_empty()
-            || request_token.len() > MAX_REQUEST_TOKEN_LEN
+        if !(1..=MAX_REQUEST_TOKEN_LEN).contains(&request_token.len())
             || !request_token.bytes().all(|b| b.is_ascii_alphanumeric())
         {
             return Err(LoginError::BadRequestToken);
