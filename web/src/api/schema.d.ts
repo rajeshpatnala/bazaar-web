@@ -131,8 +131,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Release with the typed phrase. A wrong, empty or short phrase is 403 and nothing is written;
-         *     a failed audit write is 503 and the switch stays engaged. A 500 means the result is unknown.
+         * Release with the typed phrase and the dialog's `engage_count`: bad body 422, wrong phrase 403,
+         *     stale count 409; a refusal or failed audit write (503) leaves the switch engaged. A 500 means
+         *     the result is unknown.
          */
         post: operations["release"];
         delete?: never;
@@ -296,6 +297,8 @@ export interface components {
         };
         /** @description Body of `POST /api/v1/killswitch/release`. */
         ReleaseRequestDto: {
+            /** @description The `engage_count` the dialog showed; a stale one is 409. */
+            engage_count: string;
             /** @description The typed confirmation phrase (500 bytes at most); never logged or echoed. */
             phrase: string;
         };
@@ -607,6 +610,14 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
