@@ -15,10 +15,12 @@ use crate::{
     state::AppState,
 };
 
-/// Unwired stays `pipeline_closed`; a pipeline that stopped under us is `pipeline_stopped`.
+/// Unwired stays `pipeline_closed`; a pipeline that stopped under us is `pipeline_stopped`. A
+/// lost reply is `internal`: the write may have landed, so it never says "nothing was done".
 fn map_err(e: PipelineError) -> ApiError {
     match e {
-        PipelineError::Closed | PipelineError::ReplyLost => ApiError::PipelineStopped,
+        PipelineError::Closed => ApiError::PipelineStopped,
+        PipelineError::ReplyLost => ApiError::Internal,
         other => ApiError::from(other),
     }
 }
@@ -44,13 +46,14 @@ async fn get_state(State(s): State<AppState>) -> Result<Json<KillSwitchDto>, Api
 
 /// Engage the kill switch. Already engaged writes no second row. A failed write is 503, but the
 /// in-process latch stays set, so orders are still refused; the 503 body says so, and the GET
-/// shows `engaged: true, latched: true` (stored OR latched).
+/// shows `engaged: true, latched: true` (stored OR latched). A 500 means the result is unknown.
 #[utoipa::path(post, path = "/killswitch/engage", tag = "killswitch",
     request_body = EngageRequestDto,
     responses(
         (status = 200, body = KillSwitchDto),
         (status = 401, body = Problem, content_type = "application/problem+json"),
         (status = 422, body = Problem, content_type = "application/problem+json"),
+        (status = 500, body = Problem, content_type = "application/problem+json"),
         (status = 503, body = Problem, content_type = "application/problem+json"),
     ))]
 async fn engage(
@@ -78,7 +81,7 @@ async fn engage(
 }
 
 /// Release with the typed phrase. A wrong, empty or short phrase is 403 and nothing is written;
-/// a failed audit write is 503 and the switch stays engaged.
+/// a failed audit write is 503 and the switch stays engaged. A 500 means the result is unknown.
 #[utoipa::path(post, path = "/killswitch/release", tag = "killswitch",
     request_body = ReleaseRequestDto,
     responses(
@@ -86,6 +89,7 @@ async fn engage(
         (status = 401, body = Problem, content_type = "application/problem+json"),
         (status = 403, body = Problem, content_type = "application/problem+json"),
         (status = 422, body = Problem, content_type = "application/problem+json"),
+        (status = 500, body = Problem, content_type = "application/problem+json"),
         (status = 503, body = Problem, content_type = "application/problem+json"),
     ))]
 async fn release(
@@ -125,10 +129,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn killswitch_reply_lost_maps_like_closed() {
+    fn killswitch_reply_lost_is_result_unknown() {
         let lost = map_err(PipelineError::ReplyLost);
-        assert_eq!(lost, map_err(PipelineError::Closed));
-        assert_eq!(lost.code(), "pipeline_stopped");
+        assert_eq!(lost, ApiError::Internal);
+        assert_eq!(
+            (lost.status().as_u16(), lost.problem().type_.as_str()),
+            (500, "urn:bazaar:problem:internal")
+        );
+        assert!(!lost.problem().detail.contains("Nothing was done"));
     }
 
     #[test]

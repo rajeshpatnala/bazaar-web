@@ -140,6 +140,8 @@ pub enum ApiError {
     KillSwitchEngaged,
     /// 409 the daily-loss breaker is tripped; nothing was sent.
     BreakerTripped,
+    /// 409 engaged again since the release dialog read it.
+    KillSwitchChanged,
     /// 422 not enough funds; nothing was sent.
     InsufficientFunds,
     /// 503 margin could not be read (never estimated); nothing was sent.
@@ -177,6 +179,7 @@ impl ApiError {
             Self::AlreadyDecided(_) | Self::KillSwitchEngaged | Self::BreakerTripped => {
                 StatusCode::CONFLICT
             }
+            Self::KillSwitchChanged => StatusCode::CONFLICT,
             Self::PipelineClosed
             | Self::PipelineStopped
             | Self::KillSwitchNotSaved
@@ -209,6 +212,7 @@ impl ApiError {
             Self::KillSwitchNotSaved => "kill_switch_not_saved",
             Self::AlreadyDecided(_) => "already_decided",
             Self::KillSwitchEngaged => "kill_switch_engaged",
+            Self::KillSwitchChanged => "kill_switch_changed",
             Self::BreakerTripped => "breaker_tripped",
             Self::InsufficientFunds => "insufficient_funds",
             Self::MarginUnavailable => "margin_unavailable",
@@ -240,6 +244,7 @@ impl ApiError {
             Self::KillSwitchNotSaved => "Kill switch not saved",
             Self::AlreadyDecided(_) => "Already decided",
             Self::KillSwitchEngaged => "Kill switch engaged",
+            Self::KillSwitchChanged => "Kill switch changed",
             Self::BreakerTripped => "Daily-loss breaker tripped",
             Self::InsufficientFunds => "Insufficient funds",
             Self::MarginUnavailable => "Margin unavailable",
@@ -275,6 +280,9 @@ impl ApiError {
             }
             Self::AlreadyDecided(_) => "This approval was already decided; nothing was sent again.",
             Self::KillSwitchEngaged => "The kill switch is engaged. Nothing was sent.",
+            Self::KillSwitchChanged => {
+                "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged."
+            }
             Self::BreakerTripped => "The daily-loss breaker has tripped. Nothing was sent.",
             Self::InsufficientFunds => "Not enough funds for this order. Nothing was sent.",
             Self::MarginUnavailable => "Margin could not be read. Nothing was sent.",
@@ -350,9 +358,8 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::Storage)
             | PipelineError::Release(ReleaseError::Storage) => Self::StorageUnavailable,
             PipelineError::Release(ReleaseError::WrongPhrase) => Self::ReleasePhraseMismatch,
-            // No route calls `release_if` until 43b, which maps this to 409 `kill_switch_changed`.
             PipelineError::CountChanged | PipelineError::Release(ReleaseError::CountChanged) => {
-                Self::Internal
+                Self::KillSwitchChanged
             }
             PipelineError::Exec(ExecError::InvalidInput(_)) => Self::Validation(vec![FieldError {
                 field: "order".to_owned(),
@@ -384,6 +391,35 @@ impl From<JsonRejection> for ApiError {
         Self::from_status(r.status())
     }
 }
+impl ApiError {
+    /// 422 naming a missing or wrong-type field of `fields` (never sent text); else by status.
+    #[must_use]
+    pub fn from_json_rejection(r: &JsonRejection, fields: &[&'static str]) -> Self {
+        let named = match r {
+            JsonRejection::JsonDataError(_) => {
+                let text = r.body_text();
+                // An unknown key shows as a path too: "phrase: " could pose as a field.
+                let unknown = text.contains("unknown field");
+                let text = if unknown { "" } else { text.as_str() };
+                text.split_once("target type: ").and_then(|(_, rest)| {
+                    fields.iter().copied().find(|f| {
+                        rest.starts_with(&format!("missing field `{f}`"))
+                            || rest.starts_with(&format!("{f}: "))
+                    })
+                })
+            }
+            _ => None,
+        };
+        match named {
+            Some(field) => Self::Validation(vec![FieldError {
+                field: field.to_owned(),
+                message: "Required, as a string.".to_owned(),
+            }]),
+            None => Self::from_status(r.status()),
+        }
+    }
+}
+
 impl From<QueryRejection> for ApiError {
     fn from(r: QueryRejection) -> Self {
         Self::from_status(r.status())
@@ -713,5 +749,34 @@ mod tests {
         );
         assert_eq!(e, ApiError::AlreadyDecided(FirstOutcome::Declined));
         assert_eq!(reject_repeat(Outcome::Declined).unwrap(), Outcome::Declined);
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Two {
+        a: String,
+        b: String,
+    }
+
+    /// Only a listed field is named; an unknown key (even "b: ") or bad syntax names none.
+    #[tokio::test]
+    async fn body_rejection_names_only_a_listed_field() {
+        let (ab, a): (&[&str], &[&str]) = (&["a", "b"], &["a"]);
+        for (body, list, want) in [
+            (r#"{"a":"x"}"#, ab, "validation_error b"),
+            (r#"{"a":"x","b":7}"#, ab, "validation_error b"),
+            (r#"{"a":null,"b":"y"}"#, ab, "validation_error a"),
+            (r#"{"a":"x"}"#, a, "validation_error "),
+            (r#"{"a":"x","b":"y","b: ":1}"#, ab, "validation_error "),
+            (r#"{"a":"#, ab, "bad_request "),
+        ] {
+            let req = Request::post("/").header(header::CONTENT_TYPE, "application/json");
+            let req = req.body(Body::from(body)).unwrap();
+            let r = axum::Json::<Two>::from_request(req, &()).await.unwrap_err();
+            let p = ApiError::from_json_rejection(&r, list).problem();
+            let named: Vec<_> = p.errors.into_iter().map(|f| f.field).collect();
+            assert_eq!(format!("{} {}", p.code, named.join(",")), want, "{body}");
+        }
     }
 }
