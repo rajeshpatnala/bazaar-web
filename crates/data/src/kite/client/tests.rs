@@ -10,6 +10,7 @@ use bazaar_core::config::{DataConfig, parse_str};
 
 use super::*;
 
+mod post;
 mod retry;
 mod retry_dev;
 
