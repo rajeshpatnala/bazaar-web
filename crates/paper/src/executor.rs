@@ -1110,10 +1110,10 @@ mod tests {
         assert_eq!(c.square_off.queued, vec![(new, "ABC".into(), 6)]);
         let rows = lock(&r.audit.rows).clone();
         let last = &rows[rows.len() - 1].draft;
-        assert_eq!(last.kind, "paper_order_cancelled");
+        let want = format!("{{\"id\":\"{old}\",\"reason\":\"square_off_replaced\"}}");
         assert_eq!(
-            last.payload,
-            format!("{{\"id\":\"{old}\",\"reason\":\"square_off_replaced\"}}")
+            (last.kind.as_str(), &last.payload),
+            ("paper_order_cancelled", &want)
         );
     }
 
