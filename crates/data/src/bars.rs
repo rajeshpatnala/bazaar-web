@@ -277,6 +277,11 @@ pub fn aggregate(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[path = "bars/tests/session_window.rs"]
+mod session_window;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
