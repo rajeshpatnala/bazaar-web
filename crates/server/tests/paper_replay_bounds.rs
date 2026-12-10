@@ -151,8 +151,7 @@ fn request(reason: ResetReason) -> ResetRequest {
 
 /// The refusal AC-21 adds, naming the replay rule the line would break.
 fn bound(fault: LineFault) -> AccountError {
-    let _ = fault;
-    AccountError::InvalidFill // TEMP-COMPILE-CHECK
+    AccountError::ReplayBound(fault)
 }
 
 /// (ledger lines, audit rows, session events)
