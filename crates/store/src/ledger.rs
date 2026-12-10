@@ -1120,6 +1120,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// AC-53: the bound check and the rows are one snapshot: an append racing the read gives
+    /// the lines at the bound or `OverBound`, never more lines than the bound.
+    #[tokio::test]
+    async fn all_sessions_bound_and_rows_one_snapshot_while_appends_race() {
+        let s = opened().await;
+        let fill = pair(entry(1, "charge", "-1", None));
+        for bound in (1..50).step_by(2) {
+            let (read, wrote) =
+                tokio::join!(s.ledger_all_sessions(bound), s.ledger_append_many(&fill));
+            wrote.unwrap();
+            match read.unwrap() {
+                AllSessions::Lines { lines, .. } => assert_eq!(lines.len(), bound),
+                over => assert_eq!(over, AllSessions::OverBound { session: 1 }),
+            }
+        }
+    }
+
     /// Opens each session in turn by hand: an opening line of 5 and its `opened` event.
     async fn sessions(epochs: &[i64]) -> SqliteStore {
         let s = store().await;
