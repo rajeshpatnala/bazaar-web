@@ -45,7 +45,7 @@ impl Default for ParseLimits {
     }
 }
 
-/// Failures that stop the whole parse (row-level problems are counted, not raised).
+/// Why a file was refused. No variant carries file content.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseError {
     /// Input is larger than `ParseLimits::max_bytes`.
@@ -63,21 +63,30 @@ pub enum ParseError {
     /// The header record could not be read.
     #[error("csv header could not be read")]
     Csv,
+    /// One bad row refuses the whole file. `row` counts data rows from 1, header excluded.
+    #[error("row {row} breaks the rule {reason:?}")]
+    InvalidRow { row: u64, reason: RejectReason },
 }
 
-/// Result of one parse: the clean rows and what was dropped.
+/// Result of one parse: every row of the file, bar the index rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedInstruments {
     pub instruments: Vec<Instrument>,
     pub report: CleaningReport,
+    /// Rows of segment `INDICES`, left out before validation: index rows, not tradable.
+    pub index_rows: u64,
 }
 
 type Columns = HashMap<&'static str, usize>;
 
-/// Parse and clean `bytes`. Extra columns are ignored; bad rows are counted in the report.
-/// A later row repeating an earlier `(exchange, tradingsymbol)` or instrument token is
-/// rejected as `Duplicate` (first wins). If the input does not end in a newline the last
-/// record is rejected as `Truncated`, since it may be cut inside any column. Never panics.
+/// Parse and clean `bytes`: the whole file or nothing, since the result replaces the master.
+/// Extra columns are ignored; `INDICES` rows are only counted in `index_rows`. A row repeating
+/// an earlier `(exchange, tradingsymbol)` or instrument token is `Duplicate`. If the input
+/// does not end in a newline the last record is `Truncated`, since it may be cut inside any
+/// column. Never panics.
+///
+/// # Errors
+/// [`ParseError`]; [`ParseError::InvalidRow`] names the first bad row and the rule.
 pub fn parse_instruments(
     bytes: &[u8],
     limits: &ParseLimits,
@@ -119,6 +128,7 @@ pub fn parse_instruments(
     let mut instruments = Vec::new();
     let mut report = CleaningReport::default();
     let mut rows = 0usize;
+    let mut index_rows = 0u64;
     while let Some(rec) = records.next() {
         let is_last = records.peek().is_none();
         rows += 1;
@@ -127,32 +137,30 @@ pub fn parse_instruments(
                 max: limits.max_rows,
             });
         }
-        let Ok(rec) = rec else {
-            report.reject(RejectReason::InvalidEncoding);
-            continue;
+        let refuse = |reason| ParseError::InvalidRow {
+            row: rows as u64,
+            reason,
         };
+        let rec = rec.map_err(|_| refuse(RejectReason::InvalidEncoding))?;
         if is_last && !complete {
-            report.reject(RejectReason::Truncated);
+            return Err(refuse(RejectReason::Truncated));
+        }
+        if field(&rec, &idx, "segment", limits) == Ok("INDICES") {
+            index_rows += 1;
             continue;
         }
-        match parse_row(&rec, &idx, limits) {
-            Ok(ins) => {
-                let key = (ins.exchange.clone(), ins.tradingsymbol.clone());
-                if seen_keys.contains(&key) || seen_tokens.contains(&ins.instrument_token) {
-                    report.reject(RejectReason::Duplicate);
-                    continue;
-                }
-                seen_keys.insert(key);
-                seen_tokens.insert(ins.instrument_token);
-                instruments.push(ins);
-                report.accept();
-            }
-            Err(reason) => report.reject(reason),
+        let ins = parse_row(&rec, &idx, limits).map_err(refuse)?;
+        let new_key = seen_keys.insert((ins.exchange.clone(), ins.tradingsymbol.clone()));
+        if !new_key || !seen_tokens.insert(ins.instrument_token) {
+            return Err(refuse(RejectReason::Duplicate));
         }
+        instruments.push(ins);
+        report.accept();
     }
     Ok(ParsedInstruments {
         instruments,
         report,
+        index_rows,
     })
 }
 
@@ -227,6 +235,7 @@ fn parse_row(
         DomainError::InvalidLotSize => RejectReason::NonPositiveLot,
         DomainError::InvalidExpiry => RejectReason::InvalidExpiry,
         DomainError::InvalidStrike => RejectReason::InvalidStrike,
+        DomainError::ControlCharacter { .. } => RejectReason::ControlCharacter,
         _ => RejectReason::MissingField,
     })?;
     Ok(ins)
@@ -244,11 +253,17 @@ mod tests {
     fn parse(name: &str) -> Result<ParsedInstruments, ParseError> {
         parse_instruments(&load(name), &ParseLimits::default())
     }
-    fn count(r: &CleaningReport, reason: RejectReason) -> u64 {
-        r.reasons
-            .iter()
-            .find(|(x, _)| *x == reason)
-            .map_or(0, |(_, n)| *n)
+    const HEADER: &str = "instrument_token,exchange_token,tradingsymbol,name,expiry,strike,\
+                          tick_size,lot_size,instrument_type,segment,exchange\n";
+    const GOOD: &str = "1,1,A,A,,0,0.05,1,EQ,NSE,NSE\n2,2,B,B,,0,0.05,1,EQ,NSE,NSE\n";
+    /// Two good rows, then `tail`: a bad row there is row 3.
+    fn after_good(tail: &[u8]) -> Result<ParsedInstruments, ParseError> {
+        let mut b = format!("{HEADER}{GOOD}").into_bytes();
+        b.extend_from_slice(tail);
+        parse_instruments(&b, &ParseLimits::default())
+    }
+    fn bad(row: u64, reason: RejectReason) -> ParseError {
+        ParseError::InvalidRow { row, reason }
     }
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).unwrap()
@@ -281,25 +296,64 @@ mod tests {
     }
 
     #[test]
-    fn bad_rows_are_counted_by_reason() {
-        let p = parse("instruments_bad_rows.csv").unwrap();
-        assert_eq!(p.report.accepted, 1);
-        assert_eq!(p.report.rejected, 8);
-        assert_eq!(count(&p.report, RejectReason::NonPositiveTick), 1);
-        assert_eq!(count(&p.report, RejectReason::NonPositiveLot), 1);
-        assert_eq!(count(&p.report, RejectReason::MalformedNumber), 1);
-        assert_eq!(count(&p.report, RejectReason::MalformedDate), 1);
-        assert_eq!(count(&p.report, RejectReason::InvalidExpiry), 1);
-        assert_eq!(count(&p.report, RejectReason::InvalidStrike), 1);
-        assert_eq!(count(&p.report, RejectReason::MissingField), 2);
-        assert_eq!(p.report.total(), 9);
+    fn ac94_bad_row_refuses_whole_file() {
+        use RejectReason as R;
+        let cases: [(&[u8], RejectReason); 13] = [
+            (b"3,3,C,C,,0,0,1,EQ,NSE,NSE\n", R::NonPositiveTick),
+            (b"3,3,C,C,,0,0.05,0,EQ,NSE,NSE\n", R::NonPositiveLot),
+            (b"3,3,C,C,,0,0.05,-3,EQ,NSE,NSE\n", R::NonPositiveLot),
+            (b"3,3,C,C,,0,abc,1,EQ,NSE,NSE\n", R::MalformedNumber),
+            (
+                b"3,3,C,C,31-01-2031,0,0.05,1,FUT,NFO-FUT,NFO\n",
+                R::MalformedDate,
+            ),
+            (b"3,3,C,C,,0,0.05,1,FUT,NFO-FUT,NFO\n", R::InvalidExpiry),
+            (
+                b"3,3,C,C,2031-01-29,0,0.05,1,CE,NFO-OPT,NFO\n",
+                R::InvalidStrike,
+            ),
+            (b"3,3,C,C\x1bC,,0,0.05,1,EQ,NSE,NSE\n", R::ControlCharacter),
+            (b"3,3,A,C,,0,0.05,1,EQ,NSE,NSE\n", R::Duplicate),
+            (b"1,3,C,C,,0,0.05,1,EQ,NSE,NSE\n", R::Duplicate),
+            (b"3,3,C,C,,0,0.05,1,EQ,NSE,NS", R::Truncated),
+            (b"3,3,\xff\xfe,C,,0,0.05,1,EQ,NSE,NSE\n", R::InvalidEncoding),
+            (b"3,3,C,C,,0,0.05,1,EQ,NSE,\n", R::MissingField),
+        ];
+        assert_eq!(after_good(b"").unwrap().instruments.len(), 2);
+        for (row, reason) in cases {
+            let e = after_good(row).unwrap_err();
+            assert_eq!(e, bad(3, reason));
+            assert_eq!(e.to_string(), format!("row 3 breaks the rule {reason:?}"));
+        }
     }
 
     #[test]
-    fn truncated_input_does_not_panic() {
-        let p = parse("instruments_truncated.csv").unwrap();
-        assert_eq!(p.report.accepted, 1);
-        assert_eq!(p.report.rejected, 1);
+    fn ac94_index_rows_dropped_and_counted() {
+        // Tick 0 would refuse the file under any other segment.
+        let index = b"3,3,NIFTY 50,NIFTY 50,,0,0,0,EQ,INDICES,NSE\n\
+                      4,4,NIFTY BANK,NIFTY BANK,,0,0,0,EQ,INDICES,NSE\n\
+                      5,5,C,C,,0,0.05,1,EQ,NSE,NSE\n";
+        let p = after_good(index).unwrap();
+        assert_eq!(p.index_rows, 2);
+        assert_eq!(p.report.accepted, 3);
+        let symbols: Vec<_> = p.instruments.iter().map(|i| &i.tradingsymbol).collect();
+        assert_eq!(symbols, ["A", "B", "C"]);
+        for segment in ["NFO-INDICES", "INDICES-X", "indices", ""] {
+            let row = format!("3,3,NIFTY 50,N,,0,0,0,EQ,{segment},NSE\n");
+            let e = after_good(row.as_bytes()).unwrap_err();
+            assert_eq!(e, bad(3, RejectReason::NonPositiveTick), "{segment}");
+        }
+        // A cut file is refused even when the cut row is an index row.
+        let cut = after_good(b"3,3,N,N,,0,0,0,EQ,INDICES,NSE").unwrap_err();
+        assert_eq!(cut, bad(3, RejectReason::Truncated));
+    }
+
+    #[test]
+    fn truncated_input_never_yields_a_changed_row() {
+        assert_eq!(
+            parse("instruments_truncated.csv").unwrap_err(),
+            bad(2, RejectReason::Truncated)
+        );
         let all = load("instruments_good.csv");
         let full = parse_instruments(&all, &ParseLimits::default()).unwrap();
         for n in 0..all.len() {
@@ -309,7 +363,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count(&p.report, RejectReason::Truncated), 1);
     }
 
     #[test]
@@ -353,29 +406,15 @@ mod tests {
     }
 
     #[test]
-    fn long_field_row_is_rejected_and_invalid_utf8_counted() {
+    fn long_field_refuses_the_file() {
         let l = ParseLimits {
             max_field_len: 8,
             ..ParseLimits::default()
         };
-        let p = parse_instruments(&load("instruments_good.csv"), &l).unwrap();
-        assert!(count(&p.report, RejectReason::FieldTooLong) > 0);
-        let mut b = load("instruments_good.csv");
-        b.extend_from_slice(b"9,9,\xff\xfe,N,0,,0,0.05,1,EQ,NSE,NSE\n");
-        let p = parse_instruments(&b, &ParseLimits::default()).unwrap();
-        assert_eq!(count(&p.report, RejectReason::InvalidEncoding), 1);
-    }
-
-    #[test]
-    fn duplicates_are_rejected_first_wins() {
-        let mut b = load("instruments_good.csv");
-        // same key, new token; new key, same token
-        b.extend_from_slice(b"2001,4,TESTEQ,OTHER,0,,0,0.05,1,EQ,NSE,NSE\n");
-        b.extend_from_slice(b"1001,4,NEWSYM,OTHER,0,,0,0.05,1,EQ,NSE,NSE\n");
-        let p = parse_instruments(&b, &ParseLimits::default()).unwrap();
-        assert_eq!((p.report.accepted, p.report.rejected), (5, 2));
-        assert_eq!(count(&p.report, RejectReason::Duplicate), 2);
-        assert_eq!(p.instruments[0].name, "TEST EQUITY");
+        assert_eq!(
+            parse_instruments(&load("instruments_good.csv"), &l).unwrap_err(),
+            bad(1, RejectReason::FieldTooLong)
+        );
     }
 
     #[test]
@@ -387,27 +426,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_exchange_or_type_is_missing_field() {
-        let mut b = load("instruments_good.csv");
-        b.extend_from_slice(b"2001,4,A,A,0,,0,0.05,1,EQ,NSE,\n");
-        b.extend_from_slice(b"2002,5,B,B,0,,0,0.05,1,,NSE,NSE\n");
-        let p = parse_instruments(&b, &ParseLimits::default()).unwrap();
-        assert_eq!(count(&p.report, RejectReason::MissingField), 2);
-    }
-
-    #[test]
-    fn missing_trailing_newline_rejects_last_row_cut_in_last_column() {
-        let all = load("instruments_good.csv");
-        let cut = &all[..all.len() - 2]; // "...,NSE" -> "...,NS", no newline
-        let p = parse_instruments(cut, &ParseLimits::default()).unwrap();
-        assert_eq!((p.report.accepted, p.report.rejected), (4, 1));
-        assert_eq!(count(&p.report, RejectReason::Truncated), 1);
-    }
-
-    #[test]
-    fn negative_lot_is_non_positive_not_malformed() {
-        let b = b"instrument_token,exchange_token,tradingsymbol,name,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n1,1,A,A,,0,0.05,-3,EQ,NSE,NSE\n";
-        let p = parse_instruments(b, &ParseLimits::default()).unwrap();
-        assert_eq!(count(&p.report, RejectReason::NonPositiveLot), 1);
+    fn empty_type_is_missing_field() {
+        assert_eq!(
+            after_good(b"3,3,C,C,,0,0.05,1,,NSE,NSE\n").unwrap_err(),
+            bad(3, RejectReason::MissingField)
+        );
     }
 }

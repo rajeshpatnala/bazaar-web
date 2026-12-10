@@ -11,6 +11,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
+use bazaar_core::error::DomainError;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::{InstrumentRepo, RepoError, UpsertSummary};
 use chrono::NaiveDate;
@@ -345,12 +346,32 @@ async fn refuse_nonpositive_keys(pool: &SqlitePool) -> Result<(), RepoError> {
     Ok(())
 }
 
+/// The column a row failing [`Instrument::validate`] is refused for.
+fn refused_field(e: &DomainError) -> &'static str {
+    match e {
+        DomainError::InvalidTick => "tick_size",
+        DomainError::InvalidLotSize => "lot_size",
+        DomainError::InvalidExpiry => "expiry",
+        DomainError::InvalidStrike => "strike",
+        DomainError::ControlCharacter { field } => field,
+        _ => "row",
+    }
+}
+
 impl InstrumentRepo for SqliteStore {
     async fn upsert_instruments(
         &self,
         rows: &[Instrument],
         fetched_on: NaiveDate,
     ) -> Result<UpsertSummary, RepoError> {
+        // Checked before any write: an empty or bad batch must never wipe or dirty the master.
+        if rows.is_empty() {
+            return Err(RepoError::InvalidArgument("rows"));
+        }
+        for r in rows {
+            r.validate()
+                .map_err(|e| RepoError::InvalidArgument(refused_field(&e)))?;
+        }
         let day = fmt_date(fetched_on);
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
         let latest: Option<String> =
@@ -362,6 +383,17 @@ impl InstrumentRepo for SqliteStore {
         if latest.as_deref().is_some_and(|l| l > day.as_str()) {
             return Err(RepoError::Other); // stale import: never overwrite newer rows
         }
+        // `rows` is a whole master: symbols it lacks leave it, and leave a snapshot already
+        // taken today. Earlier dated snapshots stay.
+        sqlx::query("DELETE FROM instruments")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+        sqlx::query("DELETE FROM instrument_snapshots WHERE fetched_on = ?")
+            .bind(day.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
         let mut written = 0_u64;
         for r in rows {
             bind_row(UPSERT_INSTRUMENT, r, &day)?
@@ -783,11 +815,113 @@ mod tests {
         assert!(!s.is_cash_fno("UNKNOWN").await.expect("q"));
     }
 
+    fn equity(token: u64, symbol: &str) -> Instrument {
+        let mut i = inst(symbol, symbol, Exchange::Nse, InstrumentType::Equity, None);
+        i.instrument_token = token;
+        i
+    }
+
+    /// Every stored row of the three instrument tables, as text.
+    async fn dump(s: &SqliteStore) -> Vec<String> {
+        let sql = "SELECT 'm ' || tradingsymbol || ' ' || fetched_on AS l FROM instruments \
+                   UNION ALL SELECT 's ' || tradingsymbol || ' ' || fetched_on \
+                   FROM instrument_snapshots \
+                   UNION ALL SELECT 'i ' || fetched_on || ' rows ' || row_count \
+                   FROM instrument_imports ORDER BY 1";
+        let rows = sqlx::query(sql).fetch_all(&s.pool).await.expect("dump");
+        rows.iter().map(|r| r.get("l")).collect()
+    }
+
     #[tokio::test]
-    async fn empty_upsert_is_ok() {
+    async fn a_later_import_replaces_the_master_and_keeps_the_old_snapshot() {
         let s = store().await;
-        let r = s.upsert_instruments(&[], d(2026, 1, 5)).await.expect("up");
-        assert_eq!(r.written, 0);
+        let (x, y, z) = (equity(1, "X"), equity(2, "Y"), equity(3, "Z"));
+        s.upsert_instruments(&[x, y.clone()], d(2026, 1, 5))
+            .await
+            .expect("first");
+        s.upsert_instruments(&[y.clone(), z], d(2026, 1, 6))
+            .await
+            .expect("later");
+        assert_eq!(s.get(&Exchange::Nse, "X").await.expect("g"), None);
+        let expected = [
+            "i 2026-01-05 rows 2",
+            "i 2026-01-06 rows 2",
+            "m Y 2026-01-06",
+            "m Z 2026-01-06",
+            "s X 2026-01-05",
+            "s Y 2026-01-05",
+            "s Y 2026-01-06",
+            "s Z 2026-01-06",
+        ];
+        assert_eq!(dump(&s).await, expected);
+        // A second, smaller file the same day: master, snapshot and row count agree.
+        s.upsert_instruments(&[y], d(2026, 1, 6))
+            .await
+            .expect("same day");
+        let expected = [
+            "i 2026-01-05 rows 2",
+            "i 2026-01-06 rows 1",
+            "m Y 2026-01-06",
+            "s X 2026-01-05",
+            "s Y 2026-01-05",
+            "s Y 2026-01-06",
+        ];
+        assert_eq!(dump(&s).await, expected);
+    }
+
+    #[tokio::test]
+    async fn ac94_failed_write_changes_nothing() {
+        let s = store().await;
+        s.upsert_instruments(&[equity(1, "X"), equity(2, "Y")], d(2026, 1, 5))
+            .await
+            .expect("old");
+        let before = dump(&s).await;
+        sqlx::query(
+            "CREATE TRIGGER boom BEFORE INSERT ON instrument_snapshots \
+             WHEN NEW.tradingsymbol = 'BOOM' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        .execute(&s.pool)
+        .await
+        .expect("trigger");
+        // Fails on the second row, after the deletes and the first row's writes; on the same
+        // day (which also deletes that day's snapshot) and on a later one.
+        for day in [d(2026, 1, 5), d(2026, 1, 6)] {
+            s.upsert_instruments(&[equity(3, "NEW"), equity(4, "BOOM")], day)
+                .await
+                .expect_err("write fails");
+            assert_eq!(dump(&s).await, before);
+        }
+        // An older file is refused and deletes nothing.
+        let older = s
+            .upsert_instruments(&[equity(3, "NEW")], d(2026, 1, 4))
+            .await;
+        assert_eq!(older.expect_err("older"), RepoError::Other);
+        assert_eq!(dump(&s).await, before);
+    }
+
+    #[tokio::test]
+    async fn empty_replace_is_refused_and_keeps_the_master() {
+        let s = store().await;
+        s.upsert_instruments(&[equity(1, "X")], d(2026, 1, 5))
+            .await
+            .expect("old");
+        let before = dump(&s).await;
+        for day in [d(2026, 1, 5), d(2026, 1, 6)] {
+            let e = s.upsert_instruments(&[], day).await.expect_err("empty");
+            assert_eq!(e, RepoError::InvalidArgument("rows"));
+            assert_eq!(dump(&s).await, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn unchecked_option_without_strike_is_refused_by_field() {
+        let s = store().await;
+        let expiry = Some(d(2026, 1, 29));
+        let mut r = inst("C", "C", Exchange::Nfo, InstrumentType::Call, expiry);
+        r.strike = None;
+        let e = s.upsert_instruments(&[r], d(2026, 1, 5)).await;
+        assert_eq!(e.expect_err("e"), RepoError::InvalidArgument("strike"));
+        assert_eq!(dump(&s).await, Vec::<String>::new());
     }
 
     #[tokio::test]

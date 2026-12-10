@@ -1,6 +1,6 @@
 //! LIVE slice 9a, AC-94 (SEC8): a row built as a struct literal, skipping `Instrument::new`,
 //! cannot get into the store.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::semicolon_if_nothing_returned)]
 
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::{InstrumentRepo, RepoError};

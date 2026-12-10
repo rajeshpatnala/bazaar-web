@@ -70,10 +70,14 @@ pub struct UpsertSummary {
 /// The instrument master: write once per fetch, query by data only.
 ///
 /// Rows are keyed by `(exchange, tradingsymbol)`; importing the same rows twice leaves the
-/// store identical. Each import records `fetched_on` and keeps a dated snapshot.
+/// store identical. Each import replaces the master, records `fetched_on` and keeps a dated
+/// snapshot.
 pub trait InstrumentRepo: Send + Sync {
-    /// Idempotent upsert of `rows` fetched on `fetched_on` (IST date). One transaction per
-    /// call: the caller bounds `rows` (the parser caps a master at its `max_rows`).
+    /// Replace the master with `rows`, a whole file fetched on `fetched_on` (IST date): a
+    /// symbol not in `rows` leaves the master and stays in earlier dated snapshots. Empty
+    /// `rows`, or a row failing [`Instrument::validate`], is `InvalidArgument` and nothing
+    /// changes. One transaction per call: the caller bounds `rows` (the parser caps a master
+    /// at its `max_rows`).
     fn upsert_instruments(
         &self,
         rows: &[Instrument],
