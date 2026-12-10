@@ -566,8 +566,14 @@ async fn migration_0012_adds_triggers_only_ac45() {
     // Every old object is unchanged (no rebuild, old triggers kept); only triggers are new.
     let gone: Vec<_> = before.iter().filter(|o| !after.contains(o)).collect();
     assert!(gone.is_empty(), "{gone:?}");
-    // Objects of later migrations (0014 backtest runs) are not 0012's to explain.
-    let later = |o: &String| o.contains("backtest_") || o.starts_with("version 14 ");
+    // Migrations 0013 (decision_replays) and 0014 (backtest runs) also ran on open; this
+    // test is about 0012 only.
+    let later = |o: &String| {
+        o.contains("decision_replays")
+            || o.contains("backtest_")
+            || o.starts_with("version 13 ")
+            || o.starts_with("version 14 ")
+    };
     let new = after.iter().filter(|o| !before.contains(o) && !later(o));
     let (triggers, rest): (Vec<_>, Vec<_>) = new.partition(|o| o.starts_with("trigger "));
     for table in TABLES {

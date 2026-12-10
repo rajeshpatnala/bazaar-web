@@ -8,6 +8,7 @@ use bazaar_core::ports::ApprovalDecision;
 use bazaar_execution::{
     approval::{Outcome, error_category},
     executor::ExecError,
+    pipeline::PipelineError,
     types::IntentId,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -24,8 +25,7 @@ use crate::{
 
 /// Header that makes a retried decision return the first reply.
 pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
-const KEY_MIN: usize = 8;
-const KEY_MAX: usize = 64;
+use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN};
 
 fn bad(field: &str, message: &str) -> ApiError {
     ApiError::Validation(vec![FieldError {
@@ -187,7 +187,18 @@ async fn decide(
     let cache = s.idempotency().clone();
     // Its own task: a dropped request (client gone, timeout layer) must not lose the reply.
     let task = tokio::spawn(async move {
-        let out = pipeline.decide(id, decision, &sess.actor).await?;
+        let out = match pipeline.decide(id, decision, &sess.actor).await {
+            Ok(out) => out,
+            // The actor took the decision, then died: it may have been sent. Never "nothing was
+            // done"; remembered so a retry with the key does not look like a fresh decision.
+            Err(PipelineError::ReplyLost) => {
+                tracing::error!(intent = %id, "pipeline stopped after it took the decision");
+                let reply = Err(ApiError::DecisionUnconfirmed);
+                cache.put(key, approve, reply.clone());
+                return reply;
+            }
+            Err(e) => return Err(e.into()),
+        };
         let (reply, remember) = finish(out);
         if remember {
             cache.put(key, approve, reply.clone());
@@ -212,6 +223,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::error::FirstOutcome;
 
     #[test]
     fn storage_failure_is_retryable_503_and_unknown_intent_is_404() {
@@ -225,7 +237,7 @@ mod tests {
         );
         assert_eq!(
             finish(Outcome::AlreadyDecided(Box::new(Outcome::Declined))),
-            (Err(ApiError::AlreadyDecided), false)
+            (Err(ApiError::AlreadyDecided(FirstOutcome::Declined)), false)
         );
     }
 

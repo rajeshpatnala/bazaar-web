@@ -60,7 +60,7 @@ pub(crate) fn migrator_through(version: i64) -> Migrator {
 }
 
 fn migrations() -> Vec<Migration> {
-    vec![
+    let mut list = vec![
         Migration::new(
             1,
             Cow::Borrowed("instruments"),
@@ -147,6 +147,21 @@ fn migrations() -> Vec<Migration> {
             SqlStr::from_static(include_str!(
                 "../migrations/0012_append_only_no_replace.sql"
             )),
+            false,
+        ),
+    ];
+    list.extend(migrations_from_13());
+    list
+}
+
+/// Split from [`migrations`] only to keep each function short.
+fn migrations_from_13() -> Vec<Migration> {
+    vec![
+        Migration::new(
+            13,
+            Cow::Borrowed("decision_replays"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0013_decision_replays.sql")),
             false,
         ),
         Migration::new(

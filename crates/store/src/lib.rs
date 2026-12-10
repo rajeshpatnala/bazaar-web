@@ -10,6 +10,7 @@ mod audit;
 mod audit_tests;
 mod backtest_runs;
 mod candles;
+mod decision_replays;
 mod duck;
 mod killswitch;
 mod ledger;
