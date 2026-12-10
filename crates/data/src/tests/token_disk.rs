@@ -196,12 +196,21 @@ impl Ops for FailSyncOf {
     }
 }
 
-/// Every new directory's parent is synced; on a retry the token directory and its parent are too.
+#[test]
+fn save_missing_parent_dir_returns_io() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("a/secrets");
+    let failure = disk::save(&dir, NEW, &RealOps).unwrap_err();
+    assert_eq!(failure.rule, Rule::Io);
+    assert!(!present(&tmp.path().join("a")), "parent was created");
+}
+
+/// The token directory and its parent are synced on every save: when made, and on a retry.
 #[test]
 fn ac48_failed_parent_fsync_is_error() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("a/secrets");
-    for synced in [tmp.path(), &tmp.path().join("a"), &dir] {
+    let dir = tmp.path().join("secrets");
+    for synced in [tmp.path(), tmp.path(), &dir] {
         let failure = disk::save(&dir, NEW, &FailSyncOf(synced.into())).unwrap_err();
         assert_eq!(failure.rule, Rule::Io, "{synced:?}");
     }

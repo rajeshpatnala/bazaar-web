@@ -80,11 +80,10 @@ mod disk {
     /// Temp file born 0600, write, fsync, rename over the token, fsync the directory.
     pub(super) fn save(dir: &Path, body: &[u8], ops: &dyn Ops) -> Result<(), SaveFailure> {
         let full = std::path::absolute(dir).map_err(|_| Rule::Io)?;
-        let missing = full.ancestors().take_while(|d| !d.exists()).count();
         match sys::check_dir(dir) {
             Err(Rule::Missing) => {
+                // Only this directory: a missing parent is refused.
                 DirBuilder::new()
-                    .recursive(true)
                     .mode(0o700)
                     .create(dir)
                     .map_err(|_| Rule::Io)?;
@@ -107,8 +106,8 @@ mod disk {
             });
         }
         // The new token is in place; a failure here still means "not saved" to the caller.
-        // The parent is synced every time (a retry must not skip it), higher ones when created.
-        for synced in full.ancestors().take(missing.max(1) + 1) {
+        // The parent is synced every time, so a retry cannot skip it.
+        for synced in full.ancestors().take(2) {
             ops.sync_dir(synced).map_err(|_| Rule::Io)?;
         }
         Ok(())
