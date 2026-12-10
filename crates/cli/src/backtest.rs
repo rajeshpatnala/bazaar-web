@@ -73,8 +73,8 @@ impl Assembly {
         self.symbols.get(symbol).map(|s| &s.history)
     }
 
-    /// `Approximate` when any symbol's history was widened (paper only, P3), else `AsOf`. Set
-    /// only here, from what [`assemble`] did.
+    /// `Approximate` when any symbol's history was widened, else `AsOf`: paper only (P3),
+    /// enforced by slice 17a3 (AC-83). Set only here, from what [`assemble`] did.
     #[must_use]
     pub fn instrument_basis(&self) -> InstrumentBasis {
         if self.symbols.values().any(|s| s.widened_from.is_some()) {
