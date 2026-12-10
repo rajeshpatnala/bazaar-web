@@ -34,7 +34,7 @@ const trimmed = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu
 
 /** The stored reason, unescaped. `null` means released. */
 let engagedFor: string | null = null;
-let engages = 0; // `engage_count` is the load time (a reload makes old values stale), then this
+let engages = 0; // `engage_count`: load time (a reload makes old ones stale), then this
 const engageCount = () => `${new Date(startedAt).toISOString()}.${engages}`;
 
 export const demoKillSwitch = (): S["KillSwitchDto"] => ({
@@ -58,7 +58,7 @@ const badSyntax = () => refuse(400, "bad_request", "The request could not be par
 const invalid = (errors: S["FieldError"][] = []) =>
   refuse(422, "validation_error", "One or more fields are invalid.", errors);
 
-/** The text fields of a body with exactly those keys, or the refusal (never echoing what was sent). */
+/** The text fields of a body with exactly those keys, or the refusal (never echoing input). */
 function fields<K extends string>(raw: string, names: readonly K[], named: boolean): Record<K, string> | KillAnswer {
   let body: unknown;
   try {

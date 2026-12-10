@@ -232,7 +232,6 @@ impl ApiError {
             }
             Self::AlreadyDecided => "This approval was already decided; nothing was sent again.",
             Self::KillSwitchEngaged => "The kill switch is engaged. Nothing was sent.",
-            // What happened, never why (AC-432).
             Self::KillSwitchChanged => {
                 "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged."
             }
@@ -338,14 +337,13 @@ impl From<JsonRejection> for ApiError {
     }
 }
 impl ApiError {
-    /// A missing or wrong-type field of `fields` (declared names, never sent text) is a 422 naming
-    /// it; anything else maps by status.
+    /// 422 naming a missing or wrong-type field of `fields` (never sent text); else by status.
     #[must_use]
     pub fn from_json_rejection(r: &JsonRejection, fields: &[&'static str]) -> Self {
         let named = match r {
             JsonRejection::JsonDataError(_) => {
                 let text = r.body_text();
-                // An unknown key is shown as a path too, so a key like "phrase: " could pose as a field.
+                // An unknown key shows as a path too: "phrase: " could pose as a field.
                 let unknown = text.contains("unknown field");
                 let text = if unknown { "" } else { text.as_str() };
                 text.split_once("target type: ").and_then(|(_, rest)| {

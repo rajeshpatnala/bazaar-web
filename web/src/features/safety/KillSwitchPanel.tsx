@@ -52,7 +52,7 @@ export function KillSwitchPanel() {
   // Where focus goes when the confirm closes with no dialog under it, however it was opened (some browsers do not focus
   // a clicked button). A disabled button cannot take focus, and neither can the box-less section: then the bar does.
   const stopButton = () => bar.current?.querySelector<HTMLElement>(".safety-stop:enabled") ?? bar.current;
-  // Open when not null; it keeps the reason and the engage count that were read when the dialog opened.
+  // Open when not null; it keeps the reason and engage count read when the dialog opened.
   const [releasing, setReleasing] = useState<null | { reason: string | null; count: string }>(null);
   const { query, state, badge, readAt } = useKillSwitchView();
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;

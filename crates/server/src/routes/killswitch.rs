@@ -1,5 +1,5 @@
 //! `GET /api/v1/killswitch`, `POST /api/v1/killswitch/engage` and `/release`. Writes go only
-//! through the `PipelineHandle` (`set_kill_switch`, `release_if`; never the repo); the actor is the session's, never
+//! through the `PipelineHandle` (never the repo); the actor is the session's, never
 //! the body's. Reason, actor and phrase are capped at 500 bytes (422 `TooLong`, nothing written);
 //! a wrong, empty or short phrase is 403 and writes nothing. Reads fail closed: an unreadable
 //! state is reported engaged (see `KillSwitchDto`). The kill switch never places an order.
@@ -78,9 +78,8 @@ async fn engage(
     current(&s).await
 }
 
-/// Release with the typed phrase and the `engage_count` the dialog showed: a bad body is 422, a
-/// wrong phrase 403, then a stale count 409 (`release_if`); a refusal or a failed audit write
-/// (503) leaves the switch engaged.
+/// Release with the typed phrase and the dialog's `engage_count`: bad body 422, wrong phrase 403,
+/// stale count 409; a refusal or failed audit write (503) leaves the switch engaged.
 #[utoipa::path(post, path = "/killswitch/release", tag = "killswitch",
     request_body = ReleaseRequestDto,
     responses(
@@ -97,7 +96,7 @@ async fn release(
     body: Result<Json<ReleaseRequestDto>, JsonRejection>,
 ) -> Result<Json<KillSwitchDto>, ApiError> {
     let Json(body) =
-        body.map_err(|r| ApiError::from_json_rejection(&r, ReleaseRequestDto::FIELDS))?;
+        body.map_err(|r| ApiError::from_json_rejection(&r, &["phrase", "engage_count"]))?;
     s.kill_switch()?;
     s.pipeline()?
         .release_if(&body.engage_count, &sess.actor, &body.phrase)

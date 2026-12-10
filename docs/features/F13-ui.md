@@ -106,4 +106,4 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - 2026-11-28: LIVE plan slice 44 part a (optional engage reason).
 - 2026-11-28: LIVE plan slice 44 part b1 (stale kill switch reading and unreachable alert).
 - 2026-12-07: LIVE plan slice 43a (server kill-switch engage count, SEC-208-1 log line).
-- 2026-12-10: LIVE plan slice 43b (release checks the engage count; route, UI, demo). Done: RISK-196-1/4, RISK-262-1/2/3, SEC-262-3, CR-262-1, RISK-231-3, RISK-231-5.
+- 2026-12-10: LIVE plan slice 43b (release checks the engage count). Done: RISK-196-1/4, RISK-262-1/2/3, SEC-262-3, CR-262-1, RISK-231-3/5.
