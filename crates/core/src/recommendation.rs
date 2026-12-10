@@ -116,7 +116,11 @@ pub enum SnapshotError {
 /// characters and the Unicode line and paragraph separators.
 fn is_hidden(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}')
-        || matches!(c, '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        || matches!(
+            c,
+            '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}'
+        )
+        || matches!(c, '\u{E0000}'..='\u{E007F}')
 }
 
 fn text_ok(s: &str, max: usize) -> bool {
