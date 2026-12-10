@@ -18,11 +18,7 @@ use bazaar_core::{
     config::{RiskConfig, parse_str},
     ports::{ApprovalDecision, RepoError},
 };
-use bazaar_execution::{
-    executor::ExecError,
-    pipeline::GateOutcome,
-    types::IntentId,
-};
+use bazaar_execution::{executor::ExecError, pipeline::GateOutcome, types::IntentId};
 use bazaar_server::state::IDEMPOTENCY_CAP;
 use common::{ORIGIN, body_bytes};
 use replay_rig::*;
