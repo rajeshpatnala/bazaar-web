@@ -241,6 +241,11 @@ export interface components {
         };
         /** @description `GET /api/v1/killswitch`. */
         KillSwitchDto: {
+            /**
+             * @description Opaque string (boot id and engage count); changes on every engage, also a repeat one, and
+             *     never matches a value from before a restart. Only passed back, never parsed.
+             */
+            engage_count: string;
             /** @description True when engaged, or when the state could not be read (fail closed). */
             engaged: boolean;
             /** @description True when the pipeline's in-process latch is set (an engage whose save failed shows here). */

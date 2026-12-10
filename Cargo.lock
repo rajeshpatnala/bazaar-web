@@ -557,6 +557,7 @@ dependencies = [
  "bazaar-risk",
  "chrono",
  "chrono-tz",
+ "getrandom 0.4.3",
  "proptest",
  "rust_decimal",
  "serde_json",
@@ -564,6 +565,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
