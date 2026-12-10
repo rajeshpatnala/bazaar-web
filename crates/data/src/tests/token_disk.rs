@@ -172,6 +172,8 @@ fn ac48_clear_removes_only_token() {
     assert_eq!(disk::clear(&dir, &RealOps), Ok(()));
     assert!(!present(&dir.join(TOKEN_FILE)));
     assert_eq!(fs::read(&other).unwrap(), b"other-bytes");
+    fs::create_dir(dir.join(TOKEN_FILE)).unwrap();
+    assert_eq!(disk::clear(&dir, &RealOps), Err(Rule::Io));
 }
 
 #[test]
