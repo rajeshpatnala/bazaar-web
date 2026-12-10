@@ -103,8 +103,8 @@ impl ChargeSource for Charge {
 /// Allows a reset, having judged the ledger tail it is given.
 struct AllowAt(u64);
 impl ResetGuard for AllowAt {
-    async fn check(&self) -> Result<u64, ResetRule> {
-        Ok(self.0)
+    fn check(&self) -> impl Future<Output = Result<u64, ResetRule>> + Send {
+        std::future::ready(Ok(self.0))
     }
 }
 

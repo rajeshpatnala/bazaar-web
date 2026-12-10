@@ -1454,7 +1454,7 @@ mod tests {
     }
 
     /// RG-11 / TL (3): the book holds 10 but the ledger pool only 4, so replay refuses the
-    /// square-off sell (SellAboveHeld): refused, audited as replay_bound, kept with the alarm.
+    /// square-off sell (`SellAboveHeld`): refused, audited as `replay_bound`, kept with the alarm.
     #[tokio::test]
     async fn auto_square_off_refused_when_sell_passes_the_ledger_pool() {
         let r = rig("100000").await;
