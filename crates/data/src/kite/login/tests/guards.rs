@@ -26,6 +26,14 @@ fn login_url_off_the_zerodha_domain_is_refused_even_if_allowlisted() {
     }
 }
 
+#[test]
+fn login_url_on_a_zerodha_host_off_the_allowlist_is_refused() {
+    let mut config = cfg("http://127.0.0.1:9");
+    config.login_url = "https://other.zerodha.com/connect/login".to_owned();
+    let got = build(&config, &FakeStore::default(), &FakeClock::at(morning()));
+    assert_eq!(got.err(), Some(LoginError::BadLoginUrl));
+}
+
 #[tokio::test]
 async fn ac64_reply_across_cutoff_gains_no_day() {
     let rig = rig_with(ok_response().set_delay(Duration::from_millis(500))).await;
