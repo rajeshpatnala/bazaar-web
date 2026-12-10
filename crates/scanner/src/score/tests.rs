@@ -122,6 +122,14 @@ impl EvidenceSource for FakeEvidence {
         self.asked.lock().unwrap().push(as_of);
         self.wide.clone()
     }
+    fn run_evidence(
+        &self,
+        _: &str,
+        _: u64,
+        _: DateTime<Tz>,
+    ) -> Option<bazaar_core::evidence::RunEvidence> {
+        None
+    }
 }
 
 #[derive(Default)]
