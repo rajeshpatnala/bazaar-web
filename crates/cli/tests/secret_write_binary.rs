@@ -60,16 +60,14 @@ fn run(tmp: &tempfile::TempDir, args: &[&str]) -> Output {
     let pid = child.id().to_string();
     let (done, finished) = mpsc::channel();
     std::thread::spawn(move || done.send(child.wait_with_output()));
-    match finished.recv_timeout(Duration::from_secs(20)) {
-        Ok(output) => output.unwrap(),
-        Err(_) => {
-            Command::new("/bin/kill")
-                .args(["-KILL", &pid])
-                .status()
-                .unwrap();
-            panic!("the command waited for input instead of refusing: {args:?}");
-        }
-    }
+    let Ok(output) = finished.recv_timeout(Duration::from_secs(20)) else {
+        Command::new("/bin/kill")
+            .args(["-KILL", &pid])
+            .status()
+            .unwrap();
+        panic!("the command waited for input instead of refusing: {args:?}");
+    };
+    output.unwrap()
 }
 
 /// Non-zero exit, the sentinel on neither stream, and only the seeded file, unchanged.
