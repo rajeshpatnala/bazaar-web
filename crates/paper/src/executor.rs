@@ -31,6 +31,9 @@ use crate::fill::{
 use crate::restore::Restored;
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 
+/// Refusal reason of a restore seed after startup (RISK-312-3).
+pub const SEED_AFTER_START: &str = "restore seed after startup";
+
 /// Instrument master lookup (lot, tick, freeze, segment).
 pub trait SpecSource: Send + Sync {
     fn spec(&self, symbol: &str) -> Option<InstrumentSpec>;
@@ -131,10 +134,23 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
     /// Startup only, before the pipeline runs (AC-11, AC-57): the book's positions become the
     /// restored ones (replaced, never added to) and each MIS symbol held since an earlier IST
     /// day is carried, so it is due at once and alarms until flat. A held symbol without a spec
-    /// is kept; returns how many there are (an MIS one alarms through its square-off).
-    pub fn seed_positions(&self, restored: &Restored) -> usize {
+    /// is kept; returns how many there are. Until 3b (AC-55) only an MIS one alarms, when its
+    /// square-off fails: at once if held since an earlier day, from the square-off time if held
+    /// since today; a CNC one is silent.
+    ///
+    /// # Errors
+    /// `InvalidInput(SEED_AFTER_START)`, nothing changed, once the book holds a position or a
+    /// working order or the square-off has seen a clock call (RISK-312-3).
+    pub fn seed_positions(&self, restored: &Restored) -> Result<usize, ExecError> {
         let today = self.clock.now_ist().date_naive();
         let mut book = lock(&self.book);
+        let mut square = lock(&self.square);
+        let open = [Product::Mis, Product::Cnc, Product::Nrml]
+            .into_iter()
+            .any(|p| !book.open_positions(p).is_empty());
+        if open || !book.orders.is_empty() || square.started() {
+            return Err(ExecError::InvalidInput(SEED_AFTER_START));
+        }
         book.set_positions(restored.held());
         let mut missing = 0;
         for (symbol, _, _) in restored.held() {
@@ -144,8 +160,8 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
                 missing += 1;
             }
         }
-        lock(&self.square).seed_mis_since(restored.mis_since(), today, &book);
-        missing
+        square.seed_mis_since(restored.mis_since(), today, &book);
+        Ok(missing)
     }
 
     /// Number of orders still working.
@@ -869,7 +885,7 @@ mod tests {
         }
         let lines = r.ledger.current_epoch().await.unwrap();
         let restored = crate::restore::restore(&lines, 1, at(10, 0, 0).date_naive()).unwrap();
-        let missing = r.ex.seed_positions(&restored);
+        let missing = r.ex.seed_positions(&restored).unwrap();
         (r, restored, missing)
     }
 
@@ -878,12 +894,34 @@ mod tests {
     #[tokio::test]
     async fn restore_seed_is_startup_only_and_not_additive() {
         let buys = [("ABC", Product::Cnc, 10, 1), ("GONE", Product::Mis, 2, 1)];
-        let (r, restored, missing) = restored_rig(&buys).await;
+        let (r, _, missing) = restored_rig(&buys).await;
         assert_eq!(missing, 1);
-        assert_eq!(r.ex.seed_positions(&restored), 1);
         assert_eq!(r.ex.position("ABC", Product::Cnc), 10);
         assert_eq!(r.ex.position("GONE", Product::Mis), 2);
         assert_eq!(r.ex.working_count(), 0);
+    }
+
+    /// RISK-312-3: a seed after startup is refused, book untouched: the book holds positions, a
+    /// working order, or the square-off has seen a clock call.
+    #[tokio::test]
+    async fn restore_seed_after_startup_is_refused() {
+        let refused = Err(ExecError::InvalidInput(SEED_AFTER_START));
+        let (r, restored, _) = restored_rig(&[("ABC", Product::Cnc, 10, 1)]).await;
+        assert_eq!(r.ex.seed_positions(&restored), refused);
+        assert_eq!(r.ex.position("ABC", Product::Cnc), 10);
+        let flat = |r: &Rig| {
+            let lines = lock(&r.ledger.epochs)[0].clone();
+            crate::restore::restore(&lines, 1, at(10, 0, 0).date_naive()).unwrap()
+        };
+        let r = rig("100000").await;
+        r.ex.on_clock().await;
+        assert_eq!(r.ex.seed_positions(&flat(&r)), refused);
+        let r = rig("100000").await;
+        tick_at(&r, "100", 1000, 0).await; // reference price only, no clock call
+        let buy = intent(1, Side::Buy, 10, OrderKind::Market, Product::Cnc);
+        r.ex.accept(&buy).await.unwrap();
+        assert_eq!(r.ex.seed_positions(&flat(&r)), refused);
+        assert_eq!(r.ex.working_count(), 1);
     }
 
     /// AC-25, AC-57: of two restored MIS symbols, only the one held since an earlier IST day is

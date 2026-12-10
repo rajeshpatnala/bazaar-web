@@ -128,6 +128,11 @@ impl SquareOff {
         }
     }
 
+    /// True once a clock call or a seed has set the last date seen.
+    pub(crate) const fn started(&self) -> bool {
+        self.last_seen.is_some()
+    }
+
     /// Startup restore only (AC-57): each restored MIS symbol held since a date before `today` is
     /// carried, so it is queued on the first clock call and stays overdue until flat; one held
     /// since `today` is not (it waits for the square-off time). Per symbol, never the earliest

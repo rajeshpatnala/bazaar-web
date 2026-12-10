@@ -473,9 +473,12 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         square_off,
     ));
     // Before `reload()` and the bind: the only place positions enter the book.
-    let without_spec = paper.seed_positions(&restored);
+    let without_spec =
+        (paper.seed_positions(&restored)).map_err(|e| StartError::Paper(e.to_string()))?;
     if without_spec > 0 {
-        // A count only, no symbol text; an MIS one also alarms through its square-off (AC-55).
+        // A count only, no symbol text. Until 3b (AC-55) only an MIS one alarms, when its
+        // square-off fails: at once if held since an earlier day, from the square-off time if
+        // held since today; a CNC one is silent.
         tracing::warn!(
             count = without_spec,
             "restored paper positions without an instrument spec are kept"
