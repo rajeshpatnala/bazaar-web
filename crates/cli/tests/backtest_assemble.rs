@@ -1,5 +1,5 @@
 //! F9E-evidence slice 15a1: what the run assembler reads and refuses
-//! (AC-14, AC-19, AC-43, AC-44). Widening and the non-equity check are slice 15a2.
+//! (AC-14, AC-19, AC-43, AC-44, AC-80). Widening and the non-equity check are slice 15a2.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod backtest_support;
@@ -9,7 +9,9 @@ use bazaar_backtest::BacktestError;
 use bazaar_cli::backtest::{AssembleError, SourceKind};
 use bazaar_core::calendar::CalendarError;
 use bazaar_core::candle::{Candle, Interval};
+use bazaar_core::instrument::Exchange;
 use bazaar_core::ports::RepoError;
+use chrono::TimeZone;
 
 fn assert_gap(e: &AssembleError, symbol: &str, day: chrono::NaiveDate) {
     assert!(
@@ -97,6 +99,83 @@ async fn ac14_date_the_calendar_does_not_cover_is_refused_not_skipped() {
             "{e:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------- AC-80: bars on closed days
+
+/// An adjusted daily bar on a day the market was closed (the calendar has no close time for it).
+fn store_closed_day_bar(w: &mut World, symbol: &str, day: chrono::NaiveDate) {
+    let close = chrono_tz::Asia::Kolkata
+        .from_local_datetime(&day.and_hms_opt(15, 30, 0).unwrap())
+        .unwrap();
+    let bar = Candle::new(close, Interval::Day, FLAT.map(d), 1000, true).unwrap();
+    let bars = w.candles.bars.get_mut(symbol).unwrap();
+    bars.push(bar);
+    bars.sort_by_key(Candle::close_time);
+}
+
+fn assert_closed_day(e: &AssembleError, symbol: &str, day: chrono::NaiveDate) {
+    assert!(
+        matches!(e, AssembleError::NonTradingDayBar { symbol: s, date }
+            if s == symbol && *date == day),
+        "expected the bar on closed day {day} refused for {symbol}, got {e:?}"
+    );
+}
+
+#[tokio::test]
+async fn ac14_a_bar_on_a_weekend_or_holiday_is_refused_naming_the_date() {
+    // A Saturday, and a calendar.toml holiday that falls on a Tuesday.
+    for day in [date(2026, 11, 28), date(2026, 11, 24)] {
+        let mut w = World::one();
+        store_closed_day_bar(&mut w, "ABC", day);
+        assert_closed_day(&w.refused(&request(&["ABC"])).await, "ABC", day);
+    }
+
+    // Sunday 2026-11-08: Muhurat, with no `[[special_session]]` row, so closed.
+    let (a, b) = (date(2026, 11, 2), date(2026, 11, 18));
+    let muhurat = date(2026, 11, 8);
+    let mut w = World::with_config(temp_config());
+    w.add_over("ABC", a, b);
+    store_closed_day_bar(&mut w, "ABC", muhurat);
+    let e = w.refused(&request_over(&["ABC"], a, b)).await;
+    assert_closed_day(&e, "ABC", muhurat);
+
+    // Two such bars, in the second symbol only: the whole run fails, naming the first.
+    let mut w = World::one();
+    w.add("XYZ");
+    store_closed_day_bar(&mut w, "XYZ", date(2026, 12, 5));
+    store_closed_day_bar(&mut w, "XYZ", date(2026, 11, 29));
+    let e = w.refused(&request(&["ABC", "XYZ"])).await;
+    assert_closed_day(&e, "XYZ", date(2026, 11, 29));
+}
+
+// ---------------------------------------------------------------- calendar config
+
+#[tokio::test]
+async fn assemble_refuses_missing_or_invalid_calendar_config() {
+    let assert_config = |e: AssembleError| {
+        assert!(
+            matches!(&e, AssembleError::Config(m) if m.contains("calendar.toml")),
+            "expected a config refusal naming calendar.toml, got {e:?}"
+        );
+    };
+
+    // Missing.
+    let w = World::one();
+    std::fs::remove_file(w.config.path().join("calendar.toml")).unwrap();
+    assert_config(w.refused(&request(&["ABC"])).await);
+    untouched(&w);
+
+    // Valid TOML that the loader's checks reject.
+    let w = World::one();
+    edit(
+        w.config.path(),
+        "calendar.toml",
+        "schema_version = 1",
+        "schema_version = 999",
+    );
+    assert_config(w.refused(&request(&["ABC"])).await);
+    untouched(&w);
 }
 
 // ---------------------------------------------------------------- reads stay inside the range
@@ -356,6 +435,18 @@ async fn ac43_a_broken_store_bar_is_refused() {
 }
 
 // ---------------------------------------------------------------- AC-44: range and universe
+
+#[tokio::test]
+async fn an_exchange_without_cash_equity_is_refused_naming_exchange() {
+    let w = World::one();
+    let mut req = request(&["ABC"]);
+    req.exchange = Exchange::Nfo;
+    assert_field(&w.refused(&req).await, "exchange");
+    untouched(&w);
+    // The other cash-equity exchange is not refused.
+    req.exchange = Exchange::Bse;
+    w.ok(&req).await;
+}
 
 #[tokio::test]
 async fn assemble_refuses_empty_or_inverted_range() {
