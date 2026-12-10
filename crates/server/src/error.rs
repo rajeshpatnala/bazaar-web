@@ -128,10 +128,10 @@ impl ApiError {
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Validation(_) | Self::InsufficientFunds => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::AlreadyDecided
-            | Self::KillSwitchEngaged
-            | Self::KillSwitchChanged
-            | Self::BreakerTripped => StatusCode::CONFLICT,
+            Self::AlreadyDecided | Self::KillSwitchEngaged | Self::BreakerTripped => {
+                StatusCode::CONFLICT
+            }
+            Self::KillSwitchChanged => StatusCode::CONFLICT,
             Self::PipelineClosed
             | Self::PipelineStopped
             | Self::KillSwitchNotSaved

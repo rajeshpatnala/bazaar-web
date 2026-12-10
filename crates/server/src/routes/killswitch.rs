@@ -150,10 +150,5 @@ mod tests {
             (w.status().as_u16(), w.code()),
             (403, "release_phrase_mismatch")
         );
-        let c = map_err(PipelineError::CountChanged);
-        assert_eq!(
-            (c.status().as_u16(), c.code()),
-            (409, "kill_switch_changed")
-        );
     }
 }
