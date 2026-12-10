@@ -44,12 +44,15 @@ fn count_changed_is_409_kill_switch_changed() {
     }
 }
 
+/// One refused body: (body, listed fields, status, code, named fields).
+type Case<'a> = (&'a str, &'a [&'a str], u16, &'a str, &'a [&'a str]);
+
 /// AC-437: sent text is never echoed, whichever way the body is refused.
 #[tokio::test]
 async fn body_rejection_never_echoes_sent_text() {
     let both: &[&str] = &["phrase", "count"];
     let phrase_only: &[&str] = &["phrase"];
-    let cases: [(&str, &[&str], u16, &str, &[&str]); 6] = [
+    let cases: [Case<'_>; 6] = [
         // unknown key
         (
             r#"{"phrase":"x","count":1,"ZZSECRET":1}"#,
