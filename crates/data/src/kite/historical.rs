@@ -173,6 +173,6 @@ const fn wire_name(interval: Interval) -> &'static str {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "historical/tests/units.rs"]
 mod units;
