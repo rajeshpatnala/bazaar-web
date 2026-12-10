@@ -177,6 +177,13 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Known limits: someone who can write the database file can still drop a trigger; an explicit huge ledger or approval id would use up the id sequence (appends then fail).
 - Forward only: a build without 0012 refuses to open an upgraded database.
 
+## BZ-F10-S10 slice 2d (replay bounds at write, AC-21/22)
+- `PaperAccount` writes no line `replay_pools` would refuse: a fill's charge and trade legs, the pool they make, and an opening are replayed with the active session's lines before any write. A refusal is `AccountError::ReplayBound(LineFault)` (fixed text, no amount, symbol or actor); the executor maps it to `InvalidInput` and audits it as `replay_bound`. The bounds are only `cost_pool::replay`'s own (no copy in the account; a source scan test checks it).
+- One `current_epoch` read per check, under the account lock; bounds are checked before funds.
+- If the active session's stored lines do not replay, every fill is refused (buy, sell and square-off) as `Ledger(Corrupt)`; a square-off then stays in the book with the alarm and one `auto_square_off_failed` row (`ledger_error`).
+- A sell above the ledger pool while the book allows it is refused (`Pool(SellAboveHeld)`): unreachable while book and ledger move together.
+- Store: stored amount text is read exactly (`-?digits[.digits]`, at most 28 digits, round-trips through `Decimal::to_string`), else `Corrupt`, never rounded; `check()` refuses a zero or positive charge or buy and a zero or negative sell (`Other`) before the transaction.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
@@ -198,7 +205,8 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - BZ-F10-S10 slice 8 (P18, AC-42): extend the session events read-time check (`opened`: done in slice 2b) to the switch audit kind and accept `resumed` only after an earlier `opened`.
 - BZ-F10-S10 slice 2e (RG-217-1, SEC-217-1, CR-217-2), DONE in 2e: append-only tables accept INSERT OR REPLACE; AC-45, before the first production fill
 - BZ-F10-S10 slice 2c tests, TL-4 (risk-guardian kind whitelist): the 0011 insert trigger does not refuse a kind outside opening, charge, buy, sell on a raw INSERT (the store append path refuses it in 2c2 by AC-49): defer: slice 2e (unknown_kind_cannot_dodge_fill_rule). DONE in 2e.
-- BZ-F10-S10 slice 2c tests, TL-5 (risk-guardian amount sign): account and store `check()` do not refuse a zero/positive buy, zero/negative sell or non-negative charge at write: defer: slice 2d (fill_amount_sign_refused_before_append)
+- BZ-F10-S10 slice 2c tests, TL-5 (risk-guardian amount sign): account and store `check()` do not refuse a zero/positive buy, zero/negative sell or non-negative charge at write: defer: slice 2d (fill_amount_sign_refused_before_append). DONE in 2d: store `check()` refuses them (`Other`) before the transaction; the account writes only lines replay accepts.
+- BZ-F10-S10 2d tests D3 (risk-guardian): a full exit whose sell leg passes MAX_LINE_AMOUNT is unwritable, so a pool built from several buys could in theory be stranded (needs about Rs 1e11 of paper gains): defer: slice 3 (exit_near_replay_cap_never_strands_position)
 - BZ-F10-S10 slice 2c tests, TL-5 (trigger part): the insert trigger does not refuse a wrong-sign amount on a raw INSERT: defer: slice 2e (fill_amount_sign_refused_by_trigger). DONE in 2e.
 - BZ-F10-S10 slice 2c2, RISK-272-2 (part of the item above): `charges()` in `crates/cli/tests/reset_guard.rs` raw-INSERTs lone `charge` lines (`ref_id` NULL) with positive amounts (+1 per line in `opened()`, +3,000 in the reset-guard test) that no append path can write. When the sign trigger lands, rewrite them as realistic fills (gains as `sell` pairs with charge <= 0, losses as charges or buys); never loosen the trigger for a test: defer: slice 2e (fill_amount_sign_refused_by_trigger) DONE: `charges()` is gone; the reset-guard tests write closed round trips as [charge, trade] pairs.
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.

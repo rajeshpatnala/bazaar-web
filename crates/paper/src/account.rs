@@ -2,7 +2,8 @@
 //! current epoch; nothing but the ledger is stored. Every fill debits a charge obtained from a
 //! [`ChargeSource`] (no rates live here). Cash never goes negative: a fill the cash cannot cover
 //! is refused and leaves the ledger untouched. A sell above the held quantity is refused (no
-//! cash from nothing). MIS/NRML margin and intraday shorting are the caller's concern (slice 5,
+//! cash from nothing). No line is written that [`replay_pools`] would refuse: a fill or opening
+//! over a replay bound is refused before it reaches the store (`ReplayBound`). MIS/NRML margin and intraday shorting are the caller's concern (slice 5,
 //! `MarginSource`); this account covers cash only.
 //!
 //! Single-writer rule: exactly one [`PaperAccount`] may exist per ledger. Its internal lock
@@ -21,6 +22,8 @@ use bazaar_core::ports::{
     PaperLedgerRepo, RepoError, SourceError,
 };
 use bazaar_execution::audit::chain_hash;
+
+use crate::cost_pool::replay::{LineFault, ReplayLine, replay_pools};
 
 /// Ledger entry kinds; stored as their `as_str` label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +196,9 @@ pub enum AccountError {
     NotOpened,
     #[error("ledger: {0}")]
     Ledger(RepoError),
+    /// Replay would refuse the line (a fill leg, the resulting pool or an opening).
+    #[error("over a ledger replay bound: {0}")]
+    ReplayBound(LineFault),
 }
 
 impl From<RepoError> for AccountError {
@@ -225,6 +231,21 @@ pub fn replay(entries: &[LedgerEntry]) -> Result<Balances, AccountError> {
         charges_paid: charges,
         entries: entries.len(),
     })
+}
+
+/// What replay reads of a line.
+fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
+    let fill = e.fill.as_ref();
+    ReplayLine {
+        session: e.epoch,
+        kind: &e.kind,
+        amount: e.amount,
+        ref_id: e.ref_id,
+        ts_ist_rfc3339: &e.ts_ist_rfc3339,
+        symbol: fill.map(|f| f.symbol.as_str()),
+        qty: fill.map(|f| f.qty),
+        product: fill.map(|f| f.product.as_str()),
+    }
 }
 
 /// Paper cash over a [`PaperLedgerRepo`]. One instance per ledger (see the module docs).
@@ -287,7 +308,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
     ///
     /// # Errors
     /// `ResetRefused(rule)`; `BadActor`; `InvalidFill` if the configured starting cash is not
-    /// positive; ledger failure (`Conflict` when a racing reset won or the ledger tail moved
+    /// positive; `ReplayBound` if replay would refuse the opening line; ledger failure (`Conflict` when a racing reset won or the ledger tail moved
     /// after the guard judged it).
     pub async fn reset<G: ResetGuard>(
         &self,
@@ -318,6 +339,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
             .checked_add(1)
             .ok_or(AccountError::Ledger(RepoError::Other))?;
         let e = self.entry(next, LedgerKind::Opening, self.starting_cash, None);
+        self.replay_bound(&[], std::slice::from_ref(&e))?;
         let audit = AuditDraft {
             ts_ist_rfc3339: e.ts_ist_rfc3339.clone(),
             actor: req.actor.clone(),
@@ -355,6 +377,18 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         Ok((if b.is_buy { -notional } else { notional }, -charge))
     }
 
+    /// Replay's own bounds, never a copy: the session's lines must replay (else the ledger is
+    /// `Corrupt` and every write is refused), and so must they with `new` after them (else
+    /// `ReplayBound` with the fault; the error carries no amount, symbol or actor).
+    fn replay_bound(&self, lines: &[LedgerEntry], new: &[LedgerEntry]) -> Result<(), AccountError> {
+        let today = self.clock.now_ist().date_naive();
+        replay_pools(lines.iter().map(replay_line), today)
+            .map_err(|_| AccountError::Ledger(RepoError::Corrupt))?;
+        replay_pools(lines.iter().chain(new).map(replay_line), today)
+            .map_err(|e| AccountError::ReplayBound(e.fault))?;
+        Ok(())
+    }
+
     /// Funds check without booking: would cash cover this fill and its charges?
     ///
     /// # Errors
@@ -364,10 +398,27 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         self.check_locked(b).await.map(|_| ())
     }
 
-    async fn check_locked(&self, b: &FillBooking) -> Result<(u32, Decimal, Decimal), AccountError> {
+    /// The charge line and the trade line this fill would append, after every check; one read.
+    async fn check_locked(&self, b: &FillBooking) -> Result<Vec<LedgerEntry>, AccountError> {
         let (trade, charge) = self.legs(b)?;
-        let bal = self.balances().await?;
+        let lines = self.repo.current_epoch().await?;
+        let bal = replay(&lines)?;
         let epoch = bal.epoch.ok_or(AccountError::NotOpened)?;
+        let tk = if b.is_buy {
+            LedgerKind::Buy
+        } else {
+            LedgerKind::Sell
+        };
+        // Built in stored order, so the timestamps never run backwards.
+        let charge_line = self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id));
+        let mut trade_line = self.entry(epoch, tk, trade, Some(b.ref_id));
+        trade_line.fill = Some(LedgerFill {
+            symbol: b.symbol.clone(),
+            qty: b.qty,
+            product: b.product.clone(),
+        });
+        let pair = vec![charge_line, trade_line];
+        self.replay_bound(&lines, &pair)?;
         let after = bal
             .cash
             .checked_add(trade)
@@ -376,32 +427,19 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         if after < Decimal::ZERO {
             return Err(AccountError::InsufficientFunds);
         }
-        Ok((epoch, trade, charge))
+        Ok(pair)
     }
 
-    /// Book a fill: funds check, then the charge line and the trade line in one all-or-nothing
-    /// `append_many`. A refused or failed fill leaves the ledger unchanged.
+    /// Book a fill: replay bounds and funds check, then the charge line and the trade line in
+    /// one all-or-nothing `append_many`. A refused or failed fill leaves the ledger unchanged.
     ///
     /// # Errors
     /// `InsufficientFunds`, `NoPosition`, `InvalidFill`, `ChargesUnavailable`, `BadCharge`,
-    /// `NotOpened`, `Ledger`.
+    /// `NotOpened`, `ReplayBound` (the fill would make a line replay refuses), `Ledger`
+    /// (`Corrupt` when the session's existing lines do not replay: every fill is refused).
     pub async fn apply_fill(&self, b: &FillBooking) -> Result<Balances, AccountError> {
         let _g = self.write.lock().await;
-        let (epoch, trade, charge) = self.check_locked(b).await?;
-        let tk = if b.is_buy {
-            LedgerKind::Buy
-        } else {
-            LedgerKind::Sell
-        };
-        // Built in stored order, so the timestamps never run backwards.
-        let charge = self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id));
-        let mut trade = self.entry(epoch, tk, trade, Some(b.ref_id));
-        trade.fill = Some(LedgerFill {
-            symbol: b.symbol.clone(),
-            qty: b.qty,
-            product: b.product.clone(),
-        });
-        let lines = vec![charge, trade];
+        let lines = self.check_locked(b).await?;
         self.repo.append_many(lines).await?;
         self.balances().await
     }
@@ -413,6 +451,7 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use crate::cost_pool::PoolError;
     use bazaar_core::ports::LedgerSince;
     use bazaar_core::testutil::FakeClock;
     use chrono::TimeZone;
@@ -764,15 +803,17 @@ mod tests {
 
     #[tokio::test]
     async fn sell_above_held_quantity_is_refused_and_creates_no_cash() {
-        let (a, repo) = acct(Some(d("20")), "1000");
+        // Bought first, so the ledger pool holds what the sell takes (replay refuses otherwise).
+        let (a, repo) = acct(Some(d("20")), "2020");
         open(&a).await;
+        assert_eq!(a.apply_fill(&fill(true, 10, "100")).await.unwrap().cash, d("1000"));
         let mut s = fill(false, 10, "100");
         s.held_qty = 9;
         assert_eq!(a.apply_fill(&s).await, Err(AccountError::NoPosition));
         assert_eq!(a.check_funds(&s).await, Err(AccountError::NoPosition));
         s.held_qty = 0;
         assert_eq!(a.apply_fill(&s).await, Err(AccountError::NoPosition));
-        assert_eq!(repo.lines(0).len(), 1);
+        assert_eq!(repo.lines(0).len(), 3);
         s.held_qty = 10;
         assert_eq!(a.apply_fill(&s).await.unwrap().cash, d("1980"));
     }
@@ -1068,10 +1109,13 @@ mod tests {
                 let (a, repo) = acct_with(Some(d("5")), Decimal::from(per_unit), "20000");
                 open(&a).await;
                 let mut held = 0u32;
+                // The ledger pool is per session: a reset empties it, `held` is kept.
+                let mut pool = 0u32;
                 for (op, buy, qty, price) in ops {
                     let before = a.balances().await.unwrap();
                     if op == 0 {
                         a.reset(&req(ResetReason::OwnerRequested), &Allow(repo.clone())).await.unwrap();
+                        pool = 0;
                         continue;
                     }
                     let fail = op == 1;
@@ -1082,7 +1126,14 @@ mod tests {
                         Ok(after) => {
                             prop_assert!(!fail);
                             prop_assert!(after.cash >= Decimal::ZERO);
+                            prop_assert!(buy || qty <= pool);
                             held = if buy { held + qty } else { held - qty };
+                            pool = if buy { pool + qty } else { pool - qty };
+                        }
+                        Err(AccountError::ReplayBound(LineFault::Pool(PoolError::SellAboveHeld))) => {
+                            prop_assert!(!buy && qty <= held && qty > pool);
+                            repo.fail_next.store(false, Ordering::SeqCst);
+                            prop_assert_eq!(a.balances().await.unwrap(), before);
                         }
                         Err(AccountError::InsufficientFunds | AccountError::NoPosition) => {
                             repo.fail_next.store(false, Ordering::SeqCst);
