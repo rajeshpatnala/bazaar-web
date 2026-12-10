@@ -3,6 +3,7 @@
 use bazaar_backtest::BacktestError;
 use bazaar_core::calendar::CalendarError;
 use bazaar_core::candle::Interval;
+use bazaar_core::instrument::InstrumentType;
 use bazaar_core::ports::RepoError;
 use chrono::NaiveDate;
 use thiserror::Error;
@@ -69,6 +70,30 @@ pub enum AssembleError {
     /// The engine or instrument history refused.
     #[error(transparent)]
     Backtest(#[from] BacktestError),
+    /// A snapshot row the run reads is not cash equity on the requested exchange. The stored
+    /// type and segment are shown escaped (`Debug`), so no stored control character is printed.
+    #[error(
+        "{symbol}: the instrument snapshot of {on} is not cash equity ({instrument_type:?}, segment {segment:?})"
+    )]
+    NonEquity {
+        /// Trading symbol, as requested.
+        symbol: String,
+        /// The stored snapshot date.
+        on: NaiveDate,
+        /// Its instrument type.
+        instrument_type: InstrumentType,
+        /// Its segment, as stored.
+        segment: String,
+    },
+    /// The repo returned a row for another symbol or exchange. Only the requested symbol is
+    /// named, never the foreign row's text.
+    #[error("{symbol}: the instrument snapshot of {on} belongs to another instrument")]
+    SnapshotForOtherInstrument {
+        /// Trading symbol, as requested.
+        symbol: String,
+        /// The stored date of the foreign row.
+        on: NaiveDate,
+    },
     /// A config file could not be read or is invalid.
     #[error("config: {0}")]
     Config(String),
