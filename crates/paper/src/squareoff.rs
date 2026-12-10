@@ -128,6 +128,24 @@ impl SquareOff {
         }
     }
 
+    /// Startup restore only (AC-57): each restored MIS symbol held since a date before `today` is
+    /// carried, so it is queued on the first clock call and stays overdue until flat; one held
+    /// since `today` is not (it waits for the square-off time). Per symbol, never the earliest
+    /// date for the book. `today` becomes the last date seen, so a first call on a later date
+    /// carries everything still open.
+    pub(crate) fn seed_mis_since(
+        &mut self,
+        since: &[(String, NaiveDate)],
+        today: NaiveDate,
+        book: &WorkingBook,
+    ) {
+        self.carried = (since.iter())
+            .filter(|(_, date)| *date < today)
+            .map(|(symbol, _)| (symbol.clone(), book.mis_flats(symbol)))
+            .collect();
+        self.last_seen = Some(today);
+    }
+
     /// Run once per IST date when `now` has reached the configured time (repeated while a symbol
     /// fails). On the first call of a new IST date any MIS position still open was carried over
     /// and is overdue: it is queued at once (it fills on the first in-session tick). Every call
@@ -180,7 +198,9 @@ impl SquareOff {
             .extend(book.orders.iter().filter(|o| stale(o)).map(|o| o.id));
         book.orders.retain(|o| !stale(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
-            if (!full && !resend.contains(&symbol) && !self.retry.contains(&symbol))
+            // A carried symbol is due on every call (a restored one has no square-off yet).
+            let carried = self.carried.contains_key(&symbol);
+            if (!full && !carried && !resend.contains(&symbol) && !self.retry.contains(&symbol))
                 || book
                     .orders
                     .iter()

@@ -217,6 +217,14 @@ impl WorkingBook {
         }
     }
 
+    /// Startup restore only: the held shares per symbol and product become the positions,
+    /// replacing (never adding to) what the book held.
+    pub(crate) fn set_positions(&mut self, held: &[(String, Product, u32)]) {
+        self.positions = (held.iter())
+            .map(|(s, p, q)| ((s.clone(), p.as_str()), i64::from(*q)))
+            .collect();
+    }
+
     /// Remove an order without filling it.
     pub fn drop_order(&mut self, id: IntentId) {
         self.orders.retain(|o| o.id != id);

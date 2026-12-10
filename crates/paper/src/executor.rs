@@ -28,6 +28,7 @@ use crate::cost_pool::replay::LineFault;
 use crate::fill::{
     FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook, WorkingOrder,
 };
+use crate::restore::Restored;
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 
 /// Instrument master lookup (lot, tick, freeze, segment).
@@ -125,6 +126,26 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         [Product::Mis, Product::Cnc, Product::Nrml]
             .into_iter()
             .any(|p| !b.open_positions(p).is_empty())
+    }
+
+    /// Startup only, before the pipeline runs (AC-11, AC-57): the book's positions become the
+    /// restored ones (replaced, never added to) and each MIS symbol held since an earlier IST
+    /// day is carried, so it is due at once and alarms until flat. A held symbol without a spec
+    /// is kept; returns how many there are (an MIS one alarms through its square-off).
+    pub fn seed_positions(&self, restored: &Restored) -> usize {
+        let today = self.clock.now_ist().date_naive();
+        let mut book = lock(&self.book);
+        book.set_positions(restored.held());
+        let mut missing = 0;
+        for (symbol, _, _) in restored.held() {
+            if let Some(spec) = self.specs.spec(symbol) {
+                book.specs.insert(symbol.clone(), spec);
+            } else {
+                missing += 1;
+            }
+        }
+        lock(&self.square).seed_mis_since(restored.mis_since(), today, &book);
+        missing
     }
 
     /// Number of orders still working.
@@ -615,7 +636,7 @@ mod tests {
     struct Specs;
     impl SpecSource for Specs {
         fn spec(&self, s: &str) -> Option<InstrumentSpec> {
-            (s == "ABC").then(|| InstrumentSpec {
+            matches!(s, "ABC" | "XYZ").then(|| InstrumentSpec {
                 segment: Segment::Equity,
                 kind: InstrumentKind::CashNonFno,
                 lot_size: 5,
@@ -815,6 +836,78 @@ mod tests {
         let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
         assert_eq!(l.append_many(mixed).await, Err(RepoError::Other));
         assert_eq!(sizes(l), before);
+    }
+
+    /// A rig whose session 1 also holds `buys` (symbol, product, qty, days before today), its
+    /// opening line two days back, and the book seeded from `restore` as startup does; with the
+    /// restore and the count of held symbols without a spec.
+    async fn restored_rig(buys: &[(&str, Product, u32, i64)]) -> (Rig, Restored, usize) {
+        let r = rig("100000").await;
+        let ts = |ago| (at(10, 0, 0) - chrono::Duration::days(ago)).to_rfc3339();
+        {
+            let mut g = lock(&r.ledger.epochs);
+            g[0][0].ts_ist_rfc3339 = ts(2);
+            for (i, (symbol, product, qty, ago)) in (0u128..).zip(buys) {
+                let charge = LedgerEntry {
+                    ref_id: Some(i),
+                    ts_ist_rfc3339: ts(*ago),
+                    ..line(1, "charge", "-1")
+                };
+                let fill = bazaar_core::ports::LedgerFill {
+                    symbol: (*symbol).into(),
+                    qty: *qty,
+                    product: product.as_str().into(),
+                };
+                let buy = LedgerEntry {
+                    kind: "buy".into(),
+                    amount: d("-100") * Decimal::from(*qty),
+                    fill: Some(fill),
+                    ..charge.clone()
+                };
+                g[0].extend([charge, buy]);
+            }
+        }
+        let lines = r.ledger.current_epoch().await.unwrap();
+        let restored = crate::restore::restore(&lines, 1, at(10, 0, 0).date_naive()).unwrap();
+        let missing = r.ex.seed_positions(&restored);
+        (r, restored, missing)
+    }
+
+    /// AC-11: a seed replaces the book's positions, never adds to them; a held symbol without
+    /// a spec is kept and counted. Only startup calls it (source scan in `paper_restore.rs`).
+    #[tokio::test]
+    async fn restore_seed_is_startup_only_and_not_additive() {
+        let buys = [("ABC", Product::Cnc, 10, 1), ("GONE", Product::Mis, 2, 1)];
+        let (r, restored, missing) = restored_rig(&buys).await;
+        assert_eq!(missing, 1);
+        assert_eq!(r.ex.seed_positions(&restored), 1);
+        assert_eq!(r.ex.position("ABC", Product::Cnc), 10);
+        assert_eq!(r.ex.position("GONE", Product::Mis), 2);
+        assert_eq!(r.ex.working_count(), 0);
+    }
+
+    /// AC-25, AC-57: of two restored MIS symbols, only the one held since an earlier IST day is
+    /// queued before the square-off time and overdue; overdue clears once it is flat while
+    /// today's stays held with no order. Both ways round, so symbol order cannot pass it.
+    #[tokio::test]
+    async fn stale_mis_restored_is_due_and_alarms() {
+        for (stale, todays) in [("ABC", "XYZ"), ("XYZ", "ABC")] {
+            let buys = [(stale, Product::Mis, 5, 1), (todays, Product::Mis, 5, 0)];
+            let (r, _, _) = restored_rig(&buys).await;
+            let run = r.ex.on_clock().await.square_off;
+            assert_eq!(run.queued, [(run.queued[0].0, stale.to_owned(), 5)]);
+            assert!(run.overdue && run.failed.is_empty(), "{run:?}");
+            assert!(r.ex.on_clock().await.square_off.overdue, "{stale}: still due");
+            let mut t = tick("100", 1_000_000, 1);
+            t.symbol = stale.into();
+            r.clock.set(t.at);
+            assert_eq!(r.ex.on_tick(&t).await.fills.len(), 1, "{stale}");
+            assert_eq!(r.ex.position(stale, Product::Mis), 0);
+            let run = r.ex.on_clock().await.square_off;
+            assert!(!run.overdue && run.queued.is_empty(), "{run:?}");
+            assert_eq!(r.ex.position(todays, Product::Mis), 5);
+            assert_eq!(r.ex.working_count(), 0);
+        }
     }
 
     async fn tick_at(r: &Rig, price: &str, vol: u64, s: u32) -> TickOutcome {

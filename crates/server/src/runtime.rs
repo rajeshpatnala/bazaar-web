@@ -22,7 +22,7 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{ChargesConfig, RiskConfig, parse_str};
 use bazaar_core::ports::{
-    OrderRepo, PaperLedgerRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError,
+    OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError,
 };
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
@@ -30,10 +30,12 @@ use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
 use bazaar_execution::pipeline::{PipelineHandle, ReloadReport};
 use bazaar_execution::types::OrderIntent;
 use bazaar_paper::account::{
-    ChargeSource, LedgerKind, PaperAccount, RefuseAll, ResetReason, ResetRequest,
+    ChargeSource, PaperAccount, RefuseAll, ResetReason, ResetRequest,
 };
 use bazaar_paper::executor::PaperExecutor;
 use bazaar_paper::fill::SimConfig;
+use bazaar_paper::line_cap::RESTORE_READ_BOUND;
+use bazaar_paper::restore::{RestoreError, Restored, restore};
 use bazaar_paper::squareoff::ValidatedSquareOffTime;
 use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
 use bazaar_risk::config::Baseline;
@@ -41,7 +43,8 @@ use bazaar_risk::gate::CostModel;
 use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::PortfolioSnapshot;
 use bazaar_risk::types::Tri;
-use bazaar_store::{KillSwitchRow, SqliteStore};
+use bazaar_store::{AllSessions, KillSwitchRow, SqliteStore};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -201,6 +204,9 @@ pub enum StartError {
     Config(String),
     #[error("paper setup: {0}")]
     Paper(String),
+    /// The paper book cannot be restored from the ledger (AC-50); no row text.
+    #[error("paper restore: {0}")]
+    Restore(#[from] RestoreError),
     #[error("pipeline build: {0}")]
     Compose(#[from] ComposeError),
     #[error("reload failed: {0}")]
@@ -389,27 +395,14 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
     })
 }
 
-/// RISK-136-4: ledger lines carry no symbol, quantity or product, so the paper position book
-/// cannot be rebuilt from them. Fail closed: any buy or sell line in the current epoch may be an
-/// open lot, so startup refuses to serve until the account is reset (new epoch). An unreadable
-/// or corrupt ledger refuses too.
-async fn ensure_no_open_lots(store: &SqliteStore) -> Result<(), StartError> {
-    let lines = PaperLedgerRepo::current_epoch(store)
-        .await
-        .map_err(|e| StartError::Paper(format!("ledger unreadable: {e}")))?;
-    for l in &lines {
-        match LedgerKind::parse(&l.kind) {
-            Some(LedgerKind::Opening | LedgerKind::Charge) => {}
-            Some(LedgerKind::Buy | LedgerKind::Sell) => {
-                return Err(StartError::Paper(
-                    "open paper lots may exist and cannot be restored from the ledger; reset the paper account"
-                        .into(),
-                ));
-            }
-            None => return Err(StartError::Paper("ledger has an unknown line kind".into())),
-        }
+/// AC-11, AC-24: the open positions of the active session, replayed from every session's lines
+/// with the same session checks as the P&L. Fail closed: a session over the read bound or any
+/// failed check refuses the start; a store read failure stays `StartError::Store`. Only reads.
+async fn restore_book(store: &SqliteStore, today: NaiveDate) -> Result<Restored, StartError> {
+    match store.ledger_all_sessions(RESTORE_READ_BOUND).await? {
+        AllSessions::OverBound { session } => Err(RestoreError::ReadBound { session }.into()),
+        AllSessions::Lines { active, lines } => Ok(restore(&lines, active, today)?),
     }
-    Ok(())
 }
 
 async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
@@ -456,13 +449,13 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
             .await
             .map_err(|e| StartError::Paper(e.to_string()))?;
     }
-    ensure_no_open_lots(store).await?;
+    let today = clock.now_ist().date_naive();
+    let restored = restore_book(store, today).await?;
     let cal = Arc::new(calendar.clone());
     let segs = [(Segment::Equity, InstrumentKind::CashNonFno)];
     // RISK-138-5: validate on the latest trading day (today when it is one), so a start on a
     // weekend or holiday still works and the kill-switch route stays reachable. Covered:
     // Equity / CashNonFno only (the segments the paper executor accepts today).
-    let today = clock.now_ist().date_naive();
     let on = if cal
         .is_trading_day(today, Segment::Equity)
         .map_err(|e| StartError::Paper(e.to_string()))?
@@ -483,6 +476,15 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         SimConfig::from_section(ex, PAPER_SIM_SEED),
         square_off,
     ));
+    // Before `reload()` and the bind: the only place positions enter the book.
+    let without_spec = paper.seed_positions(&restored);
+    if without_spec > 0 {
+        // A count only, no symbol text; an MIS one also alarms through its square-off (AC-55).
+        tracing::warn!(
+            count = without_spec,
+            "restored paper positions without an instrument spec are kept"
+        );
+    }
     let ports = Ports {
         executor: SharedPaper(paper.clone()),
         pnl: LedgerPnl::new(
@@ -870,32 +872,56 @@ mod tests {
         }
     }
 
-    /// RISK-136-4: a ledger with fills cannot restore the position book, so startup refuses.
+    /// CR-T11, AC-15: restore takes the active session from the latest event id. P#2 is opened
+    /// under a lower event id than P#1, so `MAX(epoch)` would pick the flat P#2 and refuse
+    /// P#1's open pool as outside the active session; the latest event id restores its 5 INFY.
     #[tokio::test]
-    async fn reopen_refuses_while_the_ledger_may_hold_open_lots() {
+    async fn restore_active_session_is_latest_event_id() {
         use bazaar_core::ports::LedgerEntry;
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("x.db");
         let c = clock();
-        // A flat ledger (opening only) reopens fine.
-        drop(
-            start(&db, RISK, &cfg(), c.clone(), calendar())
-                .await
-                .unwrap(),
-        );
-        drop(
-            start(&db, RISK, &cfg(), c.clone(), calendar())
-                .await
-                .unwrap(),
-        );
         let store = bazaar_cli::compose::open_store(&db).await.unwrap();
-        let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
+        let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+            .await
+            .unwrap();
+        let ts = c.now_ist().to_rfc3339();
+        // P#2 (the highest epoch) opened under event id 5, P#1 under id 10.
+        for (session, id) in [(2_i64, 5_i64), (1, 10)] {
+            let draft = AuditDraft {
+                ts_ist_rfc3339: ts.clone(),
+                actor: "a".into(),
+                kind: "paper_reset".into(),
+                payload: format!("{{\"epoch\":{session}}}"),
+            };
+            let row = AuditRepo::append(&store, draft, chain_hash).await.unwrap();
+            sqlx::query(
+                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
+                 VALUES (?, 'opening', '250000', ?)",
+            )
+            .bind(session)
+            .bind(&ts)
+            .execute(&raw)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO paper_session_events (id, session, event, ts_ist, actor, audit_seq) \
+                 VALUES (?, ?, 'opened', ?, 'a', ?)",
+            )
+            .bind(id)
+            .bind(session)
+            .bind(&ts)
+            .bind(i64::try_from(row.seq).unwrap())
+            .execute(&raw)
+            .await
+            .unwrap();
+        }
         let charge = LedgerEntry {
-            epoch,
+            epoch: 1,
             kind: "charge".into(),
             amount: Decimal::from(-1),
             ref_id: Some(9),
-            ts_ist_rfc3339: c.now_ist().to_rfc3339(),
+            ts_ist_rfc3339: ts.clone(),
             fill: None,
         };
         let (symbol, product) = ("INFY".into(), "cnc".into());
@@ -913,50 +939,10 @@ mod tests {
             .await
             .unwrap();
         drop(store);
-        let e = start(&db, RISK, &cfg(), c, calendar()).await;
-        match e {
-            Err(StartError::Paper(m)) => assert!(m.contains("open paper lots may exist"), "{m}"),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-    }
-
-    /// RISK-142-7: charge lines alone are fine; an unknown line kind is refused.
-    #[tokio::test]
-    async fn reopen_accepts_charge_lines_and_refuses_an_unknown_kind() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("x.db");
-        let c = clock();
-        drop(
-            start(&db, RISK, &cfg(), c.clone(), calendar())
-                .await
-                .unwrap(),
-        );
-        let store = bazaar_cli::compose::open_store(&db).await.unwrap();
-        let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
-        // The store appends neither on its own, so both lines are written past it.
-        let url = format!("sqlite://{}", db.display());
-        let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
-        let add = |kind: &'static str| {
-            let sql =
-                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, ?, '-1', ?)";
-            let query = sqlx::query(sql).bind(epoch).bind(kind);
-            query.bind(c.now_ist().to_rfc3339()).execute(&raw)
-        };
-        add("charge").await.unwrap();
-        assert!(ensure_no_open_lots(&store).await.is_ok());
-        // The 0012 kind rule refuses an unknown kind even on a raw INSERT.
-        let e = add("mystery").await.expect_err("unknown kind").to_string();
-        assert!(e.contains("paper_ledger unknown kind"), "got: {e}");
-        // A row from before that rule must still stop the start.
-        sqlx::query("DROP TRIGGER paper_ledger_known_kind")
-            .execute(&raw)
-            .await
-            .unwrap();
-        add("mystery").await.unwrap();
-        match ensure_no_open_lots(&store).await {
-            Err(StartError::Paper(m)) => assert_eq!(m, "ledger has an unknown line kind"),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
+        raw.close().await;
+        let rt = start(&db, RISK, &cfg(), c, calendar()).await.unwrap();
+        assert_eq!(rt.paper.position("INFY", Product::Cnc), 5);
+        assert!(rt.paper.has_open_positions());
     }
 
     #[test]

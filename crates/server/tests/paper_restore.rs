@@ -21,7 +21,7 @@ use bazaar_paper::line_cap::{
 use bazaar_paper::pnl::PnlError;
 use bazaar_paper::restore::RestoreError;
 use bazaar_risk::types::Side;
-use bazaar_server::runtime::{ALARM_SQUARE_OFF, LedgerPnl, Runtime, StartError};
+use bazaar_server::runtime::{ALARM_SQUARE_OFF, LedgerPnl, Runtime};
 use chrono::Duration;
 use restore_common::{Env, FRI, MON, TUE, d, stamp};
 use rust_decimal::Decimal;
