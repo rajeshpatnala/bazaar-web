@@ -154,6 +154,16 @@ pub enum ApiError {
     DecisionUnconfirmed,
     /// 500; the cause is logged once by the caller, never sent.
     Internal,
+    /// 500 `internal`: the pipeline took the request but its reply was lost, so the result is
+    /// unknown; the detail names what to check before a retry.
+    ResultUnknown(Recheck),
+}
+
+/// What to check after a lost reply (`ApiError::ResultUnknown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recheck {
+    /// The kill switch state.
+    KillSwitch,
 }
 
 impl ApiError {
@@ -185,7 +195,9 @@ impl ApiError {
             | Self::KillSwitchNotSaved
             | Self::StorageUnavailable
             | Self::MarginUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::DecisionUnconfirmed | Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::DecisionUnconfirmed | Self::Internal | Self::ResultUnknown(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         }
     }
 
@@ -219,7 +231,7 @@ impl ApiError {
             Self::PipelineClosed => "pipeline_closed",
             Self::StorageUnavailable => "storage_unavailable",
             Self::DecisionUnconfirmed => "decision_unconfirmed",
-            Self::Internal => "internal",
+            Self::Internal | Self::ResultUnknown(_) => "internal",
         }
     }
 
@@ -252,6 +264,7 @@ impl ApiError {
             Self::StorageUnavailable => "Storage unavailable",
             Self::DecisionUnconfirmed => "Decision result unconfirmed",
             Self::Internal => "Internal error",
+            Self::ResultUnknown(_) => "Result unknown",
         }
     }
 
@@ -292,6 +305,9 @@ impl ApiError {
                 "Your decision was recorded, but its result could not be saved. Do not approve again: check this order on the Orders screen."
             }
             Self::Internal => "Something went wrong on the server.",
+            Self::ResultUnknown(Recheck::KillSwitch) => {
+                "The server lost the reply to this request, so the result is unknown. Check the kill switch state before you retry."
+            }
         }
     }
 
