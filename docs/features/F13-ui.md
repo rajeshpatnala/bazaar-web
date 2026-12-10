@@ -71,6 +71,12 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - SEC-262-3, RISK-262-3, CR-262-1: defer: slice 43b (stale_release_code_is_kill_switch_changed), owner Q134 for SEC/RISK
 - RISK-262-1: defer: slice 43b (count_free_release_is_unreachable), owner Q134
 - RISK-262-2: defer: slice 43b (confirm_disabled_when_count_changes, plus tripped-day exit case), owner Q134
+- RISK-287-1: `defer: backlog owner Q211 accepted; slice 41b (count_free_release_is_unreachable)`
+- RISK-287-2: `defer: backlog owner Q211 accepted; slice 41b (tripped_day_exit_makes_open_release_stale)`
+- RISK-287-3: `defer: backlog owner Q211 accepted; slice 49 (demo_load_id_is_random)`
+- RISK-287-4: `defer: backlog owner Q211 accepted; slice 41b (kill-switch handbook release body)`
+- RISK-287-5: `defer: backlog owner Q211 accepted; slice 41b (ac433_stale_release_code_is_kill_switch_changed)`
+- RISK-287-6: `defer: backlog owner Q211 accepted, keep field text; slice 41b (ac433_over_long_count_is_422)`
 - DONE (LIVE slice 43a): SEC-208-1, the engage log line no longer carries the reason value; it logs the actor, already_engaged and reason_len.
 - PR 205 nits (target: the next `web/` slice that touches the alarms banner or token tests): CR-205-1 (the `muted` on `red-bg` contrast case tests a pair no style uses); CR-205-2 (confirm `AlarmDto` and `GET /api/v1/alarms` are in the generated types; covered by the CI typecheck); CR-205-3 (the alarm error boundary has no reset, so "Alarms unknown" stays until reload).
 - DONE (LIVE slice 44, part b1): RISK-205-5 (a re-mounted banner could paint an old empty list as no alarms for one frame); `useTooOld` is now old on the first frame.
