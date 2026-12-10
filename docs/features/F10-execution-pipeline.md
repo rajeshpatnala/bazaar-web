@@ -184,11 +184,20 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - A sell above the ledger pool while the book allows it is refused (`Pool(SellAboveHeld)`): unreachable while book and ledger move together.
 - Store: stored amount text is read exactly (`-?digits[.digits]`, at most 28 digits, round-trips through `Decimal::to_string`), else `Corrupt`, never rounded; `check()` refuses a zero or positive charge or buy and a zero or negative sell (`Other`) before the transaction.
 
+## BZ-F10-S10 slice 3c (restore core, unwired until 3a; AC-52)
+- `paper::restore::restore(entries, active, today)` rebuilds the active session's held (symbol, product, qty), sorted, and `mis_since` (the date the still-open MIS position went from flat to held). It runs `pnl::checked_sessions`, the same checks `session_figures` runs, without a mark. A refusal is `RestoreError::Ledger(PnlError)` with a line index and session number, never row text; `active` 0 is `NoActiveSession`. Nothing outside tests calls it; `ensure_no_open_lots` still refuses startup with open lots.
+- `paper::line_cap` holds the session bounds (`SESSION_BUY_CAP`, `SESSION_EXIT_CAP`, `MAX_WORKING_ORDERS`, `RESTORE_READ_BOUND`) and a compile-time check between them. None is enforced yet: 3a enforces the read bound, 3b the caps.
+- Error order: `OpenOutsideActive` is now checked in `checked_sessions`, so in `session_figures` it wins over `MissingMark` and the sum errors (CR-3c-T7). Only which refusal is returned changed; no `Ok` result did.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
 ## Store open key check (RISK-274-3)
 - Opening the store is refused (`Corrupt`, the table named in the error log) when `paper_ledger`, `approvals` or `kill_switch_events` holds a key below 1. No writer stores such a key; only a hand-written row can. `order_events` is not checked: its key is (order_id text, version), and a version below 1 does not break its trigger. `paper_session_events` (CHECK id >= 1, 0010) and `audit_log` (explicit `seq`, continuity trigger, chain checked at `open_anchored`) are also left out. Any auto-key table that gets a key-reuse trigger must be added to the open check or carry `CHECK (key >= 1)`.
+
+## BZ-F10-S10 slice 3d (all-sessions read and overdue square-off, unwired until 3a; AC-53/54)
+- Store: `ledger_all_sessions(bound)` reads the session-event check and every ledger line of every session in one read transaction, in id order. A session with more than `bound` lines gives `AllSessions::OverBound { session }` (the lowest such session, also a flat non-active one) and no row is read; one undecodable row is `Corrupt` for the whole read (no row text). Nothing calls it until 3a.
+- Paper: an MIS position still open at the first clock call of a new IST date is carried; every `SquareOffRun` then has `overdue = true` (also while its square-off is queued or partly filled, and on later dates) until the MIS book is flat. A position opened today is never overdue, also when the carried one went flat and a new one opened between two clock calls (`WorkingBook::mis_flats` counts the fills that leave the MIS book flat). `SquareOffWatch` keeps the square-off alarm up while `overdue` is set.
 
 ## Deferred
 - BZ-F10-S10 slice 8 (SEC-240-1, with the AC-42 extension): the highest event id decides the active session, but event rows are not hash-chained. Return `Corrupt` when linked events ordered by id do not have strictly increasing `audit_seq` (NULL backfill rows exempt). Test: two linked events whose `audit_seq` order is the reverse of their id order give `Corrupt`; the out-of-order forging in `store/tests/active_session.rs` then appends its audit rows in event order.
@@ -209,6 +218,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - BZ-F10-S10 2d tests D3 (risk-guardian): a full exit whose sell leg passes MAX_LINE_AMOUNT is unwritable, so a pool built from several buys could in theory be stranded (needs about Rs 1e11 of paper gains): defer: slice 3 (exit_near_replay_cap_never_strands_position)
 - BZ-F10-S10 slice 2c tests, TL-5 (trigger part): the insert trigger does not refuse a wrong-sign amount on a raw INSERT: defer: slice 2e (fill_amount_sign_refused_by_trigger). DONE in 2e.
 - BZ-F10-S10 slice 2c2, RISK-272-2 (part of the item above): `charges()` in `crates/cli/tests/reset_guard.rs` raw-INSERTs lone `charge` lines (`ref_id` NULL) with positive amounts (+1 per line in `opened()`, +3,000 in the reset-guard test) that no append path can write. When the sign trigger lands, rewrite them as realistic fills (gains as `sell` pairs with charge <= 0, losses as charges or buys); never loosen the trigger for a test: defer: slice 2e (fill_amount_sign_refused_by_trigger) DONE: `charges()` is gone; the reset-guard tests write closed round trips as [charge, trade] pairs.
+- RISK-295-1 — defer: backlog owner Q222 accepted; slice 3a (carried_symbol_flat_clears_overdue_while_todays_mis_open)
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
   - Ledger lines carry symbol, qty and product, so positions restore and open P&L is marked (RISK-136-4 follow-up, RISK-142-4).
   - `LedgerPnl` sums cash flow, so a lot bought an earlier day and sold today counts its full proceeds as today's profit and can hide losses from the breaker. Fix with a failing test first (buy day 1, sell lower day 2 shows a loss); same for the guard sums before `OpenLots` is relaxed.
