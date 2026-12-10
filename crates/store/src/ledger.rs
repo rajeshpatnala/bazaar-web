@@ -48,10 +48,11 @@ fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     if !fill.map_or(!is_trade(&e.kind), |f| fill_ok(&e.kind, f)) {
         return Err(RepoError::Other);
     }
-    // Cash direction: a charge or a buy debits, a sell credits; zero moves nothing.
+    // Cash direction: a charge or a buy debits, a sell credits; zero moves nothing. An opening
+    // balance is above zero.
     let sign_ok = match e.kind.as_str() {
         "charge" | "buy" => e.amount < Decimal::ZERO,
-        "sell" => e.amount > Decimal::ZERO,
+        "sell" | "opening" => e.amount > Decimal::ZERO,
         _ => true,
     };
     // Never write text the reader would call `Corrupt` (both write paths come through here).
@@ -489,6 +490,13 @@ pub(crate) mod tests {
             let open = entry(2, "opening", &over[1..], None);
             let got = s.ledger_new_epoch(&open, 1, &draft, test_chain).await;
             assert_eq!(got, Err(RepoError::Other), "{over}");
+        }
+        // RISK-286-2: an opening of zero or below is refused by the store's own sign rule.
+        for bad in ["0", "-5"] {
+            let draft = test_reset_draft(2);
+            let open = entry(2, "opening", bad, None);
+            let got = s.ledger_new_epoch(&open, 1, &draft, test_chain).await;
+            assert_eq!(got, Err(RepoError::Other), "opening {bad}");
         }
         assert_eq!(line_count(&s).await, 1);
         let es = pair(entry(1, "charge", max, Some(7)));
