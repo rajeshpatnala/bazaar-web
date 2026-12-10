@@ -148,6 +148,8 @@ pub struct WorkingBook {
     /// Spec of every symbol an order was accepted for (square-off orders reuse it).
     pub specs: HashMap<String, InstrumentSpec>,
     next_synth: u128,
+    /// Fills that left the MIS book flat (square-off ends an overdue carry on a change).
+    mis_flats: u64,
 }
 
 impl WorkingBook {
@@ -183,6 +185,12 @@ impl WorkingBook {
         v
     }
 
+    /// Fills so far that left the MIS book flat.
+    #[must_use]
+    pub fn mis_flats(&self) -> u64 {
+        self.mis_flats
+    }
+
     /// Next id for a simulated order.
     pub fn synth_id(&mut self) -> IntentId {
         self.next_synth = self.next_synth.saturating_add(1);
@@ -198,6 +206,9 @@ impl WorkingBook {
             .entry((f.symbol.clone(), f.product.as_str()))
             .or_insert(0);
         *p = p.saturating_add(delta);
+        if f.product == Product::Mis && self.open_positions(Product::Mis).is_empty() {
+            self.mis_flats = self.mis_flats.wrapping_add(1);
+        }
         if f.complete {
             self.orders.retain(|o| o.id != f.id);
         }
