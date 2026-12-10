@@ -32,6 +32,15 @@ fn sha(t: &str) -> String {
 }
 
 fn record(verdict: Verdict) -> BacktestRunRecord {
+    build(input(verdict))
+}
+
+fn build(input: BacktestRunInput) -> BacktestRunRecord {
+    let clock = FakeClock::at(Kolkata.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap());
+    BacktestRunRecord::new(input, &clock).unwrap()
+}
+
+fn input(verdict: Verdict) -> BacktestRunInput {
     let fold = |i: u32, f: NaiveDate, t: NaiveDate| FoldRow {
         index: i,
         oos_from: f,
@@ -40,7 +49,7 @@ fn record(verdict: Verdict) -> BacktestRunRecord {
         net_before_charges: Decimal::new(100, 0),
         net_after_charges: Decimal::new(90, 0),
     };
-    let input = BacktestRunInput {
+    BacktestRunInput {
         strategy_id: "orb".into(),
         strategy_version: 1,
         params_text: TEXT.into(),
@@ -71,9 +80,7 @@ fn record(verdict: Verdict) -> BacktestRunRecord {
             expectancy_r: None,
         },
         verdict,
-    };
-    let clock = FakeClock::at(Kolkata.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap());
-    BacktestRunRecord::new(input, &clock).unwrap()
+    }
 }
 
 async fn setup() -> (tempfile::TempDir, SqliteStore, SqlitePool) {
@@ -147,6 +154,44 @@ async fn inconsistent_not_assessed_verdict_is_corrupt_not_skipped() {
     // row, so the newest run reads as Corrupt and is never skipped for an older one.
     let r = read_after("UPDATE backtest_verdicts SET verdict = 'not_assessed'").await;
     assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
+}
+
+#[tokio::test]
+async fn plain_not_assessed_with_basis_or_reasons_is_corrupt_not_skipped() {
+    // Older WF Pass (run 1), newer plain run (run 2). Only a clean NotAssessed row is skipped:
+    // with a basis or reasons set it must read as Corrupt, never fall back to the older Pass.
+    for set in ["basis = 'dated'", "reasons = '[]'"] {
+        let (_dir, store, raw) = setup().await;
+        let mut plain = input(Verdict::NotAssessed);
+        plain.kind = RunKind::Plain;
+        plain.folds = vec![];
+        store.insert_run(&build(plain)).await.unwrap();
+        exec(&raw, "DROP TRIGGER backtest_verdicts_no_update")
+            .await
+            .unwrap();
+        exec(
+            &raw,
+            &format!("UPDATE backtest_verdicts SET {set} WHERE run_id = 2"),
+        )
+        .await
+        .unwrap();
+        let r = store.latest_assessed("orb", 1, &sha(TEXT)).await;
+        assert!(matches!(r, Err(RepoError::Corrupt)), "{set}: {r:?}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_stored_text_is_corrupt() {
+    for set in [
+        "instrument_basis = 'bogus'",
+        "interval = 'bogus'",
+        "charges_kind = 'bogus'",
+        // 'none' must come with no dates; the stored range dates are still set.
+        "charges_kind = 'none'",
+    ] {
+        let r = read_after(&format!("UPDATE backtest_runs SET {set}")).await;
+        assert!(matches!(r, Err(RepoError::Corrupt)), "{set}: {r:?}");
+    }
 }
 
 #[tokio::test]
