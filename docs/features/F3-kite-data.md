@@ -58,4 +58,5 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - 2026-12-06: BZ-405b part b: bounded retry of `GET` (`kite/retry.rs`), CR-186-2 closed (old `a_failed_call_is_not_repeated` replaced by the retry tests and `retry_decision` unit tests).
 - 2026-12-07: BZ-406a1 part a: credential files read with owner, mode, link and size checks (`data/src/secrets.rs`, ADR 0002); new direct dependency `rustix`.
 - 2026-12-10: Kite client backlog batch (LIVE slice 48): a refused retry returns the upstream error, `Retry-After` floor and overflow, worst-case wait documented, test tidy-ups (CR-254-1/2/3, QUAN-254-3/5, CR-256-1/2/3/4, QUAN-256-2/3, CR-258-1/2, QUAN-258-1/2/3/4).
+- 2026-12-10: BZ-406a2 client part (LIVE slice 6a): `GET` and the new fixed `POST /session/token` helper share one send loop; the `POST` is never retried, sends no `Authorization` header and has no caller until the login (LIVE slice 6).
 - 2026-12-10: BZ-406a1 disk steps (LIVE slice 4c): atomic save (temp born 0600, fsync, rename, directory fsync) and clear for the daily token file (`data/src/token_store.rs`); private, no caller until the token store (slice 4b).
