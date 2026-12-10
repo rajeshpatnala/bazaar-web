@@ -2,4 +2,5 @@
 - [Fix round in a worktree](project_fix_round_in_worktree.md) — fix-list may falsely say "nothing to fix": stop and report to the manager; push only your assigned PR branch
 - [gen:api needs just openapi](project_gen_api_needs_openapi.md) - web/openapi.json is untracked; use `just openapi` in worktrees
 - [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first; wrong plan, extra other-slice ACs, or agreed tests over the cap: stop and report
+- [Stacked PR waits](project_stacked_pr_waits.md) — an --after branch's PR opens only after the base merges and catch-up; pre-pr refuses before
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
