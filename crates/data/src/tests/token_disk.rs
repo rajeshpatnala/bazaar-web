@@ -21,7 +21,6 @@ pub(super) enum Step {
     SyncDir,
 }
 
-/// Real file operations with one step failing, and optionally the temp removal after it.
 pub(super) struct Failing {
     step: Step,
     cleanup_too: bool,
@@ -85,7 +84,6 @@ fn mode_of(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// Also true for a dangling link, which `Path::exists` would miss.
 fn present(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
@@ -98,7 +96,6 @@ fn secrets_dir() -> (tempfile::TempDir, PathBuf) {
     (tmp, dir)
 }
 
-/// A secrets directory already holding the old token.
 fn with_old_token() -> (tempfile::TempDir, PathBuf) {
     let (tmp, dir) = secrets_dir();
     disk::save(&dir, OLD, &RealOps).unwrap();
@@ -205,7 +202,6 @@ fn save_missing_parent_dir_returns_io() {
     assert!(!present(&tmp.path().join("a")), "parent was created");
 }
 
-/// The token directory and its parent are synced on every save: when made, and on a retry.
 #[test]
 fn ac48_failed_parent_fsync_is_error() {
     let tmp = tempfile::tempdir().unwrap();
@@ -227,7 +223,6 @@ fn ac42_open_helper_born_0600_under_umask_000() {
     assert_eq!(mode & 0o7777, 0o600);
 }
 
-/// Save over whatever `leave` put at the temp path.
 fn assert_stale_temp_replaced(dir: &Path, leave: impl FnOnce(&Path)) {
     leave(&dir.join(TEMP_FILE));
     disk::save(dir, NEW, &RealOps).unwrap();
@@ -255,7 +250,6 @@ fn ac48_stale_temp_removed_before_create() {
     assert_eq!(mode_of(&victim), 0o644);
 }
 
-/// The create step refuses what is there by itself, without the removal before it.
 #[test]
 fn ac48_create_refuses_existing_file_or_link() {
     let (tmp, dir) = secrets_dir();

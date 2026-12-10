@@ -1,8 +1,7 @@
 //! The disk steps under the Kite access token file `<dir>/kite_token` (ADR 0002).
 //!
-//! A child module of `secrets`, sharing its file checks. Nothing here logs: a failure is returned
-//! as the rule that refused, never contents, a path or I/O error text. The caller must not run
-//! `save` or `clear` twice at once, because both touch the same files.
+//! Nothing here logs: a failure is only the rule that refused, never contents, a path or I/O
+//! error text. The caller must not run `save` or `clear` twice at once.
 
 #![cfg_attr(
     not(test),
@@ -82,7 +81,6 @@ mod disk {
         let full = std::path::absolute(dir).map_err(|_| Rule::Io)?;
         match sys::check_dir(dir) {
             Err(Rule::Missing) => {
-                // Only this directory: a missing parent is refused.
                 DirBuilder::new()
                     .mode(0o700)
                     .create(dir)
@@ -105,8 +103,7 @@ mod disk {
                 cleanup: ops.remove(&temp).err().map(|_| Rule::Io),
             });
         }
-        // The new token is in place; a failure here still means "not saved" to the caller.
-        // The parent is synced every time, so a retry cannot skip it.
+        // The token is in place, but a failed sync of its directory or the parent is "not saved".
         for synced in full.ancestors().take(2) {
             ops.sync_dir(synced).map_err(|_| Rule::Io)?;
         }
