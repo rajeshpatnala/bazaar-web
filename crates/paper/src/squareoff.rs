@@ -86,7 +86,8 @@ impl ValidatedSquareOffTime {
 /// What one `on_clock` call did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SquareOffRun {
-    /// Working MIS orders cancelled.
+    /// Working MIS orders cancelled, and square-off orders whose side or unfilled qty no longer
+    /// matches the net (CR-305-1).
     pub cancelled: Vec<IntentId>,
     /// Square-off orders queued: (id, symbol, qty).
     pub queued: Vec<(IntentId, String, u32)>,
@@ -158,22 +159,28 @@ impl SquareOff {
         };
         book.orders.retain(|o| !is_working_mis(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
-            if book
-                .orders
-                .iter()
-                .any(|o| o.square_off && o.symbol == symbol)
-            {
+            let side = if net > 0 { Side::Sell } else { Side::Buy };
+            // CR-305-1, RISK-305-1: already queued only if its side and unfilled qty still match
+            // the net; one that no longer does (side flipped, qty changed) would add to the
+            // position if it filled, so it is cancelled and the full net is queued again.
+            let is_sq = |o: &WorkingOrder| o.square_off && o.symbol == symbol;
+            let left = net.unsigned_abs();
+            if book.orders.iter().any(|o| {
+                is_sq(o) && o.side == side && u64::from(o.qty.saturating_sub(o.filled)) == left
+            }) {
                 continue; // already queued
             }
+            run.cancelled
+                .extend(book.orders.iter().filter(|o| is_sq(o)).map(|o| o.id));
+            book.orders.retain(|o| !is_sq(o));
             let Some(spec) = book.specs.get(&symbol).cloned() else {
                 run.failed.push(symbol);
                 continue;
             };
-            let Ok(qty) = u32::try_from(net.unsigned_abs()) else {
+            let Ok(qty) = u32::try_from(left) else {
                 run.failed.push(symbol);
                 continue;
             };
-            let side = if net > 0 { Side::Sell } else { Side::Buy };
             let id = book.synth_id();
             book.orders.push(WorkingOrder {
                 id,

@@ -12,6 +12,10 @@ fn carried_mis_stays_overdue_until_flat() {
     mis_long(&mut b, 3);
     let fill = |b: &mut WorkingBook, side, qty, product, complete| {
         let id = b.orders.first().map_or(IntentId(9), |o| o.id);
+        // As the simulator does before `record`: the filled part of the order it fills.
+        if let Some(o) = b.orders.first_mut() {
+            o.filled += qty;
+        }
         let (symbol, price, at) = ("ABC".into(), d("100"), at(10, 0, 0));
         let reason = FillReason::SquareOff;
         let f = SimFill {
@@ -175,9 +179,18 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     trade(&mut b, "FLIP", -3, Product::Mis);
     assert_eq!(b.position("FLIP", Product::Mis), -1, "+2 to -1");
     assert_eq!(so.on_clock(on(1, 8, 10), &mut b), SquareOffRun::default());
-    // At the square-off time today's XYZ is still queued (FLIP's order from 8:00 stands).
+    // At the square-off time today's XYZ is queued, and FLIP's SELL 2 from 8:00 no longer matches
+    // its -1: it is cancelled and BUY 1 queued (CR-305-1); ABC is flat, so it is not looked at.
+    let flip_sell = run.queued[1].0;
     let run = so.on_clock(on(1, 13, 30), &mut b);
-    assert_eq!((queued(&run), run.overdue), (vec![("XYZ", 1)], false));
+    let ids = (run.queued[0].0, run.queued[1].0);
+    let want = SquareOffRun {
+        cancelled: vec![flip_sell],
+        queued: vec![(ids.0, "FLIP".into(), 1), (ids.1, "XYZ".into(), 1)],
+        failed: vec![],
+        overdue: false,
+    };
+    assert_eq!(run, want);
     assert_eq!(b.open_positions(Product::Mis).len(), 2);
 }
 
@@ -193,7 +206,13 @@ fn carry_is_renewed_for_every_open_symbol_on_each_new_date() {
     assert_eq!((queued(&run), run.overdue), (vec![("FLIP", 1)], true));
     trade(&mut b, "XYZ", 1, Product::Mis);
     let run = so.on_clock(on(1, 13, 30), &mut b);
-    assert_eq!((queued(&run), run.overdue), (vec![("XYZ", 1)], true));
+    let want = SquareOffRun {
+        cancelled: vec![],
+        queued: vec![(run.queued[0].0, "XYZ".into(), 1)],
+        failed: vec![],
+        overdue: true,
+    };
+    assert_eq!(run, want, "FLIP's matching order stands");
     let run = so.on_clock(on(2, 8, 0), &mut b);
     assert_eq!(
         (queued(&run), run.overdue),
@@ -246,4 +265,43 @@ fn carried_short_clears_only_on_its_own_flip() {
         1,
         "still open, but today's"
     );
+}
+
+/// CR-305-1, RISK-305-1: at the next run a queued square-off counts only while its side and
+/// unfilled qty match the net. FLIP +2 to -2 (same qty, side flipped) and TOP +1 to +2 (same side,
+/// qty changed) each get theirs cancelled and the opposite side queued for the full net; PART's
+/// SELL 3 filled 1 of 3 (net 2, 2 left) still matches and stands.
+#[test]
+fn flip_with_queued_squareoff_requeues_opposite_side_for_full_net() {
+    let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
+    for (symbol, qty) in [("FLIP", 2), ("PART", 3), ("TOP", 1)] {
+        trade(&mut b, symbol, qty, Product::Mis);
+    }
+    assert_eq!(so.on_clock(on(0, 10, 0), &mut b), SquareOffRun::default());
+    let first = so.on_clock(on(1, 8, 0), &mut b);
+    assert_eq!(queued(&first), [("FLIP", 2), ("PART", 3), ("TOP", 1)]);
+    trade(&mut b, "FLIP", -4, Product::Mis);
+    trade(&mut b, "TOP", 1, Product::Mis);
+    b.orders[1].filled = 1;
+    trade(&mut b, "PART", -1, Product::Mis);
+    let run = so.on_clock(on(1, 13, 30), &mut b);
+    let want = SquareOffRun {
+        cancelled: vec![first.queued[0].0, first.queued[2].0],
+        queued: vec![
+            (run.queued[0].0, "FLIP".into(), 2),
+            (run.queued[1].0, "TOP".into(), 2),
+        ],
+        failed: vec![],
+        overdue: true,
+    };
+    assert_eq!(run, want, "TOP is still carried");
+    let book: Vec<_> = (b.orders.iter())
+        .map(|o| (o.symbol.as_str(), o.side, o.qty - o.filled))
+        .collect();
+    let want = [
+        ("PART", Side::Sell, 2),
+        ("FLIP", Side::Buy, 2),
+        ("TOP", Side::Sell, 2),
+    ];
+    assert_eq!(book, want, "only square-offs that match the net are left");
 }
