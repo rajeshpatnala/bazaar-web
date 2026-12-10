@@ -1439,9 +1439,10 @@ mod tests {
         drop(store);
         let rt = e.open().await;
         let out = e.approve(&rt, "TESTEQ").await; // asserts Queued first
+        // AC-97: the stored spec loads marked stale, so an entry is refused naming the master.
         assert_eq!(
             out,
-            Outcome::ExecFailed(ExecError::InvalidInput("unknown instrument"))
+            Outcome::ExecFailed(ExecError::InvalidInput("stale instrument master"))
         );
         assert_eq!(rt.paper.working_count(), 0);
     }
@@ -1972,4 +1973,7 @@ mod tests {
             .unwrap();
         assert_eq!(ap, [("approved".to_owned(), "owner".to_owned())]);
     }
+
+    /// AC-97: a start on a stale master, through the wired server.
+    mod stale_master;
 }

@@ -164,29 +164,32 @@ fn row() -> Instrument {
 #[test]
 fn map_row_refuses_zero_tick_zero_lot_and_non_nse_or_derivative_rows() {
     let k = InstrumentKind::CashNonFno;
-    assert!(map_row(&row(), "X", k).is_some());
+    // AC-97: the stale mark revives none of these rows.
+    let f = SpecFreshness::Stale;
+    assert!(map_row(&row(), "X", k, f).is_some());
     let mut r = row();
     r.tick_size = Decimal::ZERO;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.lot_size = 0;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.exchange = Exchange::Bse;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.instrument_type = InstrumentType::Future;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.expiry = chrono::NaiveDate::from_ymd_opt(2026, 1, 29);
-    assert_eq!(map_row(&r, "X", k), None);
-    assert_eq!(map_row(&row(), "Y", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
+    assert_eq!(map_row(&row(), "Y", k, f), None);
 }
 
 #[test]
 fn cash_fno_kind_is_carried_from_the_master_not_defaulted() {
-    let s = map_row(&row(), "X", InstrumentKind::CashFno).unwrap();
+    let s = map_row(&row(), "X", InstrumentKind::CashFno, SpecFreshness::Fresh).unwrap();
     assert_eq!(s.kind, InstrumentKind::CashFno);
+    assert_eq!(s.freshness, SpecFreshness::Fresh);
 }
 
 type RepoErr = bazaar_core::ports::RepoError;

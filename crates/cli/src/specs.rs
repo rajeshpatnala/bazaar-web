@@ -4,9 +4,10 @@
 //! - NSE `EQ` cash instruments only; lot, tick and kind come from the master, the freeze quantity
 //!   is `None` because the master carries none. Nothing is defaulted: a symbol that is missing,
 //!   not NSE EQ, a derivative, or has a zero tick or lot has NO spec (`None`, order refused).
-//! - The snapshot is only built while the master is fresh by the SAME rule as
-//!   `check-connections` (`commands::instruments_state`); a stale, never-fetched or
-//!   calendar-less master gives an empty snapshot and a warning.
+//! - Freshness is judged by the SAME rule as `check-connections` (`commands::instruments_state`).
+//!   A stale but dated master (an import refused or skipped) still loads the stored rows, marked
+//!   `SpecFreshness::Stale` so the executor serves only exits from them (AC-97); a never-fetched,
+//!   unreadable or calendar-less master gives an empty snapshot. Both give a warning.
 //! - The port is sync, so the snapshot is read-only data: `spec()` never touches the database.
 //! - More symbols than [`MAX_SPECS`] gives an empty snapshot and a warning, never a partial one.
 //!
@@ -21,10 +22,10 @@ use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::InstrumentRepo;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_paper::executor::SpecSource;
-use bazaar_paper::fill::InstrumentSpec;
+use bazaar_paper::fill::{InstrumentSpec, SpecFreshness};
 use rust_decimal::Decimal;
 
-use crate::commands::instruments_state;
+use crate::commands::{MASTER_STALE, instruments_state};
 
 /// Most distinct watchlist symbols loaded; more is "load nothing" (and a warning).
 pub const MAX_SPECS: usize = MAX_SYMBOLS_PER_WATCHLIST;
@@ -62,10 +63,22 @@ impl InstrumentSnapshot {
         clock: &dyn Clock,
     ) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
-        if let Err(cat) = instruments_state(repo, config_dir, clock).await {
-            warnings.push(format!("instrument specs unavailable: master {cat}"));
-            return (Self::empty(), warnings);
-        }
+        // AC-97: only a dated but stale master (an import refused or skipped) still loads its
+        // stored rows, marked stale so they serve exits only; any other category loads none.
+        let freshness = match instruments_state(repo, config_dir, clock).await {
+            Ok(()) => SpecFreshness::Fresh,
+            Err(MASTER_STALE) => {
+                warnings.push(
+                    "instrument master stale: stored specs serve reduce_only exits only, entries are refused"
+                        .to_owned(),
+                );
+                SpecFreshness::Stale
+            }
+            Err(cat) => {
+                warnings.push(format!("instrument specs unavailable: master {cat}"));
+                return (Self::empty(), warnings);
+            }
+        };
         let Ok(lists) = config::load::<WatchlistsConfig>(config_dir) else {
             warnings.push("instrument specs unavailable: watchlists unreadable".to_owned());
             return (Self::empty(), warnings);
@@ -82,19 +95,23 @@ impl InstrumentSnapshot {
             return (Self::empty(), warnings);
         }
         let mut specs = HashMap::new();
-        let (mut skipped, mut store_errors) = (0_usize, 0_usize);
+        let (mut skipped, mut store_errors) = (0_usize, Vec::new());
         for sym in symbols {
-            match spec_for(repo, sym).await {
+            match spec_for(repo, sym, freshness).await {
                 Ok(Some(spec)) => {
                     specs.insert(sym.to_owned(), spec);
                 }
                 Ok(None) => skipped += 1,
-                Err(()) => store_errors += 1,
+                Err(()) => store_errors.push(sym),
             }
         }
-        if store_errors > 0 {
+        if !store_errors.is_empty() {
+            // RISK-317-4: named, so a held symbol that cannot be exited is never silent. The
+            // names are watchlist config symbols (at most MAX_SPECS), never store error text.
             warnings.push(format!(
-                "instrument store read failed for {store_errors} watchlist symbol(s); they will be refused"
+                "instrument store read failed for {} watchlist symbol(s) ({}); they will be refused",
+                store_errors.len(),
+                store_errors.join(", ")
             ));
         }
         if skipped > 0 {
@@ -108,7 +125,11 @@ impl InstrumentSnapshot {
 
 /// The spec of one symbol: `Ok(None)` for anything but a valid NSE `EQ` cash instrument, `Err`
 /// when the store could not be read (the symbol still gets no spec).
-async fn spec_for<R: InstrumentRepo>(repo: &R, symbol: &str) -> Result<Option<InstrumentSpec>, ()> {
+async fn spec_for<R: InstrumentRepo>(
+    repo: &R,
+    symbol: &str,
+    freshness: SpecFreshness,
+) -> Result<Option<InstrumentSpec>, ()> {
     let Some(row) = repo.get(&Exchange::Nse, symbol).await.map_err(|_| ())? else {
         return Ok(None);
     };
@@ -117,10 +138,16 @@ async fn spec_for<R: InstrumentRepo>(repo: &R, symbol: &str) -> Result<Option<In
     } else {
         InstrumentKind::CashNonFno
     };
-    Ok(map_row(&row, symbol, kind))
+    Ok(map_row(&row, symbol, kind, freshness))
 }
 
-fn map_row(row: &Instrument, symbol: &str, kind: InstrumentKind) -> Option<InstrumentSpec> {
+/// The same checks on a fresh and a stale master: the stale mark never revives a rejected row.
+fn map_row(
+    row: &Instrument,
+    symbol: &str,
+    kind: InstrumentKind,
+    freshness: SpecFreshness,
+) -> Option<InstrumentSpec> {
     let equity = row.exchange == Exchange::Nse
         && row.instrument_type == InstrumentType::Equity
         && row.tradingsymbol == symbol
@@ -135,6 +162,7 @@ fn map_row(row: &Instrument, symbol: &str, kind: InstrumentKind) -> Option<Instr
         lot_size: row.lot_size,
         tick_size: row.tick_size,
         freeze_qty: None,
+        freshness,
     })
 }
 
