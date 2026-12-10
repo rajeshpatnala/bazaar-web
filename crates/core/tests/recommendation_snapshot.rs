@@ -2,10 +2,12 @@
 //! the repo port. Written before the code: every name below is assumed (see the shared test list);
 //! adjust `base()` / `evidence()` in ONE place if a name moves.
 //!
-//! Idea id formula the vectors below pin: lowercase hex SHA-256 of these nine parts joined by
-//! `\n`, no trailing newline: `v1`, strategy id, symbol, `BUY`|`SELL`, entry, stop, target, qty,
-//! scan `as_of` (RFC 3339 with `+05:30`). Decimals are normalized (`2500.50` -> `2500.5`); an
-//! Unknown value is `?`. Text fields refuse newlines, so the parts cannot run into each other.
+//! Idea id formula the vectors below pin (plan AC-05): lowercase hex SHA-256 of the raw tag
+//! `bazaar-idea-v1`, then strategy id, instrument token, symbol, side, entry, stop, target, qty,
+//! scan `as_of`. `LP(text)` = 4-byte big-endian length + UTF-8. The fields that are always known
+//! (strategy id, token, symbol, `BUY`|`SELL`, `as_of` as RFC 3339 `+05:30`) are `LP(text)`. The
+//! fields that can be Unknown (entry, stop, target, qty) are one `0x00` byte, or `0x01` +
+//! `LP(text)`. Decimals are `normalize()` text (`2500.50` -> `2500.5`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -14,24 +16,32 @@ use std::str::FromStr;
 use std::task::{Context, Poll, Waker};
 
 use bazaar_core::backtest_run::{CostBasis, RunId};
-use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN, ReplayError};
+use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN, PutOutcome, ReplayError};
 use bazaar_core::evidence::{RunEvidence, RunEvidenceInput, UniverseBasis};
 use bazaar_core::ports::RepoError;
 use bazaar_core::recommendation::{
-    Field, IDEA_ID_LEN, IdeaId, IdeaIdError, IdempotencyKey, Proposal, RecommendationRepo,
-    RecommendationSnapshot, Regime, Side, SnapshotError, SnapshotInput, UnknownReason,
+    Field, IDEA_ID_LEN, IdeaId, IdeaIdError, IdempotencyKey, ProposalRequest,
+    RecommendationSnapshot, RecommendationSnapshotRepo, Regime, Side, SnapshotError, SnapshotInput,
+    UnknownReason,
 };
-use bazaar_core::testutil::FakeRecommendationRepo;
+use bazaar_core::testutil::FakeRecommendationSnapshotRepo;
 use chrono::{DateTime, Duration, TimeZone};
 use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
-/// `printf 'v1\norb\nRELIANCE\nBUY\n2500.5\n2450\n2600\n8\n2026-12-10T15:30:00+05:30' | shasum -a 256`
-const BASE_ID: &str = "623829c28be3338e866adf04f248ae89489c85845d406fff01841d84a04bb24a";
-/// Same, with entry and qty Unknown:
-/// `printf 'v1\norb\nRELIANCE\nBUY\n?\n2450\n2600\n?\n2026-12-10T15:30:00+05:30' | shasum -a 256`
-const UNSIZED_ID: &str = "0586e4b7ad66c763ab23aa9c81113297089b8346d0205327040d38bc346423c6";
+/// Worked out outside the code under test:
+/// ```text
+/// python3 -c 'import hashlib,struct
+/// L=lambda s: struct.pack(">I",len(s.encode()))+s.encode()
+/// O=lambda s: b"\0" if s is None else b"\1"+L(s)
+/// f=lambda e,q: hashlib.sha256(b"bazaar-idea-v1"+L("orb")+L("738561")+L("RELIANCE")+L("BUY")
+///   +O(e)+O("2450")+O("2600")+O(q)+L("2026-12-10T15:30:00+05:30")).hexdigest()
+/// print(f("2500.5","8")); print(f(None,None))'
+/// ```
+const BASE_ID: &str = "b684c4c9aeef034dace09c4c1863e5e5957c50baeb78659d4c7479ecf328877b";
+/// Same, with entry and qty Unknown (the second line of the command above).
+const UNSIZED_ID: &str = "f56e1f3fb7df111cd53c0b8981c392c22352684c1de85b32d25695f1de688615";
 
 const MIN_TRADES: u32 = 30;
 
@@ -69,6 +79,7 @@ fn evidence(own: u32) -> RunEvidence {
 fn base() -> SnapshotInput {
     SnapshotInput {
         strategy_id: "orb".into(),
+        instrument_token: 738_561,
         symbol: "RELIANCE".into(),
         side: Side::Buy,
         entry: known("2500.50"),
@@ -177,6 +188,7 @@ fn snapshot_unknown_evidence_is_not_zero_ac3() {
 fn snapshot_known_fields_read_back_as_decimal_ac4() {
     let s = snap(base());
     assert_eq!(s.strategy_id(), "orb");
+    assert_eq!(s.instrument_token(), 738_561);
     assert_eq!(s.symbol(), "RELIANCE");
     assert_eq!(s.side(), Side::Buy);
     assert_eq!(s.entry().clone(), known("2500.50"));
@@ -279,6 +291,7 @@ fn idea_id_changes_with_price_qty_stop_ac5() {
 
     let changed = [
         ("strategy_id", with(|i| i.strategy_id = "orc".into())),
+        ("instrument_token", with(|i| i.instrument_token = 408_065)),
         ("symbol", with(|i| i.symbol = "INFY".into())),
         ("side", with(|i| i.side = Side::Sell)),
         ("entry", with(|i| i.entry = known("2500.55"))),
@@ -292,6 +305,29 @@ fn idea_id_changes_with_price_qty_stop_ac5() {
         let id = id_of(input);
         assert!(!seen.contains(&id), "changing {what} did not give a new id");
         seen.push(id);
+    }
+}
+
+/// Only the listed fields are in the id: each of these changes alone keeps it.
+#[test]
+fn idea_id_covers_the_listed_fields_only_ac5() {
+    let same = [
+        (
+            "zone",
+            with(|i| i.zone = Field::Known((dec("2490.00"), dec("2510.00")))),
+        ),
+        ("charges", with(|i| i.charges = known("99.99"))),
+        ("risk_inr", with(|i| i.risk_inr = known("999.99"))),
+        (
+            "regime",
+            with(|i| i.regime = Field::Unknown(UnknownReason::RegimeUnavailable)),
+        ),
+        ("why", with(|i| i.why = vec!["A different story.".into()])),
+        ("evidence", with(|i| i.evidence = Field::Known(evidence(3)))),
+        ("min_trades_evidence", with(|i| i.min_trades_evidence = 100)),
+    ];
+    for (what, input) in same {
+        assert_eq!(id_of(input), BASE_ID, "{what} must not be part of the id");
     }
 }
 
@@ -401,17 +437,68 @@ fn idea_id_parse_refuses_hostile_text_ac5() {
 
 #[test]
 fn proposal_carries_no_client_price_or_qty_ac5() {
-    let p = Proposal {
+    let p = ProposalRequest {
         idea_id: IdeaId::parse(BASE_ID).unwrap(),
         idempotency_key: IdempotencyKey::parse("key-0001").unwrap(),
     };
     // No `..`: adding a price, qty, stop or any other field stops this compiling.
-    let Proposal {
+    let ProposalRequest {
         idea_id,
         idempotency_key,
     } = p;
     assert_eq!(idea_id.as_str(), BASE_ID);
     assert_eq!(idempotency_key.as_str(), "key-0001");
+}
+
+fn body(idea_id: &str, key: &str) -> serde_json::Value {
+    serde_json::json!({ "idea_id": idea_id, "idempotency_key": key })
+}
+
+fn decode(v: serde_json::Value) -> Result<ProposalRequest, serde_json::Error> {
+    serde_json::from_value(v)
+}
+
+#[test]
+fn proposal_refuses_client_price_or_qty_ac5() {
+    let ok = decode(body(BASE_ID, "key-0001")).expect("the two fields alone are accepted");
+    assert_eq!(ok.idea_id.as_str(), BASE_ID);
+    assert_eq!(ok.idempotency_key.as_str(), "key-0001");
+
+    // One extra field at a time on an otherwise valid body.
+    for extra in [
+        "price", "entry", "qty", "quantity", "stop", "target", "side", "symbol",
+    ] {
+        let mut v = body(BASE_ID, "key-0001");
+        v[extra] = serde_json::json!("1");
+        let err = decode(v).expect_err(extra).to_string();
+        assert!(err.contains("unknown field"), "{extra}: {err}");
+        assert!(err.contains(extra), "{extra}: {err}");
+    }
+}
+
+/// Decoding goes through the same parsers: it is not a way around them.
+#[test]
+fn proposal_decoding_validates_the_id_and_key_ac5() {
+    let upper = BASE_ID.to_uppercase();
+    for bad in ["", &BASE_ID[..63], upper.as_str(), "../etc/passwd"] {
+        let want = IdeaId::parse(bad).unwrap_err().to_string();
+        let err = decode(body(bad, "key-0001")).expect_err(bad).to_string();
+        assert!(err.contains(&want), "idea_id {bad:?}: {err}");
+    }
+    let long = "k".repeat(KEY_MAX + 1);
+    for bad in ["", "short", "key 0001", "key-0001\n", long.as_str()] {
+        let want = ReplayError::InvalidKey.to_string();
+        let err = decode(body(BASE_ID, bad)).expect_err(bad).to_string();
+        assert!(err.contains(&want), "idempotency_key {bad:?}: {err}");
+    }
+    // Both fields are required.
+    for missing in ["idea_id", "idempotency_key"] {
+        let mut v = body(BASE_ID, "key-0001");
+        v.as_object_mut().unwrap().remove(missing);
+        let err = decode(v).expect_err(missing).to_string();
+        assert!(err.contains("missing field"), "{missing}: {err}");
+        assert!(err.contains(missing), "{missing}: {err}");
+    }
 }
 
 #[test]
@@ -436,19 +523,33 @@ fn proposal_idempotency_key_is_bounded_ac5() {
     }
 }
 
-/// The contracts are built through their constructors only: nothing decodes or defaults them.
+/// The snapshot is built through its constructors only: nothing decodes or defaults it.
+/// (`ProposalRequest` does decode; the tests above hold it to its checks.)
 #[test]
 fn snapshot_and_proposal_cannot_be_built_around_their_checks_ac5() {
     let prod = include_str!("../src/recommendation.rs")
         .split("#[cfg(test)]")
         .next()
         .unwrap();
+    // The derive lines that sit directly above each item.
+    let mut derives = String::new();
+    let mut snapshot_seen = false;
     for line in prod.lines().map(str::trim) {
         if line.starts_with("#[derive(") {
             assert!(!line.contains("Default"), "derived Default: {line}");
-            assert!(!line.contains("Deserialize"), "derived Deserialize: {line}");
+            derives.push_str(line);
+        } else if line.starts_with("pub struct ") || line.starts_with("pub enum ") {
+            if line.starts_with("pub struct RecommendationSnapshot ") {
+                snapshot_seen = true;
+                assert!(
+                    !derives.contains("Deserialize"),
+                    "snapshot derives Deserialize: {derives}"
+                );
+            }
+            derives.clear();
         }
     }
+    assert!(snapshot_seen, "RecommendationSnapshot not found");
     assert!(!prod.contains("impl Default for"));
     for bad in [
         "DefaultHasher",
@@ -471,6 +572,7 @@ fn snapshot_and_proposal_cannot_be_built_around_their_checks_ac5() {
 fn snapshot_exit_fields_are_stop_and_target_only_ac6() {
     let SnapshotInput {
         strategy_id: _,
+        instrument_token: _,
         symbol: _,
         side: _,
         entry: _,
@@ -492,7 +594,7 @@ fn snapshot_exit_fields_are_stop_and_target_only_ac6() {
 
 #[test]
 fn snapshot_repo_fake_matches_port_doc_ac6() {
-    let repo = FakeRecommendationRepo::default();
+    let repo = FakeRecommendationSnapshotRepo::default();
     let first = snap(with(|i| {
         i.charges = Field::Unknown(UnknownReason::ChargesUnavailable);
         i.evidence = Field::Unknown(UnknownReason::NoEvidence);
@@ -500,15 +602,15 @@ fn snapshot_repo_fake_matches_port_doc_ac6() {
     let id = first.idea_id().clone();
 
     // Unknown id: Ok(None), which is neither Unavailable nor Corrupt.
-    assert_eq!(run(repo.get_snapshot(&id)), Ok(None));
+    assert_eq!(run(repo.get(&id)), Ok(None));
 
     // Stored and read back whole, Unknown fields and reasons included.
-    assert_eq!(run(repo.put_snapshot(&first)), Ok(()));
-    assert_eq!(run(repo.get_snapshot(&id)), Ok(Some(first.clone())));
+    assert_eq!(run(repo.put(&first)), Ok(PutOutcome::Stored));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
 
-    // The identical snapshot again: accepted, nothing changes.
-    assert_eq!(run(repo.put_snapshot(&first)), Ok(()));
-    assert_eq!(run(repo.get_snapshot(&id)), Ok(Some(first.clone())));
+    // The identical snapshot again: AlreadyStored, nothing changes.
+    assert_eq!(run(repo.put(&first)), Ok(PutOutcome::AlreadyStored));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
 
     // Same id (why is not part of it), different content: Conflict, first row kept.
     let other = snap(with(|i| {
@@ -517,17 +619,14 @@ fn snapshot_repo_fake_matches_port_doc_ac6() {
         i.why = vec!["A different story.".into()];
     }));
     assert_eq!(other.idea_id(), first.idea_id());
-    assert_eq!(run(repo.put_snapshot(&other)), Err(RepoError::Conflict));
-    assert_eq!(run(repo.get_snapshot(&id)), Ok(Some(first.clone())));
+    assert_eq!(run(repo.put(&other)), Err(RepoError::Conflict));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
 
     // A second idea lives beside the first.
     let second = snap(with(|i| i.symbol = "INFY".into()));
-    assert_eq!(run(repo.put_snapshot(&second)), Ok(()));
-    assert_eq!(
-        run(repo.get_snapshot(second.idea_id())),
-        Ok(Some(second.clone()))
-    );
-    assert_eq!(run(repo.get_snapshot(&id)), Ok(Some(first)));
+    assert_eq!(run(repo.put(&second)), Ok(PutOutcome::Stored));
+    assert_eq!(run(repo.get(second.idea_id())), Ok(Some(second.clone())));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first)));
 }
 
 /// The port doc states the codes the fake is held to above.
@@ -535,13 +634,13 @@ fn snapshot_repo_fake_matches_port_doc_ac6() {
 fn snapshot_repo_port_doc_names_its_codes_ac6() {
     let src = include_str!("../src/recommendation.rs");
     let at = src
-        .find("pub trait RecommendationRepo")
+        .find("pub trait RecommendationSnapshotRepo")
         .expect("port lives in recommendation.rs");
     // The trait's own doc comment plus its body.
     let doc_start = src[..at].rfind("\n\n").unwrap_or(0);
     let end = at + src[at..].find("\n}").expect("trait body closes");
     let port = &src[doc_start..end];
-    for word in ["Conflict", "None"] {
+    for word in ["Conflict", "None", "AlreadyStored"] {
         assert!(port.contains(word), "port doc does not mention {word}");
     }
 }

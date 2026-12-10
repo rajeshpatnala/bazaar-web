@@ -62,6 +62,23 @@ fn run_evidence_refuses_inconsistent_counts_ac1() {
         "traded_instruments",
     );
 
+    // M > pooled trades, by one (M 9 is within K 12, own 5 within the 8 pooled).
+    let mut i = base();
+    i.pooled_trades = 8;
+    refused(i, RunEvidenceError::TradedAbovePooled, "traded_instruments");
+
+    // Own trades on this stock while no stock traded at all.
+    for own in [1, 5] {
+        let mut i = base();
+        i.traded_instruments = 0;
+        i.own_trades = own;
+        refused(
+            i,
+            RunEvidenceError::OwnTradesWithoutTradedStocks,
+            "own_trades",
+        );
+    }
+
     // n > pooled trades, by one.
     let mut i = base();
     i.own_trades = 41;
@@ -90,6 +107,26 @@ fn run_evidence_accepts_the_edges_ac1() {
     let mut i = base();
     i.own_trades = 40;
     assert!(RunEvidence::new(i).is_ok(), "n == N is consistent");
+    // M == pooled trades (one trade on each traded stock).
+    let mut i = base();
+    i.pooled_trades = 9;
+    assert!(RunEvidence::new(i).is_ok(), "M == N is consistent");
+    // M = 0 with n = 0: a run that never traded.
+    let mut i = base();
+    i.pooled_trades = 0;
+    i.traded_instruments = 0;
+    i.own_trades = 0;
+    i.own_expectancy_r = None;
+    assert!(
+        RunEvidence::new(i).is_ok(),
+        "M = 0 with n = 0 is consistent"
+    );
+    // n > 0 with no expectancy: every trade may lack an R figure.
+    let mut i = base();
+    i.own_expectancy_r = None;
+    let e = RunEvidence::new(i).expect("n > 0 with None expectancy is allowed");
+    assert_eq!(e.own_trades(), 5);
+    assert_eq!(e.own_expectancy_r(), None);
     // n = 0 with no expectancy.
     let mut i = base();
     i.own_trades = 0;
