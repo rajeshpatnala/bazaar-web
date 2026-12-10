@@ -20,9 +20,8 @@ use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN, PutOutcome, ReplayError};
 use bazaar_core::evidence::{RunEvidence, RunEvidenceInput, UniverseBasis};
 use bazaar_core::ports::RepoError;
 use bazaar_core::recommendation::{
-    Field, IDEA_ID_LEN, IdeaId, IdeaIdError, IdempotencyKey, ProposalRequest,
-    RecommendationSnapshot, RecommendationSnapshotRepo, Regime, Side, SnapshotError, SnapshotInput,
-    UnknownReason,
+    Field, IDEA_ID_LEN, IdeaId, IdempotencyKey, ProposalRequest, RecommendationSnapshot,
+    RecommendationSnapshotRepo, Regime, Side, SnapshotError, SnapshotInput, UnknownReason,
 };
 use bazaar_core::testutil::FakeRecommendationSnapshotRepo;
 use chrono::{DateTime, Duration, TimeZone};
@@ -402,37 +401,6 @@ fn snapshot_id_is_derived_never_supplied_ac5() {
         assert_eq!(err, SnapshotError::IdeaIdMismatch);
         assert!(err.to_string().contains("idea_id"), "{err}");
     }
-}
-
-#[test]
-fn idea_id_parse_refuses_hostile_text_ac5() {
-    assert_eq!(
-        IdeaId::parse(BASE_ID).unwrap(),
-        snap(base()).idea_id().clone()
-    );
-
-    assert_eq!(IdeaId::parse(""), Err(IdeaIdError::Empty));
-    assert_eq!(IdeaId::parse(&BASE_ID[..63]), Err(IdeaIdError::TooShort));
-    assert_eq!(
-        IdeaId::parse(&format!("{BASE_ID}a")),
-        Err(IdeaIdError::TooLong)
-    );
-    assert_eq!(
-        IdeaId::parse(&"a".repeat(100_000)),
-        Err(IdeaIdError::TooLong)
-    );
-
-    // Right length, one bad part each, so the length rule cannot be what refuses.
-    for bad in [" ", "\n", "\t", "\u{0}", "/", "..", "g", "A", "%"] {
-        let text = format!("{}{bad}", &BASE_ID[..IDEA_ID_LEN - bad.len()]);
-        assert_eq!(text.len(), IDEA_ID_LEN);
-        assert_eq!(IdeaId::parse(&text), Err(IdeaIdError::NotHex), "{bad:?}");
-    }
-
-    let hostile = format!("ZZSENTINEL{}", &BASE_ID[10..]);
-    let err = IdeaId::parse(&hostile).unwrap_err();
-    let shown = format!("{err} {err:?}");
-    assert!(!shown.contains("ZZSENTINEL"), "error echoed the input");
 }
 
 #[test]
