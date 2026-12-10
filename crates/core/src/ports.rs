@@ -347,9 +347,11 @@ pub struct LedgerSince {
 pub trait PaperLedgerRepo: Send + Sync {
     /// Append one entry; same rules as [`Self::append_many`].
     fn append(&self, entry: LedgerEntry) -> impl Future<Output = Result<(), RepoError>> + Send;
-    /// Append all `entries` in order, all-or-nothing: on error none of them is stored. Entries
-    /// must target the active session, else `RepoError::Conflict`; an empty ledger has none, so
-    /// every entry is a `Conflict` there. A [`LEDGER_OPENING_KIND`] entry is `RepoError::Other`.
+    /// Append all `entries` in order, all-or-nothing: on error none of them is stored. The
+    /// stored ledger takes only one fill (a `charge` line then its `buy` or `sell`, one
+    /// `ref_id` and session); any other batch, a [`LEDGER_OPENING_KIND`] line included, is
+    /// `RepoError::Other`, decided first. Such a fill must target the active session, else
+    /// `RepoError::Conflict` (an empty ledger has none).
     fn append_many(
         &self,
         entries: Vec<LedgerEntry>,
