@@ -223,9 +223,8 @@ impl<S: TokenStore> KiteLogin<S> {
     /// The first configured IST expiry time strictly after `now`.
     fn next_expiry(&self, now: DateTime<Tz>) -> Result<DateTime<Tz>, KiteError> {
         let today = now.with_timezone(&Kolkata).date_naive();
-        [Some(today), today.checked_add_days(Days::new(1))]
-            .into_iter()
-            .flatten()
+        (0..=1)
+            .filter_map(|ahead| today.checked_add_days(Days::new(ahead)))
             .filter_map(|day| {
                 day.and_time(self.expiry)
                     .and_local_timezone(Kolkata)
