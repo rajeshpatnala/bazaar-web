@@ -131,18 +131,22 @@ mod tests {
         }
         out
     }
-    /// Only a reopen moves the MIS date: a top-up, partial sell, CNC trade or other session not.
+    /// Only a reopen moves the MIS date: a top-up, partial sell, CNC trade, closed MIS (X) or
+    /// another session's line (session 1 sells B after the reopen) not.
     #[test]
     fn mis_since_is_when_the_open_position_started() {
-        let l = ledger(concat!(
-            "1 o 4;1 b 4 B 5 mis;1 s 4 B 5 mis;2 o 5;2 b 5 X 3 cnc;2 b 6 B 5 mis;2 s 6 B 5 mis;",
-            "2 b 6 B 2 cnc;2 b 7 B 5 mis;2 b 8 B 5 mis;2 s 8 B 2 mis;2 s 8 B 1 cnc;2 b 8 A 1 mis"
-        ));
-        let show =
-            |n| restore(&l[..n], 2, TODAY).map(|r| format!("{:?} {:?}", r.held(), r.mis_since()));
-        assert_eq!(show(12).unwrap(), r#"[("X", Cnc, 3)] None"#);
+        let r = restore(
+            &ledger(concat!(
+                "1 o 4;1 b 4 B 5 mis;2 o 5;2 b 5 X 3 cnc;2 b 5 X 1 mis;2 s 5 X 1 mis;2 b 6 B 5 mis;",
+                "2 s 6 B 5 mis;2 b 6 B 2 cnc;2 b 7 B 5 mis;1 s 7 B 5 mis;2 b 8 B 5 mis;2 s 8 B 2 mis;",
+                "2 s 8 B 1 cnc;2 b 8 A 1 mis"
+            )),
+            2,
+            TODAY,
+        );
         let held = r#"[("A", Mis, 1), ("B", Cnc, 1), ("B", Mis, 8), ("X", Cnc, 3)]"#;
-        assert_eq!(show(l.len()).unwrap(), format!("{held} Some(2026-11-07)"));
+        let got = r.map(|r| format!("{:?} {:?}", r.held(), r.mis_since()));
+        assert_eq!(got.unwrap(), format!("{held} Some(2026-11-07)"));
     }
     /// Never an empty book: active 0, an active session with no lines, an empty ledger.
     #[test]
