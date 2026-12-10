@@ -721,7 +721,10 @@ mod tests {
         }
         let both = &["a", "b"];
         let v = |f: &[&str]| -> (String, Vec<String>) {
-            ("validation_error".to_owned(), f.iter().map(|s| (*s).to_owned()).collect())
+            (
+                "validation_error".to_owned(),
+                f.iter().map(|s| (*s).to_owned()).collect(),
+            )
         };
         assert_eq!(fields(r#"{"a":"x"}"#, both).await, v(&["b"]));
         assert_eq!(fields(r#"{"a":"x","b":7}"#, both).await, v(&["b"]));
