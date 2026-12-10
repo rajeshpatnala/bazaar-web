@@ -1,7 +1,7 @@
 //! LIVE slice 5, AC-51, AC-52, AC-54: the real binary, only on paths that refuse.
 //!
 //! No test here may reach the hidden prompt: a prompt would read the developer's own terminal.
-//! Every child runs in a temp directory, with an empty environment, with stdin piped, in its own
+//! Every child runs in a temp directory, with a cleared environment, with stdin piped, in its own
 //! process group (a background group cannot read the terminal) and under a time limit.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -17,6 +17,13 @@ use std::time::Duration;
 const COMMAND: &str = "set-secret";
 const SENTINEL: &str = "SENTINEL-8f3a1c-never-print";
 const OLD: &str = "old-value-kept";
+/// The only variables a child inherits. Linux CI finds libduckdb through the loader path, and a
+/// coverage build without `LLVM_PROFILE_FILE` drops its profile into the child's directory.
+const INHERITED: [&str; 3] = [
+    "LD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "LLVM_PROFILE_FILE",
+];
 
 /// A temp working directory with a seeded `secrets/kite_api_secret`.
 fn workdir() -> tempfile::TempDir {
@@ -39,6 +46,11 @@ fn run(tmp: &tempfile::TempDir, args: &[&str]) -> Output {
         .args(args)
         .current_dir(tmp.path())
         .env_clear()
+        .envs(
+            INHERITED
+                .iter()
+                .filter_map(|k| Some((k, std::env::var_os(k)?))),
+        )
         .env("RUST_LOG", "trace")
         .env("KITE_API_KEY", SENTINEL)
         .env("KITE_API_SECRET", SENTINEL)
