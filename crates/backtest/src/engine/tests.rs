@@ -1223,3 +1223,54 @@ fn rewriting_the_oos_bars_leaves_the_real_engine_in_sample_result_identical() {
     // The check is not vacuous: later windows do see the rewritten bars.
     assert!(base.runs.iter().zip(&leak.runs).any(|(x, y)| x.3 != y.3));
 }
+
+#[test]
+fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
+    use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
+    let e = wf_env();
+    let all = bars(&e.cal, &vec![FLAT; 190]);
+    let sets = vec![ParamSet {
+        id: "fake".into(),
+        params: "p=0".into(),
+    }];
+    let p = WfParams {
+        capital: e.capital,
+        sets: &sets,
+        cost: CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse),
+    };
+    let text = std::fs::read_to_string(config_dir().join("risk.toml")).unwrap();
+    for (name, mode) in [("semi_auto", SemiAuto), ("auto", Auto), ("paper", Paper)] {
+        let new = format!("execution_mode = \"{name}\"");
+        let gate = GateConfig::from_toml_str(&text.replace("execution_mode = \"paper\"", &new));
+        let gate = gate.unwrap();
+        let mut ran = 0;
+        let mut closure = |_: Window, _: usize, b: &WindowBars<'_>, env: GateEnv<'_>| {
+            let spec = RunSpec {
+                bars: b.with_history(),
+                history: &e.history,
+                calendar: &e.cal,
+                config: &e.cfg,
+                cost: p.cost,
+                limits: &e.limits,
+                product: Product::Delivery,
+                capital: p.capital,
+                slippage_multiplier: Decimal::ONE,
+                warmup: b.warmup(),
+            };
+            let mut policy = crate::gate_policy::GatePolicy::new(&spec, &gate, env)?;
+            ran += 1;
+            let reg = close_trend(b.with_history());
+            run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
+        };
+        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        if mode == Paper {
+            assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
+        } else {
+            let why = format!(
+                "approximate costs count for paper only: the gate config's mode is {mode:?}"
+            );
+            assert_eq!(out.unwrap_err(), BacktestError::Invalid(why));
+            assert_eq!(ran, 0);
+        }
+    }
+}

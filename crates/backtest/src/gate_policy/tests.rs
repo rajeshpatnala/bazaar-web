@@ -10,6 +10,7 @@ use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeState};
 use bazaar_risk::config::EffectiveLimits;
+use bazaar_risk::rules::inputs::CostBasis;
 use bazaar_strategies::{
     ExitAction, ExitPlan, OpenPosition, PortfolioView, Strategy, StrategyContext, StrategyMeta,
 };
@@ -121,6 +122,7 @@ fn good_evidence() -> EvidenceInputs {
         profit_factor: Tri::Known(d("3")),
         expectancy_r: Tri::Known(d("1")),
         walk_forward_pass: Tri::Known(true),
+        cost_basis: Tri::Known(CostBasis::Dated),
     }
 }
 
@@ -292,7 +294,16 @@ fn the_selection_only_sentinel_evidence_passes_g01_and_every_other_rule_still_ap
     use crate::walkforward::{Window, window_env};
     let r = rig(&[FLAT, FLAT, FLAT, FLAT, FLAT, FLAT]);
     let spec = r.spec();
-    let sel = |events| window_env(Window::InSample, None, "IT".into(), events).unwrap();
+    let sel = |events| {
+        window_env(
+            Window::InSample,
+            None,
+            CostBasis::Dated,
+            "IT".into(),
+            events,
+        )
+        .unwrap()
+    };
     // The sentinel maxima clear G01 in the real gate: the trade goes through.
     let (out, p) = go(&r, &spec, &[1], sel(&quiet));
     assert_eq!((p.approved(), out.trades.len()), (1, 1));

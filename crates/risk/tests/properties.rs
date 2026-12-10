@@ -23,7 +23,9 @@ use bazaar_risk::override_::{
 };
 use bazaar_risk::rules::behaviour::EntryZone;
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{BanList, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{
+    BanList, CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs,
+};
 use bazaar_risk::snapshot::{PortfolioSnapshot, Position};
 use bazaar_risk::types::{OrderIntent, Side, Tri};
 use bazaar_risk::verdict::{GateVerdict, OverrideLevel, RuleId, RuleResult};
@@ -257,6 +259,7 @@ fn build(k: &Knobs) -> Run {
             profit_factor: Tri::Known(d("2")),
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
+            cost_basis: Tri::Known(CostBasis::Dated),
         },
         ban_list: match k.ban {
             0 => Tri::Unknown,
