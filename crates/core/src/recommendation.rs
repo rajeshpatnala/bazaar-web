@@ -67,6 +67,8 @@ pub enum Regime {
 }
 
 /// The scan's figures for one idea. Money is `Decimal` (rupees); `qty` is shares.
+/// `qty`, `charges` and `risk_inr` are for display and the id only: the DecisionGate re-derives
+/// qty and rupee risk from fresh prices and never trusts these (G02).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotInput {
     pub strategy_id: String,
@@ -100,7 +102,7 @@ pub struct RecommendationSnapshot {
 /// Why a snapshot was refused. The value is never echoed: it may be hostile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SnapshotError {
-    #[error("{field} is blank, too long or has a control character")]
+    #[error("{field} is blank, too long or has a control or hidden character")]
     BadText { field: &'static str },
     /// A known figure that can never be zero is at or below zero (charges: below zero), or a
     /// zone's low is above its high.
@@ -110,11 +112,18 @@ pub enum SnapshotError {
     IdeaIdMismatch,
 }
 
-fn text_ok(s: &str, max: usize) -> bool {
-    !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
+/// Invisible characters that can reorder or hide text: bidi marks and overrides, zero-width
+/// characters and the Unicode line and paragraph separators.
+fn is_hidden(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}')
+        || matches!(c, '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
-/// The first text field that is blank, too long or has a control character.
+fn text_ok(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.len() <= max && !s.chars().any(|c| c.is_control() || is_hidden(c))
+}
+
+/// The first text field that is blank, too long or has a control or hidden character.
 fn bad_text(i: &SnapshotInput) -> Option<&'static str> {
     if !text_ok(&i.strategy_id, MAX_NAME_LEN) {
         return Some("strategy_id");
