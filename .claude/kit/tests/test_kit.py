@@ -5629,23 +5629,34 @@ class AuditGateTests(GuardBase):
                 self.assertEqual(k.open_pr_lookup(b), want)
                 self.assertEqual(k.branch_open_pr(b), want[1])
 
+    def assert_refused_without_pr_lookup(self, k, top: str, under: str):
+        """Refused for carrying `under` even though a lookup would say it has no PR: the names alone refuse it."""
+        from unittest import mock
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)) as lookup:
+            ((_, ok, why),) = k.early_checks(top)
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {under}", why)
+        lookup.assert_not_called()
+
     def test_merge_check_still_refuses_another_slice_or_work_id(self):
         under = "feat/F1-s27b2a-under"
         self.stack_branch(under, "develop")
+        k = self.in_process_kit()
         for top in ("feat/F1-s27b2b-sibling", "feat/F1-s27-parent-number", "feat/F2-s27b2a-other-work"):
             with self.subTest(top):
                 self.stack_branch(top, under)
-                self.assertRegex(self.early_line(top), rf"FAIL .*still carries .*{under}")
+                self.assert_refused_without_pr_lookup(k, top, under)
                 self.r.git("branch", "-q", "-D", top)
 
     def test_merge_check_still_refuses_when_a_branch_name_has_no_slice(self):
+        k = self.in_process_kit()
         for under, top in (("feat/F1-notes", "feat/F1-s3-uses-notes"),  # the branch underneath has none
                            ("feat/F1-s4-base", "feat/F1-wrap"),  # the branch being merged has none
-                           ("feat/F1-first", "feat/F1-second")):  # neither has one
+                           ("feat/F1-first", "feat/F1-second")):  # neither has one: only `sid and` refuses
             with self.subTest(top):
                 self.stack_branch(under, "develop")
                 self.stack_branch(top, under)
-                self.assertRegex(self.early_line(top), rf"FAIL .*still carries {under}")
+                self.assert_refused_without_pr_lookup(k, top, under)
 
     def test_approve_refuses_without_reviews_covering_head(self):  # E-21
         b = "feat/F1-ap"
