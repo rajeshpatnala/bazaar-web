@@ -177,6 +177,15 @@ fn ac48_clear_removes_only_token() {
     assert_eq!(fs::read(&other).unwrap(), b"other-bytes");
 }
 
+#[test]
+fn ac48_clear_refuses_linked_dir() {
+    let (tmp, dir) = with_old_token();
+    let link = tmp.path().join("link");
+    symlink(&dir, &link).unwrap();
+    assert_eq!(disk::clear(&link, &RealOps), Err(Rule::Symlink));
+    assert_eq!(fs::read(dir.join(TOKEN_FILE)).unwrap(), OLD);
+}
+
 /// The umask is process-wide; it only widens here, and is restored before anything can panic.
 #[test]
 fn ac42_open_helper_born_0600_under_umask_000() {
