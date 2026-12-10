@@ -299,3 +299,15 @@ async fn ac45_clear_removes_stale_temp() {
         assert!(!dir.join(TOKEN_FILE).exists(), "token_too={token_too}");
     }
 }
+
+/// A directory with something in it, under the temp name, cannot be removed as a file.
+#[tokio::test]
+async fn ac45_failed_temp_removal_is_error() {
+    let (_tmp, dir) = secrets_dir();
+    fs::create_dir(dir.join(TEMP_FILE)).unwrap();
+    fs::write(dir.join(TEMP_FILE).join("held"), b"x").unwrap();
+    let (sink, _guard) = capture();
+    let result = store(&dir, Arc::new(RealOps)).clear().await;
+    assert_eq!(result, Err(TokenError::Unavailable));
+    assert_eq!(sink.rules(), ["io"]);
+}
