@@ -47,7 +47,9 @@ async fn held_symbols_load_when_watchlists_unreadable() {
 #[tokio::test]
 async fn held_symbols_load_beyond_max_specs() {
     let (_d, cfg, store) = setup(&[]).await;
-    let list = |r: std::ops::Range<usize>| -> String { r.map(|i| format!("\"S{i}\",")).collect() };
+    let list = |r: std::ops::Range<usize>| -> String {
+        r.map(|i| format!("\"S{i}\"")).collect::<Vec<_>>().join(",")
+    };
     std::fs::write(
         cfg.path().join("watchlists.toml"),
         format!(
