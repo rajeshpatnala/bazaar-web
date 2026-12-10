@@ -149,6 +149,13 @@ fn migrations() -> Vec<Migration> {
             )),
             false,
         ),
+        Migration::new(
+            13,
+            Cow::Borrowed("decision_replays"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0013_decision_replays.sql")),
+            false,
+        ),
     ]
 }
 
