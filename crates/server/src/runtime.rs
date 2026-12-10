@@ -46,7 +46,8 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::state::{
-    KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture, PendingRead, ReadFuture,
+    DecisionReplays, KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture,
+    PendingRead, ReadFuture,
 };
 
 /// No quote feed is wired: every quote read fails, so the re-gate blocks (fail closed).
@@ -216,6 +217,8 @@ pub struct Runtime {
     pub store: SqliteStore,
     /// Orders awaiting a decision (read only).
     pub pending: Arc<dyn PendingRead>,
+    /// How long decision replies are kept: `[hard_limits] max_approval_ttl_secs`.
+    pub replay_retention_secs: u32,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -372,9 +375,25 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         clock: clock.clone(),
         ttl: chrono::Duration::seconds(i64::from(risk.execution.approval_ttl_secs)),
     });
-    let (mut pipe, paper) =
-        build(&store, risk_toml, config_dir, clock, calendar, quotes, base).await?;
+    let replays = DecisionReplays {
+        store: store.clone(),
+        retention_secs: risk.hard_limits.max_approval_ttl_secs,
+    };
+    let (mut pipe, paper) = build(
+        &store,
+        risk_toml,
+        config_dir,
+        clock.clone(),
+        calendar,
+        quotes,
+        base,
+    )
+    .await?;
     let report = pipe.reload().await.map_err(StartError::Reload)?;
+    // Not fatal: replay stays first-wins and the next stored reply purges again.
+    if let Err(e) = replays.purge(clock.as_ref()).await {
+        tracing::warn!(category = %e, "purge of old decision replies failed at start");
+    }
     let handle = pipe.spawn();
     Ok(Runtime {
         kill_switch: Arc::new(StoreKillSwitch {
@@ -386,6 +405,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         paper,
         store,
         pending,
+        replay_retention_secs: replays.retention_secs,
     })
 }
 
@@ -1501,7 +1521,8 @@ mod tests {
             std::path::PathBuf::new(),
         )
         .with_pipeline(rt.handle.clone(), rt.kill_switch.clone())
-        .with_pending(rt.pending.clone());
+        .with_pending(rt.pending.clone())
+        .with_decision_replays(rt.store.clone(), rt.replay_retention_secs);
         let router = crate::app::build(state);
         let url = security.launch_url(8787, false).unwrap();
         let path = url.strip_prefix(ORIGIN).unwrap().to_owned();

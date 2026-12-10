@@ -14,6 +14,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
+  finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
+  gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
+  bind) and on each write. A failed lookup, or no store wired, is 503 `storage_unavailable` and nothing is decided.
+  Details: `F10-execution-pipeline.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).

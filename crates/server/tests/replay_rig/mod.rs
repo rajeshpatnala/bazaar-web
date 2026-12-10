@@ -440,6 +440,7 @@ pub async fn rig_with(seed: &[u128], risk_toml: &str) -> Rig {
         .await
         .unwrap();
     let faults = Arc::new(Faults::default());
+    let replays = inner.clone();
     let store = FaultStore {
         inner,
         faults: faults.clone(),
@@ -463,7 +464,7 @@ pub async fn rig_with(seed: &[u128], risk_toml: &str) -> Rig {
     );
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
-    let app = wire_app(handle.clone());
+    let app = wire_app(handle.clone(), replays, &risk, clock.clone());
     let (cookie, csrf) = sign_in(&app).await;
     Rig {
         app,
@@ -481,9 +482,20 @@ pub async fn rig_with(seed: &[u128], risk_toml: &str) -> Rig {
     }
 }
 
-/// The app wired to a running pipeline, with a kill switch that reads as released.
-pub fn wire_app(handle: PipelineHandle) -> TestApp {
-    TestApp::with_state(false, |s| s.with_pipeline(handle, Arc::new(QuietKill)))
+/// The app as `main.rs` wires it, on the rig's clock: replies are stamped and aged by it, and the
+/// retention is the hard ceiling of the loaded config.
+pub fn wire_app(
+    handle: PipelineHandle,
+    replays: SqliteStore,
+    risk: &RiskConfig,
+    clock: Arc<FakeClock>,
+) -> TestApp {
+    let ceiling = risk.hard_limits.max_approval_ttl_secs;
+    TestApp::with_state(false, move |mut s| {
+        s.clock = clock;
+        s.with_pipeline(handle, Arc::new(QuietKill))
+            .with_decision_replays(replays, ceiling)
+    })
 }
 
 /// Log in with the launch token; returns the session cookie and its CSRF token.
@@ -566,9 +578,14 @@ impl Rig {
         // Queued behind the held decision in the pipeline, so it answers only after it.
         let probe = self.post(1, "key-probe-000001", APPROVE).await;
         assert_already_decided(&probe, "probe");
-        for _ in 0..200 {
+        // The reply is stored by a task nobody waits for: wait (bounded) for its row.
+        for _ in 0..2000 {
+            if !self.replay_rows().await.is_empty() {
+                return;
+            }
             tokio::task::yield_now().await;
         }
+        panic!("the dropped request's reply was never stored");
     }
 
     pub async fn post(&self, id: u128, key: &str, body: &str) -> Reply {
@@ -602,7 +619,8 @@ impl Rig {
         let placed = self.exec.0.placed.lock().unwrap().clone();
         let ledger = self
             .rows(
-                "SELECT kind, amount || ' ' || COALESCE(ref_id, '') FROM paper_ledger ORDER BY id",
+                "SELECT kind, amount || ' ' || COALESCE(ref_id, '') || ' ' || COALESCE(symbol, '') \
+                 || ' ' || COALESCE(qty, '') FROM paper_ledger ORDER BY id",
             )
             .await;
         Moved {
@@ -913,6 +931,8 @@ impl Rig {
 /// finished decisions is gone, the stored rows stay.
 pub async fn restart(old: Rig) -> Rig {
     let Rig {
+        app,
+        handle,
         exec,
         gate,
         quotes,
@@ -923,8 +943,12 @@ pub async fn restart(old: Rig) -> Rig {
         _dir: dir,
         ..
     } = old;
+    // The old router and pipeline are gone before the new ones are built.
+    drop(app);
+    drop(handle);
     let inner = open_store(&db).await.unwrap();
     let risk: RiskConfig = parse_str(&risk_toml).unwrap();
+    let replays = inner.clone();
     let store = FaultStore {
         inner,
         faults: faults.clone(),
@@ -940,11 +964,8 @@ pub async fn restart(old: Rig) -> Rig {
     );
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
-    let wired = handle.clone();
-    let app = TestApp::with_state(false, |s| s.with_pipeline(wired, Arc::new(QuietKill)));
-    let cookie = app.login().await;
-    let me = common::body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
-    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
+    let app = wire_app(handle.clone(), replays, &risk, clock.clone());
+    let (cookie, csrf) = sign_in(&app).await;
     Rig {
         app,
         cookie,

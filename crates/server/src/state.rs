@@ -2,7 +2,7 @@
 //! port and alarm board).
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     future::Future,
     path::PathBuf,
     pin::Pin,
@@ -10,8 +10,13 @@ use std::{
 };
 
 use axum::extract::FromRef;
-use bazaar_core::{clock::Clock, mode::ExecutionMode};
+use bazaar_core::{
+    clock::Clock,
+    decision_replay::{DecisionReplayRepo, ReplayStoreError},
+    mode::ExecutionMode,
+};
 use bazaar_execution::pipeline::PipelineHandle;
+use bazaar_store::SqliteStore;
 
 use crate::{error::ApiError, security::Security};
 
@@ -65,37 +70,29 @@ pub trait PendingRead: Send + Sync {
     fn list(&self) -> PendingFuture<'_>;
 }
 
-/// Cap on remembered `Idempotency-Key` replies; the oldest is dropped first.
-pub const IDEMPOTENCY_CAP: usize = 256;
+/// The decision route's stored replies (by actor, order and `Idempotency-Key`) and how long they
+/// are kept: `[hard_limits] max_approval_ttl_secs`, so an aged-out key can only meet a finished
+/// order. First write wins.
+#[derive(Debug, Clone)]
+pub struct DecisionReplays {
+    /// The verified store.
+    pub store: SqliteStore,
+    /// Retention in seconds.
+    pub retention_secs: u32,
+}
 
-/// One decision reply as sent: the outcome, or the Problem (`decision_unconfirmed`).
-pub type DecisionReply = Result<crate::dto::DecisionOutcomeDto, crate::error::ApiError>;
-
-type Remembered = (String, bool, DecisionReply);
-
-/// First reply per (actor, order, key), so a retried POST returns the first outcome. In memory
-/// only: lost on restart, and a key evicted at the cap replays as 409 (slice 27b persists keys).
-#[derive(Debug, Clone, Default)]
-pub struct IdempotencyCache(Arc<Mutex<VecDeque<Remembered>>>);
-
-impl IdempotencyCache {
-    /// The remembered reply for `key` with the decision that produced it (`true` = approve).
-    #[must_use]
-    pub fn get(&self, key: &str) -> Option<(bool, DecisionReply)> {
-        let q = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        q.iter().find(|e| e.0 == key).map(|e| (e.1, e.2.clone()))
-    }
-
-    /// Remember the first reply for `key`; a later `put` of the same key is ignored.
-    pub fn put(&self, key: String, approve: bool, reply: DecisionReply) {
-        let mut q = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if q.iter().any(|e| e.0 == key) {
-            return;
-        }
-        if q.len() >= IDEMPOTENCY_CAP {
-            q.pop_front();
-        }
-        q.push_back((key, approve, reply));
+impl DecisionReplays {
+    /// Remove replies older than the retention by `clock`; the one exactly that old is kept.
+    ///
+    /// # Errors
+    /// The store failed, or the cutoff is not a representable time.
+    pub async fn purge(&self, clock: &dyn Clock) -> Result<(), ReplayStoreError> {
+        let age = chrono::Duration::seconds(i64::from(self.retention_secs));
+        let cutoff = clock
+            .now_ist()
+            .checked_sub_signed(age)
+            .ok_or(ReplayStoreError::Unavailable)?;
+        self.store.purge_older_than(cutoff).await.map(|_| ())
     }
 }
 
@@ -184,8 +181,8 @@ pub struct AppState {
     kill_switch: Option<Arc<dyn KillSwitchRead>>,
     /// Pending-approval read port; `None` until wired (the list route answers 503).
     pending: Option<Arc<dyn PendingRead>>,
-    /// Replies of the decision route by `Idempotency-Key`.
-    idempotency: IdempotencyCache,
+    /// Stored decision replies; `None` until wired (the decision route then answers 503).
+    replays: Option<DecisionReplays>,
     /// Alarms for `GET /status`.
     pub alarms: AlarmBoard,
 }
@@ -219,15 +216,25 @@ impl AppState {
             pipeline: None,
             kill_switch: None,
             pending: None,
-            idempotency: IdempotencyCache::default(),
+            replays: None,
             alarms: AlarmBoard::new(),
         }
     }
 
-    /// Replies of the decision route by `Idempotency-Key`.
+    /// Wire the stored decision replies, kept for `retention_secs`.
     #[must_use]
-    pub fn idempotency(&self) -> &IdempotencyCache {
-        &self.idempotency
+    pub fn with_decision_replays(mut self, store: SqliteStore, retention_secs: u32) -> Self {
+        self.replays = Some(DecisionReplays {
+            store,
+            retention_secs,
+        });
+        self
+    }
+
+    /// The stored decision replies, or 503 `storage_unavailable` when not wired: without them a
+    /// retry after a restart could not be told from a new decision.
+    pub fn replays(&self) -> Result<&DecisionReplays, ApiError> {
+        self.replays.as_ref().ok_or(ApiError::StorageUnavailable)
     }
 
     /// Wire the running pipeline and the kill-switch read port.
