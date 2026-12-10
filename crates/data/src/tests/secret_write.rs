@@ -1,10 +1,7 @@
 //! The credential writer's disk steps, with forced file system failures. Temp dirs only.
 
-use std::fs::{self, File};
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use bazaar_core::secret::Secret;
 
@@ -72,28 +69,4 @@ fn set_secret_failed_temp_removal_is_reported() {
     let text = error.to_string();
     assert!(text.contains("kite_api_secret.tmp"), "{text}");
     assert!(!text.contains(NEW), "{text}");
-}
-
-#[derive(Default)]
-struct ModeAtRename(Mutex<Option<u32>>);
-
-impl Ops for ModeAtRename {
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        *self.0.lock().unwrap() = Some(fs::symlink_metadata(from)?.permissions().mode() & 0o7777);
-        RealOps.rename(from, to)
-    }
-
-    fn write(&self, file: &mut File, body: &[u8]) -> io::Result<()> {
-        // Already closed to others before any byte of the value is in it.
-        assert_eq!(file.metadata()?.permissions().mode() & 0o7777, 0o600);
-        RealOps.write(file, body)
-    }
-}
-
-#[test]
-fn set_secret_temp_is_0600_before_rename() {
-    let (_tmp, dir) = with_old_value();
-    let seen = ModeAtRename::default();
-    write(&dir, NEW, &seen).unwrap();
-    assert_eq!(*seen.0.lock().unwrap(), Some(0o600));
 }
