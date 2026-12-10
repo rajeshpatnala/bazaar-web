@@ -173,7 +173,8 @@ describe("AC-432: release is tied to the engage count", () => {
 });
 
 describe("AC-432: a read or a release that goes wrong never shows OFF", () => {
-  const { engage_count: _count, ...noCount } = killSwitchOn;
+  const noCount: Record<string, unknown> = { ...killSwitchOn };
+  delete noCount.engage_count;
   const badReads: [string, object][] = [
     ["missing", noCount],
     ["null", { ...noCount, engage_count: null }],
