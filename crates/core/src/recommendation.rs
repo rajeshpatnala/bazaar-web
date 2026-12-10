@@ -102,7 +102,8 @@ pub struct RecommendationSnapshot {
 /// Why a snapshot was refused. The value is never echoed: it may be hostile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SnapshotError {
-    #[error("{field} is blank, too long or has a control or hidden character")]
+    /// A symbol or strategy id must also be printable ASCII.
+    #[error("{field} is blank, too long, has a hidden character or is a non-ASCII name")]
     BadText { field: &'static str },
     /// A known figure that can never be zero is at or below zero (charges: below zero), or a
     /// zone's low is above its high.
@@ -112,8 +113,8 @@ pub enum SnapshotError {
     IdeaIdMismatch,
 }
 
-/// Invisible characters that can reorder or hide text: bidi marks and overrides, zero-width
-/// characters and the Unicode line and paragraph separators.
+/// Characters that can reorder or hide text: bidi and format controls, zero-width, joiner, filler,
+/// annotation, variation selector and tag characters, soft hyphen and line/paragraph separators.
 fn is_hidden(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}')
         || matches!(
