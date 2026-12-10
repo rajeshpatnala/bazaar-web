@@ -520,7 +520,9 @@ pub trait TokenStore: Send + Sync {
         &self,
     ) -> impl Future<Output = Result<Option<crate::secret::AccessToken>, TokenError>> + Send;
 
-    /// Replace the stored token. All-or-nothing: on error the previous token is intact.
+    /// Replace the stored token. On error before the rename the previous token is intact; if the
+    /// final directory sync fails, the new token may be in place but not durable, and the error is
+    /// still returned.
     fn save(
         &self,
         token: &crate::secret::AccessToken,

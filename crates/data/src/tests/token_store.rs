@@ -169,10 +169,11 @@ async fn over_size_token_enforced_by_bounded_read() {
     assert_eq!(sink.rules(), ["too_large"]);
 }
 
-/// Real operations that stop inside `write` until released.
+/// Operations that stop inside `write` until released, then carry on as `then`.
 struct Paused {
     entered: mpsc::Sender<()>,
     release: Mutex<mpsc::Receiver<()>>,
+    then: Box<dyn Ops>,
 }
 
 impl Ops for Paused {
@@ -180,25 +181,41 @@ impl Ops for Paused {
         self.entered.send(()).unwrap();
         let release = self.release.lock().unwrap();
         release.recv_timeout(Duration::from_secs(10)).unwrap();
-        RealOps.write(file, body)
+        self.then.write(file, body)
     }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.then.remove(path)
+    }
+}
+
+/// Start a save in `dir` that stops mid-write. Returns its task and the sender that releases it.
+async fn paused_save(
+    dir: &Path,
+    then: Box<dyn Ops>,
+) -> (
+    tokio::task::JoinHandle<Result<(), TokenError>>,
+    mpsc::Sender<()>,
+) {
+    let (entered, has_entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let paused = Paused {
+        entered,
+        release: Mutex::new(released),
+        then,
+    };
+    let slow = store(dir, Arc::new(paused));
+    let save = tokio::spawn(async move { slow.save(&token("late-tok")).await });
+    tokio::task::spawn_blocking(move || has_entered.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .unwrap();
+    (save, release)
 }
 
 /// Start a save that stops mid-write, maybe drop its future, then `clear`.
 async fn clear_during_save(drop_save: bool) {
     let (_tmp, dir) = secrets_dir();
-    let (entered, has_entered) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    let paused = Arc::new(Paused {
-        entered,
-        release: Mutex::new(released),
-    });
-    let slow = store(&dir, paused);
-    let mut save = tokio::spawn(async move { slow.save(&token("late-tok")).await });
-    tokio::task::spawn_blocking(move || has_entered.recv_timeout(Duration::from_secs(10)))
-        .await
-        .unwrap()
-        .unwrap();
+    let (mut save, release) = paused_save(&dir, Box::new(RealOps)).await;
     if drop_save {
         save.abort();
         assert!((&mut save).await.unwrap_err().is_cancelled());
@@ -224,4 +241,61 @@ async fn ac45_clear_waits_for_in_flight_save() {
 #[tokio::test]
 async fn ac42_dropped_save_keeps_lock() {
     clear_during_save(true).await;
+}
+
+/// Nobody is waiting for the result any more, so the log is the only trace of the failure.
+#[tokio::test]
+async fn ac42_dropped_failed_save_logs_rule() {
+    let (_tmp, dir) = secrets_dir();
+    let (sink, _guard) = capture();
+    let failing = Box::new(Failing::at(Step::Write, true));
+    let (mut save, release) = paused_save(&dir, failing).await;
+    save.abort();
+    assert!((&mut save).await.unwrap_err().is_cancelled());
+    release.send(()).unwrap();
+    // The blocking work holds the lock until it has finished.
+    drop(WRITE_LOCK.lock().await);
+    assert_eq!(sink.rules(), ["io", "io"]);
+}
+
+/// The longest token that `load` still accepts is saved; one byte more, or a blank one, is not.
+#[tokio::test]
+async fn ac42_save_refuses_blank_or_oversize_and_keeps_old() {
+    let (_tmp, dir) = secrets_dir();
+    let store = store(&dir, Arc::new(RealOps));
+    store.save(&token("t")).await.unwrap();
+    let around = fs::read(dir.join(TOKEN_FILE)).unwrap().len() - 1;
+    let longest = "t".repeat(usize::try_from(crate::secrets::MAX_BYTES).unwrap() - around);
+    store.save(&token(&longest)).await.unwrap();
+    assert!(store.load().await.unwrap().is_some());
+    let old = fs::read(dir.join(TOKEN_FILE)).unwrap();
+    let too_long = format!("{longest}t");
+    for (value, rule) in [
+        ("", "blank_token"),
+        (" \n", "blank_token"),
+        (too_long.as_str(), "too_large"),
+    ] {
+        let (sink, _guard) = capture();
+        let result = store.save(&token(value)).await;
+        assert_eq!(result, Err(TokenError::Corrupt), "{rule}");
+        assert_eq!(sink.rules(), [rule]);
+        assert_eq!(fs::read(dir.join(TOKEN_FILE)).unwrap(), old, "{rule}");
+        assert!(!dir.join(TEMP_FILE).exists(), "{rule}");
+    }
+}
+
+/// A crash can leave a temp file holding a token; logging out must not keep it.
+#[tokio::test]
+async fn ac45_clear_removes_stale_temp() {
+    for token_too in [true, false] {
+        let (_tmp, dir) = secrets_dir();
+        let store = store(&dir, Arc::new(RealOps));
+        if token_too {
+            store.save(&token("old-tok")).await.unwrap();
+        }
+        fs::write(dir.join(TEMP_FILE), b"crash-tok").unwrap();
+        store.clear().await.unwrap();
+        assert!(!dir.join(TEMP_FILE).exists(), "token_too={token_too}");
+        assert!(!dir.join(TOKEN_FILE).exists(), "token_too={token_too}");
+    }
 }
