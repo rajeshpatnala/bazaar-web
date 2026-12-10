@@ -34,10 +34,8 @@ const trimmed = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu
 
 /** The stored reason, unescaped. `null` means released. */
 let engagedFor: string | null = null;
-// `engage_count`: the load time (so a reload makes old values stale), then the engages since.
-const loadId = new Date(startedAt).toISOString();
-let engages = 0;
-const engageCount = () => `${loadId}.${engages}`;
+let engages = 0; // `engage_count` is the load time (a reload makes old values stale), then this
+const engageCount = () => `${new Date(startedAt).toISOString()}.${engages}`;
 
 export const demoKillSwitch = (): S["KillSwitchDto"] => ({
   engaged: engagedFor !== null,
@@ -69,8 +67,7 @@ function fields<K extends string>(raw: string, names: readonly K[], named: boole
     return badSyntax();
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) return invalid();
-  const keys = Object.keys(body);
-  if (keys.some((k) => !(names as readonly string[]).includes(k))) return invalid();
+  if (Object.keys(body).some((k) => !(names as readonly string[]).includes(k))) return invalid();
   const out: Partial<Record<K, string>> = {};
   for (const name of names) {
     const value = (body as Record<string, unknown>)[name];

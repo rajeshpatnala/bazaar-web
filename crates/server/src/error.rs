@@ -232,7 +232,7 @@ impl ApiError {
             }
             Self::AlreadyDecided => "This approval was already decided; nothing was sent again.",
             Self::KillSwitchEngaged => "The kill switch is engaged. Nothing was sent.",
-            // Says what happened, never why (AC-432): the cause may be the breaker or a click.
+            // What happened, never why (AC-432).
             Self::KillSwitchChanged => {
                 "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged."
             }

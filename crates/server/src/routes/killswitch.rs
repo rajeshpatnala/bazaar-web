@@ -5,10 +5,8 @@
 //! a wrong, empty or short phrase is 403 and writes nothing. Reads fail closed: an unreadable
 //! state is reported engaged (see `KillSwitchDto`). The kill switch never places an order.
 
-use axum::{
-    Extension, Json,
-    extract::{State, rejection::JsonRejection},
-};
+use axum::extract::rejection::JsonRejection;
+use axum::{Extension, Json, extract::State};
 use bazaar_execution::{executor::ExecError, killswitch::ReleaseError, pipeline::PipelineError};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
