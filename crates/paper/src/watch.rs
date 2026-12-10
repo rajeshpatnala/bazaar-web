@@ -52,7 +52,6 @@ impl SquareOffWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bazaar_execution::executor::ExecError;
 
     /// AC-54: an overdue carried MIS position keeps the alarm up until a run says it is flat.
     #[test]
@@ -64,41 +63,5 @@ mod tests {
         assert_eq!(w.outstanding(), 1);
         w.on_clock(&ClockOutcome::default());
         assert_eq!(w.outstanding(), 0);
-    }
-
-    /// RISK-305-4 / SEC-305-1 (`cancelled_blocked_squareoff_leaves_the_watch`) / CR-305-2: a
-    /// blocked square-off that the clock replaces leaves the watch; its replacement is tracked in
-    /// its own right and clears on its complete fill.
-    #[test]
-    fn cancelled_blocked_square_off_clears_its_watch_entry() {
-        let mut w = SquareOffWatch::default();
-        let blocked = |id| TickOutcome {
-            blocked_square_offs: vec![(IntentId(id), ExecError::Storage)],
-            ..TickOutcome::default()
-        };
-        w.on_tick(&blocked(1));
-        let mut out = ClockOutcome::default();
-        out.square_off.replaced = vec![IntentId(1)];
-        out.square_off.queued = vec![(IntentId(2), "ABC".into(), 4)];
-        w.on_clock(&out);
-        assert_eq!(w.outstanding(), 0, "X replaced, Y not blocked yet");
-        w.on_tick(&blocked(2));
-        assert_eq!(w.outstanding(), 1, "Y blocked");
-        let fill = crate::fill::SimFill {
-            id: IntentId(2),
-            symbol: "ABC".into(),
-            side: bazaar_execution::types::Side::Sell,
-            qty: 4,
-            price: rust_decimal::Decimal::ONE_HUNDRED,
-            product: bazaar_execution::types::Product::Mis,
-            at: crate::fill::tests::at(13, 31, 0),
-            complete: true,
-            reason: crate::fill::FillReason::SquareOff,
-        };
-        w.on_tick(&TickOutcome {
-            fills: vec![fill],
-            ..TickOutcome::default()
-        });
-        assert_eq!(w.outstanding(), 0, "Y filled: nothing outstanding");
     }
 }

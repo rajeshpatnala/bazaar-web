@@ -111,6 +111,9 @@ pub struct SquareOff {
     /// Per MIS symbol open at the first call of a new IST date: its `WorkingBook::mis_flats`
     /// then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
     carried: BTreeMap<String, u64>,
+    /// Symbols that could not be queued on the last call: retried on every call until queued or
+    /// flat (a replaced square-off is otherwise retried only on a due or new-date call).
+    retry: Vec<String>,
 }
 
 impl SquareOff {
@@ -121,6 +124,7 @@ impl SquareOff {
             done_on: None,
             last_seen: None,
             carried: BTreeMap::new(),
+            retry: Vec::new(),
         }
     }
 
@@ -176,7 +180,7 @@ impl SquareOff {
             .extend(book.orders.iter().filter(|o| stale(o)).map(|o| o.id));
         book.orders.retain(|o| !stale(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
-            if (!full && !resend.contains(&symbol))
+            if (!full && !resend.contains(&symbol) && !self.retry.contains(&symbol))
                 || book
                     .orders
                     .iter()
@@ -212,6 +216,7 @@ impl SquareOff {
         if due && run.failed.is_empty() {
             self.done_on = Some(today);
         }
+        self.retry.clone_from(&run.failed);
         run
     }
 }
@@ -224,6 +229,7 @@ mod tests {
     use chrono::TimeZone;
 
     mod carry;
+    mod replace;
 
     fn mis_long(book: &mut WorkingBook, qty: u32) {
         book.specs.insert("ABC".into(), spec());
