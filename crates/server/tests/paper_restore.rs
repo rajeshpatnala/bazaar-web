@@ -5,16 +5,23 @@
 
 mod restore_common;
 
+use std::path::Path;
+use std::sync::Arc;
+
 use bazaar_core::clock::Clock;
+use bazaar_core::ports::SourceError;
+use bazaar_execution::breaker::PnlSource;
 use bazaar_execution::executor::ExecError;
 use bazaar_execution::types::Product;
 use bazaar_paper::cost_pool::replay::{LineFault, ReplayError};
 use bazaar_paper::cost_pool::{PaperSessionId, PoolError};
-use bazaar_paper::line_cap::{RESTORE_READ_BOUND, SESSION_BUY_CAP, SESSION_EXIT_CAP};
+use bazaar_paper::line_cap::{
+    MAX_WORKING_ORDERS, RESTORE_READ_BOUND, SESSION_BUY_CAP, SESSION_EXIT_CAP,
+};
 use bazaar_paper::pnl::PnlError;
 use bazaar_paper::restore::RestoreError;
 use bazaar_risk::types::Side;
-use bazaar_server::runtime::{ALARM_SQUARE_OFF, StartError};
+use bazaar_server::runtime::{ALARM_SQUARE_OFF, LedgerPnl, Runtime, StartError};
 use chrono::Duration;
 use restore_common::{Env, FRI, MON, TUE, d, stamp};
 use rust_decimal::Decimal;
@@ -210,6 +217,7 @@ async fn stale_mis_restored_is_due_and_alarms_ac25() {
     assert!(up(), "a tick with no usable price keeps the alarm");
 
     let before = env.rows().await.0.len();
+    let cash = env.cash().await;
     // At most 10% of 20 shares: 1 or 2 of the 5 are sold and the rest is still overdue.
     driver.on_tick(&env.next_tick("ABC", "99", 20)).await;
     driver.on_timer().await;
@@ -221,8 +229,37 @@ async fn stale_mis_restored_is_due_and_alarms_ac25() {
     assert!(up(), "a part fill keeps the alarm");
     driver.on_tick(&env.next_tick("ABC", "99", 1_000_000)).await;
     assert_eq!(rt.paper.position("ABC", Product::Mis), 0);
-    assert_eq!(env.pool("ABC", "mis").await.0, 0);
-    assert_eq!(env.rows().await.0.len(), before + 4);
+    let rows = env.rows().await.0;
+    assert_eq!(rows.len(), before + 4);
+    // Two part fills, each a charge and a sell: cash moves by exactly those four lines.
+    let (mut sold, mut proceeds, mut charges) = (0, Decimal::ZERO, Decimal::ZERO);
+    for row in &rows[before..] {
+        let f: Vec<&str> = row.split('|').collect();
+        let amount = d(f[3]);
+        match f[2] {
+            "sell" => {
+                assert_eq!((f[6], f[8]), ("ABC", "mis"), "{row}");
+                let qty: u32 = f[7].parse().unwrap();
+                let price = amount / Decimal::from(qty);
+                // The tick was 99; the configured slippage is a few basis points.
+                assert!(price >= d("98.8") && price <= d("99"), "{row}");
+                sold += qty;
+                proceeds += amount;
+            }
+            "charge" => {
+                assert!(amount < Decimal::ZERO, "{row}");
+                charges += amount;
+            }
+            other => panic!("unexpected {other} line: {row}"),
+        }
+    }
+    assert_eq!(sold, 5);
+    assert_eq!(env.cash().await, cash + proceeds + charges);
+    assert_eq!(
+        env.pool("ABC", "mis").await,
+        (0, Decimal::ZERO, Decimal::ZERO)
+    );
+    assert_eq!(env.pool("XYZ", "cnc").await, (3, d("60"), d("1")));
     driver.on_timer().await;
     assert!(!up(), "flat: the alarm clears");
     assert_eq!(
@@ -266,28 +303,141 @@ async fn restored_mis_after_square_off_time_is_queued_once_ac25() {
     assert_eq!(rt.paper.working_count(), 1);
 }
 
-/// A held symbol that is no longer in the instrument master is never dropped quietly: either the
-/// start is refused, or the lot is kept and an alarm is up.
+/// A held symbol that is no longer in the instrument master is never dropped quietly: the server
+/// starts, the lot is kept and the square-off alarm is up on every pass.
 #[tokio::test]
 async fn restored_symbol_without_spec_is_never_silent_ac25_ac24() {
     let env = Env::new().await;
     env.fill(1, MON, true, "GONE", "mis", 5, "100", "10").await;
-    let before = env.rows().await;
-    match env.boot().await {
-        Err(_) => assert_eq!(env.rows().await, before),
-        Ok(rt) => {
-            assert_eq!(rt.paper.position("GONE", Product::Mis), 5);
-            let (driver, alarms) = env.driver(&rt);
-            for _ in 0..2 {
-                driver.on_timer().await;
-                assert!(
-                    alarms.snapshot().iter().any(|a| a.code == ALARM_SQUARE_OFF),
-                    "{:?}",
-                    alarms.snapshot()
-                );
+    let before = env.rows().await.0;
+    let rt = env.start_ok("held symbol with no spec").await;
+    assert_eq!(rt.paper.position("GONE", Product::Mis), 5);
+    assert!(rt.paper.has_open_positions());
+    assert_eq!(env.rows().await.0, before, "restore writes no ledger line");
+    let (driver, alarms) = env.driver(&rt);
+    for pass in 1..=3 {
+        driver.on_timer().await;
+        assert!(
+            alarms.snapshot().iter().any(|a| a.code == ALARM_SQUARE_OFF),
+            "pass {pass}: {:?}",
+            alarms.snapshot()
+        );
+        assert_eq!(rt.paper.position("GONE", Product::Mis), 5, "pass {pass}");
+    }
+}
+
+/// The breaker's P&L source over the restarted runtime, wired as production wires it.
+fn breaker_pnl(env: &Env, rt: &Runtime) -> LedgerPnl {
+    let paper = rt.paper.clone();
+    LedgerPnl::new(
+        rt.store.clone(),
+        Arc::new(move || paper.has_open_positions()),
+        env.clock.clone(),
+    )
+}
+
+/// A restored lot has no mark price, so the day P&L is unknown, never a cash-only figure that
+/// would hide a loss on the lot from the daily limit.
+#[tokio::test]
+async fn restored_open_position_keeps_breaker_fail_closed_ac11_ac25() {
+    for product in ["mis", "cnc"] {
+        let env = Env::new().await;
+        env.fill(1, TUE, true, "ABC", product, 10, "100", "10")
+            .await;
+        let rt = env.start_ok(product).await;
+        assert!(rt.paper.has_open_positions(), "{product}");
+        assert!(
+            matches!(
+                breaker_pnl(&env, &rt).day_pnl().await,
+                Err(SourceError::Unavailable)
+            ),
+            "{product}: the breaker got a figure while a restored lot is open"
+        );
+    }
+
+    // Control: the same wiring over a flat restart gives today's figure.
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 10, "90", "6").await;
+    let rt = env.start_ok("flat").await;
+    assert!(!rt.paper.has_open_positions());
+    let day = breaker_pnl(&env, &rt)
+        .day_pnl()
+        .await
+        .expect("a flat book has a day P&L");
+    // -1,000 - 10 + 900 - 6, all booked today.
+    assert_eq!(day.pnl, d("-116"));
+}
+
+/// Source text before its inline test module.
+fn production(source: &str) -> &str {
+    source.split("mod tests {").next().unwrap()
+}
+
+/// `(file, count)` of every non-test call of `name` under `crates/*/src`.
+fn calls_of(name: &str) -> Vec<(String, usize)> {
+    fn walk(dir: &Path, name: &str, out: &mut Vec<(String, usize)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if file != "tests" {
+                    walk(&path, name, out);
+                }
+            } else if file.ends_with(".rs") && file != "tests.rs" {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let code: String = production(&source)
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let count = code.matches(&format!("{name}(")).count()
+                    - code.matches(&format!("fn {name}(")).count();
+                if count > 0 {
+                    out.push((path.to_string_lossy().into_owned(), count));
+                }
             }
         }
     }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(crates).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            walk(&src, name, &mut out);
+        }
+    }
+    out
+}
+
+/// Only startup can put positions into the book: one non-test caller, inside `build()`, which
+/// runs before `reload()` and `spawn()`, with no flag that skips it. That a second seeding never
+/// doubles a quantity is the developer's unit test in `paper/executor.rs`.
+#[test]
+fn restore_seed_is_startup_only_and_not_additive_ac11_ac24() {
+    let calls = calls_of("seed_positions");
+    assert!(
+        matches!(&calls[..], [(file, 1)] if file.ends_with("server/src/runtime.rs")),
+        "{calls:?}"
+    );
+    let runtime = production(include_str!("../src/runtime.rs"));
+    let build = &runtime[runtime.find("async fn build<").expect("build()")..];
+    assert!(
+        build.contains("seed_positions("),
+        "the seed call is not in build()"
+    );
+    for skip in ["#[cfg", "cfg!(", "env::var"] {
+        assert!(!build.contains(skip), "{skip} in build()");
+    }
+    let open = &runtime[runtime.find("async fn open_with<").expect("open_with()")..];
+    let at = |what: &str| open.find(what).unwrap_or_else(|| panic!("no {what}"));
+    assert!(at("build(") < at(".reload()"));
+    assert!(at(".reload()") < at(".spawn()"));
+    assert!(
+        include_str!("../../paper/src/executor.rs")
+            .contains("fn restore_seed_is_startup_only_and_not_additive"),
+        "the non-additive unit test is missing"
+    );
 }
 
 /// The old refuse-if-any-trade check is replaced by restore, not kept beside it.
@@ -472,17 +622,57 @@ async fn restore_read_bound_never_truncates_ac50_ac24() {
     env.assert_refused("bound + 1", is_read_bound).await;
 }
 
-/// The bound stays above what legitimate exits can write: the exit cap plus two lines for each of
-/// 4,500 pools (the working-order term is the compile-time assertion beside the consts).
+/// Every `const _: () = ...;` item of `source`, each up to its closing semicolon.
+fn const_assertions(source: &str) -> Vec<&str> {
+    source
+        .match_indices("const _: () = ")
+        .map(|(start, _)| {
+            let mut depth = 0_i32;
+            let end = source[start..]
+                .find(|c| {
+                    match c {
+                        '(' | '{' | '[' => depth += 1,
+                        ')' | '}' | ']' => depth -= 1,
+                        _ => {}
+                    }
+                    c == ';' && depth == 0
+                })
+                .expect("unterminated const item");
+            &source[start..start + end]
+        })
+        .collect()
+}
+
+/// The bound stays above what legitimate exits can write: the exit cap, two lines for each of
+/// 4,500 pools and two for each working order, tied together at compile time by name. The
+/// executor starts enforcing `MAX_WORKING_ORDERS` in slice 3b.
 #[test]
 fn read_bound_const_asserted_above_legit_maximum_ac50() {
     const { assert!(SESSION_BUY_CAP < SESSION_EXIT_CAP) };
-    const { assert!(RESTORE_READ_BOUND >= SESSION_EXIT_CAP + 2 * 4_500) };
-    let source = include_str!("../../paper/src/line_cap.rs");
+    const { assert!(MAX_WORKING_ORDERS == 1_000) };
+    const { assert!(RESTORE_READ_BOUND >= SESSION_EXIT_CAP + 2 * 4_500 + 2 * MAX_WORKING_ORDERS) };
+    let items = const_assertions(include_str!("../../paper/src/line_cap.rs"));
+    let names = [
+        "RESTORE_READ_BOUND",
+        "SESSION_EXIT_CAP",
+        "MAX_WORKING_ORDERS",
+    ];
     assert!(
-        source.contains("const _: () = "),
-        "no compile-time assertion"
+        items
+            .iter()
+            .any(|item| names.iter().all(|name| item.contains(name))),
+        "no compile-time assertion naming all three consts: {items:?}"
     );
+    for (file, source) in [
+        ("runtime.rs", include_str!("../src/runtime.rs")),
+        ("restore.rs", include_str!("../../paper/src/restore.rs")),
+    ] {
+        let code = production(source);
+        assert!(
+            !code.contains("30_000") && !code.contains("30000"),
+            "{file} repeats the read bound as a number"
+        );
+    }
 }
 
 /// No 10,000 limit on the restore read: 10,000 + 2 x 4,500 pools is still legitimate.
