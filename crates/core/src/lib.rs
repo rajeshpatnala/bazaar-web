@@ -4,6 +4,16 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+/// Read-only getters over the private field `$at` of a checked value; `ref` ones borrow.
+macro_rules! getters {
+    ($at:tt; ref $($name:ident: $t:ty),* $(,)?) => {
+        $( #[must_use] pub fn $name(&self) -> &$t { &self.$at.$name } )*
+    };
+    ($at:tt; $($name:ident: $t:ty),* $(,)?) => {
+        $( #[must_use] pub fn $name(&self) -> $t { self.$at.$name } )*
+    };
+}
+
 pub mod backtest_run;
 pub mod calendar;
 pub mod candle;
@@ -13,6 +23,7 @@ pub mod dataview;
 pub mod decision_replay;
 pub mod disclaimer;
 pub mod error;
+pub mod evidence;
 pub mod instrument;
 pub mod mode;
 pub mod money;
