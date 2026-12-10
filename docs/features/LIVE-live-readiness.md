@@ -1,0 +1,23 @@
+# LIVE - Getting the app ready to run on real market data
+
+Status: building
+Summary: slices of the LIVE plan; each lands in the code of an existing feature.
+Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
+
+## What was built
+- Slice 6, Kite login (BZ-406a2): `data::kite::KiteLogin` in `crates/data/src/kite/login.rs` builds the login link
+  and exchanges the reply for the daily access token through the `TokenStore` port. No route calls it yet (slice 7).
+  Config keys: `[kite] login_url`, `allowed_hosts`, `token_expiry_hour_ist`, `token_expiry_minute_ist`.
+  Details and design: `F3-kite-data.md`.
+
+## Decisions
+- The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
+
+## Deferred
+- RISK-307-1: `complete` runs in a spawned task so a client disconnect cannot cancel it: defer: slice 7
+  (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
+- SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
+  Accepted by the owner (Q237).
+
+## History
+- 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
