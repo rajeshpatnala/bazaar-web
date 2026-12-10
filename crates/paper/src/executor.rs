@@ -736,7 +736,8 @@ mod tests {
     async fn fake_active_session_follows_latest_event() {
         let r = rig("100000").await;
         let l = &r.ledger;
-        l.append(line(1, "charge", "-60000")).await.unwrap();
+        let fill = |epoch| crate::session_fake::pair(&line(epoch, "charge", "-1"));
+        l.append_many(fill(1)).await.unwrap();
         let draft = AuditDraft {
             ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
             actor: "t".into(),
@@ -749,25 +750,23 @@ mod tests {
             .await;
         assert_eq!(moved, Err(RepoError::Conflict), "moved tail");
         let wrong = l
-            .new_epoch(line(5, "opening", "100000"), 2, draft.clone(), chain)
+            .new_epoch(line(5, "opening", "100000"), 3, draft.clone(), chain)
             .await;
         assert_eq!(wrong, Err(RepoError::Conflict));
         let two = l
-            .new_epoch(line(2, "opening", "100000"), 2, draft, chain)
+            .new_epoch(line(2, "opening", "100000"), 3, draft, chain)
             .await;
         assert_eq!(two, Ok(2));
         assert_eq!(l.current_epoch().await.unwrap().len(), 1, "P#2 active");
         l.forge_event(1);
         let held = l.current_epoch().await.unwrap();
-        assert_eq!(held.len(), 2, "P#1 is active: opening and charge");
+        assert_eq!(held.len(), 3, "P#1 is active: opening and one fill");
         assert!(held.iter().all(|e| e.epoch == 1));
         let before = sizes(l);
-        let refused = l.append(line(2, "charge", "-1")).await;
+        let refused = l.append_many(fill(2)).await;
         assert_eq!(refused, Err(RepoError::Conflict));
-        let mixed = l
-            .append_many(vec![line(1, "charge", "-1"), line(2, "charge", "-1")])
-            .await;
-        assert_eq!(mixed, Err(RepoError::Conflict));
+        let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
+        assert_eq!(l.append_many(mixed).await, Err(RepoError::Other));
         assert_eq!(sizes(l), before);
     }
 

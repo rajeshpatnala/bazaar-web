@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use bazaar_core::ports::{AuditDraft, AuditRepo, LedgerEntry, RepoError};
+use bazaar_core::ports::{AuditDraft, AuditRepo, LedgerEntry, LedgerFill, RepoError};
 use bazaar_store::SqliteStore;
 use chrono::NaiveDate;
 use sqlx::SqlitePool;
@@ -41,11 +41,30 @@ fn entry(epoch: u32, kind: &str) -> LedgerEntry {
     LedgerEntry {
         epoch,
         kind: kind.into(),
-        amount: 100_000.into(),
+        amount: if kind == "charge" { -1 } else { 100_000 }.into(),
         ref_id: None,
         ts_ist_rfc3339: TS.into(),
         fill: None,
     }
+}
+
+/// One fill, the only batch the store takes: a charge line then its buy.
+fn pair(epoch: u32) -> [LedgerEntry; 2] {
+    let charge = LedgerEntry {
+        ref_id: Some(1),
+        ..entry(epoch, "charge")
+    };
+    let fill = LedgerFill {
+        symbol: "INFY".into(),
+        qty: 1,
+        product: "cnc".into(),
+    };
+    let trade = LedgerEntry {
+        kind: "buy".into(),
+        fill: Some(fill),
+        ..charge.clone()
+    };
+    [charge, trade]
 }
 
 async fn raw_pool(path: &Path) -> SqlitePool {
@@ -74,9 +93,10 @@ impl Db {
     }
 
     async fn line(&self, epoch: u32, kind: &str) {
-        sqlx::query("INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, ?, '1', ?)")
+        sqlx::query("INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) VALUES (?, ?, ?, ?)")
             .bind(epoch)
             .bind(kind.to_owned())
+            .bind(if kind == "charge" { "-1" } else { "1" })
             .bind(TS)
             .execute(&self.raw)
             .await
@@ -156,11 +176,8 @@ impl Db {
         for day in [NaiveDate::MIN, NaiveDate::MAX] {
             assert_eq!(s.ledger_lines_since(day).await.err(), bad, "{case}");
         }
-        let line = entry(max.max(1), "charge");
-        assert_eq!(s.ledger_append(&line).await.err(), bad, "{case}");
-        for batch in [vec![], vec![line.clone(), line]] {
-            assert_eq!(s.ledger_append_many(&batch).await.err(), bad, "{case}");
-        }
+        let fill = pair(max.max(1));
+        assert_eq!(s.ledger_append_many(&fill).await.err(), bad, "{case}");
         for t in [tail, tail + 1] {
             let wrote = self.reset(max + 1, t, max + 1).await;
             assert_eq!(wrote.err(), bad, "{case}");
@@ -173,8 +190,8 @@ impl Db {
         let (max, _) = self.max_epoch_and_tail().await;
         let read = self.store.ledger_current_epoch().await;
         assert!(read.is_ok(), "{case}: {read:?}");
-        let line = entry(max, "charge");
-        assert_eq!(self.store.ledger_append(&line).await, Ok(()), "{case}");
+        let wrote = self.store.ledger_append_many(&pair(max)).await;
+        assert_eq!(wrote, Ok(()), "{case}");
         let (_, tail) = self.max_epoch_and_tail().await;
         let wrote = self.reset(max + 1, tail, max + 1).await;
         assert_eq!(wrote, Ok(max + 1), "{case}");

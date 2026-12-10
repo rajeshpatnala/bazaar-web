@@ -34,7 +34,21 @@ pub enum Outcome {
     ExecFailed(ExecError),
     /// A second decision on a finished intent gets the first outcome.
     AlreadyDecided(Box<Outcome>),
+    /// Nothing is decided: the intent is unknown, or a write failed while it was still pending
+    /// (it stays queued).
     Error(ExecError),
+    /// A write failed after the order left `pending_approval`: the decision is recorded, the order
+    /// may have been sent, and it must not be approved again (AC-272).
+    Unconfirmed(ExecError),
+}
+
+/// Fixed log and wire label for an error; never the executor's own text (RISK-144-6).
+#[must_use]
+pub fn error_category(e: &ExecError) -> &'static str {
+    match e {
+        ExecError::Storage => "storage",
+        _ => "execution",
+    }
 }
 
 /// Persisted position of one order: version for the optimistic check, current state.

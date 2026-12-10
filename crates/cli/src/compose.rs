@@ -22,7 +22,7 @@ use bazaar_execution::breaker::{DailyLossBreaker, PnlSource};
 use bazaar_execution::executor::{ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned, RiskGateAdapter};
 use bazaar_execution::guarded::{GuardedExecutor, SafetyGuard};
-use bazaar_execution::killswitch::KillSwitch;
+use bazaar_execution::killswitch::{KillSwitch, KillSwitchInitError};
 use bazaar_execution::pipeline::{Pipeline, PipelineConfig};
 use bazaar_execution::ratelimit::RateLimiter;
 use bazaar_execution::types::{IntentId, OrderIntent};
@@ -254,7 +254,12 @@ where
         ex.kill_switch_release_phrase.clone(),
         ex.kill_allow_reduce_only,
     )
-    .map_err(|_| ExecError::InvalidInput("kill switch release phrase too short"))?;
+    .map_err(|e| match e {
+        KillSwitchInitError::PhraseTooShort => {
+            ExecError::InvalidInput("kill switch release phrase too short")
+        }
+        KillSwitchInitError::NoRandomness => ExecError::InvalidInput("OS random source missing"),
+    })?;
     let breaker = DailyLossBreaker::new(
         ports.pnl,
         Arc::new(store.clone()),

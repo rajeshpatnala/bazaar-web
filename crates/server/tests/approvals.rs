@@ -504,14 +504,17 @@ fn remembered(kind: OutcomeKind) -> DecisionOutcomeDto {
 #[test]
 fn idempotency_cache_keeps_the_first_reply_and_evicts_the_oldest_at_the_cap() {
     let c = IdempotencyCache::default();
-    c.put("k0".into(), true, remembered(OutcomeKind::Declined));
-    c.put("k0".into(), false, remembered(OutcomeKind::Expired));
-    assert_eq!(c.get("k0"), Some((true, remembered(OutcomeKind::Declined))));
+    c.put("k0".into(), true, Ok(remembered(OutcomeKind::Declined)));
+    c.put("k0".into(), false, Ok(remembered(OutcomeKind::Expired)));
+    assert_eq!(
+        c.get("k0"),
+        Some((true, Ok(remembered(OutcomeKind::Declined))))
+    );
     for i in 1..IDEMPOTENCY_CAP {
-        c.put(format!("k{i}"), true, remembered(OutcomeKind::Expired));
+        c.put(format!("k{i}"), true, Ok(remembered(OutcomeKind::Expired)));
     }
     assert!(c.get("k0").is_some(), "full but not over the cap");
-    c.put("extra".into(), true, remembered(OutcomeKind::Expired));
+    c.put("extra".into(), true, Ok(remembered(OutcomeKind::Expired)));
     assert!(c.get("k0").is_none(), "oldest evicted");
     assert!(c.get("k1").is_some() && c.get("extra").is_some());
 }

@@ -100,6 +100,8 @@ pub enum ApiError {
     PipelineClosed,
     /// 503 a store or audit write failed; nothing changed, safe to retry.
     StorageUnavailable,
+    /// 500 a write failed after the decision was recorded; the order may have been sent.
+    DecisionUnconfirmed,
     /// 500; the cause is logged once by the caller, never sent.
     Internal,
 }
@@ -132,7 +134,7 @@ impl ApiError {
             | Self::KillSwitchNotSaved
             | Self::StorageUnavailable
             | Self::MarginUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::DecisionUnconfirmed | Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -164,6 +166,7 @@ impl ApiError {
             Self::MarginUnavailable => "margin_unavailable",
             Self::PipelineClosed => "pipeline_closed",
             Self::StorageUnavailable => "storage_unavailable",
+            Self::DecisionUnconfirmed => "decision_unconfirmed",
             Self::Internal => "internal",
         }
     }
@@ -194,6 +197,7 @@ impl ApiError {
             Self::MarginUnavailable => "Margin unavailable",
             Self::PipelineClosed => "Trading pipeline unavailable",
             Self::StorageUnavailable => "Storage unavailable",
+            Self::DecisionUnconfirmed => "Decision result unconfirmed",
             Self::Internal => "Internal error",
         }
     }
@@ -228,6 +232,9 @@ impl ApiError {
             Self::MarginUnavailable => "Margin could not be read. Nothing was sent.",
             Self::PipelineClosed => "The trading pipeline is not running. Nothing was done.",
             Self::StorageUnavailable => "A storage write failed. Nothing changed; retry shortly.",
+            Self::DecisionUnconfirmed => {
+                "Your decision was recorded, but its result could not be saved. Do not approve again: check this order on the Orders screen."
+            }
             Self::Internal => "Something went wrong on the server.",
         }
     }
@@ -290,6 +297,10 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::Storage)
             | PipelineError::Release(ReleaseError::Storage) => Self::StorageUnavailable,
             PipelineError::Release(ReleaseError::WrongPhrase) => Self::ReleasePhraseMismatch,
+            // No route calls `release_if` until 43b, which maps this to 409 `kill_switch_changed`.
+            PipelineError::CountChanged | PipelineError::Release(ReleaseError::CountChanged) => {
+                Self::Internal
+            }
             PipelineError::Exec(ExecError::InvalidInput(_)) => Self::Validation(vec![FieldError {
                 field: "order".to_owned(),
                 message: "The order failed a lot, tick, freeze or quantity rule.".to_owned(),
