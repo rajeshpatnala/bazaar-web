@@ -1,7 +1,13 @@
 //! The HTTP base: allowlisted HTTPS `GET` only, no redirects, no proxy, a timeout on every call
 //! and a cap on every body. Limits and hosts come from `data.toml [kite]`. Every attempt waits
 //! for a rate slot from the shared limiter; a failed `GET` is retried only as `retry_decision`
-//! allows, at most `max_retries` times (the reqwest-level retry stays off).
+//! allows, at most `max_retries` times (the reqwest-level retry stays off). A retry refused by
+//! a full queue returns the error of the attempt before it, so `Busy` means nothing was sent.
+//!
+//! Worst case for one call: `max_retries + 1` attempts, each a queue wait (up to
+//! `max_queued_requests / default_per_sec` seconds, about 6 s as shipped; historical calls use
+//! `historical_per_sec`, about 21 s) plus `request_timeout_secs`, and between attempts a backoff
+//! of up to `retry_max_ms`. As shipped that is about 130 s, or 190 s for a historical call.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,17 +172,21 @@ impl KiteClient {
         let bucket = Bucket::for_path(path);
         let method = Method::GET;
         let mut retry = 0_u32;
+        // The error of the attempt before this one; `None` until something has been sent.
+        let mut sent_error = None;
         loop {
             // Every attempt waits for a rate slot; a full queue is refused here, nothing is
             // sent, and a refusal is never retried.
             if let Err(busy) = self.limiter.acquire(bucket).await {
+                // After a send, what went wrong upstream is the answer, not our full queue.
+                let error = sent_error.unwrap_or(busy);
                 tracing::warn!(
                     endpoint = bucket.label(),
                     attempt = retry + 1,
-                    category = category(&busy),
+                    category = category(&error),
                     "kite call refused"
                 );
-                return Err(busy);
+                return Err(error);
             }
             let (result, retry_after) = self.send_once(&method, &url, &auth).await;
             let Err(error) = result else { return result };
@@ -194,6 +204,7 @@ impl KiteClient {
                 "kite call will be retried"
             );
             tokio::time::sleep(wait).await;
+            sent_error = Some(error);
             retry += 1;
         }
     }
@@ -301,9 +312,5 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, KiteError> {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::cloned_ref_to_slice_refs
-)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

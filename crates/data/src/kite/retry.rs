@@ -49,15 +49,16 @@ impl Backoff {
     }
 
     /// The wait before retry number `retry` (0 is the first retry): `base` doubling, capped at
-    /// `max`. A server `Retry-After` replaces it when it is within `max`; a longer one means
-    /// give up now (`None`), as does having used up `max_retries`.
+    /// `max`. A server `Retry-After` replaces it when it is within `max`, but never with less
+    /// than `base` (so 0 is not an instant retry); a longer one means give up now (`None`), as
+    /// does having used up `max_retries`.
     pub(super) fn wait(&self, retry: u32, retry_after: Option<Duration>) -> Option<Duration> {
         if retry >= self.max_retries {
             return None;
         }
         match retry_after {
             Some(asked) if asked > self.max => None,
-            Some(asked) => Some(asked),
+            Some(asked) => Some(asked.max(self.base)),
             None => {
                 let doubled = self.base.saturating_mul(1_u32 << retry.min(16));
                 Some(doubled.min(self.max))
@@ -67,9 +68,15 @@ impl Backoff {
 }
 
 /// `Retry-After` in whole seconds; a date or anything else is ignored (the backoff is used).
+/// A number too large for `u64` is still a number: it reads as the longest wait, so the call
+/// gives up.
 pub(super) fn parse_retry_after(value: &str) -> Option<Duration> {
-    let seconds = value.trim().parse::<u32>().ok()?;
-    Some(Duration::from_secs(seconds.into()))
+    let digits = value.trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Only digits, so the one way parsing can fail is overflow.
+    Some(Duration::from_secs(digits.parse().unwrap_or(u64::MAX)))
 }
 
 #[cfg(test)]
