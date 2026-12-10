@@ -11,10 +11,10 @@
 # (source/verified_on "owner confirmed 2026-11-22"; see `source`). The file-level `verified_on` is NOT
 # bumped: nse.*, staleness and history are still unverified, and the `unverified` list is the only
 # authority on what is confirmed. nsearchives.nseindia.com, staleness and
-# history still await confirmation.
+# history still await confirmation, as does kite.historical_adjusted (added 2026-12-11, O13).
 schema_version = 1
 verified_on = "2026-11-21"
-source = "kite.*: owner confirmed 2026-11-22; nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
+source = "kite.*: owner confirmed 2026-11-22 (not kite.historical_adjusted, added later, see unverified); nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
 unverified = [
   "kite.historical_adjusted",
   "nse.allowed_hosts", "nse.bhavcopy_url_template", "nse.banlist_url_template",
