@@ -88,7 +88,7 @@ const refused = (a: Record<string, string> | KillAnswer): a is KillAnswer => typ
 export function demoEngage(raw: string): KillAnswer {
   const body = fields(raw, ["reason"], false);
   if (refused(body)) return body;
-  // Engaging again writes nothing: the first reason is kept, as in `KillSwitch::engage`. The count still moves.
+  // Engaging again writes nothing: the first reason is kept, as in `KillSwitch::engage`.
   engagedFor ??= trimmed(body.reason) || "unspecified";
   engages += 1;
   return ok();

@@ -18,7 +18,7 @@ const isKillSwitch = (v: unknown): v is KillSwitch =>
   typeof v.readable === "boolean" &&
   typeof v.latched === "boolean" &&
   typeof v.engage_count === "string" &&
-  v.engage_count !== "" && // a release must send the value it read
+  v.engage_count !== "" &&
   (v.reason === undefined || v.reason === null || typeof v.reason === "string");
 
 const isAlarm = (v: unknown): v is Alarm =>
