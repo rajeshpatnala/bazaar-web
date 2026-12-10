@@ -138,6 +138,7 @@ impl Strategy for Fire {
         _: &StrategyContext<'_>,
         _: &OpenPosition,
     ) -> Result<ExitAction, ExitError> {
+        self.seen.extend(view.last().map(|b| b.close_time().date_naive()));
         if let Some(why) = self.manage_fails {
             return Err(ExitError::Context(why.to_owned()));
         }

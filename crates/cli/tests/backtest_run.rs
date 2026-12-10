@@ -71,8 +71,9 @@ async fn lookahead_runner_ignores_bars_after_to() {
         let got = run_world(w, &mut s).await;
         // Trades (dates, prices, quantity, charges, P&L), equity, skips, snapshot dates.
         assert_eq!(got, base);
-        assert!(s.seen.iter().all(|x| *x <= to()), "{:?}", s.seen);
-        assert_eq!(s.seen.len(), w.days().len() - 1, "every earlier bar");
+        // Nothing is decided on the last bar, so the newest bar shown is the day before `to`.
+        let days = w.days();
+        assert_eq!(s.seen.iter().max(), Some(&days[days.len() - 2]));
     }
     // The bar dated on `to` is used: the open position is closed on it.
     let last = &base.trades[1].exit;
@@ -216,7 +217,9 @@ async fn ac16_run_over_a_widened_assembly_uses_its_dated_history() {
         .map(|s| (s.signal_date, s.fill_date))
         .collect();
     assert_eq!(skips, vec![(days[2], days[3])]);
-    assert_eq!(out.snapshot_dates, vec![days[1], days[3]]);
+    // The later row's own date; how the re-dated first row is reported is AC-85's.
+    assert_eq!(out.snapshot_dates.last(), Some(&days[3]));
+    assert_eq!(a.widened_from("ABC"), Some(days[1]));
 }
 
 #[tokio::test]
