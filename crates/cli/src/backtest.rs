@@ -1,11 +1,6 @@
-//! Run assembler, input side (F9E slice 15a1, BZ-105a): reads the stored daily candles and
-//! dated instrument snapshots of one backtest and refuses anything it cannot stand behind.
-//! Nothing is written. Later slices add the engine run, the parameter text and hash, and the record.
-//!
-//! - [`assemble`] reads and checks the inputs: daily only, adjusted bars on every trading day.
-//!   Any failure fails the whole run.
-//! - Snapshots are read strictly in or before the range and never widened: a bar dated before
-//!   the first snapshot refuses the run with `NoInstrumentSnapshot`.
+//! Run assembler, input side (F9E slice 15a1, BZ-105a): [`assemble`] reads one backtest's adjusted
+//! daily candles (one on every trading day) and its instrument snapshots strictly in or before the
+//! range, never widened. Any failure fails the whole run; nothing is written.
 
 mod error;
 
@@ -40,29 +35,23 @@ pub struct AssembleRequest {
     pub to: NaiveDate,
 }
 
-#[derive(Debug)]
-struct Symbol {
-    bars: Vec<Candle>,
-    history: InstrumentHistory,
-}
-
 /// Checked inputs, ready to run. Built only by [`assemble`].
 #[derive(Debug)]
 pub struct Assembly {
-    symbols: BTreeMap<String, Symbol>,
+    symbols: BTreeMap<String, (Vec<Candle>, InstrumentHistory)>,
 }
 
 impl Assembly {
     /// The bars the run sees for `symbol`.
     #[must_use]
     pub fn bars(&self, symbol: &str) -> Option<&[Candle]> {
-        self.symbols.get(symbol).map(|s| s.bars.as_slice())
+        self.symbols.get(symbol).map(|s| s.0.as_slice())
     }
 
     /// The dated lot and tick the run uses for `symbol`.
     #[must_use]
     pub fn history(&self, symbol: &str) -> Option<&InstrumentHistory> {
-        self.symbols.get(symbol).map(|s| &s.history)
+        self.symbols.get(symbol).map(|s| &s.1)
     }
 }
 
@@ -192,15 +181,6 @@ async fn read_history<H: InstrumentHistoryRepo>(
     Ok(history)
 }
 
-fn read_config(dir: &Path, file: &str) -> Result<String, AssembleError> {
-    std::fs::read_to_string(dir.join(file))
-        .map_err(|e| AssembleError::Config(format!("{file}: {}", e.kind())))
-}
-
-fn config_error(e: impl std::fmt::Display) -> AssembleError {
-    AssembleError::Config(e.to_string())
-}
-
 /// Read and check the stored data one run needs. The clock is part of the agreed signature and
 /// is not read here.
 ///
@@ -214,17 +194,17 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     _clock: &(dyn Clock + Sync),
 ) -> Result<Assembly, AssembleError> {
     let universe = check_request(req)?;
-    let calendar = MarketCalendar::from_config(
-        &parse_str::<CalendarConfig>(&read_config(config_dir, "calendar.toml")?)
-            .map_err(config_error)?,
-    );
-
+    let text = std::fs::read_to_string(config_dir.join("calendar.toml"))
+        .map_err(|e| AssembleError::Config(format!("calendar.toml: {}", e.kind())))?;
+    let config =
+        parse_str::<CalendarConfig>(&text).map_err(|e| AssembleError::Config(e.to_string()))?;
+    let calendar = MarketCalendar::from_config(&config);
     let mut symbols = BTreeMap::new();
     for name in universe {
         let bars = read_bars(req, name, &calendar, candles).await?;
         let first_bar = bars.first().map_or(req.from, trade_date);
         let history = read_history(req, name, first_bar, instruments).await?;
-        symbols.insert(name.to_owned(), Symbol { bars, history });
+        symbols.insert(name.to_owned(), (bars, history));
     }
     Ok(Assembly { symbols })
 }
