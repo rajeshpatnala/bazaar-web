@@ -10,45 +10,17 @@ use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 
 use crate::evidence::RunEvidence;
+use crate::text_guard::{name_ok, text_ok};
 
-/// Longest strategy id or symbol, in bytes.
-pub const MAX_NAME_LEN: usize = 64;
+pub use crate::field::{Field, UnknownReason};
+pub use crate::text_guard::MAX_NAME_LEN;
+
 /// Longest why line, in bytes.
 pub const MAX_WHY_LEN: usize = 500;
 /// Most why lines.
 pub const MAX_WHY_LINES: usize = 20;
 /// Version tag hashed first; a new id layout gets a new tag.
 const ID_TAG: &[u8] = b"bazaar-idea-v1";
-
-/// A value, or why it cannot be known.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Field<T> {
-    Known(T),
-    Unknown(UnknownReason),
-}
-
-impl<T> Field<T> {
-    /// The value, or `None` when Unknown.
-    pub fn known(&self) -> Option<&T> {
-        match self {
-            Self::Known(v) => Some(v),
-            Self::Unknown(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnknownReason {
-    NoPrice,
-    NoEntryZone,
-    NoStop,
-    NoTarget,
-    NotSized,
-    ChargesUnavailable,
-    RiskUnavailable,
-    RegimeUnavailable,
-    NoEvidence,
-}
 
 /// Direction of the entry order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,30 +83,6 @@ pub enum SnapshotError {
     NonPositive { field: &'static str },
     #[error("idea_id does not match the snapshot's figures")]
     IdeaIdMismatch,
-}
-
-/// Characters that can reorder or hide text: bidi and format controls, zero-width, joiner, filler,
-/// annotation, variation selector and tag characters, soft hyphen and line/paragraph separators.
-fn is_hidden(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}')
-        || matches!(
-            c,
-            '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}' | '\u{034F}'
-        )
-        || matches!(
-            c,
-            '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
-        )
-        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
-}
-
-/// Symbols and strategy ids are printable ASCII only (NSE symbols are, e.g. `M&M`, `NIFTY 50`).
-fn name_ok(s: &str) -> bool {
-    text_ok(s, MAX_NAME_LEN) && s.chars().all(|c| matches!(c, ' '..='~'))
-}
-
-fn text_ok(s: &str, max: usize) -> bool {
-    !s.trim().is_empty() && s.len() <= max && !s.chars().any(|c| c.is_control() || is_hidden(c))
 }
 
 /// The first text field that is blank, too long or has a control or hidden character.
