@@ -300,7 +300,7 @@ export interface components {
              */
             reason?: string | null;
         };
-        /** @description `GET /api/v1/kite/login-url`. No `Debug`: the link carries the API key and the login nonce. */
+        /** @description `GET /api/v1/kite/login-url`. */
         KiteLoginUrlDto: {
             /** @description Open this in the browser to log in to Kite. */
             url: string;
