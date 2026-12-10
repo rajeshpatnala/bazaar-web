@@ -91,14 +91,21 @@ pub struct SquareOffRun {
     /// Symbols that could not be queued (no spec, or quantity too large). Not final: the run is
     /// repeated on the next clock call until none fail, and the caller must alarm.
     pub failed: Vec<String>,
+    /// An MIS position carried over from an earlier IST date is still open; the caller alarms
+    /// until it is flat, even while its square-off is queued.
+    pub overdue: bool,
 }
 
-/// Square-off trigger; holds only the configured time and the dates it last ran / was called.
+/// Square-off trigger; holds only the configured time, the dates it last ran / was called and the
+/// carry marker (`mis_flats` when a position was carried).
 #[derive(Debug, Clone)]
 pub struct SquareOff {
     at: NaiveTime,
     done_on: Option<NaiveDate>,
     last_seen: Option<NaiveDate>,
+    /// `WorkingBook::mis_flats` when an MIS position was open at the first call of a new IST
+    /// date; cleared once the MIS book was flat (seen by a call or by a fill in between).
+    carried: Option<u64>,
 }
 
 impl SquareOff {
@@ -108,6 +115,7 @@ impl SquareOff {
             at: at.0,
             done_on: None,
             last_seen: None,
+            carried: None,
         }
     }
 
@@ -119,8 +127,15 @@ impl SquareOff {
         let new_day = self.last_seen.is_some_and(|d| d < today);
         self.last_seen = Some(today);
         let due = now.time() >= self.at && self.done_on != Some(today);
+        let open = !book.open_positions(Product::Mis).is_empty();
+        let flats = book.mis_flats();
+        let kept = self.carried.is_some_and(|n| n == flats);
+        self.carried = (open && (kept || new_day)).then_some(flats);
         if !due && !new_day {
-            return SquareOffRun::default();
+            return SquareOffRun {
+                overdue: self.carried.is_some(),
+                ..SquareOffRun::default()
+            };
         }
         let is_working_mis =
             |o: &crate::fill::WorkingOrder| o.product == Product::Mis && !o.square_off;
@@ -131,6 +146,7 @@ impl SquareOff {
                 .filter(|o| is_working_mis(o))
                 .map(|o| o.id)
                 .collect(),
+            overdue: self.carried.is_some(),
             ..SquareOffRun::default()
         };
         book.orders.retain(|o| !is_working_mis(o));
@@ -180,6 +196,8 @@ mod tests {
     use crate::fill::tests::{at, d, order, spec};
     use crate::fill::{FillReason, FillSimulator, SimFill};
     use chrono::TimeZone;
+
+    mod carry;
 
     fn mis_long(book: &mut WorkingBook, qty: u32) {
         book.specs.insert("ABC".into(), spec());
@@ -342,6 +360,10 @@ mod tests {
         let run = so.on_clock(next, &mut b);
         assert_eq!(run.queued.len(), 1, "carried position is overdue");
         let run = so.on_clock(next + chrono::Duration::minutes(5), &mut b);
-        assert_eq!(run, SquareOffRun::default(), "not queued twice");
+        let overdue = SquareOffRun {
+            overdue: true,
+            ..SquareOffRun::default()
+        };
+        assert_eq!(run, overdue, "not queued twice, still overdue while open");
     }
 }
