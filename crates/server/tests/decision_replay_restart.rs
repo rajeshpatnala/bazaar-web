@@ -28,6 +28,7 @@ use bazaar_core::{
 use bazaar_execution::{
     audit::chain_hash, executor::ExecError, pipeline::GateOutcome, types::IntentId,
 };
+use bazaar_server::runtime::Runtime;
 use common::ORIGIN;
 use replay_rig::*;
 use rust_decimal::Decimal;
@@ -366,6 +367,21 @@ async fn bad_key_is_422_and_never_stored_ac2705() {
     assert!(r.replay_rows().await.is_empty());
 }
 
+/// The bounds themselves are accepted, stored and replayed: 8 and 64 bytes.
+#[tokio::test]
+async fn shortest_and_longest_key_are_stored_and_replayed_ac2705() {
+    let r = rig(&[1, 2]).await;
+    for (id, len) in [(1, 8), (2, 64)] {
+        let key = "k".repeat(len);
+        let first = r.post(id, &key, DECLINE).await;
+        assert_eq!(first.status, 200, "{len} bytes: {}", first.json());
+        let before = r.moved().await;
+        assert_eq!(r.post(id, &key, DECLINE).await, first, "{len} bytes");
+        assert_nothing_ran(&r.moved().await, &before, "key bound");
+    }
+    assert_eq!(r.replay_rows().await.len(), 2);
+}
+
 /// A gate reason the store cannot hold (over 500 bytes, or with a newline) never turns the real
 /// reply into an error, and never lets the order be decided again.
 #[tokio::test]
@@ -617,16 +633,14 @@ async fn write_purges_aged_rows_ac2707() {
 }
 
 /// The real startup path over the same database.
-async fn start_runtime(r: &Rig) {
+async fn start_runtime(r: &Rig) -> Runtime {
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
     let calendar =
         MarketCalendar::from_config(&load::<CalendarConfig>(&config).expect("calendar config"));
     let clock: Arc<dyn Clock> = r.clock.clone();
-    let started =
-        bazaar_server::runtime::start(&r.db, &r.risk_toml, &config, clock, calendar).await;
-    if let Err(e) = started {
-        panic!("start failed: {e}");
-    }
+    bazaar_server::runtime::start(&r.db, &r.risk_toml, &config, clock, calendar)
+        .await
+        .unwrap_or_else(|e| panic!("start failed: {e}"))
 }
 
 #[tokio::test]
@@ -727,6 +741,93 @@ fn no_in_memory_replay_cache_left_ac2707() {
         include_str!("../src/main.rs").contains("with_decision_replays("),
         "the binary must wire the stored replies"
     );
+}
+
+/// A pipeline without the stored replies must never decide: nothing would stop a second order
+/// after a restart.
+#[tokio::test]
+async fn decision_route_without_replay_store_fails_closed_ac2706_ac2707() {
+    let mut r = rig(&[1]).await;
+    let (handle, clock) = (r.handle.clone(), r.clock.clone());
+    r.app = common::TestApp::with_state(false, move |mut s| {
+        s.clock = clock;
+        s.with_pipeline(handle, Arc::new(QuietKill))
+    });
+    (r.cookie, r.csrf) = sign_in(&r.app).await;
+    let before = r.moved().await;
+    let money = position(&r).await;
+
+    for body in [APPROVE, DECLINE] {
+        let reply = r.post(1, KEY, body).await;
+        assert_eq!(reply.status, 503, "{body}: {}", reply.json());
+        assert_eq!(reply.json()["code"], "storage_unavailable", "{body}");
+    }
+
+    assert_nothing_ran(&r.moved().await, &before, "no replay store");
+    assert_eq!(r.state_of(1).await, "pending_approval");
+    assert_eq!(position(&r).await, money);
+    assert!(r.replay_rows().await.is_empty());
+}
+
+/// The retention the binary uses is the loaded `[hard_limits] max_approval_ttl_secs`: the start
+/// reports the value it purged with, and `main.rs` hands that to the route.
+#[tokio::test]
+async fn main_wires_replay_retention_from_hard_ceiling_ac2707() {
+    let r = rig_with(&[], &short_ceiling()).await;
+    let rt = start_runtime(&r).await;
+    assert_eq!(rt.replay_retention_secs, 600);
+
+    let main: String = include_str!("../src/main.rs").split_whitespace().collect();
+    let calls: Vec<&str> = main.split("with_decision_replays(").skip(1).collect();
+    assert_eq!(calls.len(), 1, "wired exactly once");
+    let mut depth = 0;
+    let end = calls[0]
+        .find(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => return true,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            false
+        })
+        .expect("closing paren");
+    let args = calls[0][..end].trim_end_matches(',');
+    let (_, retention) = args.rsplit_once(',').expect("two arguments");
+    assert!(
+        retention == "rt.replay_retention_secs"
+            || retention.ends_with(".hard_limits.max_approval_ttl_secs"),
+        "main.rs must pass the loaded hard ceiling, not `{retention}`"
+    );
+}
+
+/// The riskiest key: an approve that was recorded but never sent. Once its reply has aged out,
+/// the restart must have closed the order too, so the same key cannot place it.
+#[tokio::test]
+async fn aged_out_unconfirmed_key_never_resumes_after_restart_ac2707_ac2705() {
+    let r = rig_with(&[1], &short_ceiling()).await;
+    let (start, _) = r.money().await;
+    r.fail_advance(Some("sent"));
+    assert_unconfirmed(&r.post(1, KEY, APPROVE).await, "send write fails");
+    assert_eq!(r.state_of(1).await, "approved");
+    assert_eq!(r.replay_rows().await.len(), 1, "stored");
+    r.heal();
+    secs(&r, 601);
+
+    let rt = start_runtime(&r).await;
+    assert_eq!(rt.report.resumed, 0, "{:?}", rt.report);
+    assert!(r.replay_rows().await.is_empty(), "purged at start");
+    let state = r.state_of(1).await;
+    assert!(state == "blocked" || state == "expired", "{state}");
+    drop(rt);
+
+    let r = restart(r).await;
+    let before = r.moved().await;
+    assert_refused_as_decided(&r.post(1, KEY, APPROVE).await, "aged out, unsent");
+    assert_nothing_ran(&r.moved().await, &before, "aged out, unsent");
+    assert_eq!(r.state_of(1).await, state);
+    assert_eq!(r.placed(), 0);
+    assert_eq!(position(&r).await, (start, Decimal::ZERO, "0".into()));
 }
 
 // ---- AC-2709: docs -----------------------------------------------------------------------------
