@@ -7,6 +7,8 @@
 //! CR-96-5: [`check_square_off_time`] bounds the configured time to the normal session of the
 //! calendar (a time such as 00:00 is refused).
 
+use std::collections::BTreeMap;
+
 use bazaar_core::calendar::{CalendarError, MarketCalendar, Session};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_execution::types::{OrderKind, Product, Side};
@@ -86,6 +88,9 @@ impl ValidatedSquareOffTime {
 pub struct SquareOffRun {
     /// Working MIS orders cancelled.
     pub cancelled: Vec<IntentId>,
+    /// Square-off orders cancelled because their side or unfilled qty no longer matches the net
+    /// (CR-305-1); audited apart from `cancelled` (RISK-305-5).
+    pub replaced: Vec<IntentId>,
     /// Square-off orders queued: (id, symbol, qty).
     pub queued: Vec<(IntentId, String, u32)>,
     /// Symbols that could not be queued (no spec, or quantity too large). Not final: the run is
@@ -97,15 +102,18 @@ pub struct SquareOffRun {
 }
 
 /// Square-off trigger; holds only the configured time, the dates it last ran / was called and the
-/// carry marker (`mis_flats` when a position was carried).
+/// carried symbols.
 #[derive(Debug, Clone)]
 pub struct SquareOff {
     at: NaiveTime,
     done_on: Option<NaiveDate>,
     last_seen: Option<NaiveDate>,
-    /// `WorkingBook::mis_flats` when an MIS position was open at the first call of a new IST
-    /// date; cleared once the MIS book was flat (seen by a call or by a fill in between).
-    carried: Option<u64>,
+    /// Per MIS symbol open at the first call of a new IST date: its `WorkingBook::mis_flats`
+    /// then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
+    carried: BTreeMap<String, u64>,
+    /// Symbols that could not be queued on the last call: retried on every call until queued or
+    /// flat (a replaced square-off is otherwise retried only on a due or new-date call).
+    retry: Vec<String>,
 }
 
 impl SquareOff {
@@ -115,30 +123,34 @@ impl SquareOff {
             at: at.0,
             done_on: None,
             last_seen: None,
-            carried: None,
+            carried: BTreeMap::new(),
+            retry: Vec::new(),
         }
     }
 
     /// Run once per IST date when `now` has reached the configured time (repeated while a symbol
     /// fails). On the first call of a new IST date any MIS position still open was carried over
-    /// and is overdue: it is queued at once (it fills on the first in-session tick).
+    /// and is overdue: it is queued at once (it fills on the first in-session tick). Every call
+    /// replaces a square-off that no longer closes its net (CR-305-1).
     pub fn on_clock(&mut self, now: DateTime<Tz>, book: &mut WorkingBook) -> SquareOffRun {
         let today = now.date_naive();
         let new_day = self.last_seen.is_some_and(|d| d < today);
         self.last_seen = Some(today);
         let due = now.time() >= self.at && self.done_on != Some(today);
-        let open = !book.open_positions(Product::Mis).is_empty();
-        let flats = book.mis_flats();
-        let kept = self.carried.is_some_and(|n| n == flats);
-        self.carried = (open && (kept || new_day)).then_some(flats);
-        if !due && !new_day {
-            return SquareOffRun {
-                overdue: self.carried.is_some(),
-                ..SquareOffRun::default()
-            };
+        let open = book.open_positions(Product::Mis);
+        if new_day {
+            // Overwrite, never keep an older count: a symbol flat and reopened since is carried anew.
+            for (symbol, _) in &open {
+                self.carried.insert(symbol.clone(), book.mis_flats(symbol));
+            }
         }
+        self.carried
+            .retain(|s, n| *n == book.mis_flats(s) && open.iter().any(|(o, _)| o == s));
+        // Working MIS orders are cancelled and every open symbol queued only on a due or new-date
+        // call; a stale square-off (below) is replaced on every call.
+        let full = due || new_day;
         let is_working_mis =
-            |o: &crate::fill::WorkingOrder| o.product == Product::Mis && !o.square_off;
+            |o: &crate::fill::WorkingOrder| full && o.product == Product::Mis && !o.square_off;
         let mut run = SquareOffRun {
             cancelled: book
                 .orders
@@ -146,17 +158,35 @@ impl SquareOff {
                 .filter(|o| is_working_mis(o))
                 .map(|o| o.id)
                 .collect(),
-            overdue: self.carried.is_some(),
+            overdue: !self.carried.is_empty(),
             ..SquareOffRun::default()
         };
         book.orders.retain(|o| !is_working_mis(o));
+        // CR-305-1, RISK-305-1: a queued square-off counts only while its side and unfilled qty
+        // still close the net. One that no longer does (flat, side flipped, qty changed) would
+        // open or add to a position if it filled: it is cancelled, and the full net of a symbol
+        // still open is queued again at once (below).
+        let closes = |o: &WorkingOrder, net: i64| {
+            o.side == (if net > 0 { Side::Sell } else { Side::Buy })
+                && u64::from(o.qty.saturating_sub(o.filled)) == net.unsigned_abs()
+        };
+        let stale = |o: &WorkingOrder| {
+            o.square_off && !open.iter().any(|(s, n)| *s == o.symbol && closes(o, *n))
+        };
+        let resend: Vec<String> = (book.orders.iter().filter(|o| stale(o)))
+            .map(|o| o.symbol.clone())
+            .collect();
+        run.replaced
+            .extend(book.orders.iter().filter(|o| stale(o)).map(|o| o.id));
+        book.orders.retain(|o| !stale(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
-            if book
-                .orders
-                .iter()
-                .any(|o| o.square_off && o.symbol == symbol)
+            if (!full && !resend.contains(&symbol) && !self.retry.contains(&symbol))
+                || book
+                    .orders
+                    .iter()
+                    .any(|o| o.square_off && o.symbol == symbol)
             {
-                continue; // already queued
+                continue; // not due, or already queued (every square-off left closes its net)
             }
             let Some(spec) = book.specs.get(&symbol).cloned() else {
                 run.failed.push(symbol);
@@ -186,6 +216,7 @@ impl SquareOff {
         if due && run.failed.is_empty() {
             self.done_on = Some(today);
         }
+        self.retry.clone_from(&run.failed);
         run
     }
 }
@@ -198,6 +229,7 @@ mod tests {
     use chrono::TimeZone;
 
     mod carry;
+    mod replace;
 
     fn mis_long(book: &mut WorkingBook, qty: u32) {
         book.specs.insert("ABC".into(), spec());

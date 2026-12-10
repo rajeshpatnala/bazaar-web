@@ -179,10 +179,6 @@ impl KiteClient {
 
     /// The one write: trade a login's `request_token` for an access token. The path is fixed
     /// here, there is no `Authorization` header, and `retry_decision` never repeats a `POST`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its only caller, the Kite login, is LIVE slice 6")
-    )]
     pub(super) async fn post_session_token<T: DeserializeOwned>(
         &self,
         form: &[(&str, &str)],
