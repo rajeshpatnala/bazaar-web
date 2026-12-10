@@ -96,7 +96,8 @@ pub struct SquareOffRun {
     pub overdue: bool,
 }
 
-/// Square-off trigger; holds only the configured time and the dates it last ran / was called.
+/// Square-off trigger; holds only the configured time, the dates it last ran / was called and the
+/// carry marker (`mis_flats` when a position was carried).
 #[derive(Debug, Clone)]
 pub struct SquareOff {
     at: NaiveTime,
@@ -432,5 +433,51 @@ mod tests {
             ..SquareOffRun::default()
         };
         assert_eq!(run, overdue, "not queued twice, still overdue while open");
+    }
+
+    fn put(b: &mut WorkingBook, symbol: &str, side: Side, product: Product) {
+        b.specs.insert(symbol.into(), spec());
+        b.record(&SimFill {
+            id: IntentId(9),
+            symbol: symbol.into(),
+            side,
+            qty: 1,
+            price: d("100"),
+            product,
+            at: at(10, 0, 1),
+            complete: true,
+            reason: FillReason::Market,
+        });
+    }
+
+    fn next(m: u32) -> DateTime<Tz> {
+        at(8, m, 0) + chrono::Duration::days(1)
+    }
+
+    /// TS-295-1: a carried MIS book stays overdue while any one symbol is still open.
+    #[test]
+    fn carried_mis_stays_overdue_while_any_symbol_is_open() {
+        let mut b = WorkingBook::default();
+        put(&mut b, "ABC", Side::Buy, Product::Mis);
+        put(&mut b, "XYZ", Side::Buy, Product::Mis);
+        let mut so = SquareOff::new(vt(13, 30));
+        assert_eq!(so.on_clock(at(10, 0, 0), &mut b), SquareOffRun::default());
+        assert!(so.on_clock(next(0), &mut b).overdue);
+        put(&mut b, "ABC", Side::Sell, Product::Mis);
+        assert!(so.on_clock(next(5), &mut b).overdue, "XYZ still open");
+        put(&mut b, "XYZ", Side::Sell, Product::Mis);
+        assert_eq!(so.on_clock(next(10), &mut b), SquareOffRun::default());
+    }
+
+    /// TS-295-2: an MIS book that is flat at the first call of a new date was not carried.
+    #[test]
+    fn flat_mis_book_on_new_date_is_not_overdue() {
+        let mut b = WorkingBook::default();
+        put(&mut b, "ABC", Side::Buy, Product::Cnc);
+        let mut so = SquareOff::new(vt(13, 30));
+        assert_eq!(so.on_clock(at(10, 0, 0), &mut b), SquareOffRun::default());
+        assert_eq!(so.on_clock(next(0), &mut b), SquareOffRun::default());
+        put(&mut b, "ABC", Side::Buy, Product::Mis);
+        assert!(!so.on_clock(next(5), &mut b).overdue, "opened today");
     }
 }
