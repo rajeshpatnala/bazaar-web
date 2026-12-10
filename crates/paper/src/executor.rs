@@ -1454,7 +1454,10 @@ mod tests {
         let labels: std::collections::HashSet<_> = all.iter().map(|f| fault_str(*f)).collect();
         assert_eq!(labels.len(), all.len());
         for l in labels {
-            assert!(l.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{l}");
+            assert!(
+                l.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{l}"
+            );
         }
     }
 
