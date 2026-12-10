@@ -290,6 +290,76 @@ async fn restored_mis_of_today_waits_for_square_off_time_ac25() {
     assert_eq!(rt.paper.position("ABC", Product::Mis), 0);
 }
 
+/// AC-57: with an MIS lot from yesterday and one from today both restored, only yesterday's is due
+/// before the square-off time. The alarm is for it alone and clears when it is flat, while today's
+/// lot waits for the square-off time. Run both ways round so neither symbol order can pass by luck.
+#[tokio::test]
+async fn stale_and_todays_mis_restored_only_stale_is_due_ac25() {
+    for (stale, todays) in [("ABC", "XYZ"), ("XYZ", "ABC")] {
+        let mut env = Env::new().await;
+        env.fill(1, MON, true, stale, "mis", 5, "100", "10").await;
+        env.fill(1, TUE, true, todays, "mis", 3, "20", "1").await;
+        env.set_time(TUE, 11, 0);
+        let rt = env.start_ok(stale).await;
+        let held = |symbol| rt.paper.position(symbol, Product::Mis);
+        assert_eq!((held(stale), held(todays)), (5, 3));
+        let (driver, alarms) = env.driver(&rt);
+        let up = || alarms.snapshot().iter().any(|a| a.code == ALARM_SQUARE_OFF);
+
+        driver.on_timer().await;
+        assert!(up(), "{stale}: yesterday's lot alarms before any tick");
+        assert_eq!(rt.paper.working_count(), 1, "{stale}: one square-off only");
+
+        // A good price for today's symbol sells nothing and does not settle the other's alarm.
+        let before = env.rows().await.0;
+        driver
+            .on_tick(&env.next_tick(todays, "20", 1_000_000))
+            .await;
+        driver.on_timer().await;
+        assert_eq!((held(stale), held(todays)), (5, 3), "{stale}");
+        assert_eq!(env.rows().await.0, before, "{stale}");
+        assert!(up(), "{stale}: still open");
+        assert_eq!(rt.paper.working_count(), 1, "{stale}");
+
+        let cash = env.cash().await;
+        driver.on_tick(&env.next_tick(stale, "99", 1_000_000)).await;
+        assert_eq!((held(stale), held(todays)), (0, 3), "{stale}");
+        let rows = env.rows().await.0;
+        assert_eq!(rows.len(), before.len() + 2, "{stale}: a charge and a sell");
+        let mut moved = Decimal::ZERO;
+        for row in &rows[before.len()..] {
+            let f: Vec<&str> = row.split('|').collect();
+            if f[2] == "sell" {
+                assert_eq!((f[6], f[7], f[8]), (stale, "5", "mis"), "{row}");
+            }
+            moved += d(f[3]);
+        }
+        assert_eq!(env.cash().await, cash + moved, "{stale}");
+        assert_eq!(
+            env.pool(stale, "mis").await,
+            (0, Decimal::ZERO, Decimal::ZERO)
+        );
+        assert_eq!(env.pool(todays, "mis").await, (3, d("60"), d("1")));
+
+        for pass in 1..=2 {
+            driver.on_timer().await;
+            assert!(!up(), "{stale}, pass {pass}: today's lot has no alarm");
+            assert_eq!(rt.paper.working_count(), 0, "{stale}, pass {pass}");
+        }
+        driver
+            .on_tick(&env.next_tick(todays, "20", 1_000_000))
+            .await;
+        assert_eq!(held(todays), 3, "{stale}: not due yet");
+
+        env.clock.advance(Duration::minutes(151)); // past 13:30
+        driver.on_timer().await;
+        driver
+            .on_tick(&env.next_tick(todays, "20", 1_000_000))
+            .await;
+        assert_eq!(held(todays), 0, "{stale}: squared off at the usual time");
+    }
+}
+
 /// Restarted after the square-off time on the day of the buy: queued once.
 #[tokio::test]
 async fn restored_mis_after_square_off_time_is_queued_once_ac25() {
