@@ -34,9 +34,10 @@ const trimmed = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu
 
 /** The stored reason, unescaped. `null` means released. */
 let engagedFor: string | null = null;
-// `engage_count` as the server builds it: an id for this load of the page, then the engages since. A reload picks a
-// new id, so a value read before it never matches.
-const loadId = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+// `engage_count` as the server builds it: an id for this load of the page, then the engages since. The id is the load
+// time, so a value read before a reload never matches, and like every other demo time it is the only part that moves
+// with the clock (AC-458).
+const loadId = new Date(startedAt).toISOString();
 let engages = 0;
 const engageCount = () => `${loadId}.${engages}`;
 
