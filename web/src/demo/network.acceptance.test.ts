@@ -7,9 +7,14 @@ import { demoHandlers } from "./handlers";
 
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 /** Slice 45b (AC-463): the demo kill switch refuses an empty body, so these two send what the screens send. */
-const bodyFor = (path: string) => {
+const bodyFor = async (path: string) => {
   if (path === "/api/v1/killswitch/engage") return JSON.stringify({ reason: "" });
-  if (path === "/api/v1/killswitch/release") return JSON.stringify({ phrase: "RELEASE KILL SWITCH" });
+  if (path === "/api/v1/killswitch/release") {
+    // Slice 43b (AC-434): the release carries the count of the latest read.
+    const read = await fetch(new URL("/api/v1/killswitch", location.origin));
+    const { engage_count } = (await read.json()) as { engage_count: string };
+    return JSON.stringify({ phrase: "RELEASE KILL SWITCH", engage_count });
+  }
   return "{}";
 };
 /** Slice 45b (AC-458): a preview of an unknown idea is a 404, so "idea-1" stands for a listed demo idea. */
@@ -23,7 +28,7 @@ const call = async (method: Method, path: string) =>
   fetch(new URL(await real(path), location.origin), {
     method,
     ...(["POST", "PUT", "PATCH"].includes(method)
-      ? { body: bodyFor(path), headers: { "Content-Type": "application/json" } }
+      ? { body: await bodyFor(path), headers: { "Content-Type": "application/json" } }
       : {}),
   });
 

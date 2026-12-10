@@ -146,7 +146,7 @@ describe("release", () => {
     expect(within(p).getByRole("button", { name: "Engage kill switch" })).toBeEnabled();
     finish();
     await shows(p, "OFF");
-    expect(sent).toEqual({ phrase: " My Phrase " });
+    expect(sent).toEqual({ phrase: " My Phrase ", engage_count: killSwitchOn.engage_count });
     const kept = client.getMutationCache().getAll().map((m) => m.state.variables);
     expect(JSON.stringify(kept)).not.toContain("My Phrase");
   });
@@ -305,7 +305,7 @@ describe("release", () => {
 
   it.each([
     ["a latch only", { ...killSwitchOff, latched: true }],
-    ["a missing reason", { engaged: true, readable: true, latched: true }],
+    ["a missing reason", { engaged: true, readable: true, latched: true, engage_count: "boot.0" }],
     ["an empty reason", { ...killSwitchOn, reason: "" }],
   ])("says the last engage may not have been saved, with %s", async (_n, body) => {
     read(body);
