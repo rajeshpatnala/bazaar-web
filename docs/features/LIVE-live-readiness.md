@@ -11,6 +11,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 0b, stored trade idea: `core::recommendation::RecommendationSnapshot` holds one scan idea. A figure that
+  cannot be known is `Field::Unknown` with a reason, never zero, and a known price, risk or qty at or below zero is
+  refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
+  stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
+  `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
@@ -22,5 +27,6 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Accepted by the owner (Q237).
 
 ## History
+- 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
