@@ -12,20 +12,539 @@
 mod common;
 mod replay_rig;
 
-use std::sync::atomic::Ordering::SeqCst;
-
-use bazaar_core::{
-    config::{RiskConfig, parse_str},
-    ports::{ApprovalDecision, RepoError},
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
 };
-use bazaar_execution::{executor::ExecError, pipeline::GateOutcome, types::IntentId};
+
+use axum::{
+    body::Body,
+    http::{Request, header},
+};
+use bazaar_cli::compose::open_store;
+use bazaar_core::{
+    clock::Clock,
+    config::{RiskConfig, parse_str},
+    ports::{ApprovalDecision, AuditDraft, OrderRecord, OrderRepo, RepoError},
+    testutil::FakeClock,
+};
+use bazaar_execution::{
+    audit::chain_hash,
+    executor::ExecError,
+    pipeline::{GateOutcome, Pipeline, PipelineConfig, PipelineHandle},
+    types::{IntentId, OrderIntent, OrderKind, Product},
+};
+use bazaar_paper::account::{RefuseAll, ResetReason, ResetRequest};
+use bazaar_risk::types::Side;
 use bazaar_server::state::IDEMPOTENCY_CAP;
-use common::{ORIGIN, body_bytes};
+use chrono::TimeZone;
+use common::{HOST, ORIGIN, TestApp, body_bytes};
 use replay_rig::*;
 use rust_decimal::Decimal;
 use serde_json::Value;
+use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+
+// ---- log capture (event fields only, so a request span cannot satisfy an assertion) ----------
+
+thread_local! {
+    static EVENTS: RefCell<Vec<(tracing::Level, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Capture;
+
+struct Line(String);
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value:?};", field.name());
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        EVENTS.with(|e| e.borrow_mut().push((*event.metadata().level(), line.0)));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Start capturing on this test's thread (the current-thread runtime runs the router and the
+/// pipeline task on it).
+fn capture_logs() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing::subscriber::set_global_default(Capture).expect("only subscriber in this binary");
+    });
+    EVENTS.with(|e| e.borrow_mut().clear());
+}
+
+fn events() -> Vec<(tracing::Level, String)> {
+    EVENTS.with(|e| e.borrow().clone())
+}
+
+// ---- rig --------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reply {
+    status: u16,
+    content_type: String,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("not JSON ({e}), status {}", self.status))
+    }
+}
+
+/// Everything a decision can move: executor calls, gate runs, orders, approvals, audit rows.
+#[derive(Debug, PartialEq, Eq)]
+struct Moved {
+    placed: Vec<IntentId>,
+    gate_runs: u32,
+    decide_calls: u32,
+    orders: Vec<(String, String)>,
+    approvals: Vec<(String, String)>,
+    audit: Vec<(String, String)>,
+    quote_calls: u32,
+    /// Paper ledger: every cash and charge line with its intent.
+    ledger: Vec<(String, String)>,
+}
+
+struct Rig {
+    app: TestApp,
+    cookie: String,
+    csrf: String,
+    handle: PipelineHandle,
+    exec: FakeExec,
+    gate: Arc<FakeGate>,
+    quotes: FeedQuote,
+    faults: Arc<Faults>,
+    clock: Arc<FakeClock>,
+    db: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+/// A Rs 25,000 buy: 500 shares at a Rs 50 limit.
+fn intent(id: u128, clock: &FakeClock) -> OrderIntent {
+    OrderIntent {
+        id: IntentId(id),
+        symbol: "ABC".into(),
+        side: Side::Buy,
+        qty: 500,
+        kind: OrderKind::Limit(Decimal::from(50)),
+        product: Product::Mis,
+        reduce_only: false,
+        created_at: clock.now_ist(),
+    }
+}
+
+fn pass() -> GateOutcome {
+    GateOutcome::Pass {
+        risk_inr: Decimal::from(500),
+    }
+}
+
+async fn rig(seed: &[u128]) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let clock = Arc::new(FakeClock::at(
+        chrono_tz::Asia::Kolkata
+            .with_ymd_and_hms(2026, 11, 19, 11, 0, 0)
+            .unwrap(),
+    ));
+    let inner = open_store(&db).await.unwrap();
+    for &id in seed {
+        let draft = AuditDraft {
+            ts_ist_rfc3339: clock.now_ist().to_rfc3339(),
+            actor: "seed".into(),
+            kind: "proposed".into(),
+            payload: format!("{{\"intent\":\"{}\"}}", IntentId(id)),
+        };
+        OrderRepo::insert(
+            &inner,
+            OrderRecord {
+                intent_id: id,
+                version: 0,
+                state: "pending_approval".into(),
+                payload: intent(id, &clock).to_payload(),
+            },
+            draft,
+            chain_hash,
+        )
+        .await
+        .unwrap();
+    }
+    let risk: RiskConfig = parse_str(RISK).unwrap();
+    let account = Arc::new(Account::new(
+        inner.clone(),
+        Fee,
+        clock.clone(),
+        risk.execution.paper_starting_cash_inr,
+    ));
+    account
+        .reset(
+            &ResetRequest {
+                reason: ResetReason::Initial,
+                actor: "test".into(),
+            },
+            &RefuseAll,
+        )
+        .await
+        .unwrap();
+    let faults = Arc::new(Faults::default());
+    let store = FaultStore {
+        inner,
+        faults: faults.clone(),
+    };
+    let exec = FakeExec::default();
+    assert!(exec.0.account.set(account).is_ok());
+    let quotes = FeedQuote::default();
+    let gate = Arc::new(FakeGate {
+        verdict: Mutex::new(pass()),
+        runs: AtomicU32::new(0),
+        seen_last: Mutex::new(None),
+    });
+    let mut pipe = Pipeline::new(
+        exec.clone(),
+        gate.clone(),
+        quotes.clone(),
+        Arc::new(store.clone()),
+        store,
+        PipelineConfig::from_section(&risk.execution),
+        clock.clone(),
+    );
+    pipe.reload().await.unwrap();
+    let handle = pipe.spawn();
+    let wired = handle.clone();
+    let app = TestApp::with_state(false, |s| s.with_pipeline(wired, Arc::new(QuietKill)));
+    let cookie = app.login().await;
+    let me = common::body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
+    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
+    Rig {
+        app,
+        cookie,
+        csrf,
+        handle,
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        _dir: dir,
+    }
+}
+
+fn hex(id: u128) -> String {
+    format!("{id:032x}")
+}
+
+impl Rig {
+    async fn send(&self, id: u128, key: &str, body: &str, cookie: bool, csrf: bool) -> Reply {
+        let cookie = cookie.then_some(self.cookie.as_str());
+        self.send_as(&hex(id), key, body, cookie, ORIGIN, csrf)
+            .await
+    }
+
+    async fn send_as(
+        &self,
+        id: &str,
+        key: &str,
+        body: &str,
+        cookie: Option<&str>,
+        origin: &str,
+        csrf: bool,
+    ) -> Reply {
+        let mut b = Request::post(format!("/api/v1/approvals/{id}/decision"))
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", key);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if csrf {
+            b = b.header("x-csrf-token", &self.csrf);
+        }
+        let res = self
+            .app
+            .send(b.body(Body::from(body.to_owned())).unwrap())
+            .await;
+        let status = res.status().as_u16();
+        let text = |name: header::HeaderName| {
+            res.headers()
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        let content_type = text(header::CONTENT_TYPE).unwrap_or_default();
+        let retry_after = text(header::RETRY_AFTER);
+        Reply {
+            status,
+            content_type,
+            retry_after,
+            body: body_bytes(res).await,
+        }
+    }
+
+    /// Paper cash and charges paid, from the real ledger.
+    async fn money(&self) -> (Decimal, Decimal) {
+        let account = self.exec.0.account.get().unwrap();
+        let b = account.balances().await.unwrap();
+        (b.cash, b.charges_paid)
+    }
+
+    /// Drop the request while `place` is held (client gone or request timeout), then let the
+    /// pipeline finish. Returns after the decision and everything queued behind it ran.
+    async fn drop_mid_send(&self) {
+        self.exec.0.hold.store(true, SeqCst);
+        tokio::select! {
+            biased;
+            () = self.exec.0.entered.notified() => {}
+            res = self.post(1, KEY, APPROVE) => panic!("answered while held: {}", res.status),
+        }
+        self.exec.0.hold.store(false, SeqCst);
+        self.exec.0.release.notify_one();
+        // Queued behind the held decision in the pipeline, so it answers only after it.
+        let probe = self.post(1, "key-probe-000001", APPROVE).await;
+        assert_already_decided(&probe, "probe");
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn post(&self, id: u128, key: &str, body: &str) -> Reply {
+        self.send(id, key, body, true, true).await
+    }
+
+    async fn rows(&self, sql: &str) -> Vec<(String, String)> {
+        let mut c = SqliteConnectOptions::new()
+            .filename(&self.db)
+            .read_only(true)
+            .connect()
+            .await
+            .unwrap();
+        // Test-only SQL built from constants and numbers made in this file.
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_all(&mut c)
+            .await
+            .unwrap()
+    }
+
+    async fn state_of(&self, id: u128) -> String {
+        self.rows(&format!(
+            "SELECT state, '' FROM orders WHERE order_id = '{id}'"
+        ))
+        .await[0]
+            .0
+            .clone()
+    }
+
+    async fn moved(&self) -> Moved {
+        let placed = self.exec.0.placed.lock().unwrap().clone();
+        let ledger = self
+            .rows(
+                "SELECT kind, amount || ' ' || COALESCE(ref_id, '') FROM paper_ledger ORDER BY id",
+            )
+            .await;
+        Moved {
+            quote_calls: self.quotes.0.calls.load(SeqCst),
+            ledger,
+            placed,
+            gate_runs: self.gate.runs.load(SeqCst),
+            decide_calls: self.faults.decide_calls.load(SeqCst),
+            orders: self
+                .rows("SELECT order_id, state FROM orders ORDER BY order_id")
+                .await,
+            approvals: self.rows("SELECT decision, actor FROM approvals").await,
+            audit: self
+                .rows("SELECT kind, actor FROM audit_log ORDER BY seq")
+                .await,
+        }
+    }
+
+    fn set_gate(&self, v: GateOutcome) {
+        *self.gate.verdict.lock().unwrap() = v;
+    }
+    fn fail_advance(&self, state: Option<&'static str>) {
+        *self.faults.advance_to.lock().unwrap() = state;
+    }
+    fn fail_decide(&self, e: Option<RepoError>) {
+        *self.faults.decide.lock().unwrap() = e;
+    }
+    fn fail_place(&self, e: Option<ExecError>) {
+        *self.exec.0.fail_place.lock().unwrap() = e;
+    }
+    fn refuse_peek(&self, e: Option<ExecError>) {
+        *self.exec.0.refuse_peek.lock().unwrap() = e;
+    }
+    fn placed(&self) -> usize {
+        self.exec.0.placed.lock().unwrap().len()
+    }
+    fn heal(&self) {
+        self.fail_advance(None);
+        self.fail_decide(None);
+        self.fail_place(None);
+        self.refuse_peek(None);
+        self.set_gate(pass());
+    }
+}
+
+fn assert_unconfirmed(r: &Reply, label: &str) {
+    assert_eq!(r.status, 500, "{label}: {}", r.json());
+    assert_eq!(r.content_type, "application/problem+json", "{label}");
+    assert_eq!(r.retry_after, None, "{label}");
+    let v = r.json();
+    assert_eq!(v["code"], "decision_unconfirmed", "{label}: {v}");
+    assert_eq!(v["detail"], UNCONFIRMED_DETAIL, "{label}");
+    let text = v.to_string().to_lowercase();
+    for banned in ["retry", "nothing changed", "storage_unavailable"] {
+        assert!(!text.contains(banned), "{label}: says {banned}: {v}");
+    }
+}
+
+fn assert_already_decided(r: &Reply, label: &str) {
+    assert_eq!(r.status, 409, "{label}: {}", r.json());
+    let v = r.json();
+    assert_eq!(v["code"], "already_decided", "{label}: {v}");
+    let detail = v["detail"].as_str().unwrap().to_lowercase();
+    assert!(detail.contains("nothing was sent again"), "{label}: {v}");
+    assert!(!detail.contains("retry"), "{label}: {v}");
+}
+
+fn assert_requeued(r: &Reply, label: &str) {
+    assert_eq!(r.status, 503, "{label}: {}", r.json());
+    assert_eq!(r.json()["code"], "storage_unavailable", "{label}");
+}
 
 // ---- AC-271 -----------------------------------------------------------------------------------
+
+struct Finishing {
+    name: &'static str,
+    body: &'static str,
+    arrange: fn(&Rig),
+    outcome: &'static str,
+    detail: Option<&'static str>,
+    state: &'static str,
+    placed: usize,
+    approval_rows: usize,
+}
+
+fn finishing_cases() -> Vec<Finishing> {
+    let case = |name, body, arrange, outcome, detail, state, placed, approval_rows| Finishing {
+        name,
+        body,
+        arrange,
+        outcome,
+        detail,
+        state,
+        placed,
+        approval_rows,
+    };
+    vec![
+        case(
+            "declined",
+            DECLINE,
+            |_| {},
+            "declined",
+            None,
+            "declined",
+            0,
+            1,
+        ),
+        case(
+            "expired",
+            APPROVE,
+            |r| r.clock.advance(chrono::Duration::seconds(301)),
+            "expired",
+            None,
+            "expired",
+            0,
+            0,
+        ),
+        case("placed", APPROVE, |_| {}, "placed", None, "filled", 1, 1),
+        case(
+            "placed_unrecorded",
+            APPROVE,
+            |r| r.fail_advance(Some("filled")),
+            "placed_unrecorded",
+            None,
+            "sent",
+            1,
+            1,
+        ),
+        case(
+            "blocked",
+            APPROVE,
+            |r| r.set_gate(GateOutcome::Block(BLOCK_REASON.into())),
+            "blocked",
+            Some(BLOCK_REASON),
+            "blocked",
+            0,
+            0,
+        ),
+        case(
+            "quote_drifted",
+            APPROVE,
+            |r| {
+                r.set_gate(GateOutcome::Drifted {
+                    new_risk: Decimal::new(61250, 2),
+                });
+            },
+            "quote_drifted",
+            Some("new_risk=612.50"),
+            "blocked",
+            0,
+            0,
+        ),
+        case(
+            "guard_blocked",
+            APPROVE,
+            |r| r.refuse_peek(Some(ExecError::KillSwitch)),
+            "guard_blocked",
+            Some("kill switch engaged"),
+            "blocked",
+            0,
+            1,
+        ),
+        case(
+            "exec_failed rejected",
+            APPROVE,
+            |r| r.fail_place(Some(ExecError::InsufficientFunds)),
+            "exec_failed",
+            Some("execution"),
+            "rejected",
+            1,
+            1,
+        ),
+        case(
+            "exec_failed unknown send",
+            APPROVE,
+            |r| r.fail_place(Some(ExecError::Unknown)),
+            "exec_failed",
+            Some("execution"),
+            "unknown",
+            1,
+            1,
+        ),
+    ]
+}
 
 #[tokio::test]
 async fn every_finishing_outcome_replays_under_its_key_ac271() {
@@ -109,6 +628,61 @@ async fn replay_never_calls_the_executor_again_ac271() {
 }
 
 // ---- AC-272 -----------------------------------------------------------------------------------
+
+/// A failure after the order left `pending_approval`, by the write that fails.
+struct PostPending {
+    name: &'static str,
+    arrange: fn(&Rig),
+    state: &'static str,
+    placed: usize,
+}
+
+fn post_pending_cases() -> Vec<PostPending> {
+    vec![
+        PostPending {
+            name: "send write fails",
+            arrange: |r| r.fail_advance(Some("sent")),
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
+            name: "guard refusal write fails",
+            arrange: |r| {
+                r.refuse_peek(Some(ExecError::InvalidInput("raw-guard-text-9q")));
+                r.fail_advance(Some("blocked"));
+            },
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
+            name: "kill switch refusal write fails",
+            arrange: |r| {
+                r.refuse_peek(Some(ExecError::KillSwitch));
+                r.fail_advance(Some("blocked"));
+            },
+            state: "approved",
+            placed: 0,
+        },
+        PostPending {
+            name: "reject write fails after the send",
+            arrange: |r| {
+                r.fail_place(Some(ExecError::InvalidInput("raw-exec-text-7z")));
+                r.fail_advance(Some("rejected"));
+            },
+            state: "sent",
+            placed: 1,
+        },
+        PostPending {
+            name: "unknown-outcome write fails after the send",
+            arrange: |r| {
+                r.fail_place(Some(ExecError::Unknown));
+                r.fail_advance(Some("unknown"));
+            },
+            state: "sent",
+            placed: 1,
+        },
+    ]
+}
 
 #[tokio::test]
 async fn post_pending_failure_is_unconfirmed_not_retry_ac272() {
@@ -884,6 +1458,26 @@ async fn already_decided_is_not_stored_under_new_key_ac2710() {
     assert_eq!(r.placed(), 1);
 }
 
+impl Rig {
+    /// Advance the stored order row behind the pipeline's back (another process or an earlier
+    /// run got there first). The pipeline still holds the intent as pending.
+    async fn advance_row_directly(&self, id: u128, state: &str) {
+        let mut c = SqliteConnectOptions::new()
+            .filename(&self.db)
+            .connect()
+            .await
+            .unwrap();
+        // Test-only SQL built from constants and numbers made in this file.
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE orders SET state = '{state}', version = version + 1 WHERE order_id = '{id}'"
+        )))
+        .execute(&mut c)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+}
+
 /// D1: the stored row is already approved, sent or filled while the pipeline still holds the
 /// intent as pending, so the decision takes the `after_conflict` path. The 409 says
 /// `decision_unconfirmed`, never a "nothing sent" kind.
@@ -926,6 +1520,56 @@ async fn decision_after_restart_of_a_filled_order_is_404_ac2710() {
     assert_no_first_outcome(&second, "404 after restart");
     assert_eq!(r.moved().await, before);
     assert_eq!(r.placed(), 1);
+}
+
+/// A new app and pipeline over the same database, executor and gate: the in-process memory of
+/// finished decisions is gone, the stored rows stay.
+async fn restart(old: Rig) -> Rig {
+    let Rig {
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        _dir: dir,
+        ..
+    } = old;
+    let inner = open_store(&db).await.unwrap();
+    let risk: RiskConfig = parse_str(RISK).unwrap();
+    let store = FaultStore {
+        inner,
+        faults: faults.clone(),
+    };
+    let mut pipe = Pipeline::new(
+        exec.clone(),
+        gate.clone(),
+        quotes.clone(),
+        Arc::new(store.clone()),
+        store,
+        PipelineConfig::from_section(&risk.execution),
+        clock.clone(),
+    );
+    pipe.reload().await.unwrap();
+    let handle = pipe.spawn();
+    let wired = handle.clone();
+    let app = TestApp::with_state(false, |s| s.with_pipeline(wired, Arc::new(QuietKill)));
+    let cookie = app.login().await;
+    let me = common::body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
+    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
+    Rig {
+        app,
+        cookie,
+        csrf,
+        handle,
+        exec,
+        gate,
+        quotes,
+        faults,
+        clock,
+        db,
+        _dir: dir,
+    }
 }
 
 #[test]
