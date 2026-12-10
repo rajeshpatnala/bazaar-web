@@ -5512,6 +5512,43 @@ class AuditGateTests(GuardBase):
         out = self.r.kit("merge-check", "--branch", b)[1]
         self.assertNotIn("FAIL started-early", out)
 
+    def stack_branch(self, new: str, on: str):
+        """A branch with one commit of its own on top of `on`; leaves the repo on develop."""
+        self.r.git("switch", "-q", "-c", new, on)
+        self.r.write(f"src/{new.split('/')[-1]}.rs", "pub fn s() {}\n")
+        self.r.commit(f"feat: {new}")
+        self.r.git("switch", "-q", "develop")
+
+    def early_line(self, branch: str) -> str:
+        out = self.r.kit("merge-check", "--branch", branch)[1]
+        return next((l for l in out.splitlines() if "started-early slice caught up" in l), "")
+
+    def test_merge_check_allows_earlier_drafts_of_the_same_slice(self):
+        draft, final = "feat/F1-s27b2a-draft", "fix/f1-s27b2a-final"  # prefix and id case don't matter
+        self.stack_branch(draft, "develop")
+        self.stack_branch(final, draft)
+        self.assertEqual(self.early_line(final), "")
+        self.stack_branch("feat/F1-s27b2b-next", draft)  # control: the same draft under another slice is refused
+        self.assertRegex(self.early_line("feat/F1-s27b2b-next"), r"FAIL .*still carries feat/F1-s27b2a-draft")
+
+    def test_merge_check_still_refuses_another_slice_or_work_id(self):
+        under = "feat/F1-s27b2a-under"
+        self.stack_branch(under, "develop")
+        for top in ("feat/F1-s27b2b-sibling", "feat/F1-s27-parent-number", "feat/F2-s27b2a-other-work"):
+            with self.subTest(top):
+                self.stack_branch(top, under)
+                self.assertRegex(self.early_line(top), rf"FAIL .*still carries .*{under}")
+                self.r.git("branch", "-q", "-D", top)
+
+    def test_merge_check_still_refuses_when_a_branch_name_has_no_slice(self):
+        for under, top in (("feat/F1-notes", "feat/F1-s3-uses-notes"),  # the branch underneath has none
+                           ("feat/F1-s4-base", "feat/F1-wrap"),  # the branch being merged has none
+                           ("feat/F1-first", "feat/F1-second")):  # neither has one
+            with self.subTest(top):
+                self.stack_branch(under, "develop")
+                self.stack_branch(top, under)
+                self.assertRegex(self.early_line(top), rf"FAIL .*still carries {under}")
+
     def test_approve_refuses_without_reviews_covering_head(self):  # E-21
         b = "feat/F1-ap"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 6 }\n"})

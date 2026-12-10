@@ -9660,7 +9660,8 @@ def catch_up(argv: list) -> int:
 def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     """The slice isn't still built on another slice's unmerged commits. Read from history (AUD-E-19), not only from
     the local `kitAfter` note, which an unset, a rename or another clone loses: another work branch whose tip is in
-    this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base."""
+    this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base.
+    Another branch of this branch's own work id and slice is an earlier draft of it, not another slice."""
     after = stacked_on(head)
     if after:
         return [("started-early slice caught up", False, f"started on {after}: once that merges, the developer runs `just catch-up`")]
@@ -9668,10 +9669,14 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     if not h_sha or not sha_of(b_ref):
         return [("started-early slice caught up", False, f"can't read {head} or {b_ref} to tell")]
     under = []
+    wid, sid = _split_slice(head)
     for line in git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads", "refs/remotes/origin").splitlines():
         name, _, sha = line.partition(" ")
         short = name.split("/", 1)[1] if name.startswith("origin/") else name
         if short in (head, "HEAD") or short.lower().startswith(("test/", RECORDS_BRANCH)) or not classify(short)[0]:
+            continue
+        o_wid, o_sid = _split_slice(short)
+        if sid and (o_wid.lower(), o_sid) == (wid.lower(), sid):
             continue
         if sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref):
             under.append(short)
