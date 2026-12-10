@@ -35,6 +35,8 @@ const HIDDEN: [char; 14] = [
     '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{2028}', '\u{2029}',
 ];
 
+type SetText = fn(&mut SnapshotInput, String);
+
 #[test]
 fn snapshot_refuses_bidi_and_zero_width_text_sec_310_1() {
     assert!(
@@ -42,7 +44,7 @@ fn snapshot_refuses_bidi_and_zero_width_text_sec_310_1() {
         "the base input is valid"
     );
     for c in HIDDEN {
-        let cases: [(&str, fn(&mut SnapshotInput, String)); 3] = [
+        let cases: [(&str, SetText); 3] = [
             ("strategy_id", |i, s| i.strategy_id = s),
             ("symbol", |i, s| i.symbol = s),
             ("why", |i, s| i.why = vec![s]),

@@ -67,7 +67,7 @@ pub enum Regime {
 }
 
 /// The scan's figures for one idea. Money is `Decimal` (rupees); `qty` is shares.
-/// `qty`, `charges` and `risk_inr` are for display and the id only: the DecisionGate re-derives
+/// `qty`, `charges` and `risk_inr` are for display and the id only: the `DecisionGate` re-derives
 /// qty and rupee risk from fresh prices and never trusts these (G02).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotInput {
