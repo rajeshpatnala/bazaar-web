@@ -164,8 +164,12 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Store `check()` refuses a line that breaks this, and two insert triggers refuse the same on a raw INSERT.
 - Reads: a line with none of the three is `fill: None` (so every trade line from before 0011; no fill is invented); a partial or invalid stored fill is `Corrupt`.
 - A symbol failing `safe_symbol` is refused only at booking, not before the order is sent (TL-6).
-- The store's batch-shape refusal is not in 2c (slice 2c2, see Deferred).
+- The store's batch-shape refusal came in 2c2 (below).
 - Forward only: a build without 0011 refuses to open an upgraded database.
+
+## BZ-F10-S10 slice 2c2 (one batch shape, AC-49)
+- `ledger_append_many` takes only [`charge`, `buy` or `sell`] with one `ref_id` and session; anything else is `Other`, decided before the transaction, nothing written. A pair for a non-active session stays `Conflict`. So `ledger_append` (one line) is always refused; openings come only from `ledger_new_epoch`.
+- The rule is on the store append path only: a raw INSERT is not held to it (kind and sign are held by the 0012 triggers, slice 2e).
 
 ## BZ-F10-S10 slice 2e (append-only tables, migration 0012)
 - `paper_ledger`, `approvals`, `order_events` and `kill_switch_events` refuse an insert that reuses a primary or UNIQUE key, so `INSERT OR REPLACE` cannot rewrite a row. Their integer keys must be 1 or more. A second approval decision is still "already decided".
@@ -196,7 +200,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - BZ-F10-S10 slice 2c tests, TL-4 (risk-guardian kind whitelist): the 0011 insert trigger does not refuse a kind outside opening, charge, buy, sell on a raw INSERT (the store append path refuses it in 2c2 by AC-49): defer: slice 2e (unknown_kind_cannot_dodge_fill_rule). DONE in 2e.
 - BZ-F10-S10 slice 2c tests, TL-5 (risk-guardian amount sign): account and store `check()` do not refuse a zero/positive buy, zero/negative sell or non-negative charge at write: defer: slice 2d (fill_amount_sign_refused_before_append)
 - BZ-F10-S10 slice 2c tests, TL-5 (trigger part): the insert trigger does not refuse a wrong-sign amount on a raw INSERT: defer: slice 2e (fill_amount_sign_refused_by_trigger). DONE in 2e.
-- BZ-F10-S10 slice 2c, TL-7 size fallback (tech lead ruling, applied: 516 counted lines against the 300 cap): the store batch-shape refusal of AC-20 is NOT in 2c. Until 2c2 the store accepts a lone, reordered or unpaired line and an unknown kind; the account side of AC-20 (one [charge, trade] batch) is in 2c. The guard and the tester's crates/store/tests/ledger_batch_shape.rs are kept unchanged on branch feat/F10-slice10-s2c2-batch-shape: defer: slice 2c2 (append_refuses_unpaired_charge_trade_batch)
+- BZ-F10-S10 slice 2c2, RISK-272-2 (part of the item above): `charges()` in `crates/cli/tests/reset_guard.rs` raw-INSERTs lone `charge` lines (`ref_id` NULL) with positive amounts (+1 per line in `opened()`, +3,000 in the reset-guard test) that no append path can write. When the sign trigger lands, rewrite them as realistic fills (gains as `sell` pairs with charge <= 0, losses as charges or buys); never loosen the trigger for a test: defer: slice 2e (fill_amount_sign_refused_by_trigger) DONE: `charges()` is gone; the reset-guard tests write closed round trips as [charge, trade] pairs.
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
   - Ledger lines carry symbol, qty and product, so positions restore and open P&L is marked (RISK-136-4 follow-up, RISK-142-4).
   - `LedgerPnl` sums cash flow, so a lot bought an earlier day and sold today counts its full proceeds as today's profit and can hide losses from the breaker. Fix with a failing test first (buy day 1, sell lower day 2 shows a loss); same for the guard sums before `OpenLots` is relaxed.

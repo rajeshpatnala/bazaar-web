@@ -633,8 +633,8 @@ mod tests {
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
             fill: None,
         };
-        let to_p2 = entry(2, "charge", "-1");
-        assert_eq!(repo_view.append(to_p2).await, Err(RepoError::Conflict));
+        let to_p2 = crate::session_fake::pair(&entry(2, "charge", "-1"));
+        assert_eq!(repo_view.append_many(to_p2).await, Err(RepoError::Conflict));
         assert_eq!(
             a.apply_fill(&fill(true, 900, "100")).await,
             Err(AccountError::InsufficientFunds)
