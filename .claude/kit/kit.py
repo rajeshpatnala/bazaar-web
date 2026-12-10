@@ -5472,11 +5472,16 @@ def open_pr_lookup(branch: str) -> tuple:
         return False, None
     if not isinstance(rows, list):
         return False, None
+    unread = False
     for x in rows:
-        if (isinstance(x, dict) and x.get("isCrossRepository") is False and x.get("headRefName") == branch
-                and isinstance(x.get("number"), int)):
-            return True, x["number"]
-    return True, None
+        if not (isinstance(x, dict) and isinstance(x.get("isCrossRepository"), bool)
+                and isinstance(x.get("headRefName"), str)):
+            unread = True
+        elif x["isCrossRepository"] is False and x["headRefName"] == branch:
+            if type(x.get("number")) is int:
+                return True, x["number"]
+            unread = True
+    return (False, None) if unread else (True, None)
 
 
 def branch_open_pr(branch: str):
@@ -9252,8 +9257,9 @@ def ask_owner(argv: list) -> int:
     return 0
 
 
-def close_question(qid: str, quote: str, answer: str) -> list:
-    """Close an owner question on the owner's own words; returns the work it freed."""
+def close_question(qid: str, quote: str, answer: str, proven: bool = True) -> list:
+    """Close an owner question on the owner's own words; returns the work it freed. `proven` False (proof off): the
+    words are kept but not marked as checked, so turning proof on opens the question again."""
     qs = owner_questions()
     q = next((x for x in qs if x["id"] == qid), None)
     if not q:
@@ -9264,7 +9270,10 @@ def close_question(qid: str, quote: str, answer: str) -> list:
         body = f.read_text(errors="replace") if f.exists() else f"# {qid}\n"
         body = re.sub(r"^Owner's words: .*\n?", "", body, flags=re.M)
         f.write_text(body.rstrip("\n") + "\n\nOwner's words: " + " ".join(quote.split()) + "\n")
-        q["meta"]["said"] = _said_sha(" ".join(quote.split()))
+        if proven:
+            q["meta"]["said"] = _said_sha(" ".join(quote.split()))
+        else:
+            q["meta"].pop("said", None)
     q.pop("unconfirmed", None)
     q["open"], q["answer"] = False, answer
     q["meta"]["answered"] = dt.datetime.now().isoformat(timespec="seconds")
@@ -9296,13 +9305,15 @@ def answered_cmd(argv: list) -> int:
     if not q["open"]:
         print(f"answered: {qid} was already closed ({q['answer']})")
         return 0
-    if owner_proof_on():
+    proof = owner_proof_on()
+    if proof:
         why = owner_said_problem(quote, q["meta"].get("asked", ""), purpose=qid, tie={"question": qid}, after=q_after(q))
         if why:
             print(f"answered: {qid} NOT closed - {why}.\n{usage}")
             return 1
         owner_said_use(qid)
-    freed, still = close_question(qid, quote if owner_proof_on() else "", answer)
+    # proof off: the recorded reply is the owner's word, so an accepted safety finding can count (owner_cleared)
+    freed, still = close_question(qid, quote if proof else quote or " ".join(argv[1:]), answer, proven=proof)
     print(f"answered: {qid} closed and noted in decisions.md."
           + (f" Free to go on now: {', '.join(freed)} (`just next`, `just slice-ready`)." if freed else "")
           + (f" Still held by another question: {', '.join(still)}." if still else ""))
@@ -9669,9 +9680,10 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     """The slice isn't still built on another slice's unmerged commits. Read from history (AUD-E-19), not only from
     the local `kitAfter` note, which an unset, a rename or another clone loses: another work branch whose tip is in
     this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base.
-    Another branch of this branch's own work id and slice is an earlier draft of it, not another slice.
-    Split parts of one slice are stacked with --after or have their own open PR; only a same-slice branch with neither,
-    where the lookup confirms there is no PR, counts as a draft."""
+    Another branch of this branch's own work id and slice is an earlier draft of it, not another slice; without a
+    slice number, only the same name apart from a -r<n> revision ending is (fix/x, fix/x-r1, fix/x-r2).
+    Split parts of one slice are stacked with --after or have their own open PR; only a draft with neither,
+    where the lookup confirms there is no PR, is skipped."""
     after = stacked_on(head)
     if after:
         return [("started-early slice caught up", False, f"started on {after}: once that merges, the developer runs `just catch-up`")]
@@ -9688,7 +9700,11 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
         if not (sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref)):
             continue
         o_wid, o_sid = _split_slice(short)
-        same = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid)
+        if sid or o_sid:
+            same = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid)
+        else:
+            mine, other = (b.split("/", 1)[-1].lower() for b in (head, short))
+            same = mine != other and re.sub(r"-r\d+$", "", mine) == re.sub(r"-r\d+$", "", other)
         known, number = True, None
         draft = False
         if same and not stacked_on(short):

@@ -3757,6 +3757,31 @@ class LoopholeTests(Base):
         rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
         self.assertNotIn("SEC-x-1", out)
 
+    def test_with_proof_off_a_recorded_owner_answer_counts(self):
+        b = "feat/F1-sx"
+        self.r.branch(b, {"src/auth.rs": "pub fn login() {}\n"})
+        self.r.review(b, "code-review.md", "APPROVE", [])
+        self.r.approve(b)
+        self.r.gate_pass(b)
+        self.r.set("owner_answer_proof", "off")
+
+        def blocked(qid: str, *reply, typed: str = "") -> bool:
+            self.assertEqual(self.r.kit("ask-owner", "--holds", "nothing", "--findings", "SEC-x-1", "-",
+                                        stdin=FINDING_Q)[0], 0)
+            if typed:
+                self.r.owner_says(typed)
+            self.assertEqual(self.r.kit("answered", qid, *reply)[0], 0)
+            self.r.review(b, "security.md", "PASS", [row("SEC-x-1", "high", "src/auth.rs:1", dec=f"accepted: owner {qid}")])
+            return "SEC-x-1" in self.r.kit("merge-check", "--branch", b, "--feature", "F1")[1]
+
+        self.assertTrue(blocked("Q1", "1"))  # "fix it first" accepts nothing
+        self.assertTrue(blocked("Q2", "--quote", "do not accept the risk", "accept the risk"))  # the reply decides
+        self.assertFalse(blocked("Q3", "2"))
+        self.assertFalse(blocked("Q4", "--quote", "accept the risk", "go", typed="accept the risk"))
+        # proof back on: an answer recorded while it was off was never checked, even if such a message exists
+        self.r.set("owner_answer_proof", "quote")
+        self.assertIn("SEC-x-1", self.r.kit("merge-check", "--branch", b, "--feature", "F1")[1])
+
     def test_review_rounds_past_the_limit_need_the_owner(self):
         b = "feat/F1-rr"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
@@ -4913,6 +4938,28 @@ class AuditGuardTests(GuardBase):
 
     PUSH = "git push origin HEAD:develop"
 
+    def test_guard_blocks_script_write_to_protected_kit_file(self):  # SEC-296-4
+        self.r.set("protect_rule_files", "yes")
+        out = self.r.dir.parent / f"{self.r.dir.name}-scratch"  # outside the project
+        out.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, out, True)
+        write = "import pathlib\npathlib.Path('.claude/kit/kit.py').write_text('x')\n"
+        (out / "edit.py").write_text(write)
+        (out / "joined.py").write_text("open(os.path.join('.claude', 'kit', 'kit.py'), 'w')\n")
+        (out / "edit.sh").write_text("sed -i s/a/b/ .claude/hooks/branch-guard.sh\n")
+        (out / "run.py").write_text("#!/usr/bin/env python3\n" + write)
+        (out / "read.py").write_text("print(open('.claude/kit/kit.py').read())\n")
+        (out / "other.py").write_text("open('notes.txt', 'w').write('x')\n")
+        self.r.write("tools/own.py", write)
+        self.assertBlocked("queue", [f"python3 tools/own.py"])  # untracked, even inside the project
+        self.r.commit("chore: own script")
+        self.assertBlocked("queue", [f"python3 {out}/edit.py", f"python3 -I {out}/joined.py", f"bash {out}/edit.sh",
+                                     f"cd {out} && python3 edit.py", f"python3 < {out}/edit.py", f"{out}/run.py"])
+        self.assertAllowed("queue", [f"python3 {out}/read.py", f"python3 {out}/other.py", "python3 tools/own.py",
+                                     "python3 -m json.tool x.json"])
+        self.r.set("protect_rule_files", "no")
+        self.assertAllowed("queue", [f"python3 {out}/edit.py"])
+
     def test_just_path_prefixed_recipe_is_refused(self):  # AUD-B-1
         self.assertBlocked("queue", ["just ./run", "just ./approve 5", "just sub/answered Q1", "just -q ./ship 5"])
         self.assertAllowed("queue", ["just status", "just plan F1"])
@@ -5622,7 +5669,12 @@ class AuditGateTests(GuardBase):
             ("no rows", {"stdout": "[]"}, (True, None)),
             ("fork", {"stdout": json.dumps([{**row, "isCrossRepository": True}])}, (True, None)),
             ("other head", {"stdout": json.dumps([{**row, "headRefName": "x"}])}, (True, None)),
-            ("number not int", {"stdout": json.dumps([{**row, "number": "12"}])}, (True, None)),
+            ("number not int", {"stdout": json.dumps([{**row, "number": "12"}])}, (False, None)),
+            ("number is a bool", {"stdout": json.dumps([{**row, "number": True}])}, (False, None)),
+            ("row not a dict", {"stdout": "[12]"}, (False, None)),
+            ("no fork flag", {"stdout": json.dumps([{"number": 12, "headRefName": b}])}, (False, None)),
+            ("no head name", {"stdout": json.dumps([{"number": 12, "isCrossRepository": False}])}, (False, None)),
+            ("bad row, then the PR", {"stdout": json.dumps([12, row])}, (True, 12)),
         )
         for name, fake, want in cases:
             with self.subTest(name), mock.patch.object(k, "git", return_value="url\n"), gh(**fake):
@@ -5647,6 +5699,25 @@ class AuditGateTests(GuardBase):
                 self.stack_branch(top, under)
                 self.assert_refused_without_pr_lookup(k, top, under)
                 self.r.git("branch", "-q", "-D", top)
+
+    def test_merge_check_allows_earlier_revisions_of_a_branch_without_a_slice(self):
+        from unittest import mock
+        first, r1, final = "fix/kit-drafts", "fix/kit-drafts-r1", "fix/kit-drafts-r2"
+        self.stack_branch(first, "develop")
+        self.stack_branch(r1, first)
+        self.stack_branch(final, r1)
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(final), [])
+        for answer in ((True, 12), (False, None)):  # its own open PR, or can't tell: still refused
+            with self.subTest(answer), mock.patch.object(k, "open_pr_lookup", return_value=answer):
+                ((_, ok, why),) = k.early_checks(final)
+                self.assertFalse(ok)
+                self.assertIn(r1, why)
+        self.r.git("config", f"branch.{r1}.kitAfter", "feat/F1-other")
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            ((_, ok, why),) = k.early_checks(final)
+        self.assertIn(f"still carries {r1}", why)
 
     def test_merge_check_still_refuses_when_a_branch_name_has_no_slice(self):
         k = self.in_process_kit()
