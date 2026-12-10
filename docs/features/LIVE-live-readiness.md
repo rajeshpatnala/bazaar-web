@@ -14,6 +14,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` implements
+  `QuoteSource` with its own rate-limited queue. A missing price or exchange time, or a failed read, is unknown;
+  a missing or non-positive circuit limit is `None`. Nothing calls it yet (the gate wiring is slice 18:
+  `err_quote_reaches_gate_as_unknown_and_names_g15`). Config key: `[kite] quote_per_sec` (unverified until O13).
+  Details and design: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
