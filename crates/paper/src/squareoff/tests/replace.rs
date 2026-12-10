@@ -68,9 +68,5 @@ fn failed_replacement_is_retried_on_every_call_until_queued() {
     b.specs.insert("ABC".into(), spec());
     let run = so.on_clock(at(13, 33, 0), &mut b);
     assert_eq!(run.queued, vec![(run.queued[0].0, "ABC".into(), 4)]);
-    assert_eq!(
-        so.on_clock(at(13, 34, 0), &mut b),
-        SquareOffRun::default(),
-        "queued once"
-    );
+    assert_eq!(so.on_clock(at(13, 34, 0), &mut b), SquareOffRun::default());
 }
