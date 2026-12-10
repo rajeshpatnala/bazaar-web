@@ -1,1 +1,0 @@
-- [Core tests need test-util](project_test_commands.md) — targeted bazaar-core runs need `--features bazaar-core/test-util`; lint tester tests early
