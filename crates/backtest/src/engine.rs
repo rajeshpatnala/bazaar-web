@@ -102,6 +102,8 @@ pub struct RunOutput {
     /// Signals not traded: policy reject, sizing refusal, an entry zone the open gapped past, a
     /// stale signal, or a changed lot (the last also listed in `lot_skips`).
     pub skipped: u32,
+    /// Of `skipped`: signals refused because one lot is worth more than the G16 per-order cap.
+    pub order_cap_skips: u32,
     /// Approved entries not filled because the lot changed between decision and fill.
     pub lot_skips: Vec<LotSkip>,
     /// Dates of the snapshots read, ascending and distinct (warm-up bars read none).
@@ -192,6 +194,7 @@ pub fn run(
         open: None,
         exit_next: false,
         skipped: 0,
+        order_cap_skips: 0,
         lot_skips: Vec::new(),
     };
     let mut snapshot_dates = BTreeSet::new();
@@ -218,6 +221,7 @@ pub fn run(
         trades: e.ledger.trades().to_vec(),
         equity: e.ledger.equity_curve().to_vec(),
         skipped: e.skipped,
+        order_cap_skips: e.order_cap_skips,
         lot_skips: e.lot_skips,
         snapshot_dates: snapshot_dates.into_iter().collect(),
     })

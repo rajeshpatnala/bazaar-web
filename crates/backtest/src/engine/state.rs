@@ -7,6 +7,7 @@ use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::Instrument;
 use bazaar_core::money::{Price, Qty};
 use bazaar_regime::Trend;
+use bazaar_risk::sizing::SizingError;
 use bazaar_strategies::{
     ExitAction, OpenPosition, PortfolioView, Signal, Strategy, StrategyContext,
 };
@@ -100,6 +101,7 @@ pub(super) struct Engine<'a, 'b> {
     pub(super) open: Option<Open>,
     pub(super) exit_next: bool,
     pub(super) skipped: u32,
+    pub(super) order_cap_skips: u32,
     pub(super) lot_skips: Vec<LotSkip>,
 }
 
@@ -320,13 +322,17 @@ impl Engine<'_, '_> {
             let regime = ctx.as_ref().and_then(regime_tag);
             let signal_date = trade_date(signal.signal_bar_time);
             match size_entry(spec, row, &signal, equity, self.token, fill_day)? {
-                Some(sized) if policy.decide(&signal, &sized, equity) == EntryVerdict::Approve => {
+                Ok(sized) if policy.decide(&signal, &sized, equity) == EntryVerdict::Approve => {
                     self.pending = Some(Pending {
                         signal,
                         qty: Qty(sized.qty),
                         regime,
                         signal_date,
                     });
+                }
+                Err(SizingError::OrderCapBelowOneLot) => {
+                    self.skipped += 1;
+                    self.order_cap_skips += 1;
                 }
                 _ => self.skipped += 1,
             }

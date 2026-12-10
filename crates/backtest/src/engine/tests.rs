@@ -733,6 +733,23 @@ fn a_sizing_refusal_is_counted_as_skipped() {
     assert_eq!(out.skipped, 1);
 }
 
+/// RISK-309-3: a skip because one lot is above the G16 per-order cap is counted with that reason;
+/// a budget refusal is a skip but not an order-cap skip.
+#[test]
+fn a_lot_above_the_order_cap_is_counted_as_an_order_cap_skip() {
+    let mut e = env();
+    e.limits.max_notional_per_order_inr = d("50");
+    let out = approve(&e, &[FLAT, FLAT, FLAT, FLAT], &mut fake(1, None)).unwrap();
+    assert_eq!((out.trades.len(), out.skipped), (0, 1));
+    assert_eq!(out.order_cap_skips, 1);
+
+    let mut e = env();
+    e.capital = d("100");
+    let out = approve(&e, &[FLAT, FLAT, FLAT, FLAT], &mut fake(1, None)).unwrap();
+    assert_eq!((out.trades.len(), out.skipped), (0, 1));
+    assert_eq!(out.order_cap_skips, 0);
+}
+
 #[test]
 fn a_stale_signal_is_skipped_not_filled() {
     let e = env();
@@ -903,6 +920,7 @@ fn stress_pnl_change_reports_overflow() {
             trades: vec![t],
             equity: vec![],
             skipped: 0,
+            order_cap_skips: 0,
             lot_skips: Vec::new(),
             snapshot_dates: Vec::new(),
         }
@@ -938,6 +956,7 @@ fn stress_pnl_change_reports_a_sum_overflow() {
         trades: vec![t.clone(), t],
         equity: vec![],
         skipped: 0,
+        order_cap_skips: 0,
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
     };
