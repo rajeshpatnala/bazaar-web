@@ -642,6 +642,67 @@ fn candle_fetch_limits_bad_config_refused_ac101() {
     assert!(shipped.verified_on.is_some() && !shipped.source.is_empty());
 }
 
+/// The flag is `kite.historical_adjusted`, never a literal; the store keys on it, so resume must
+/// read with the same value.
+#[tokio::test]
+async fn candle_adjusted_flag_from_config() {
+    let (from, to) = (day(8, 3), day(8, 23));
+    let closes = daily_closes(SHORT, from, to);
+    for flag in [true, false] {
+        let mut rig = rig().await;
+        rig.config.historical_adjusted = flag;
+        rig.fetch(&daily(from, to)).await.unwrap();
+        let stored = rig.store.candles();
+        assert_eq!(stored.len(), closes.len(), "{flag}");
+        assert!(stored.iter().all(|c| c.adjusted() == flag), "{flag}");
+
+        // Same flag: resume finds those bars and does not ask for the whole range again.
+        let calls = rig.requests().await.len();
+        rig.fetch(&daily(from, to)).await.unwrap();
+        assert!(
+            rig.windows().await[calls..].iter().all(|(a, _)| *a > from),
+            "resume reads with flag {flag}"
+        );
+
+        // Other flag: those bars do not count, so the whole range is fetched and kept apart.
+        rig.config.historical_adjusted = !flag;
+        let calls = rig.requests().await.len();
+        rig.fetch(&daily(from, to)).await.unwrap();
+        assert_eq!(
+            rig.windows().await.get(calls).map(|w| w.0),
+            Some(from),
+            "bars stored as {flag} must not resume the other series"
+        );
+        let stored = rig.store.candles();
+        for want in [flag, !flag] {
+            let n = stored.iter().filter(|c| c.adjusted() == want).count();
+            assert_eq!(n, closes.len(), "adjusted={want}");
+        }
+    }
+}
+
+#[test]
+fn candle_adjusted_key_unverified_and_required_ac101() {
+    const KEY: &str = "kite.historical_adjusted";
+    const LINE: &str = "\nhistorical_adjusted = true";
+    // Loading also proves the loader knows the key: an unknown `unverified` entry is refused.
+    let config = parse_str::<DataConfig>(SHIPPED).unwrap();
+    assert!(config.unverified.iter().any(|k| k == KEY), "until O13");
+    assert!(config.kite.unwrap().historical_adjusted);
+
+    assert!(SHIPPED.contains(LINE), "test bug: {LINE:?}");
+    let off = SHIPPED.replacen(LINE, "\nhistorical_adjusted = false", 1);
+    let off = parse_str::<DataConfig>(&off).unwrap();
+    assert!(!off.kite.unwrap().historical_adjusted);
+
+    // No default in code.
+    let missing = SHIPPED.replacen(LINE, "", 1);
+    let error = parse_str::<DataConfig>(&missing)
+        .expect_err("refused")
+        .to_string();
+    assert!(error.contains("historical_adjusted"), "{error}");
+}
+
 #[tokio::test]
 async fn candle_fetch_reversed_range_refused_ac101() {
     let rig = rig().await;
@@ -677,7 +738,6 @@ async fn candle_resume_no_duplicates_drops_unclosed() {
                 "never offered to the sink"
             );
             assert_eq!(c.interval(), Interval::Day);
-            assert!(!c.adjusted(), "stored as received");
         }
     }
     let calls_before = rig.requests().await.len();
