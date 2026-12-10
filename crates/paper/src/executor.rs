@@ -446,6 +446,8 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> Executor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cost_pool::PaperSessionId;
+    use crate::cost_pool::replay::{PoolKey, ReplayLine, replay_pools};
     use crate::fill::tests::{at, cal, cfg, d, tick};
     use bazaar_core::ports::{AuditRow, LedgerEntry, RepoError, SourceError};
     use bazaar_core::segment::{InstrumentKind, Segment};
@@ -655,6 +657,7 @@ mod tests {
             amount: d(amount),
             ref_id: None,
             ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
+            fill: None,
         }
     }
 
@@ -733,7 +736,8 @@ mod tests {
     async fn fake_active_session_follows_latest_event() {
         let r = rig("100000").await;
         let l = &r.ledger;
-        l.append(line(1, "charge", "-60000")).await.unwrap();
+        let fill = |epoch| crate::session_fake::pair(&line(epoch, "charge", "-1"));
+        l.append_many(fill(1)).await.unwrap();
         let draft = AuditDraft {
             ts_ist_rfc3339: at(10, 0, 0).to_rfc3339(),
             actor: "t".into(),
@@ -746,25 +750,23 @@ mod tests {
             .await;
         assert_eq!(moved, Err(RepoError::Conflict), "moved tail");
         let wrong = l
-            .new_epoch(line(5, "opening", "100000"), 2, draft.clone(), chain)
+            .new_epoch(line(5, "opening", "100000"), 3, draft.clone(), chain)
             .await;
         assert_eq!(wrong, Err(RepoError::Conflict));
         let two = l
-            .new_epoch(line(2, "opening", "100000"), 2, draft, chain)
+            .new_epoch(line(2, "opening", "100000"), 3, draft, chain)
             .await;
         assert_eq!(two, Ok(2));
         assert_eq!(l.current_epoch().await.unwrap().len(), 1, "P#2 active");
         l.forge_event(1);
         let held = l.current_epoch().await.unwrap();
-        assert_eq!(held.len(), 2, "P#1 is active: opening and charge");
+        assert_eq!(held.len(), 3, "P#1 is active: opening and one fill");
         assert!(held.iter().all(|e| e.epoch == 1));
         let before = sizes(l);
-        let refused = l.append(line(2, "charge", "-1")).await;
+        let refused = l.append_many(fill(2)).await;
         assert_eq!(refused, Err(RepoError::Conflict));
-        let mixed = l
-            .append_many(vec![line(1, "charge", "-1"), line(2, "charge", "-1")])
-            .await;
-        assert_eq!(mixed, Err(RepoError::Conflict));
+        let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
+        assert_eq!(l.append_many(mixed).await, Err(RepoError::Other));
         assert_eq!(sizes(l), before);
     }
 
@@ -915,6 +917,77 @@ mod tests {
         }
         assert_eq!(total, 50);
         assert_eq!(r.ex.position("ABC", Product::Cnc), 50);
+    }
+
+    /// The trade lines as (kind, qty), and the quantity their replay leaves in the pool. Each
+    /// line must name the book's symbol and hold `qty x price` of its own fill.
+    async fn replayed(r: &Rig, product: Product, prices: &[Decimal]) -> (Vec<(String, u32)>, u32) {
+        let lines = r.ledger.current_epoch().await.unwrap();
+        let mut trades = Vec::new();
+        for e in &lines {
+            let Some(f) = &e.fill else {
+                assert!(e.kind == "opening" || e.kind == "charge", "{}", e.kind);
+                continue;
+            };
+            assert_eq!(
+                (f.symbol.as_str(), f.product.as_str()),
+                ("ABC", product.as_str())
+            );
+            let notional = prices[trades.len()] * Decimal::from(f.qty);
+            let buy = e.kind == "buy";
+            assert_eq!(
+                e.amount,
+                if buy { -notional } else { notional },
+                "{}",
+                e.kind
+            );
+            trades.push((e.kind.clone(), f.qty));
+        }
+        let replayable = lines.iter().map(|e| ReplayLine {
+            session: e.epoch,
+            kind: &e.kind,
+            amount: e.amount,
+            ref_id: e.ref_id,
+            ts_ist_rfc3339: &e.ts_ist_rfc3339,
+            symbol: e.fill.as_ref().map(|f| f.symbol.as_str()),
+            qty: e.fill.as_ref().map(|f| f.qty),
+            product: e.fill.as_ref().map(|f| f.product.as_str()),
+        });
+        let key = PoolKey {
+            session: PaperSessionId::new(1).unwrap(),
+            symbol: "ABC".into(),
+            product,
+        };
+        let held = replay_pools(replayable, at(15, 0, 0).date_naive()).unwrap();
+        (trades, held.pools[&key].qty())
+    }
+
+    #[tokio::test]
+    async fn partial_fills_write_increments_and_match_book() {
+        let r = rig("100000").await;
+        let l = intent(1, Side::Buy, 10, OrderKind::Limit(d("100")), Product::Cnc);
+        r.ex.accept(&l).await.unwrap();
+        let first = tick_at(&r, "99.90", 60, 1).await.fills;
+        let rest = tick_at(&r, "99.90", 10_000, 2).await.fills;
+        let (trades, held) = replayed(&r, Product::Cnc, &[first[0].price, rest[0].price]).await;
+        let buy = |qty| ("buy".to_owned(), qty);
+        assert_eq!(trades, [buy(3), buy(7)], "increments, never the order's 10");
+        assert_eq!(i64::from(held), r.ex.position("ABC", Product::Cnc));
+
+        let r = rig("100000").await;
+        tick_at(&r, "100", 1000, 0).await;
+        r.ex.accept(&intent(1, Side::Buy, 10, OrderKind::Market, Product::Mis))
+            .await
+            .unwrap();
+        let bought = tick_at(&r, "100", 10_000, 1).await.fills;
+        r.clock.set(at(13, 30, 0));
+        r.ex.on_clock().await;
+        let t = so_tick(&r, 1);
+        let sold = r.ex.on_tick(&t).await.fills;
+        assert_eq!(sold[0].reason, FillReason::SquareOff);
+        let (trades, held) = replayed(&r, Product::Mis, &[bought[0].price, sold[0].price]).await;
+        assert_eq!(trades, [buy(10), ("sell".to_owned(), 10)]);
+        assert_eq!(i64::from(held), r.ex.position("ABC", Product::Mis));
     }
 
     #[tokio::test]

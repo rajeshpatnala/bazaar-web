@@ -37,6 +37,9 @@ pub enum RepoError {
     /// tick <= 0, lot 0). The row is never skipped.
     #[error("stored instrument snapshot dated {0} is unreadable")]
     CorruptSnapshot(NaiveDate),
+    /// An argument was refused before any query; the field is named, never the value.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
 }
 
 impl RepoError {
@@ -52,6 +55,7 @@ impl RepoError {
             Self::Other => "other",
             Self::InvalidRange => "invalid_range",
             Self::CorruptSnapshot(_) => "corrupt_snapshot",
+            Self::InvalidArgument(_) => "invalid_argument",
         }
     }
 }
@@ -306,6 +310,17 @@ pub const LEDGER_OPENING_KIND: &str = "opening";
 /// Audit row kind that [`PaperLedgerRepo::new_epoch`] requires.
 pub const PAPER_RESET_AUDIT_KIND: &str = "paper_reset";
 
+/// What a `buy` or `sell` line traded; no other kind of line carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerFill {
+    /// The position book's key.
+    pub symbol: String,
+    /// This fill's own quantity, never the order's running total.
+    pub qty: u32,
+    /// Product label: `cnc`, `mis` or `nrml`.
+    pub product: String,
+}
+
 /// One append-only paper ledger line; balances are derived by replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerEntry {
@@ -315,6 +330,8 @@ pub struct LedgerEntry {
     pub amount: rust_decimal::Decimal,
     pub ref_id: Option<u128>,
     pub ts_ist_rfc3339: String,
+    /// `None` also on a trade line stored before these fields existed.
+    pub fill: Option<LedgerFill>,
 }
 
 /// Cross-epoch ledger read for the reset guard; both fields come from ONE read transaction.
@@ -330,9 +347,11 @@ pub struct LedgerSince {
 pub trait PaperLedgerRepo: Send + Sync {
     /// Append one entry; same rules as [`Self::append_many`].
     fn append(&self, entry: LedgerEntry) -> impl Future<Output = Result<(), RepoError>> + Send;
-    /// Append all `entries` in order, all-or-nothing: on error none of them is stored. Entries
-    /// must target the active session, else `RepoError::Conflict`; an empty ledger has none, so
-    /// every entry is a `Conflict` there. A [`LEDGER_OPENING_KIND`] entry is `RepoError::Other`.
+    /// Append all `entries` in order, all-or-nothing: on error none of them is stored. The
+    /// stored ledger takes only one fill (a `charge` line then its `buy` or `sell`, one
+    /// `ref_id` and session); any other batch, a [`LEDGER_OPENING_KIND`] line included, is
+    /// `RepoError::Other`, decided first. Such a fill must target the active session, else
+    /// `RepoError::Conflict` (an empty ledger has none).
     fn append_many(
         &self,
         entries: Vec<LedgerEntry>,

@@ -167,6 +167,10 @@ describe("slice 45c scenarios", () => {
     use("normal");
     const delayed = await json("POST", "/api/v1/ideas/demo-hdfcbank/paper-preview");
     expect(delayed.gate.reasons).toEqual([DELAYED]);
+    // AC-467: the low-evidence idea (INFY) is blocked with that reason too once the data is stale.
+    use("stale");
+    const infy = await json("POST", "/api/v1/ideas/demo-infy/paper-preview");
+    expect(infy.gate).toEqual({ verdict: "block", reasons: [DELAYED] });
   });
 
   it("ac454 demo_scenarios_shape_responses: expire sets preview expiry 15 s after the current time", async () => {

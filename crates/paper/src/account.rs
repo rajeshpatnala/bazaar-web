@@ -17,8 +17,8 @@ use tokio::sync::Mutex;
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{
-    AuditDraft, LEDGER_OPENING_KIND, LedgerEntry, PAPER_RESET_AUDIT_KIND, PaperLedgerRepo,
-    RepoError, SourceError,
+    AuditDraft, LEDGER_OPENING_KIND, LedgerEntry, LedgerFill, PAPER_RESET_AUDIT_KIND,
+    PaperLedgerRepo, RepoError, SourceError,
 };
 use bazaar_execution::audit::chain_hash;
 
@@ -268,6 +268,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
             amount,
             ref_id,
             ts_ist_rfc3339: self.clock.now_ist().to_rfc3339(),
+            fill: None,
         }
     }
 
@@ -392,10 +393,15 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         } else {
             LedgerKind::Sell
         };
-        let lines = vec![
-            self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id)),
-            self.entry(epoch, tk, trade, Some(b.ref_id)),
-        ];
+        // Built in stored order, so the timestamps never run backwards.
+        let charge = self.entry(epoch, LedgerKind::Charge, charge, Some(b.ref_id));
+        let mut trade = self.entry(epoch, tk, trade, Some(b.ref_id));
+        trade.fill = Some(LedgerFill {
+            symbol: b.symbol.clone(),
+            qty: b.qty,
+            product: b.product.clone(),
+        });
+        let lines = vec![charge, trade];
         self.repo.append_many(lines).await?;
         self.balances().await
     }
@@ -625,9 +631,10 @@ mod tests {
             amount: d(amount),
             ref_id: None,
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+            fill: None,
         };
-        let to_p2 = entry(2, "charge", "-1");
-        assert_eq!(repo_view.append(to_p2).await, Err(RepoError::Conflict));
+        let to_p2 = crate::session_fake::pair(&entry(2, "charge", "-1"));
+        assert_eq!(repo_view.append_many(to_p2).await, Err(RepoError::Conflict));
         assert_eq!(
             a.apply_fill(&fill(true, 900, "100")).await,
             Err(AccountError::InsufficientFunds)
@@ -662,6 +669,34 @@ mod tests {
         );
         assert_eq!((repo.tail(), repo.audits.lock().unwrap().len()), (tail, 2));
         assert_eq!(open(3, tail).await, Ok(3));
+    }
+
+    /// Each read is one second after the last.
+    struct Ticking(Arc<FakeClock>);
+    impl Clock for Ticking {
+        fn now_ist(&self) -> chrono::DateTime<chrono_tz::Tz> {
+            self.0.advance(chrono::Duration::seconds(1));
+            self.0.now_ist()
+        }
+    }
+
+    #[tokio::test]
+    async fn fill_lines_are_stamped_in_the_order_they_are_stored() {
+        let repo = Arc::new(FakeRepo::default());
+        let ch = FakeCharges {
+            base: Some(d("20")),
+            per_unit: Decimal::ZERO,
+        };
+        let ticking = Arc::new(Ticking(clock()));
+        let a = PaperAccount::new(Shared(repo.clone()), ch, ticking, d("10000"));
+        open(&a).await;
+        a.apply_fill(&fill(true, 10, "100")).await.unwrap();
+        let lines = repo.lines(0);
+        assert_eq!((&*lines[1].kind, &*lines[2].kind), ("charge", "buy"));
+        let at = |i: usize| {
+            chrono::DateTime::parse_from_rfc3339(&lines[i].ts_ist_rfc3339).expect("rfc3339")
+        };
+        assert!(at(1) < at(2));
     }
 
     #[tokio::test]
@@ -983,6 +1018,7 @@ mod tests {
             amount,
             ref_id: None,
             ts_ist_rfc3339: String::new(),
+            fill: None,
         };
         assert_eq!(
             replay(&[e("opening", Decimal::MAX), e("opening", Decimal::MAX)]),

@@ -12,6 +12,7 @@ use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig, p
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::Instrument;
 use bazaar_core::instrument::{Exchange, InstrumentType};
+use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::InstrumentKind;
 use bazaar_core::segment::Segment;
 use bazaar_regime::{Fact, RegimeState};
@@ -127,6 +128,8 @@ struct Fake {
     valid_days: i64,
     /// `(decision bar index, new stop)`
     tighten: Option<(usize, &'static str)>,
+    /// A second one, later.
+    tighten_again: Option<(usize, &'static str)>,
 }
 
 impl Strategy for Fake {
@@ -172,7 +175,12 @@ impl Strategy for Fake {
         if self.exit_on == Some(view.len() - 1) {
             return Ok(ExitAction::Exit("rule".into()));
         }
-        if let Some((_, s)) = self.tighten.filter(|(i, _)| *i == view.len() - 1) {
+        let due = [self.tighten, self.tighten_again];
+        if let Some((_, s)) = due
+            .into_iter()
+            .flatten()
+            .find(|(i, _)| *i == view.len() - 1)
+        {
             return Ok(ExitAction::TightenStop(d(s)));
         }
         Ok(ExitAction::Hold)
@@ -201,6 +209,7 @@ fn fake(at: usize, exit_on: Option<usize>) -> Fake {
         time_stop: 50,
         valid_days: 1,
         tighten: None,
+        tighten_again: None,
     }
 }
 
@@ -274,9 +283,17 @@ fn regimes(bars: &[Candle]) -> PerBar {
     )
 }
 
+fn history_of(instrument: Instrument) -> InstrumentHistory {
+    InstrumentHistory::single(InstrumentSnapshot {
+        fetched_on: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+        instrument,
+    })
+    .unwrap()
+}
+
 struct Env {
     cal: MarketCalendar,
-    inst: Instrument,
+    history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
     limits: EffectiveLimits,
@@ -292,7 +309,7 @@ fn env() -> Env {
     let risk = std::fs::read_to_string(dir.join("risk.toml")).unwrap();
     Env {
         cal: MarketCalendar::from_config(&config::load::<CalendarConfig>(&dir).unwrap()),
-        inst: instrument(),
+        history: history_of(instrument()),
         cfg: BacktestConfig::load(&dir).unwrap(),
         charges: charges(),
         limits: GateConfig::from_toml_str(&risk)
@@ -323,7 +340,7 @@ fn go(
         .collect();
     let spec = RunSpec {
         bars: &bars,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: CostModel::new(&e.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
@@ -523,7 +540,7 @@ fn unsorted_bars_are_refused() {
     all.reverse();
     let spec = RunSpec {
         bars: &all,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: CostModel::new(&e.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
@@ -568,7 +585,7 @@ fn the_policy_observes_closed_trades_at_every_decision_bar() {
     let bars = bars_from(&e.cal, e.start, &rows);
     let spec = RunSpec {
         bars: &bars,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: CostModel::new(&e.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
@@ -657,6 +674,36 @@ fn a_tightened_stop_is_the_one_that_fills() {
 }
 
 #[test]
+fn a_tighten_on_a_coarser_tick_never_loosens_the_resting_stop() {
+    let mut e = env();
+    let snapshot = |day, tick: &str| {
+        let mut instrument = instrument();
+        instrument.tick_size = d(tick);
+        InstrumentSnapshot {
+            fetched_on: NaiveDate::from_ymd_opt(2026, 3, day).unwrap(),
+            instrument,
+        }
+    };
+    e.history = InstrumentHistory::new(vec![snapshot(1, "0.05"), snapshot(12, "0.50")]).unwrap();
+    // Stop 98.20 rests; on the 0.50 tick the nearest level to a "tighten" to 98.22 is 98.00.
+    let rows = [
+        FLAT,
+        FLAT,
+        FLAT,
+        FLAT,
+        ["100", "100.5", "98.1", "99.5"],
+        FLAT,
+    ];
+    let mut s = fake(1, None);
+    s.tighten = Some((2, "98.20"));
+    s.tighten_again = Some((3, "98.22"));
+    let out = approve(&e, &rows, &mut s).unwrap();
+    let t = out.trades.first().unwrap();
+    assert_eq!(t.exit.kind, FillKind::Stop);
+    assert_eq!(t.exit.reference_price.value(), d("98.00"));
+}
+
+#[test]
 fn a_target_fills_at_the_target() {
     let e = env();
     let rows = [FLAT, FLAT, FLAT, ["105", "131", "104", "130"], FLAT];
@@ -735,8 +782,10 @@ fn intraday_on_sub_daily_bars_is_refused() {
 #[test]
 fn a_non_cash_equity_instrument_is_refused() {
     let mut e = env();
-    e.inst.exchange = Exchange::parse("NFO");
-    e.inst.instrument_type = InstrumentType::parse("FUT");
+    let mut inst = instrument();
+    inst.exchange = Exchange::parse("NFO");
+    inst.instrument_type = InstrumentType::parse("FUT");
+    e.history = history_of(inst);
     let r = approve(&e, &[FLAT, FLAT, FLAT, FLAT], &mut fake(1, None));
     assert!(matches!(r, Err(BacktestError::Invalid(_))));
 }
@@ -750,7 +799,7 @@ fn stressed(
     let bars = bars_from(&e.cal, e.start, rows);
     let spec = RunSpec {
         bars: &bars,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse),
@@ -854,6 +903,8 @@ fn stress_pnl_change_reports_overflow() {
             trades: vec![t],
             equity: vec![],
             skipped: 0,
+            lot_skips: Vec::new(),
+            snapshot_dates: Vec::new(),
         }
     };
     let s = |base: Decimal, stress: Decimal| StressedRun {
@@ -887,6 +938,8 @@ fn stress_pnl_change_reports_a_sum_overflow() {
         trades: vec![t.clone(), t],
         equity: vec![],
         skipped: 0,
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
     };
     let r = StressedRun {
         stress: two,
@@ -963,7 +1016,7 @@ fn tagged_run(e: &Env, trend: bazaar_regime::Trend) -> RunOutput {
     let bs = bars(&e.cal, &rows);
     let spec = RunSpec {
         bars: &bs,
-        instrument: &e.inst,
+        history: &e.history,
         calendar: &e.cal,
         config: &e.cfg,
         cost: CostModel::new(&e.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
@@ -1040,7 +1093,7 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
     let mut closure = |w: Window, c: usize, b: &WindowBars<'_>, _env: GateEnv<'_>| {
         let spec = RunSpec {
             bars: b.with_history(),
-            instrument: &e.inst,
+            history: &e.history,
             calendar: &e.cal,
             config: &e.cfg,
             cost: p.cost,
@@ -1169,4 +1222,55 @@ fn rewriting_the_oos_bars_leaves_the_real_engine_in_sample_result_identical() {
     }
     // The check is not vacuous: later windows do see the rewritten bars.
     assert!(base.runs.iter().zip(&leak.runs).any(|(x, y)| x.3 != y.3));
+}
+
+#[test]
+fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
+    use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
+    let e = wf_env();
+    let all = bars(&e.cal, &vec![FLAT; 190]);
+    let sets = vec![ParamSet {
+        id: "fake".into(),
+        params: "p=0".into(),
+    }];
+    let p = WfParams {
+        capital: e.capital,
+        sets: &sets,
+        cost: CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse),
+    };
+    let text = std::fs::read_to_string(config_dir().join("risk.toml")).unwrap();
+    for (name, mode) in [("semi_auto", SemiAuto), ("auto", Auto), ("paper", Paper)] {
+        let new = format!("execution_mode = \"{name}\"");
+        let gate = GateConfig::from_toml_str(&text.replace("execution_mode = \"paper\"", &new));
+        let gate = gate.unwrap();
+        let mut ran = 0;
+        let mut closure = |_: Window, _: usize, b: &WindowBars<'_>, env: GateEnv<'_>| {
+            let spec = RunSpec {
+                bars: b.with_history(),
+                history: &e.history,
+                calendar: &e.cal,
+                config: &e.cfg,
+                cost: p.cost,
+                limits: &e.limits,
+                product: Product::Delivery,
+                capital: p.capital,
+                slippage_multiplier: Decimal::ONE,
+                warmup: b.warmup(),
+            };
+            let mut policy = crate::gate_policy::GatePolicy::new(&spec, &gate, env)?;
+            ran += 1;
+            let reg = close_trend(b.with_history());
+            run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
+        };
+        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        if mode == Paper {
+            assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
+        } else {
+            let why = format!(
+                "approximate costs count for paper only: the gate config's mode is {mode:?}"
+            );
+            assert_eq!(out.unwrap_err(), BacktestError::Invalid(why));
+            assert_eq!(ran, 0);
+        }
+    }
 }

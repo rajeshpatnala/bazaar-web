@@ -19,13 +19,33 @@ pub(crate) fn current<'a>(
     lines.filter(|l| l.epoch == a).cloned().collect()
 }
 
-/// An append must be wholly for the active session, else `Conflict` (the caller writes nothing).
+/// As the store (AC-49): only one fill, [`charge`, `buy`|`sell`] with one `ref_id` and one
+/// session, else `Other`, decided first. It must be for the active session, else `Conflict`.
+/// The caller writes nothing on either.
 pub(crate) fn check_append(events: &[u32], es: &[LedgerEntry]) -> Result<(), RepoError> {
+    let paired = es.len() == 2
+        && es[0].kind == "charge"
+        && matches!(es[1].kind.as_str(), "buy" | "sell")
+        && es[0].ref_id.is_some()
+        && (es[0].ref_id, es[0].epoch) == (es[1].ref_id, es[1].epoch);
+    if !paired {
+        return Err(RepoError::Other);
+    }
     let a = active(events);
-    if a == 0 || es.is_empty() || es.iter().any(|e| e.epoch != a) {
+    if a == 0 || es.iter().any(|e| e.epoch != a) {
         return Err(RepoError::Conflict);
     }
     Ok(())
+}
+
+/// One well-shaped fill (charge, then buy) sharing `line`'s session, amount and time.
+pub(crate) fn pair(line: &LedgerEntry) -> Vec<LedgerEntry> {
+    let of = |kind: &str| LedgerEntry {
+        kind: kind.into(),
+        ref_id: Some(1),
+        ..line.clone()
+    };
+    vec![of("charge"), of("buy")]
 }
 
 /// The only id a new session may take: max + 1 over events and lines.
@@ -45,6 +65,7 @@ mod tests {
             amount: 1.into(),
             ref_id: None,
             ts_ist_rfc3339: "2026-01-05T10:00:00+05:30".into(),
+            fill: None,
         }
     }
 
@@ -55,11 +76,45 @@ mod tests {
         assert_eq!(active(&events), 1);
         assert_eq!(current(lines.iter(), &events).len(), 2);
         let conflict = Err(RepoError::Conflict);
-        assert_eq!(check_append(&events, &[line(2)]), conflict);
-        assert_eq!(check_append(&events, &[line(1), line(2)]), conflict);
-        assert_eq!(check_append(&events, &[line(1)]), Ok(()));
-        assert_eq!(check_append(&[], &[line(1)]), conflict);
+        assert_eq!(check_append(&events, &pair(&line(2))), conflict);
+        assert_eq!(check_append(&events, &pair(&line(1))), Ok(()));
+        assert_eq!(check_append(&[], &pair(&line(1))), conflict);
         assert_eq!(next_id(lines.iter(), &events), 3);
         assert_eq!(next_id([].iter(), &[]), 1);
+    }
+
+    /// RISK-272-1 / AC-49: only one fill is taken, and the shape is judged before the session.
+    #[test]
+    fn fake_refuses_unpaired_batch_like_store() {
+        let fill = pair(&line(1));
+        let (charge, buy) = (&fill[0], &fill[1]);
+        let with = |base: &LedgerEntry, f: fn(&mut LedgerEntry)| {
+            let mut e = base.clone();
+            f(&mut e);
+            e
+        };
+        assert_eq!(check_append(&[1], &fill), Ok(()));
+        let sell = with(buy, |e| e.kind = "sell".into());
+        assert_eq!(check_append(&[1], &[charge.clone(), sell]), Ok(()));
+        let bad = [
+            vec![],
+            vec![charge.clone()],
+            vec![buy.clone()],
+            vec![buy.clone(), charge.clone()],
+            vec![charge.clone(), charge.clone()],
+            vec![buy.clone(), buy.clone()],
+            vec![charge.clone(), with(buy, |e| e.kind = "opening".into())],
+            vec![charge.clone(), with(buy, |e| e.ref_id = Some(2))],
+            [charge, buy].map(|l| with(l, |e| e.ref_id = None)).to_vec(),
+            vec![charge.clone(), with(buy, |e| e.epoch = 2)],
+            vec![charge.clone(), buy.clone(), buy.clone()],
+        ];
+        for batch in bad {
+            // Active, not active and no session at all: the shape answers first.
+            for events in [&[1][..], &[2], &[]] {
+                let got = check_append(events, &batch);
+                assert_eq!(got, Err(RepoError::Other), "{batch:?} {events:?}");
+            }
+        }
     }
 }

@@ -8,7 +8,9 @@ mod approvals;
 mod audit;
 #[cfg(test)]
 mod audit_tests;
+mod backtest_runs;
 mod candles;
+mod decision_replays;
 mod duck;
 mod killswitch;
 mod ledger;

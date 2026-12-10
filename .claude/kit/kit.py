@@ -1049,32 +1049,47 @@ def generated_globs() -> list:
     return GENERATED_DEFAULT + stack().get("generated_globs", [])
 
 
+TESTS_RS_GLOBS = ["**/tests.rs", "tests.rs"]  # Rust `#[cfg(test)] mod tests;` files
 TEST_GLOBS_DEFAULT = ["**/tests/**", "**/test/**", "**/__tests__/**", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
-                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**"]
+                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**"] + TESTS_RS_GLOBS
 
 
 def test_globs_all() -> list:
     return TEST_GLOBS_DEFAULT + (stack().get("test_check", {}) or {}).get("test_globs", [])
 
 
-def size_split(stats: list) -> tuple:
+def size_split(stats: list, ref: str = None) -> tuple:
     """(counted lines, generated lines, generated paths, docs lines). Counted = what a reviewer actually reads:
     production lines in full, test lines at half; generated files and docs-only files not at all."""
     gen = generated_globs()
     g = [(a + d, p) for a, d, p in stats if matches(p, gen)]
     docs = [(a + d, p) for a, d, p in stats if not matches(p, gen) and matches(p, LIGHT_GLOBS) and not never_light(p)]
-    tests = sum(a + d for a, d, p in stats if not matches(p, gen) and matches(p, test_globs_all()))
+    tests = sum(a + d for a, d, p in stats if not matches(p, gen) and matches(p, test_globs_all()) and _tests_rs_has_tests(p, ref))
     total = sum(a + d for a, d, _ in stats)
     counted = total - sum(n for n, _ in g) - sum(n for n, _ in docs) - tests + tests // 2
     return counted, sum(n for n, _ in g), [p for _, p in g], sum(n for n, _ in docs)
 
 
-def slice_cap(paths=(), live: bool = False) -> tuple:
+def _tests_rs_has_tests(path: str, ref: str = None) -> bool:
+    """A tests.rs counts as a test only if it holds a #[test] or #[tokio::test] (SEC-282-1). The file is read at `ref`
+    (the branch head being measured, `git show ref:path`); no ref or unreadable = not a test."""
+    if not matches(path, TESTS_RS_GLOBS):
+        return True
+    if not ref:
+        return False
+    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        return False
+    text = r.stdout
+    return "#[test]" in text or "#[tokio::test" in text
+
+
+def slice_cap(paths=(), live: bool = False, ref: str = None) -> tuple:
     """(cap, why) for one slice/PR: team.md max_slice_changed_lines, or the lower risky_slice_max_lines (owner,
     2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests."""
     cap = int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
     risky = int((team_setting("risky_slice_max_lines", "300") or "300").replace(",", "") or 300)
-    hit = [p for p in paths if matches(p, safety_globs()) and not matches(p, test_globs_all())]
+    hit = [p for p in paths if matches(p, safety_globs()) and not (matches(p, test_globs_all()) and _tests_rs_has_tests(p, ref))]
     if risky < cap and (live or hit):
         return risky, ("live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})")
     return cap, ""
@@ -1092,9 +1107,9 @@ def tester_files(head: str, base: str) -> set:
     return {f for f in changed_files(mb, tb) if is_test_file(f)} if mb else set()
 
 
-def size_note(stats: list) -> str:
+def size_note(stats: list, ref: str = None) -> str:
     total = sum(a + d for a, d, _ in stats)
-    counted, gl, gp, dl = size_split(stats)
+    counted, gl, gp, dl = size_split(stats, ref)
     extra = []
     if gl:
         extra.append(f"{gl} in lock/generated files")
@@ -1126,7 +1141,7 @@ def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> 
     src_globs = s.get("test_check", {}).get("source_globs", [])
     test_globs = s.get("test_check", {}).get("test_globs", [])
     total = sum(a + d for a, d, _ in stats)
-    counted = size_split(stats)[0]
+    counted = size_split(stats, head or None)[0]
     gen = generated_globs()
     src_lines = sum(a + d for a, d, p in stats if matches(p, src_globs) and not matches(p, test_globs) and not matches(p, gen)) \
         if src_globs else sum(a + d for a, d, p in stats if not matches(p, test_globs) and not matches(p, gen)
@@ -1140,8 +1155,8 @@ def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> 
     if team_setting("light_review_docs", "yes").lower() == "yes" and stats and not sens \
             and all(matches(p, LIGHT_GLOBS) and not never_light(p) for _, _, p in stats):
         return ["light"], [f"docs only ({len(stats)} files, {total} lines): no reviewer launch; tech lead reads the diff"]
-    req, why = ["code"], [f"{size_note(stats)}, {src_lines} production"]
-    cap_n, cap_why = slice_cap([p for _, _, p in stats])
+    req, why = ["code"], [f"{size_note(stats, head or None)}, {src_lines} production"]
+    cap_n, cap_why = slice_cap([p for _, _, p in stats], ref=head or None)
     if counted > cap_n:
         why.append(f"over the {cap_n}-line slice cap{' (' + cap_why + ')' if cap_why else ''}: the plan should cut "
                    "smaller slices next time (a flag, not a question)")
@@ -1511,12 +1526,12 @@ def git_diff_reviewable(base: str, headref: str, context: int, stats: list) -> t
     return diff, summary
 
 
-def envelope_reasons(req: list, stats: list) -> list:
+def envelope_reasons(req: list, stats: list, ref: str = None) -> list:
     """Why a change can't take the one-call envelope (empty list = eligible)."""
     reasons = []
     if team_setting("envelope_reviews", "yes").lower() != "yes":
         reasons.append("envelope_reviews is off in team.md")
-    total, limit = size_split(stats)[0], int(team_setting("envelope_max_lines", "400").replace(",", ""))
+    total, limit = size_split(stats, ref)[0], int(team_setting("envelope_max_lines", "400").replace(",", ""))
     if total > limit:
         reasons.append(f"{total} counted lines > envelope_max_lines {limit}")
     blocked = [p for _, _, p in stats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
@@ -1547,7 +1562,7 @@ def recheck_plan(feature: str, ref: str, req: list, base: str, headref: str, sta
     if "security" in by_call:
         whole = [p for _, _, p in stats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
         limit = int(team_setting("envelope_max_lines", "400").replace(",", "") or 400)
-        if whole or size_split(stats)[0] > limit:
+        if whole or size_split(stats, headref)[0] > limit:
             by_call = [r for r in by_call if r != "security"]
             own = own + ["security"]
             if not by_call:
@@ -1562,7 +1577,7 @@ def recheck_plan(feature: str, ref: str, req: list, base: str, headref: str, sta
     fstats = [x for x in diff_stats(since, headref) if x[2] in files]
     if not fstats:
         return False, [], own, "no code changes since the review"
-    lines, cap = size_split(fstats)[0], int(re.sub(r"\D", "", team_setting("recheck_max_lines", "150")) or 150)
+    lines, cap = size_split(fstats, headref)[0], int(re.sub(r"\D", "", team_setting("recheck_max_lines", "150")) or 150)
     if lines > cap:
         return False, [], own, f"the fix is {lines} counted lines > recheck_max_lines {cap}"
     blocked = [p for _, _, p in fstats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
@@ -1593,7 +1608,7 @@ def envelope(argv: list) -> int:
     if recheck:
         covered = by_call  # the safety reviewer (risk) re-checks its own paths itself
     else:
-        reasons = envelope_reasons(req, stats)
+        reasons = envelope_reasons(req, stats, headref)
         if reasons:
             print(f"envelope: not eligible ({'; '.join(reasons)}). Launch the reviewers instead: "
                   + ", ".join(agents.get(r, r) for r in covered))
@@ -1613,7 +1628,7 @@ def envelope(argv: list) -> int:
         print(f"envelope: not eligible (diff with context is {len(diff)} chars > {max_chars}). Launch the reviewers instead: "
               + ", ".join(agents.get(r, r) for r in covered))
         return 3
-    parts = [f"# Change to review\nBranch {head} -> {base}; feature {feature}; {len(stats)} files, {size_note(stats)}."
+    parts = [f"# Change to review\nBranch {head} -> {base}; feature {feature}; {len(stats)} files, {size_note(stats, headref)}."
              + ("\nNot shown:\n" + "\n".join(gen_lines) if gen_lines else ""),
              "Requested reviews: " + ", ".join(covered)]
     if acc:
@@ -1832,7 +1847,7 @@ def pre_pr_cmd(argv: list) -> int:
     if not stats:
         sys.exit(f"pre-pr: no changes on {head} against {base}")
     theirs = tester_files(head, base)  # the tester's files are reviewed with the test list, not the developer's cap
-    counted = size_split([x for x in stats if x[2] not in theirs])[0]
+    counted = size_split([x for x in stats if x[2] not in theirs], head)[0]
     plan_row = {}
     try:
         _p0 = plan_path(feature)
@@ -1840,7 +1855,7 @@ def pre_pr_cmd(argv: list) -> int:
     except Exception:  # noqa: BLE001
         plan_row = {}
     live = any("live" in k and v.strip().lower().startswith("yes") for k, v in plan_row.items())
-    cap, cap_why = slice_cap([p for _, _, p in stats if p not in theirs], live)
+    cap, cap_why = slice_cap([p for _, _, p in stats if p not in theirs], live, head)
     if stacked_on(head):
         print(f"pre-pr {head}: FIX FIRST - this slice was started early on {stacked_on(head)}; once that has merged run "
               "`just catch-up`, then `just pre-pr` again. Nothing was sent.")
@@ -1886,7 +1901,7 @@ def pre_pr_cmd(argv: list) -> int:
     if len(diff) > max_chars:
         print(f"pre-pr {head}: FIX FIRST - the diff is {len(diff)} characters (> {max_chars}); split the change. Nothing was sent.")
         return 1
-    parts = [f"# Change to check\nBranch {head} -> {base}; feature {feature}" + (f", slice {n}" if n else "") + f"; {size_note(stats)}."]
+    parts = [f"# Change to check\nBranch {head} -> {base}; feature {feature}" + (f", slice {n}" if n else "") + f"; {size_note(stats, head)}."]
     source = f" (from {acc_plan.name})" if acc else ""
     parts.append(f"## Acceptance criteria{source}\n" + (acc or "(the plan has none: check the change for the problems above)"))
     if checks:
@@ -5676,7 +5691,9 @@ def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: t
     """merge-check: the verdict approves when it is an approving word with no open blocker, or (approve_with_minors =
     pass) a WITH MINORS verdict of this review's own kind whose rows are only minors/nits already triaged (no
     unresolved_rows). Unlike approving_verdict (which judges a saved file by any WITH MINORS word), this is the
-    merge-check gate and checks the kind: code-review APPROVE WITH MINORS, security PASS WITH MINORS; a domain review
+    merge-check gate and checks the kind: code-review APPROVE WITH MINORS, security PASS WITH MINORS, tests SIGN-OFF
+    WITH MINORS; a safety domain review (risk) also passes when every open point is a minor/nit decided `defer: backlog
+    (owner Qn)` with the owner's answered accept option for that finding id (owner_cleared); a domain review
     (no kind) takes "<its pass word> WITH MINORS"."""
     verdict = clean_verdict(verdict)
     if bad:
@@ -5690,7 +5707,17 @@ def review_approves(fname: str, verdict: str, rows: list, bad: list, ok_words: t
     for r in rows:  # every point needs a triage decision (or be fixed); a safety/security point is never set aside
         if r.get("severity") == "info" or truly_fixed(r):
             continue
-        if is_safety(fname, r) or not r.get("tech-lead decision", r.get("decision", "")).strip():
+        dec = r.get("tech-lead decision", r.get("decision", "")).strip()
+        if is_safety(fname, r):
+            # a safety domain review (risk) may carry a minor/nit only as `defer: backlog (owner Qn)` where the owner
+            # answered Qn (asked by the kit with this finding id) with the accept option in their own words; the
+            # reviewer's own cell never counts. Security and tests files never take this path.
+            if verdict_kind(fname) or pathlib.Path(fname).stem.startswith(("security", "tests")) \
+                    or str(r.get("id", "")).upper().startswith("SEC-") \
+                    or r.get("severity", "").lower() not in ("minor", "low", "nit") \
+                    or not dec.lower().startswith(BACKLOG_TAG) or not owner_cleared(dec.lower(), r.get("id", "")):
+                return False
+        elif not dec:
             return False
     return True
 
@@ -6739,7 +6766,8 @@ def review_checks(feature: str, kind: str, required: list = None, ref: str = "",
             res.append((f"{dr['name']} review ({dr['agent']}) passed", False, f"no {relpath(f)}"))
     if "tests" in required:
         tests = sorted(d.glob("tests*.md"))
-        signed = [p.name for p in tests if findings(p)[0] == "SIGN-OFF" and not open_blockers(findings(p)[1], {"blocker", "major", "critical", "high"})]
+        signed = [p.name for p in tests if review_approves(p.name, findings(p)[0], findings(p)[1], open_blockers(
+            findings(p)[1], {"blocker", "major", "critical", "high"}), ("SIGN-OFF",))]
         unsigned = [p.name for p in tests if p.name not in signed]
         res.append(("tester sign-off", bool(signed) and not unsigned,
                     (f"not signed off: {', '.join(unsigned)}" if unsigned else ", ".join(signed)) or "no tests-*.md with Verdict: SIGN-OFF"))
@@ -7495,11 +7523,11 @@ def review_pack(argv: list) -> int:
     s = stack()
     max_lines = int(team_setting("review_pack_max_diff_lines", "1200"))
     collect_reviews(quiet=True)
-    print(f"# Review pack: {head} -> {base}  (feature {feature or '?'}, {len(stats)} files, {size_note(stats)})")
+    print(f"# Review pack: {head} -> {base}  (feature {feature or '?'}, {len(stats)} files, {size_note(stats, headref)})")
     print(f"Reviews needed: {', '.join(req)}  ({'; '.join(why)})")
     big = int(team_setting("review_save_as_you_go_lines", "1500").replace(",", "") or 1500)
-    if size_split(stats)[0] > big:  # 2026-12-01: a 6,000-line review ran out of steps with nothing saved
-        print(f"LARGE: {size_split(stats)[0]} counted lines (over {big}). Save as you go: after each part, write your "
+    if size_split(stats, headref)[0] > big:  # 2026-12-01: a 6,000-line review ran out of steps with nothing saved
+        print(f"LARGE: {size_split(stats, headref)[0]} counted lines (over {big}). Save as you go: after each part, write your "
               "report with a `## Not reviewed` list and run `just save-review <path>`, so a stop at the step limit "
               "still leaves a saved partial report. Until the last part, the Verdict is not an approving one.")
     pr_no = argv[0] if argv and not argv[0].startswith("--") else ""
@@ -7945,7 +7973,7 @@ def next_cmd(argv: list) -> int:
             action = f"light change - the tech lead reads the diff; then `just ship {n}`"
         elif missing_reviews(fid, ref, req):
             miss = missing_reviews(fid, ref, req)
-            env = not envelope_reasons(req, stats) and all(m != "tests" for m in miss)
+            env = not envelope_reasons(req, stats, headref) and all(m != "tests" for m in miss)
             action = (f"reviews missing ({', '.join(miss)}): `just envelope {n}`" if env else
                       f"reviews missing ({', '.join(miss)}): launch them together in one message, then `just review-wait {n}`")
         else:
@@ -9972,7 +10000,7 @@ def tests_branch(head: str) -> tuple:
 
 def is_test_file(path: str) -> bool:
     globs = (stack().get("test_check") or {}).get("test_globs") or ["tests/**", "**/tests/**", "**/*_test.*", "**/*.test.*"]
-    return matches(path, globs)
+    return matches(path, globs + TESTS_RS_GLOBS)  # whatever stack.json lists
 
 
 def test_brief(argv: list) -> int:

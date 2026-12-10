@@ -316,6 +316,19 @@ fn ac9_charges_range_reversed_names_charges() {
 }
 
 #[test]
+fn walk_forward_not_assessed_is_refused() {
+    let mut i = base();
+    i.verdict = Verdict::NotAssessed;
+    let err = BacktestRunRecord::new(i, &clock()).expect_err("must be refused");
+    assert_eq!(err.field(), "verdict");
+    assert!(
+        err.to_string()
+            .contains("a walk-forward run is always Pass or Fail"),
+        "{err}"
+    );
+}
+
+#[test]
 fn ac9_plain_run_with_folds_names_folds() {
     let mut i = base();
     i.kind = RunKind::Plain;

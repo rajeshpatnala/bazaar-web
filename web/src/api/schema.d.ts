@@ -50,10 +50,14 @@ export interface paths {
         /**
          * Approve or decline one pending order. Approve re-checks the TTL and re-runs the gate with a
          *     fresh quote; with no quote source every approve ends `blocked` and nothing is sent. A second
-         *     decision is 409; the same `Idempotency-Key` returns the first reply, but only for final
-         *     outcomes (declined, expired, placed). The cache is in memory: a restart or an eviction at 256
-         *     keys turns a replay into 409, and two simultaneous requests with one key race (the second
-         *     may get 409); BZ-512 persists keys.
+         *     decision is 409. The same `Idempotency-Key` returns the first reply (status and body) for every
+         *     outcome that finished the order, including 500 `decision_unconfirmed`. A 503
+         *     `storage_unavailable` (order still pending) and a 404 are not remembered: retry them. The cache
+         *     is in memory: after an eviction at 256 keys a retry gets 409, as may the second of two
+         *     simultaneous requests; after a restart a finished order is 404, except one that ended
+         *     `decision_unconfirmed` while still `approved`: the restart resumes it and may send it if the
+         *     TTL, gate and guard checks pass. Nothing is sent twice (persisted keys: slice 27b). A decision
+         *     that timed out (408) may still be carried out.
          */
         post: operations["decide"];
         delete?: never;
@@ -235,8 +239,20 @@ export interface components {
             /** @description User-safe message. */
             message: string;
         };
+        /**
+         * @description How the first decision on an approval ended, named on a 409 `already_decided`. A closed list:
+         *     the first reply's text is never carried, and an unresolved or unknown first result is
+         *     `decision_unconfirmed`, never a "nothing sent" kind.
+         * @enum {string}
+         */
+        FirstOutcome: "declined" | "expired" | "placed" | "placed_unrecorded" | "blocked" | "quote_drifted" | "guard_blocked" | "exec_failed" | "decision_unconfirmed";
         /** @description `GET /api/v1/killswitch`. */
         KillSwitchDto: {
+            /**
+             * @description Opaque string (boot id and engage count); changes on every engage, also a repeat one, and
+             *     never matches a value from before a restart. Only passed back, never parsed.
+             */
+            engage_count: string;
             /** @description True when engaged, or when the state could not be read (fail closed). */
             engaged: boolean;
             /** @description True when the pipeline's in-process latch is set (an engage whose save failed shows here). */
@@ -267,6 +283,7 @@ export interface components {
             detail: string;
             /** @description Validation errors (422 only; empty otherwise). */
             errors: components["schemas"]["FieldError"][];
+            first_outcome?: components["schemas"]["FirstOutcome"] | null;
             /**
              * Format: int32
              * @description HTTP status.
@@ -418,6 +435,14 @@ export interface operations {
                 };
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

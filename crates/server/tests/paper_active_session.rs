@@ -51,7 +51,7 @@ fn buy(qty: u32) -> FillBooking {
         is_buy: true,
         qty,
         price: rupees(100),
-        product: "MIS".into(),
+        product: "mis".into(),
         held_qty: 0,
     }
 }

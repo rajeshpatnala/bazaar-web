@@ -92,6 +92,8 @@ fn out(trades: Vec<Trade>) -> RunOutput {
         trades,
         equity: Vec::new(),
         skipped: 0,
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
     }
 }
 
@@ -193,7 +195,10 @@ fn is_runs_see_no_oos_bars_get_no_evidence_and_oos_gets_it() {
         let (is, oos) = (&log[2 * i], &log[2 * i + 1]);
         assert_eq!((is.0, oos.0), (Window::InSample, Window::OutOfSample));
         assert!(is.3.is_none(), "IS must not receive gate evidence");
-        assert_eq!(oos.3, Some(measurement_evidence(&r.folds[i].is)));
+        assert_eq!(
+            oos.3,
+            Some(measurement_evidence(&r.folds[i].is, CostBasis::Dated))
+        );
         // The IS slice ends before the OOS slice begins.
         assert!(is.2 < trade_date(b[f.oos.start].close_time()));
     }
@@ -302,14 +307,17 @@ fn measurement_evidence_is_the_is_metrics_with_the_named_flag() {
         &[],
     )
     .unwrap();
-    let e = measurement_evidence(&m);
+    let e = measurement_evidence(&m, CostBasis::Dated);
     assert_eq!(e.oos_trades, Tri::Known(2));
     assert_eq!(e.profit_factor, Tri::Known(d("10")));
     assert_eq!(e.expectancy_r, Tri::Known(d("0.225")));
     assert_eq!(e.walk_forward_pass, Tri::Known(true));
     // No losing trade: profit factor is undefined, so the gate would fail closed.
     let none = Metrics::from_trades(&[trade(at, "50", "0.5")], d("1000"), &[]).unwrap();
-    assert_eq!(measurement_evidence(&none).profit_factor, Tri::Unknown);
+    assert_eq!(
+        measurement_evidence(&none, CostBasis::Dated).profit_factor,
+        Tri::Unknown
+    );
 }
 
 #[test]
@@ -509,17 +517,44 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         &[],
     )
     .unwrap();
-    let ev = measurement_evidence(&m);
-    let oos = window_env(Window::OutOfSample, Some(ev), "IT".into(), &quiet).unwrap();
+    let ev = measurement_evidence(&m, CostBasis::Dated);
+    let oos = window_env(
+        Window::OutOfSample,
+        Some(ev),
+        CostBasis::Dated,
+        "IT".into(),
+        &quiet,
+    )
+    .unwrap();
     assert_eq!(oos.evidence, ev);
     // OOS without evidence is refused: no silent permissive default.
     assert!(matches!(
-        window_env(Window::OutOfSample, None, "IT".into(), &quiet),
+        window_env(
+            Window::OutOfSample,
+            None,
+            CostBasis::Dated,
+            "IT".into(),
+            &quiet
+        ),
         Err(BacktestError::Invalid(_))
     ));
     // IS ignores a passed-in record and always gets the same selection-only one.
-    let a = window_env(Window::InSample, Some(ev), "IT".into(), &quiet).unwrap();
-    let b = window_env(Window::InSample, None, "IT".into(), &quiet).unwrap();
+    let a = window_env(
+        Window::InSample,
+        Some(ev),
+        CostBasis::Dated,
+        "IT".into(),
+        &quiet,
+    )
+    .unwrap();
+    let b = window_env(
+        Window::InSample,
+        None,
+        CostBasis::Dated,
+        "IT".into(),
+        &quiet,
+    )
+    .unwrap();
     assert_eq!(a.evidence, b.evidence);
     assert_ne!(a.evidence, ev);
 }
@@ -755,7 +790,7 @@ fn the_oos_gate_env_evidence_is_the_evidence_given_to_the_closure() {
         .collect();
     assert_eq!(oos.len(), 5);
     for (ev, fold) in oos.iter().zip(&res.folds) {
-        assert_eq!(**ev, measurement_evidence(&fold.is));
+        assert_eq!(**ev, measurement_evidence(&fold.is, CostBasis::Approximate));
     }
 }
 

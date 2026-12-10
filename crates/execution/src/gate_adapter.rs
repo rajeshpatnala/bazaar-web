@@ -268,7 +268,7 @@ mod tests {
     use bazaar_core::instrument::{Exchange, InstrumentType};
     use bazaar_risk::baseline::BaselineError;
     use bazaar_risk::config::Baseline;
-    use bazaar_risk::rules::inputs::{EventFlags, EvidenceInputs, MarginInputs};
+    use bazaar_risk::rules::inputs::{CostBasis, EventFlags, EvidenceInputs, MarginInputs};
     use bazaar_risk::snapshot::{Mark, Position};
     use chrono::{DateTime, Duration, NaiveDate, TimeZone};
     use chrono_tz::{Asia::Kolkata, Tz};
@@ -393,6 +393,7 @@ mod tests {
                         profit_factor: Tri::Known(d("2")),
                         expectancy_r: Tri::Known(d("0.3")),
                         walk_forward_pass: Tri::Known(true),
+                        cost_basis: Tri::Known(CostBasis::Dated),
                     },
                     ban_list: Tri::Unknown,
                     stock_fno_underlying: Tri::Known(None),

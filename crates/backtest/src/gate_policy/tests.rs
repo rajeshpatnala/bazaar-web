@@ -6,9 +6,11 @@ use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig};
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeState};
 use bazaar_risk::config::EffectiveLimits;
+use bazaar_risk::rules::inputs::CostBasis;
 use bazaar_strategies::{
     ExitAction, ExitPlan, OpenPosition, PortfolioView, Strategy, StrategyContext, StrategyMeta,
 };
@@ -18,6 +20,7 @@ use super::*;
 use crate::config::BacktestConfig;
 use crate::cost::CostModel;
 use crate::engine::{RegimeProvider, RunOutput, run};
+use crate::instrument_history::InstrumentHistory;
 use crate::types::{HistoryPolicy, Product};
 
 fn d(s: &str) -> Decimal {
@@ -33,9 +36,17 @@ fn at(day: &str) -> NaiveDate {
 }
 
 /// Everything a run borrows, owned in one place.
+fn history_of(instrument: Instrument) -> InstrumentHistory {
+    InstrumentHistory::single(InstrumentSnapshot {
+        fetched_on: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+        instrument,
+    })
+    .unwrap()
+}
+
 struct Rig {
     cal: MarketCalendar,
-    inst: Instrument,
+    history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
     gate: GateConfig,
@@ -62,7 +73,7 @@ fn rig(rows: &[[&str; 4]]) -> Rig {
     let limits = gate.effective(&Baseline::none());
     Rig {
         cal,
-        inst: Instrument {
+        history: history_of(Instrument {
             instrument_token: 7,
             exchange_token: 7,
             tradingsymbol: "ABC".into(),
@@ -74,7 +85,7 @@ fn rig(rows: &[[&str; 4]]) -> Rig {
             strike: None,
             tick_size: d("0.05"),
             lot_size: 1,
-        },
+        }),
         cfg: BacktestConfig::load(&dir()).unwrap(),
         charges: config::load::<ChargesConfig>(&dir()).unwrap(),
         gate,
@@ -87,7 +98,7 @@ impl Rig {
     fn spec(&self) -> RunSpec<'_> {
         RunSpec {
             bars: &self.bars,
-            instrument: &self.inst,
+            history: &self.history,
             calendar: &self.cal,
             config: &self.cfg,
             cost: CostModel::new(&self.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
@@ -111,6 +122,7 @@ fn good_evidence() -> EvidenceInputs {
         profit_factor: Tri::Known(d("3")),
         expectancy_r: Tri::Known(d("1")),
         walk_forward_pass: Tri::Known(true),
+        cost_basis: Tri::Known(CostBasis::Dated),
     }
 }
 
@@ -282,7 +294,16 @@ fn the_selection_only_sentinel_evidence_passes_g01_and_every_other_rule_still_ap
     use crate::walkforward::{Window, window_env};
     let r = rig(&[FLAT, FLAT, FLAT, FLAT, FLAT, FLAT]);
     let spec = r.spec();
-    let sel = |events| window_env(Window::InSample, None, "IT".into(), events).unwrap();
+    let sel = |events| {
+        window_env(
+            Window::InSample,
+            None,
+            CostBasis::Dated,
+            "IT".into(),
+            events,
+        )
+        .unwrap()
+    };
     // The sentinel maxima clear G01 in the real gate: the trade goes through.
     let (out, p) = go(&r, &spec, &[1], sel(&quiet));
     assert_eq!((p.approved(), out.trades.len()), (1, 1));
@@ -450,12 +471,12 @@ fn the_gate_cost_is_the_engines_round_trip_estimate_for_buys_only() {
     let stop = snap(d("0.05"), d("96")).unwrap();
     let cost = GateCost {
         spec: &spec,
-        fp: fill_params(&spec),
+        fp: fill_params(&spec, d("0.05")),
         stop,
         token: 7,
         date: at("2026-11-24"),
     };
-    let fp = fill_params(&spec);
+    let fp = fill_params(&spec, d("0.05"));
     let entry = snap(d("0.05"), d("101")).unwrap();
     let want = round_trip_cost(&spec, &fp, (entry, stop), 100, (7, at("2026-11-24"))).unwrap();
     assert_eq!(cost.cost(Side::Buy, 100, d("101")), Tri::Known(want));
@@ -522,7 +543,13 @@ fn the_loss_streak_counts_only_the_session_day_g08() {
 #[test]
 fn a_non_cash_equity_instrument_is_refused() {
     let mut r = rig(&[FLAT, FLAT]);
-    r.inst.instrument_type = InstrumentType::parse("FUT");
+    let mut inst = r
+        .history
+        .as_of(r.bars[0].close_time().date_naive())
+        .unwrap()
+        .clone();
+    inst.instrument_type = InstrumentType::parse("FUT");
+    r.history = history_of(inst);
     let spec = r.spec();
     let err = GatePolicy::new(&spec, &r.gate, env(good_evidence(), &quiet)).unwrap_err();
     assert!(matches!(err, BacktestError::Invalid(_)));

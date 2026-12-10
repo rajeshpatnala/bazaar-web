@@ -1,0 +1,185 @@
+//! F9E s17a AC-31, AC-54, AC-59: `cost_basis` is written out at every `EvidenceInputs` site, there
+//! is no `Default` to fill it from, and no production site hardcodes `Dated`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// `(path, text without whole-line comments)` of every crate's `src` and `tests`.
+fn sources() -> Vec<(String, String)> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for c in fs::read_dir(crates).unwrap() {
+        let c = c.unwrap().path();
+        rs_files(&c.join("src"), &mut files);
+        rs_files(&c.join("tests"), &mut files);
+    }
+    files
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n != "cost_basis_scan.rs"))
+        .map(|p| {
+            let text = fs::read_to_string(p).unwrap();
+            let code: Vec<&str> = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect();
+            (p.display().to_string(), code.join("\n"))
+        })
+        .collect()
+}
+
+/// Bodies of `EvidenceInputs { .. }` struct literals (not the definition or a return type).
+fn literals(code: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (at, m) in code.match_indices("EvidenceInputs {") {
+        let before = code[..at].trim_end();
+        if ["struct", "->", "impl", " for"]
+            .iter()
+            .any(|k| before.ends_with(k))
+        {
+            continue;
+        }
+        let body = &code[at + m.len()..];
+        let mut depth = 1;
+        let end = body.char_indices().find(|(_, c)| {
+            depth += match c {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        out.push(&body[..end.map_or(body.len(), |(i, _)| i)]);
+    }
+    out
+}
+
+fn bad_literal(body: &str) -> bool {
+    !body.contains("cost_basis") || body.contains("..") || body.contains("efault")
+}
+
+/// A `Default` derived on, or implemented for, the type called `ty`.
+fn has_default(code: &str, ty: &str) -> bool {
+    let flat = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    let implemented = ["", "bazaar_risk::rules::inputs::"].iter().any(|path| {
+        flat.contains(&format!("Default for {path}{ty} "))
+            || flat.contains(&format!("Default for {path}{ty}<"))
+    });
+    let derived = ["struct", "enum"].iter().any(|kw| {
+        [" ", "<"].iter().any(|after| {
+            flat.find(&format!("{kw} {ty}{after}")).is_some_and(|at| {
+                let head = &flat[..at];
+                let start = head.rfind([';', '}', '{']).map_or(0, |p| p + 1);
+                head[start..].contains("Default")
+            })
+        })
+    });
+    implemented || derived
+}
+
+/// The code above the inline test module. Attributes may sit between `cfg(test)` and `mod tests`,
+/// and `cfg(test)` may mark a single function, so the cut is at the module line itself.
+fn production(code: &str) -> &str {
+    code.split("\nmod tests {").next().unwrap_or(code)
+}
+
+#[test]
+fn evidence_inputs_cost_basis_has_no_default() {
+    let all = sources();
+    let mut sites = 0;
+    let mut hits = Vec::new();
+    for (name, code) in &all {
+        let mut types = vec!["EvidenceInputs", "CostBasis", "DataInputs"];
+        // `Tri<CostBasis>` must not gain a default either.
+        if name.contains("crates/risk/") || name.contains("/../risk/") {
+            types.push("Tri");
+        }
+        for ty in types {
+            if has_default(code, ty) {
+                hits.push(format!("{name}: Default on {ty}"));
+            }
+        }
+        for body in literals(code) {
+            sites += 1;
+            if bad_literal(body) {
+                hits.push(format!("{name}: EvidenceInputs {{{body}}}"));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:#?}");
+    assert!(sites >= 16, "the scan found only {sites} sites");
+    let defined = all.iter().any(|(_, c)| c.contains("enum CostBasis"));
+    assert!(defined, "no CostBasis definition found");
+}
+
+#[test]
+fn ac59_no_production_site_hardcodes_a_dated_cost_basis() {
+    for (name, code) in sources() {
+        if !name.contains("/src/") || name.ends_with("tests.rs") {
+            continue;
+        }
+        for body in literals(production(&code)) {
+            let value = body.split("cost_basis").nth(1).unwrap_or("");
+            let value = value.split(",\n").next().unwrap_or("");
+            assert!(
+                !value.contains("Known(CostBasis::Dated)")
+                    && !value.contains("Known(CostBasis::Approximate)"),
+                "{name}: cost_basis{value} must come from the run or the source"
+            );
+        }
+    }
+}
+
+/// SEC-T7 / CR6: where no source can vouch for a basis, the site says Unknown. The scanner's
+/// arm with no usable figures and the server's empty context cannot be observed from outside.
+#[test]
+fn scanner_evidence_cost_basis_not_fabricated() {
+    let all = sources();
+    for (suffix, arm) in [
+        ("scanner/src/assemble.rs", "None => EvidenceInputs {"),
+        ("server/src/runtime.rs", "EvidenceInputs {"),
+    ] {
+        let (_, code) = all.iter().find(|(n, _)| n.ends_with(suffix)).unwrap();
+        let code = production(code);
+        let unknown = literals(&code[code.find(arm).unwrap()..])
+            .first()
+            .is_some_and(|b| b.contains("cost_basis: Tri::Unknown"));
+        assert!(unknown, "{suffix} has no `cost_basis: Tri::Unknown` site");
+    }
+}
+
+#[test]
+fn the_cost_basis_scan_catches_each_way_to_default_it() {
+    for code in [
+        "let e = EvidenceInputs { oos_trades: a };",
+        "EvidenceInputs { cost_basis: b, ..base() }",
+        "EvidenceInputs { cost_basis: Default::default() }",
+        "EvidenceInputs { cost_basis: x.unwrap_or_default() }",
+    ] {
+        assert_eq!(literals(code).len(), 1, "{code}");
+        assert!(bad_literal(literals(code)[0]), "{code}");
+    }
+    assert_eq!(literals("pub struct EvidenceInputs { a: u8 }"), [""; 0]);
+    assert_eq!(literals("fn f() -> EvidenceInputs { g() }"), [""; 0]);
+    let derived = "#[derive(Debug, Default)]\npub enum CostBasis { A }";
+    assert!(has_default(derived, "CostBasis"));
+    assert!(has_default("impl Default for CostBasis {}", "CostBasis"));
+    assert!(!has_default(
+        "#[derive(Debug)]\npub enum CostBasis { A }",
+        "CostBasis"
+    ));
+}

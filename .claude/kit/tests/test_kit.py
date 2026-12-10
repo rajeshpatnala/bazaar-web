@@ -6704,6 +6704,25 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True)[0], 300)
         self.assertEqual(kit.slice_cap(["tests/risk_test.rs"])[0], 500, "tests on a risky path don't make it risky")
 
+    def test_tests_rs_without_a_test_marker_on_a_risky_path_still_hits_the_300_cap(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-tr", {"risk/tests.rs": "pub fn limit() -> i32 { 5 }\n",
+                                      "risk/real/tests.rs": "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n",
+                                      "risk/tok/tests.rs": "#[tokio::test]\nasync fn a() {}\n"})
+        ref = "feat/F9-tr"  # read at the branch head: develop (the checked-out tree) has none of these files
+        self.assertEqual(kit.slice_cap(["risk/tests.rs"], ref=ref)[0], 300, "no #[test] marker: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/tok/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/missing/tests.rs"], ref=ref)[0], 300, "unreadable: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 300, "no ref: not a test")
+
+    def test_tests_rs_without_a_test_marker_counts_in_full_in_size_split(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-sz", {"a/tests.rs": "pub fn x() {}\n", "b/tests.rs": "#[test]\nfn t() {}\n"})
+        stats = [(100, 0, "a/tests.rs"), (100, 0, "b/tests.rs")]
+        self.assertEqual(kit.size_split(stats, "feat/F9-sz")[0], 150, "marker-less in full, real tests at half")
+        self.assertEqual(kit.size_split([(100, 0, "b/tests.rs")], "feat/F9-sz")[0], 50)
+
     # --- approve with minors (A2)
     def test_approve_with_minors_passes_and_can_be_switched_off(self):
         rc, out = self.r.review(self.b, "code-review.md", "APPROVE WITH MINORS", [row("CR-1-1", "minor")])
@@ -6742,6 +6761,77 @@ class LeanReviewTests(GuardBase):
         self.r.set("approve_with_minors", "block")
         self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", fixed, [], ("PASS",)))
         self.assertFalse(kit.review_approves("code-review.md", "APPROVE WITH MINORS", ok, []))
+
+    def test_risk_and_tester_with_minors_pass_only_with_recorded_minors(self):
+        def r(sev, dec="", status="open", i="RISK-1"):
+            return {"id": i, "severity": sev, "status": status, "tech-lead decision": dec, "issue": "x"}
+        kit = self.kitmod()
+        ok = ("APPROVE", "PASS")
+        backlog = [r("minor", "defer: backlog")]
+        owned = [r("minor", "defer: backlog (owner Q1)")]
+        wm = "APPROVE WITH MINORS"
+        # the kit's owner records, patched: Q1 was asked about RISK-1 and RISK-2 and the owner picked option 2 (accept)
+        qs = {"Q1": {"id": "Q1", "open": False, "meta": {"findings": "RISK-1;RISK-2", "accept": "2"}},
+              "Q2": {"id": "Q2", "open": False, "meta": {"findings": "RISK-9", "accept": "2"}}}
+        words = {"Q1": "2", "Q2": "2"}
+        kit.owner_questions = lambda: list(qs.values())
+        kit.q_words = lambda qid: words.get(qid, "")
+        # T-a: a reviewer-written `defer: backlog` with no owner question never passes (SEC-263-1)
+        self.assertFalse(kit.review_approves("risk.md", wm, backlog, [], ok))
+        self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q7)")], [], ok))  # no such question
+        # T-b: the owner answered a question that listed this id with the accept option: passes
+        self.assertTrue(kit.review_approves("risk.md", wm, owned, [], ok))
+        self.assertTrue(kit.review_approves("risk.md", wm, owned + [r("nit", "defer: backlog (owner Q1)", i="RISK-2")], [], ok))
+        # T-d: the same row, verdict and decision text, with only the owner's answer removed: refused
+        words["Q1"] = ""
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, [], ok))
+        qs["Q1"]["open"] = True
+        words["Q1"] = "2"
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, [], ok))  # asked but not yet answered
+        qs["Q1"]["open"] = False
+        # T-c: a question that does not list this id, or an answer that picked another option, never clears it
+        self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q2)")], [], ok))
+        words["Q1"] = "1"
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, [], ok))
+        words["Q1"] = "2"
+        self.assertTrue(kit.review_approves("risk.md", wm, owned, [], ok))
+        # the cell must start with `defer: backlog`, even with an owner answer
+        self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "accepted: owner Q1")], [], ok))
+        self.assertFalse(kit.review_approves("risk.md", wm, [r("minor")], [], ok))
+        self.assertFalse(kit.review_approves("risk.md", wm, [r("high", "defer: backlog (owner Q1)")], [], ok))
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, ["RISK-1"], ok))
+        self.assertFalse(kit.review_approves("security.md", "PASS WITH MINORS", owned, [], ("PASS",)))
+        # a safety row in a code-review file (a verdict kind) is never set aside this way, owner answer or not
+        self.assertFalse(kit.review_approves("code-review.md", wm, owned, [], ("APPROVE",)))
+        self.assertFalse(kit.review_approves("securityfoo.md", "SECURITYFOO WITH MINORS", owned, [], ("SECURITYFOO",)))
+        self.assertTrue(kit.review_approves("risk.md", wm, [r("low", "defer: backlog (owner Q1)")], [], ok))  # low = minor
+        # a SEC- id never passes in a risk file, even when the owner answered
+        qs["Q1"]["meta"]["findings"] = "RISK-1;SEC-1"
+        self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q1)", i="SEC-1")], [], ok))
+        qs["Q1"]["meta"]["findings"] = "RISK-1;RISK-2"
+        # a file named testsfoo.md has no verdict kind but is not a risk-style file either (SEC-263-2)
+        self.assertFalse(kit.review_approves("testsfoo.md", "SIGN-OFF WITH MINORS", owned, [], ("SIGN-OFF",)))
+        self.assertTrue(kit.review_approves("tests-a.md", "SIGN-OFF WITH MINORS", [r("minor", "defer: backlog", i="T-1")], [], ("SIGN-OFF",)))
+        # merge-check wiring: review_checks judges risk.md this way and tests-*.md as a tester file
+        d = self.r.dir / ".agents/reviews/F1/feat-F1-s1-x"
+        row_ = "| RISK-1 | minor | a.rs:1 | x | y | z | open | defer: backlog (owner Q1) |\n"
+        self.r.write(".agents/reviews/F1/feat-F1-s1-x/code-review.md", "# F1\n\nVerdict: APPROVE\n\n" + FINDINGS_HEAD)
+        self.r.write(".agents/reviews/F1/feat-F1-s1-x/risk.md", "# F1\n\nVerdict: APPROVE WITH MINORS\n\n" + FINDINGS_HEAD + row_)
+        self.r.write(".agents/reviews/F1/feat-F1-s1-x/tests-a.md", "# F1\n\nVerdict: SIGN-OFF WITH MINORS\n\n" + FINDINGS_HEAD
+                     + row_.replace("RISK-1", "T-1"))
+        res = dict((n, ok_) for n, ok_, _ in kit.review_checks("F1", "feat", ["risk", "tests"], ref="feat-F1-s1-x"))
+        self.assertTrue(res["risk review (risk-guardian) passed"] and res["tester sign-off"], res)
+        qs["Q1"]["meta"]["findings"] = "RISK-2"
+        res = dict((n, ok_) for n, ok_, _ in kit.review_checks("F1", "feat", ["risk", "tests"], ref="feat-F1-s1-x"))
+        self.assertFalse(res["risk review (risk-guardian) passed"], res)
+        self.assertTrue(res["tester sign-off"], res)
+        # tester: SIGN-OFF WITH MINORS passes with a decided minor, fails with an undecided one or an open blocker
+        self.assertTrue(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("minor", "defer: backlog", i="T-1")], [], ("SIGN-OFF",)))
+        self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("minor", i="T-1")], [], ("SIGN-OFF",)))
+        self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [r("major", i="T-1")], ["T-1"], ("SIGN-OFF",)))
+        self.r.set("approve_with_minors", "block")
+        self.assertFalse(kit.review_approves("tests.md", "SIGN-OFF WITH MINORS", [], [], ("SIGN-OFF",)))
+        self.assertFalse(kit.review_approves("risk.md", "APPROVE WITH MINORS", owned, [], ok))
 
     # --- light rounds (A3)
     def test_a_round_that_rechecked_only_docs_does_not_count(self):
@@ -6884,6 +6974,16 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(rc, 1, out)
         self.assertIn("HELD", out)
         self.assertEqual(self.r.kit("slice-ready", "--branch", self.b, agent_env={"PATH": "/usr/bin:/bin"})[0], 1)
+
+
+class TestsRsIsATestFile(Base):
+    def test_rust_tests_rs_counts_as_a_test_file(self):
+        kit = load_module("kit_testsrs", self.r.dir / ".claude" / "kit" / "kit.py")
+        for p in ("crates/backtest/src/engine/tests.rs", "tests.rs"):
+            self.assertTrue(kit.is_test_file(p), p)
+            self.assertTrue(kit.matches(p, kit.TEST_GLOBS_DEFAULT), p)
+        self.assertFalse(kit.is_test_file("crates/backtest/src/engine/mod.rs"))
+        self.assertFalse(kit.is_test_file("crates/backtest/src/my_tests.rs"))
 
 
 if __name__ == "__main__":

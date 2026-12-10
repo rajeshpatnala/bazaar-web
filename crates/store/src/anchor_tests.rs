@@ -481,6 +481,7 @@ async fn all_seven_commit_sites_keep_the_commit_and_set_lag_when_the_anchor_cann
         amount: rust_decimal::Decimal::ONE,
         ref_id: None,
         ts_ist_rfc3339: "2026-11-25T09:15:00+05:30".into(),
+        fill: None,
     };
     site!(s.ledger_new_epoch(&opening, 0, &test_reset_draft(1), test_chain));
 }
@@ -544,6 +545,7 @@ async fn a_moved_ledger_tail_leaves_the_anchor_unmoved() {
         amount: rust_decimal::Decimal::ONE,
         ref_id: None,
         ts_ist_rfc3339: "2026-11-25T09:15:00+05:30".into(),
+        fill: None,
     };
     let draft = test_reset_draft(1);
     s.ledger_new_epoch(&line, 0, &draft, test_chain)
@@ -551,9 +553,10 @@ async fn a_moved_ledger_tail_leaves_the_anchor_unmoved() {
         .unwrap();
     settle(&s).await;
     let before = std::fs::read(&ap).unwrap();
-    line.kind = "charge".into();
-    s.ledger_append(&line).await.unwrap();
-    line.kind = "opening".into();
+    let mut debit = line.clone();
+    debit.amount = rust_decimal::Decimal::NEGATIVE_ONE;
+    let fill = crate::ledger::tests::pair(debit);
+    s.ledger_append_many(&fill).await.unwrap();
     line.epoch = 2;
     assert_eq!(
         s.ledger_new_epoch(&line, 1, &draft, test_chain).await,
