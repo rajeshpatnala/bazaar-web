@@ -29,8 +29,9 @@ async function typeRelease(p: HTMLElement) {
 }
 
 /** A server whose count the test moves. Every release body is kept; `answer` decides the reply. */
-function fakeSwitch(answer: (sw: { count: string; engaged: boolean }) => Response | Promise<Response>) {
-  const sw = { count: "boot.1", engaged: true, reads: 0, sent: [] as unknown[] };
+type Sw = { count: string; engaged: boolean; reads: number; sent: unknown[] };
+function fakeSwitch(answer: (sw: Sw) => Response | Promise<Response>) {
+  const sw: Sw = { count: "boot.1", engaged: true, reads: 0, sent: [] };
   server.use(
     http.get(KS, () => {
       sw.reads += 1;

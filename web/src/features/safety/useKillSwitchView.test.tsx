@@ -24,7 +24,7 @@ describe("useKillSwitchView", () => {
     await waitFor(() => expect(view.result.current.badge.tag).toBe("OFF"));
     act(() => {
       if (which === "engage") sender.result.current.engage.mutate("");
-      else sender.result.current.release.mutate({ phrase: "a phrase" });
+      else sender.result.current.release.mutate({ phrase: "a phrase", engage_count: "boot.0" });
     });
     await waitFor(() => expect(view.result.current.state).toBe("sending"));
     expect(view.result.current.badge.tag).toBe("UNKNOWN");
