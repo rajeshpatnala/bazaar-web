@@ -4,6 +4,7 @@
 //!
 //! F2 adds the two offline subcommands `import-instruments` and `check-connections`.
 
+pub mod backtest;
 pub mod commands;
 pub mod compose;
 pub mod costs;
