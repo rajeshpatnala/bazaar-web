@@ -180,12 +180,13 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     assert_eq!(b.position("FLIP", Product::Mis), -1, "+2 to -1");
     assert_eq!(so.on_clock(on(1, 8, 10), &mut b), SquareOffRun::default());
     // At the square-off time today's XYZ is queued, and FLIP's SELL 2 from 8:00 no longer matches
-    // its -1: it is cancelled and BUY 1 queued (CR-305-1); ABC is flat, so it is not looked at.
-    let flip_sell = run.queued[1].0;
+    // its -1: it is cancelled and BUY 1 queued (CR-305-1); ABC is flat, so its SELL 1 from 8:00
+    // is cancelled too (it would open a short if it filled).
+    let (abc_sell, flip_sell) = (run.queued[0].0, run.queued[1].0);
     let run = so.on_clock(on(1, 13, 30), &mut b);
     let ids = (run.queued[0].0, run.queued[1].0);
     let want = SquareOffRun {
-        cancelled: vec![flip_sell],
+        cancelled: vec![abc_sell, flip_sell],
         queued: vec![(ids.0, "FLIP".into(), 1), (ids.1, "XYZ".into(), 1)],
         failed: vec![],
         overdue: false,

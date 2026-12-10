@@ -158,6 +158,11 @@ impl SquareOff {
             ..SquareOffRun::default()
         };
         book.orders.retain(|o| !is_working_mis(o));
+        // CR-305-1: a square-off for a symbol now flat would open a position if it filled.
+        let flat_sq = |o: &WorkingOrder| o.square_off && !open.iter().any(|(s, _)| *s == o.symbol);
+        run.cancelled
+            .extend(book.orders.iter().filter(|o| flat_sq(o)).map(|o| o.id));
+        book.orders.retain(|o| !flat_sq(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
             let side = if net > 0 { Side::Sell } else { Side::Buy };
             // CR-305-1, RISK-305-1: already queued only if its side and unfilled qty still match
