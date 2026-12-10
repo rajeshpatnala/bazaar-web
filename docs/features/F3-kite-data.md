@@ -33,6 +33,12 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 
 ## Deferred
 - BZ-411 (WebSocket ticks, optional).
+- BZ-406a1 part two, the file `TokenStore` (`FileTokenStore` save, load, clear), moved out of LIVE slice 4 (tech lead 2026-12-10):
+  - AC-42 atomic save: defer: slice 4b (ac42_failed_rename_keeps_old_token, ac42_saved_file_is_0600_in_0700_dir, ac42_two_saves_never_mix).
+  - AC-43 load fails closed: defer: slice 4b (ac43_corrupt_token_file_is_error_not_repaired, ac43_wide_permissions_is_error).
+  - AC-44 expiry via `Clock`: defer: slice 4b (ac44_expired_token_not_returned).
+  - AC-45 clear and secrecy: defer: slice 4b (ac45_clear_failure_is_error, ac45_no_secret_in_debug_errors_or_logs).
+  - The token store's share of AC-46 (a failing-without-it proof for each of its guards, its design line and History entry), now AC-47: defer: slice 4b.
 - QUAN-254-2: quote endpoints paced in their own bucket at a sourced `quote_per_sec`: defer: slice 8 (quote_paths_use_their_own_bucket, quote_bucket_paced_at_configured_rate).
 - RISK-254-1: gate and exit quote reads in their own lane, never queued behind bulk calls: defer: slice 8 (quote_read_not_queued_behind_bulk_calls).
 - RISK-254-2: a Busy, rate-limited or over-timeout quote read maps to Unknown and blocks the gate naming the rule: defer: slice 8 (kite_busy_or_rate_limited_quote_blocks_gate_g15).
