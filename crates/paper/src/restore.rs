@@ -94,163 +94,88 @@ mod tests {
     use super::*;
     use crate::cost_pool::replay::{LineFault, ReplayError};
     use crate::pnl::session_figures;
+    use PnlError::{DateOrder, NoActiveSession, NoOpening, OpenOutsideActive, SecondOpening};
     use rust_decimal::Decimal;
-
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
-    }
-
-    fn sid(n: u32) -> PaperSessionId {
-        PaperSessionId::new(n).unwrap()
-    }
-
-    fn line(
-        s: u32,
-        kind: &str,
-        amount: i64,
-        d: u32,
-        fill: Option<(&str, u32, &str)>,
-    ) -> LedgerEntry {
-        LedgerEntry {
-            epoch: s,
-            kind: kind.into(),
-            amount: Decimal::from(amount),
-            ref_id: None,
-            ts_ist_rfc3339: format!("2026-11-{d:02}T10:00:00+05:30"),
-            fill: fill.map(|(symbol, qty, product)| bazaar_core::ports::LedgerFill {
-                symbol: symbol.into(),
-                qty,
-                product: product.into(),
-            }),
+    const TODAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
+    /// "session kind day [symbol qty product]"; `o`/`b`/`s` = opening, buy, sell at 100 + charge.
+    fn ledger(spec: &str) -> Vec<LedgerEntry> {
+        let mut out = Vec::new();
+        for item in spec.split(';') {
+            let w: Vec<_> = item.split_whitespace().collect();
+            let (epoch, d): (u32, u32) = (w[0].parse().unwrap(), w[2].parse().unwrap());
+            let fill = (w.len() == 6).then(|| (w[3], w[4].parse::<u32>().unwrap(), w[5]));
+            let qty = fill.map_or(1, |f| i64::from(f.1));
+            let (kind, amount) = match w[1] {
+                "o" => ("opening", 100_000),
+                "b" => ("buy", -100 * qty),
+                "s" => ("sell", 100 * qty),
+                kind => (kind, 1),
+            };
+            let ref_id = matches!(kind, "buy" | "sell").then(|| u128::try_from(out.len()).unwrap());
+            let entry = |kind: &str, amount: i64, fill: Option<(&str, u32, &str)>| LedgerEntry {
+                epoch,
+                kind: kind.into(),
+                amount: Decimal::from(amount),
+                ref_id,
+                ts_ist_rfc3339: format!("2026-11-{d:02}T10:00:00+05:30"),
+                fill: fill.map(|(s, qty, p)| bazaar_core::ports::LedgerFill {
+                    symbol: s.into(),
+                    qty,
+                    product: p.into(),
+                }),
+            };
+            if ref_id.is_some() {
+                out.push(entry("charge", -1, None));
+            }
+            out.push(entry(kind, amount, fill));
         }
+        out
     }
-
-    fn open(out: &mut Vec<LedgerEntry>, s: u32, d: u32) {
-        out.push(line(s, "opening", 100_000, d, None));
-    }
-
-    /// A charge and its trade at 100 a share; a `qty` of 0 leaves the fill fields out.
-    fn trade(
-        out: &mut Vec<LedgerEntry>,
-        s: u32,
-        buy: bool,
-        d: u32,
-        symbol: &str,
-        qty: u32,
-        product: &str,
-    ) {
-        let f = (qty > 0).then_some((symbol, qty, product));
-        let mut charge = line(s, "charge", -1, d, None);
-        charge.ref_id = Some(u128::try_from(out.len()).unwrap());
-        let amount = i64::from(qty.max(1)) * if buy { -100 } else { 100 };
-        let mut t = line(s, if buy { "buy" } else { "sell" }, amount, d, f);
-        t.ref_id = charge.ref_id;
-        out.extend([charge, t]);
-    }
-
-    /// The MIS date is when the still-open position went from flat to held: a reopen resets it,
-    /// a top-up, a partial sell, a CNC trade or a closed lot in another session does not.
+    /// Only a reopen moves the MIS date: a top-up, partial sell, CNC trade or other session not.
     #[test]
     fn mis_since_is_when_the_open_position_started() {
-        let mut l = Vec::new();
-        open(&mut l, 1, 14);
-        trade(&mut l, 1, true, 14, "ABC", 5, "mis");
-        trade(&mut l, 1, false, 14, "ABC", 5, "mis");
-        open(&mut l, 2, 15);
-        trade(&mut l, 2, true, 15, "XYZ", 3, "cnc");
-        trade(&mut l, 2, true, 16, "ABC", 5, "mis");
-        trade(&mut l, 2, false, 16, "ABC", 5, "mis");
-        let r = restore(&l, 2, day(18)).unwrap();
-        assert_eq!(r.held(), [("XYZ".to_owned(), Product::Cnc, 3)]);
-        assert_eq!(r.mis_since(), None);
-        for (buy, d, symbol, qty, product) in [
-            (true, 16, "ABC", 2, "cnc"),
-            (true, 17, "ABC", 5, "mis"),
-            (true, 18, "ABC", 5, "mis"),
-            (false, 18, "ABC", 2, "mis"),
-            (false, 18, "ABC", 1, "cnc"),
-            (true, 18, "AAA", 1, "mis"),
-        ] {
-            trade(&mut l, 2, buy, d, symbol, qty, product);
-        }
-        let r = restore(&l, 2, day(18)).unwrap();
-        let held = [
-            ("AAA", Product::Mis, 1),
-            ("ABC", Product::Cnc, 1),
-            ("ABC", Product::Mis, 8),
-            ("XYZ", Product::Cnc, 3),
-        ];
-        assert_eq!(r.held(), held.map(|(s, p, q)| (s.to_owned(), p, q)));
-        assert_eq!(r.mis_since(), Some(day(17)));
+        let l = ledger(concat!(
+            "1 o 4;1 b 4 B 5 mis;1 s 4 B 5 mis;2 o 5;2 b 5 X 3 cnc;2 b 6 B 5 mis;2 s 6 B 5 mis;",
+            "2 b 6 B 2 cnc;2 b 7 B 5 mis;2 b 8 B 5 mis;2 s 8 B 2 mis;2 s 8 B 1 cnc;2 b 8 A 1 mis"
+        ));
+        let show =
+            |n| restore(&l[..n], 2, TODAY).map(|r| format!("{:?} {:?}", r.held(), r.mis_since()));
+        assert_eq!(show(12).unwrap(), r#"[("X", Cnc, 3)] None"#);
+        let held = r#"[("A", Mis, 1), ("B", Cnc, 1), ("B", Mis, 8), ("X", Cnc, 3)]"#;
+        assert_eq!(show(l.len()).unwrap(), format!("{held} Some(2026-11-07)"));
     }
-
     /// Never an empty book: active 0, an active session with no lines, an empty ledger.
     #[test]
     fn no_active_session_is_refused() {
-        let mut l = Vec::new();
-        open(&mut l, 1, 16);
-        for (lines, active) in [(&l[..], 0), (&l[..], 2), (&[][..], 1)] {
-            assert_eq!(
-                restore(lines, active, day(18)),
-                Err(RestoreError::Ledger(PnlError::NoActiveSession))
-            );
+        let (one, want) = (ledger("1 o 16"), Err(RestoreError::Ledger(NoActiveSession)));
+        for (l, active) in [(one.clone(), 0), (one, 2), (Vec::new(), 1)] {
+            assert_eq!(restore(&l, active, TODAY), want);
         }
     }
-
-    /// Each refusal is the exact rule of the shared session checks, and its text holds no row text.
+    /// Restore and `session_figures` (no mark) give the same exact rule, with no row text.
+    /// CR-3c-T7: in the active-1 case `session_figures` gave `MissingMark` before this change.
     #[test]
     fn restore_refuses_through_the_session_checks() {
-        let fault = |line, fault| PnlError::Replay(ReplayError { line, fault });
-        let mut cases: Vec<(Vec<LedgerEntry>, u32, PnlError)> = Vec::new();
-        let mut l = Vec::new();
-        open(&mut l, 1, 16);
-        open(&mut l, 1, 16);
-        cases.push((l, 1, PnlError::SecondOpening { line: 1 }));
-        let mut l = Vec::new();
-        open(&mut l, 1, 16);
-        trade(&mut l, 2, true, 16, "ABC", 5, "mis");
-        cases.push((l, 1, PnlError::NoOpening { line: 1 }));
-        let mut l = Vec::new();
-        open(&mut l, 1, 17);
-        trade(&mut l, 1, true, 16, "ABC", 5, "mis");
-        cases.push((l, 1, PnlError::DateOrder { line: 1 }));
-        let mut l = Vec::new();
-        open(&mut l, 1, 16);
-        trade(&mut l, 1, true, 16, "MARKER", 0, "mis");
-        cases.push((l, 1, fault(2, LineFault::MissingSymbol)));
-        cases.push((
-            vec![line(1, "MARKER", 1, 16, None)],
-            1,
-            fault(0, LineFault::UnknownKind),
-        ));
-        // The lowest session holding shares outside the active one, also when above it.
-        for (active, outside) in [(2, 1), (1, 2)] {
-            let mut l = Vec::new();
-            for n in 1..=3 {
-                open(&mut l, n, 16);
-                if n != active {
-                    trade(&mut l, n, true, 16, "MARKER", 5, "mis");
-                }
-            }
-            cases.push((l, active, PnlError::OpenOutsideActive(sid(outside))));
-        }
-        for (l, active, want) in cases {
-            let e = restore(&l, active, day(18)).unwrap_err();
+        let bad = |line, fault| PnlError::Replay(ReplayError { line, fault });
+        let all =
+            "1 o 16;1 b 16 MARKER 5 mis;2 o 16;2 b 16 MARKER 5 mis;3 o 16;3 b 16 MARKER 5 mis";
+        for (spec, active, want) in [
+            ("1 o 16; 1 o 16", 1, SecondOpening { line: 1 }),
+            ("1 o 16; 2 b 16 ABC 5 mis", 1, NoOpening { line: 1 }),
+            ("1 o 17; 1 b 16 ABC 5 mis", 1, DateOrder { line: 1 }),
+            ("1 o 16; 1 b 16", 1, bad(2, LineFault::MissingSymbol)),
+            ("1 o 16; 1 MARKER 16", 1, bad(1, LineFault::UnknownKind)),
+            (all, 2, OpenOutsideActive(PaperSessionId::new(1).unwrap())),
+            (all, 1, OpenOutsideActive(PaperSessionId::new(2).unwrap())),
+        ] {
+            let l = ledger(spec);
+            let lines: Vec<_> = l.iter().map(replay_line).collect();
+            let id = PaperSessionId::new(active).unwrap();
+            let figures = session_figures(&lines, TODAY, id, |_| None);
+            assert_eq!(figures, Err(want));
+            let e = restore(&l, active, TODAY).unwrap_err();
             assert_eq!(e, RestoreError::Ledger(want));
             assert!(!format!("{e} {e:?}").contains("MARKER"), "{e:?}");
         }
-    }
-
-    /// CR-3c-T7: an open lot outside the active session now wins over a missing mark.
-    #[test]
-    fn open_outside_active_wins_over_missing_mark() {
-        let mut l = Vec::new();
-        for s in [2, 3] {
-            open(&mut l, s, 16);
-            trade(&mut l, s, true, 16, "ABC", 5, "mis");
-        }
-        let lines: Vec<_> = l.iter().map(replay_line).collect();
-        let got = session_figures(&lines, day(18), sid(2), |_| None);
-        assert_eq!(got, Err(PnlError::OpenOutsideActive(sid(3))));
     }
 }
