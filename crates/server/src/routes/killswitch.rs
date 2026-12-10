@@ -1,6 +1,5 @@
 //! `GET /api/v1/killswitch`, `POST /api/v1/killswitch/engage` and `/release`. Writes go only
-//! through the `PipelineHandle` (engage: `set_kill_switch`, release: `release_if` with the
-//! `engage_count` the user saw; never the repo); the actor is the session's, never
+//! through the `PipelineHandle` (`set_kill_switch`, `release_if`; never the repo); the actor is the session's, never
 //! the body's. Reason, actor and phrase are capped at 500 bytes (422 `TooLong`, nothing written);
 //! a wrong, empty or short phrase is 403 and writes nothing. Reads fail closed: an unreadable
 //! state is reported engaged (see `KillSwitchDto`). The kill switch never places an order.

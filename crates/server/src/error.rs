@@ -92,7 +92,7 @@ pub enum ApiError {
     KillSwitchEngaged,
     /// 409 the daily-loss breaker is tripped; nothing was sent.
     BreakerTripped,
-    /// 409 the kill switch was engaged again since the release dialog read it; nothing released.
+    /// 409 engaged again since the release dialog read it.
     KillSwitchChanged,
     /// 422 not enough funds; nothing was sent.
     InsufficientFunds,

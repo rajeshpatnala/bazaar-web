@@ -135,7 +135,6 @@ export function KillSwitchPanel() {
       {releasing && (
         <ReleaseDialog
           reason={releasing.reason}
-          // An engage since the dialog opened changes the count even when the reason is the same.
           confirmable={state === "engaged" && reason === releasing.reason && count === releasing.count}
           onCancel={() => setReleasing(null)}
           onConfirm={(phrase) => {
