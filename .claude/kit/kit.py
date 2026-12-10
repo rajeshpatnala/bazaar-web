@@ -1050,7 +1050,7 @@ def generated_globs() -> list:
 
 
 TEST_GLOBS_DEFAULT = ["**/tests/**", "**/test/**", "**/__tests__/**", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
-                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**"]
+                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**", "**/tests.rs", "tests.rs"]
 
 
 def test_globs_all() -> list:
@@ -9985,7 +9985,7 @@ def tests_branch(head: str) -> tuple:
 
 def is_test_file(path: str) -> bool:
     globs = (stack().get("test_check") or {}).get("test_globs") or ["tests/**", "**/tests/**", "**/*_test.*", "**/*.test.*"]
-    return matches(path, globs)
+    return matches(path, globs + ["**/tests.rs", "tests.rs"])  # Rust `mod tests;` file, whatever stack.json lists
 
 
 def test_brief(argv: list) -> int:

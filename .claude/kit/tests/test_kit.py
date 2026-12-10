@@ -6957,5 +6957,15 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(self.r.kit("slice-ready", "--branch", self.b, agent_env={"PATH": "/usr/bin:/bin"})[0], 1)
 
 
+class TestsRsIsATestFile(Base):
+    def test_rust_tests_rs_counts_as_a_test_file(self):
+        kit = load_module("kit_testsrs", self.r.dir / ".claude" / "kit" / "kit.py")
+        for p in ("crates/backtest/src/engine/tests.rs", "tests.rs"):
+            self.assertTrue(kit.is_test_file(p), p)
+            self.assertTrue(kit.matches(p, kit.TEST_GLOBS_DEFAULT), p)
+        self.assertFalse(kit.is_test_file("crates/backtest/src/engine/mod.rs"))
+        self.assertFalse(kit.is_test_file("crates/backtest/src/my_tests.rs"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
