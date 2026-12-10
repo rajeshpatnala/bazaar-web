@@ -7290,7 +7290,7 @@ class FewerReviewRoundsTests(Base):
         self.assertIn("over the 375-line slice cap", plan)
         _, brief = self.r.kit("fix-list", "--branch", self.B, "--feature", "F1")
         self.assertIn("may grow 75 lines", brief)
-        self.assertIn("Never delete explanatory comments", brief)
+        self.assertNotIn("explanatory comments", brief)  # SEC-306-3: the owner never said it
 
     def test_a_review_saved_under_the_pr_number_counts_and_other_caps_stay(self):
         self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
@@ -7352,6 +7352,37 @@ class FewerReviewRoundsTests(Base):
         self.assertFalse(kit.has_had_review("F1", self.B), "neither is a reviewer's report on a commit")
         why = " ".join(kit.required_reviews("feat", [(340, 0, "src/lib.rs")], live="yes")[1])
         self.assertIn("over the 300-line slice cap", why)
+
+    def buffer_opened_by(self, kit, verdict: str, commit: str, rows=()) -> bool:
+        body = f"Verdict: {verdict}\nCommit: {commit}\n\n{FINDINGS_HEAD}" + "".join(
+            "| " + " | ".join(r) + " |\n" for r in rows)
+        self.r.write(".agents/reviews/F1/feat-F1-s1-save/code-review.md", body)
+        return kit.has_had_review("F1", self.B)
+
+    def test_stale_or_clean_review_does_not_open_the_fix_buffer(self):  # SEC-306-1
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        tip, base = self.r.git("rev-parse", self.B), self.r.git("rev-parse", "develop")
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, None)
+        finding = [row("CR-1-1", "major")]
+        self.assertFalse(self.buffer_opened_by(kit, "APPROVE", tip), "a clean review asked for no fix")
+        self.assertFalse(self.buffer_opened_by(kit, "PASS", tip))
+        self.assertFalse(self.buffer_opened_by(kit, "REQUEST CHANGES", base, finding), "already in the base")
+        self.assertFalse(self.buffer_opened_by(kit, "REQUEST CHANGES", "0" * 40, finding), "no such commit")
+        self.assertTrue(self.buffer_opened_by(kit, "REQUEST CHANGES", tip))
+        self.assertTrue(self.buffer_opened_by(kit, "BLOCK", tip))
+        self.assertTrue(self.buffer_opened_by(kit, "APPROVE", tip, [row("CR-1-1", "major", status="fixed")]),
+                        "the finding still counts once it is marked fixed")
+
+    def test_old_report_naming_an_unrelated_commit_does_not_open_the_fix_buffer(self):  # CR-306-1
+        self.r.branch("feat/F1-s9-old", {"src/old.rs": "pub fn old() {}\n"})
+        unrelated = self.r.git("rev-parse", "feat/F1-s9-old")
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, None)
+        self.assertFalse(self.buffer_opened_by(kit, "REQUEST CHANGES", unrelated, [row("CR-1-1", "major")]))
 
     def test_record_is_not_asked_of_kit_docs_test_or_dependency_changes(self):
         kit = self.kitmod()

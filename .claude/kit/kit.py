@@ -1086,6 +1086,7 @@ def _tests_rs_has_tests(path: str, ref: str = None) -> bool:
 
 # Extra lines a 300-capped (money/live) change may grow by in a review fix round (owner, 2026-12-10).
 RISKY_FIX_BUFFER_LINES = 75
+ASKS_FOR_FIX = ("REQUEST CHANGES", "CHANGES REQUESTED", "BLOCK", "FAIL")
 
 
 def risky_fix_buffer() -> int:
@@ -1094,12 +1095,23 @@ def risky_fix_buffer() -> int:
 
 
 def has_had_review(feature: str, head: str) -> bool:
-    """A reviewer's report, saved by the kit and naming the commit it read, exists for this branch or its open PR."""
+    """A reviewer's report that asked for a fix, saved by the kit, on a commit of this branch's own work, exists for
+    this branch or its open PR. A rewritten history closes the buffer again (the safe way to be wrong)."""
     if not (feature and head):
         return False
+    base = base_ref()
+
+    def asked_for_a_fix(f: pathlib.Path) -> bool:
+        text = f.read_text(errors="replace")
+        commit = file_commit(text)
+        # an unknown commit is nobody's ancestor; one already in the base was read on earlier work
+        if not commit or not is_ancestor(commit, head) or is_ancestor(commit, base):
+            return False
+        verdict, rows = findings_text(text)  # a finding row still counts once it is marked fixed
+        return verdict in ASKS_FOR_FIX or any(re.search(r"\d", r.get("id", "")) for r in rows)
 
     def reviewed(ref: str) -> bool:
-        return any(f.name != APPROVAL_FILE and file_commit(f.read_text(errors="replace")) and kit_written(f)
+        return any(f.name != APPROVAL_FILE and asked_for_a_fix(f) and kit_written(f)
                    for f in review_dir(feature, ref).glob("*.md"))
 
     if reviewed(review_ref(branch=head)):
@@ -7722,7 +7734,7 @@ FIX_RULES = """Fix-round rules:
 def fix_rules() -> str:
     # before the last rule: `pre-pr` stays the final thing the developer reads
     return FIX_RULES.replace("\n9. ", f"\n9. In a fix round a money/live change may grow {risky_fix_buffer()} lines past "
-                             "its first-push cap. Never delete explanatory comments to fit; use that buffer.\n10. ")
+                             "its first-push cap.\n10. ")
 
 
 VERIFY_BY_RX = re.compile(r"verify[- ]by\s*:?\s*(.+?)(?:$|(?<=\.)\s)", re.I)
