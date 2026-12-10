@@ -44,27 +44,48 @@ fn now() -> DateTime<Tz> {
     ist(11, 10, 16, 10)
 }
 
+/// The source and the login's token, which is passed on every read.
+struct Source {
+    inner: KiteQuotes,
+    token: AccessToken,
+}
+
+impl Source {
+    async fn quote(&self, symbol: &str) -> Result<QuoteSnapshot, SourceError> {
+        self.inner.with_token(&self.token).quote(symbol).await
+    }
+
+    async fn quotes(&self, symbols: &[&str]) -> Vec<Result<QuoteSnapshot, SourceError>> {
+        self.inner.quotes(&self.token, symbols).await
+    }
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let one_read = self.inner.with_token(&self.token);
+        write!(f, "{:?} {one_read:?}", self.inner)
+    }
+}
+
 /// The token expires at 06:00 IST on the 12th.
-fn source_at(
-    client: &KiteClient,
-    config: &KiteSection,
-    token: &str,
-    at: DateTime<Tz>,
-) -> KiteQuotes {
-    KiteQuotes::new(
+fn source_at(client: &KiteClient, config: &KiteSection, token: &str, at: DateTime<Tz>) -> Source {
+    let inner = KiteQuotes::new(
         client.clone(),
         config,
         Secret::new(KEY.into()),
-        AccessToken::new(Secret::new(token.into()), ist(12, 6, 0, 0)),
+        // The shipped `data.max_quote_age_secs` (G15).
+        Duration::from_secs(5),
         Arc::new(At(at)),
-    )
+    );
+    let token = AccessToken::new(Secret::new(token.into()), ist(12, 6, 0, 0));
+    Source { inner, token }
 }
 
-fn source(client: &KiteClient, config: &KiteSection) -> KiteQuotes {
+fn source(client: &KiteClient, config: &KiteSection) -> Source {
     source_at(client, config, TOKEN, now())
 }
 
-fn quotes_of(config: &KiteSection) -> KiteQuotes {
+fn quotes_of(config: &KiteSection) -> Source {
     source(&client_of(config), config)
 }
 
@@ -73,7 +94,7 @@ fn full() -> Value {
     json!({
         "instrument_token": 408_065,
         "timestamp": "2026-12-11 10:15:30",
-        "last_trade_time": "2026-12-11 10:15:02",
+        "last_trade_time": "2026-12-11 10:15:27",
         "last_price": 1412.95,
         "volume": 7_360_198,
         "lower_circuit_limit": 1250.7,
@@ -438,7 +459,8 @@ async fn quote_time_is_exchange_time_ac84() {
         let at = DateTime::parse_from_rfc3339(&got.at_ist_rfc3339).unwrap();
         assert_eq!((now().fixed_offset() - at).num_seconds(), 40);
         // A quote from long ago keeps its own time, so the gate sees its real age.
-        let old = with_value("timestamp", json!("2020-01-02 09:15:07"));
+        let mut old = with_value("timestamp", json!("2020-01-02 09:15:07"));
+        old["last_trade_time"] = old["timestamp"].clone();
         let got = read_one(old).await.unwrap();
         assert_eq!(got.at_ist_rfc3339, "2020-01-02T09:15:07+05:30");
     })
@@ -449,7 +471,9 @@ async fn quote_time_is_exchange_time_ac84() {
 async fn quote_future_time_never_fresh_ac84() {
     within_30s(async {
         // Five minutes ahead of the clock: a negative age must never pass as fresh.
-        let ahead = with_value("timestamp", json!("2026-12-11 10:21:10"));
+        let mut ahead = with_value("timestamp", json!("2026-12-11 10:21:10"));
+        // A matching trade time, so only the future time can refuse it.
+        ahead["last_trade_time"] = ahead["timestamp"].clone();
         assert_eq!(read_one(ahead).await, Err(SourceError::Unavailable));
     })
     .await;

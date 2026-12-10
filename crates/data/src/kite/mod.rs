@@ -17,4 +17,4 @@ mod test_server;
 pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
 pub use login::{KiteLogin, LoginError, LoginStatus, MAX_REQUEST_TOKEN_LEN};
-pub use quote::KiteQuotes;
+pub use quote::{KiteQuotes, KiteQuotesRead};
