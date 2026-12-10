@@ -131,9 +131,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Release with the typed phrase and the `engage_count` the dialog showed: a bad body is 422, a
-         *     wrong phrase 403, then a stale count 409 (`release_if`); a refusal or a failed audit write
-         *     (503) leaves the switch engaged.
+         * Release with the typed phrase and the dialog's `engage_count`: bad body 422, wrong phrase 403,
+         *     stale count 409; a refusal or failed audit write (503) leaves the switch engaged.
          */
         post: operations["release"];
         delete?: never;
@@ -289,7 +288,7 @@ export interface components {
         };
         /** @description Body of `POST /api/v1/killswitch/release`. */
         ReleaseRequestDto: {
-            /** @description The `engage_count` the release dialog showed (required); a stale one is 409. */
+            /** @description The `engage_count` the dialog showed; a stale one is 409. */
             engage_count: string;
             /** @description The typed confirmation phrase (500 bytes at most); never logged or echoed. */
             phrase: string;
