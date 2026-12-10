@@ -108,10 +108,8 @@ fn parse_token(bytes: Vec<u8>) -> Result<AccessToken, Refusal> {
     if field("version")?.as_u64() != Some(VERSION) {
         return Err(Refusal::Version);
     }
-    let token = field("access_token")?
-        .as_str()
-        .ok_or(Refusal::MissingField)?;
-    let token = Secret::new(token.to_owned());
+    let token = field("access_token")?.as_str();
+    let token = Secret::new(token.ok_or(Refusal::MissingField)?.to_owned());
     if token.is_blank() {
         return Err(Rule::Blank.into());
     }
@@ -157,10 +155,8 @@ impl TokenStore for FileTokenStore {
             .await?
             .map_err(|failure| {
                 let error = refuse(failure.rule);
-                if let Some(cleanup) = failure.cleanup {
-                    // A second line: the temp file, holding a token, may still be there.
-                    refuse(cleanup);
-                }
+                // A second line: the temp file, holding a token, may still be there.
+                failure.cleanup.map(refuse);
                 error
             })
     }
