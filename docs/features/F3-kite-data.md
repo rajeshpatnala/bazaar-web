@@ -49,6 +49,9 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - QUAN-254-2: quote endpoints paced in their own bucket at a sourced `quote_per_sec`: defer: slice 8 (quote_paths_use_their_own_bucket, quote_bucket_paced_at_configured_rate).
 - RISK-254-1: gate and exit quote reads in their own lane, never queued behind bulk calls: defer: slice 8 (quote_read_not_queued_behind_bulk_calls).
 - RISK-254-2: a Busy, rate-limited or over-timeout quote read maps to Unknown and blocks the gate naming the rule: defer: slice 8 (kite_busy_or_rate_limited_quote_blocks_gate_g15).
+- Login review (PR 307), accepted by the owner (Q237):
+  - RISK-307-1: the callback route runs `complete` in a spawned task, so a client disconnect cannot cancel the exchange, save or clear: defer: slice 7 (callback_disconnect_mid_exchange_still_saves_and_logs_in).
+  - SEC-307-3: the route never logs the login link or callback query, keeps the callback strict and spawns `complete`: defer: slice 7 (slice 7 review).
 - AC-31 client-level proof under the AC names: defer: slice 3c (ac31_paces_calls_to_config_rate, ac31_clones_share_one_budget).
 - QUAN-254-7: the client test proves the held historical call is sent once the slot frees: defer: slice 3c (ac31_paces_calls_to_config_rate).
 
@@ -62,3 +65,4 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - 2026-12-10: BZ-406a2 client part (LIVE slice 6a): `GET` and the new fixed `POST /session/token` helper share one send loop; the `POST` is never retried, sends no `Authorization` header and has no caller until the login (LIVE slice 6).
 - 2026-12-10: BZ-406a1 disk steps (LIVE slice 4c): atomic save (temp born 0600, fsync, rename, directory fsync) and clear for the daily token file (`data/src/token_store.rs`); private, no caller until the token store (slice 4b).
 - 2026-12-10: BZ-406a2 login (LIVE slice 6): Kite login link and token exchange (`kite/login.rs`); `data` now uses the workspace crates `sha2`, `subtle`, `getrandom`.
+- 2026-12-10: Login review fixes (PR 307): the login page must be under `zerodha.com` (pinned in code, on top of `allowed_hosts`); `complete` takes the step lock before the waiting nonce; the cutoff test also checks `LoggedOut` (QUAN-307-1, SEC-307-1, SEC-307-2).

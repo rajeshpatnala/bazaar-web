@@ -26,6 +26,8 @@ use super::{KiteClient, KiteError};
 
 /// Longest `request_token` accepted from the callback.
 pub const MAX_REQUEST_TOKEN_LEN: usize = 128;
+/// The owner is sent only to hosts under this domain. Not in config, so config cannot widen it.
+const LOGIN_DOMAIN_SUFFIX: &str = ".zerodha.com";
 
 /// Why a login step did nothing. Carries a category only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -137,8 +139,10 @@ impl<S: TokenStore> KiteLogin<S> {
     /// Finish the login from the callback. Any call uses up the waiting nonce, and the
     /// exchange is sent once, never retried.
     pub async fn complete(&self, request_token: &str, state: &str) -> Result<(), LoginError> {
+        // Lock before taking the nonce, so no `logout` can run between the two.
+        let step = self.step.try_lock();
         let pending = self.state().pending.take();
-        let _step = self.step.try_lock().map_err(|_| LoginError::Busy)?;
+        let _step = step.map_err(|_| LoginError::Busy)?;
         let pending = pending.ok_or(LoginError::NotStarted)?;
         if !bool::from(pending.as_bytes().ct_eq(state.as_bytes())) {
             return Err(LoginError::StateMismatch);
@@ -238,7 +242,7 @@ impl<S: TokenStore> KiteLogin<S> {
     }
 }
 
-/// `[kite] login_url`, only if it is plain https on an allowed host with nothing added.
+/// `[kite] login_url`, only if it is plain https on an allowed Zerodha host with nothing added.
 fn login_url(config: &KiteSection) -> Result<Url, LoginError> {
     Url::parse(&config.login_url)
         .ok()
@@ -249,9 +253,10 @@ fn login_url(config: &KiteSection) -> Result<Url, LoginError> {
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none()
-                && url
-                    .host_str()
-                    .is_some_and(|host| config.allowed_hosts.iter().any(|h| h == host))
+                && url.host_str().is_some_and(|host| {
+                    host.ends_with(LOGIN_DOMAIN_SUFFIX)
+                        && config.allowed_hosts.iter().any(|h| h == host)
+                })
         })
         .ok_or(LoginError::BadLoginUrl)
 }
