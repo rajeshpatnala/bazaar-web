@@ -475,9 +475,16 @@ pub(crate) mod tests {
     async fn amount_the_reader_refuses_is_never_written() {
         let s = opened().await;
         let max = "-9999999999999999999999999999";
-        for over in ["-79228162514264337593543950335", "-1.0000000000000000000000000000"] {
+        for over in [
+            "-79228162514264337593543950335",
+            "-1.0000000000000000000000000000",
+        ] {
             let es = pair(entry(1, "charge", over, Some(7)));
-            assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other), "{over}");
+            assert_eq!(
+                s.ledger_append_many(&es).await,
+                Err(RepoError::Other),
+                "{over}"
+            );
             let draft = test_reset_draft(2);
             let open = entry(2, "opening", &over[1..], None);
             let got = s.ledger_new_epoch(&open, 1, &draft, test_chain).await;
