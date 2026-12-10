@@ -38,7 +38,8 @@ impl Restored {
     }
 
     /// Per MIS symbol still open, sorted by symbol: the IST date its position went from flat to
-    /// held (RISK-295-1: each symbol keeps its own date, never one earliest date for the book).
+    /// held (RISK-295-1: each symbol keeps its own date, never one earliest date for the book);
+    /// `NaiveDate::MIN` when it has none (RISK-305-2: then it is carried, never skipped).
     #[must_use]
     pub fn mis_since(&self) -> &[(String, NaiveDate)] {
         &self.mis_since
@@ -82,12 +83,26 @@ pub fn restore(
         .map(|(k, p)| (k.symbol, k.product, p.qty()))
         .collect();
     held.sort_by(|a, b| (&a.0, a.1.as_str()).cmp(&(&b.0, b.1.as_str())));
-    let mis_since = held
-        .iter()
-        .filter(|(_, product, _)| *product == Product::Mis)
-        .filter_map(|(symbol, _, _)| mis.get(symbol.as_str()).map(|h| (symbol.clone(), h.1)))
-        .collect();
+    let mis_since = mis_dates(&held, &mis);
     Ok(Restored { held, mis_since })
+}
+
+/// Per held MIS symbol, its start date. RISK-305-2: one with no date (not reachable today, every
+/// active-session MIS buy dates it) is never skipped: it gets `NaiveDate::MIN`, so it is carried
+/// and overdue.
+fn mis_dates(
+    held: &[(String, Product, u32)],
+    mis: &HashMap<&str, (u64, NaiveDate)>,
+) -> Vec<(String, NaiveDate)> {
+    held.iter()
+        .filter(|(_, product, _)| *product == Product::Mis)
+        .map(|(s, _, _)| {
+            (
+                s.clone(),
+                mis.get(s.as_str()).map_or(NaiveDate::MIN, |h| h.1),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -154,6 +169,20 @@ mod tests {
         assert_eq!(r.mis_since(), want);
         let l = ledger("1 o 4;1 b 4 X 1 mis;1 s 4 X 1 mis;1 b 4 X 3 cnc");
         assert_eq!(restore(&l, 1, TODAY).unwrap().mis_since(), []);
+    }
+    /// RISK-305-2: a held MIS symbol with no date (A) is listed as carried (`MIN`), never
+    /// skipped and never given today; a dated one (B) keeps its date; CNC is not listed.
+    #[test]
+    fn held_mis_without_date_is_carried_not_skipped() {
+        let held = [
+            ("A", Product::Mis),
+            ("B", Product::Mis),
+            ("C", Product::Cnc),
+        ]
+        .map(|(s, p)| (s.to_owned(), p, 1));
+        let mis = HashMap::from([("B", (1, TODAY))]);
+        let want = [("A".into(), NaiveDate::MIN), ("B".into(), TODAY)];
+        assert_eq!(mis_dates(&held, &mis), want);
     }
     /// Never an empty book: active 0, an active session with no lines, an empty ledger.
     #[test]
