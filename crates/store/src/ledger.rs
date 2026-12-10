@@ -54,7 +54,8 @@ fn check(e: &LedgerEntry) -> Result<(), RepoError> {
         "sell" => e.amount > Decimal::ZERO,
         _ => true,
     };
-    if !sign_ok {
+    // Never write text the reader would call `Corrupt` (both write paths come through here).
+    if !sign_ok || exact_amount(&e.amount.to_string()).is_err() {
         return Err(RepoError::Other);
     }
     Ok(())
@@ -464,6 +465,26 @@ pub(crate) mod tests {
         let s = opened().await;
         let mut es = pair(entry(1, "charge", "-12.345", Some(u128::MAX)));
         es[1].amount = Decimal::from_str("-100000.00").unwrap();
+        s.ledger_append_many(&es).await.unwrap();
+        assert_eq!(s.ledger_current_epoch().await.unwrap()[1..], es);
+    }
+
+    /// Pre-PR major: an amount the reader would call `Corrupt` (over 28 digits) is never written,
+    /// on either write path; 28 digits write and read back.
+    #[tokio::test]
+    async fn amount_the_reader_refuses_is_never_written() {
+        let s = opened().await;
+        let max = "-9999999999999999999999999999";
+        for over in ["-79228162514264337593543950335", "-1.0000000000000000000000000000"] {
+            let es = pair(entry(1, "charge", over, Some(7)));
+            assert_eq!(s.ledger_append_many(&es).await, Err(RepoError::Other), "{over}");
+            let draft = test_reset_draft(2);
+            let open = entry(2, "opening", &over[1..], None);
+            let got = s.ledger_new_epoch(&open, 1, &draft, test_chain).await;
+            assert_eq!(got, Err(RepoError::Other), "{over}");
+        }
+        assert_eq!(line_count(&s).await, 1);
+        let es = pair(entry(1, "charge", max, Some(7)));
         s.ledger_append_many(&es).await.unwrap();
         assert_eq!(s.ledger_current_epoch().await.unwrap()[1..], es);
     }
