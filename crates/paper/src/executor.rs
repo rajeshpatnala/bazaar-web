@@ -301,6 +301,10 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
             .iter()
             .map(|id| (*id, "paper_order_cancelled", "mis_square_off"))
             .chain(
+                (square_off.replaced.iter())
+                    .map(|id| (*id, "paper_order_cancelled", "square_off_replaced")),
+            )
+            .chain(
                 expired
                     .iter()
                     .map(|id| (*id, "paper_order_expired", "day_validity")),
@@ -1071,6 +1075,46 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].draft.kind, "auto_square_off");
         verify_chain(&rows).unwrap();
+    }
+
+    /// RISK-305-5: a square-off the clock replaced (the net changed) is audited as replaced, not
+    /// as an MIS cancel.
+    #[tokio::test]
+    async fn replaced_square_off_is_audited_as_replaced() {
+        let r = rig("100000").await;
+        tick_at(&r, "100", 1000, 0).await;
+        r.ex.accept(&intent(1, Side::Buy, 10, OrderKind::Market, Product::Mis))
+            .await
+            .unwrap();
+        tick_at(&r, "100", 10_000, 1).await;
+        r.clock.set(at(13, 30, 0));
+        let old = r.ex.on_clock().await.square_off.queued[0].0;
+        lock(&r.ex.book).record(&SimFill {
+            id: IntentId(9),
+            symbol: "ABC".into(),
+            side: Side::Sell,
+            qty: 4,
+            price: d("100"),
+            product: Product::Mis,
+            at: at(13, 30, 0),
+            complete: true,
+            reason: FillReason::Market,
+        });
+        r.clock.set(at(13, 31, 0));
+        let c = r.ex.on_clock().await;
+        let new = c.square_off.queued[0].0;
+        assert_eq!(
+            (c.square_off.replaced, c.square_off.cancelled),
+            (vec![old], vec![])
+        );
+        assert_eq!(c.square_off.queued, vec![(new, "ABC".into(), 6)]);
+        let rows = lock(&r.audit.rows).clone();
+        let last = &rows[rows.len() - 1].draft;
+        assert_eq!(last.kind, "paper_order_cancelled");
+        assert_eq!(
+            last.payload,
+            format!("{{\"id\":\"{old}\",\"reason\":\"square_off_replaced\"}}")
+        );
     }
 
     #[tokio::test]

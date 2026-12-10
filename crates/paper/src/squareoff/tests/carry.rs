@@ -111,7 +111,7 @@ fn carried_mis_stays_overdue_while_any_symbol_is_open() {
     put(&mut b, "XYZ", Side::Sell, Product::Mis);
     // XYZ is flat: its square-off from the first call is cancelled (CR-305-1).
     let want = SquareOffRun {
-        cancelled: vec![first.queued[1].0],
+        replaced: vec![first.queued[1].0],
         ..SquareOffRun::default()
     };
     assert_eq!(so.on_clock(next(10), &mut b), want);
@@ -175,7 +175,7 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     // ABC is flat: its SELL 1 from 8:00 is cancelled (it would open a short if it filled).
     let (abc_sell, flip_sell) = (run.queued[0].0, run.queued[1].0);
     let want = SquareOffRun {
-        cancelled: vec![abc_sell],
+        replaced: vec![abc_sell],
         overdue: true,
         ..SquareOffRun::default()
     };
@@ -192,7 +192,8 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     // (CR-305-1); the carry is cleared by the flip.
     let run = so.on_clock(on(1, 8, 10), &mut b);
     let want = SquareOffRun {
-        cancelled: vec![flip_sell],
+        cancelled: vec![],
+        replaced: vec![flip_sell],
         queued: vec![(run.queued[0].0, "FLIP".into(), 1)],
         failed: vec![],
         overdue: false,
@@ -222,6 +223,7 @@ fn carry_is_renewed_for_every_open_symbol_on_each_new_date() {
     let run = so.on_clock(on(1, 13, 30), &mut b);
     let want = SquareOffRun {
         cancelled: vec![],
+        replaced: vec![],
         queued: vec![(run.queued[0].0, "XYZ".into(), 1)],
         failed: vec![],
         overdue: true,
@@ -241,7 +243,7 @@ fn carry_is_renewed_for_every_open_symbol_on_each_new_date() {
     );
     trade(&mut b, "XYZ", -1, Product::Mis);
     let want = SquareOffRun {
-        cancelled: vec![xyz_sell],
+        replaced: vec![xyz_sell],
         ..SquareOffRun::default()
     };
     assert_eq!(so.on_clock(on(2, 8, 10), &mut b), want, "XYZ flat");
@@ -282,7 +284,7 @@ fn carried_short_clears_only_on_its_own_flip() {
     // Its BUY 2 (re-queued at 8:07) no longer closes +2: replaced by SELL 2 (CR-305-1).
     let next = so.on_clock(on(1, 8, 8), &mut b);
     let want = SquareOffRun {
-        cancelled: vec![run.queued[0].0],
+        replaced: vec![run.queued[0].0],
         queued: vec![(next.queued[0].0, "SHORT".into(), 2)],
         ..SquareOffRun::default()
     };
@@ -313,7 +315,8 @@ fn flip_with_queued_squareoff_requeues_opposite_side_for_full_net() {
     trade(&mut b, "PART", -1, Product::Mis);
     let run = so.on_clock(on(1, 13, 30), &mut b);
     let want = SquareOffRun {
-        cancelled: vec![first.queued[0].0, first.queued[2].0],
+        cancelled: vec![],
+        replaced: vec![first.queued[0].0, first.queued[2].0],
         queued: vec![
             (run.queued[0].0, "FLIP".into(), 2),
             (run.queued[1].0, "TOP".into(), 2),
@@ -347,7 +350,8 @@ fn stale_repair_before_time_keeps_working_mis_orders() {
     b.orders.push(working);
     let run = so.on_clock(on(1, 8, 5), &mut b);
     let want = SquareOffRun {
-        cancelled: vec![first.queued[0].0],
+        cancelled: vec![],
+        replaced: vec![first.queued[0].0],
         queued: vec![(run.queued[0].0, "FLIP".into(), 2)],
         failed: vec![],
         overdue: false,

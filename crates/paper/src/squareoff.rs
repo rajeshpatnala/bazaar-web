@@ -86,9 +86,11 @@ impl ValidatedSquareOffTime {
 /// What one `on_clock` call did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SquareOffRun {
-    /// Working MIS orders cancelled, and square-off orders whose side or unfilled qty no longer
-    /// matches the net (CR-305-1).
+    /// Working MIS orders cancelled.
     pub cancelled: Vec<IntentId>,
+    /// Square-off orders cancelled because their side or unfilled qty no longer matches the net
+    /// (CR-305-1); audited apart from `cancelled` (RISK-305-5).
+    pub replaced: Vec<IntentId>,
     /// Square-off orders queued: (id, symbol, qty).
     pub queued: Vec<(IntentId, String, u32)>,
     /// Symbols that could not be queued (no spec, or quantity too large). Not final: the run is
@@ -170,7 +172,7 @@ impl SquareOff {
         let resend: Vec<String> = (book.orders.iter().filter(|o| stale(o)))
             .map(|o| o.symbol.clone())
             .collect();
-        run.cancelled
+        run.replaced
             .extend(book.orders.iter().filter(|o| stale(o)).map(|o| o.id));
         book.orders.retain(|o| !stale(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
