@@ -20,10 +20,12 @@ BEGIN
 END;
 -- INSERT OR REPLACE removes the old row without firing a delete or update trigger: refuse a
 -- reused key or rowid. put_first inserts only when the key is absent, so it never trips this.
+-- The rowid branch relies on NEW.rowid being -1 for an implicit rowid in a BEFORE INSERT
+-- trigger, so `NEW.rowid > 0` keeps it from matching anything then; only an explicit rowid is checked.
 CREATE TRIGGER decision_replays_no_replace BEFORE INSERT ON decision_replays
 WHEN EXISTS (SELECT 1 FROM decision_replays
              WHERE (actor = NEW.actor AND intent_id = NEW.intent_id AND idem_key = NEW.idem_key)
-                OR rowid = NEW.rowid)
+                OR (NEW.rowid > 0 AND rowid = NEW.rowid))
 BEGIN
     SELECT RAISE(ABORT, 'decision_replays rows are never replaced');
 END;

@@ -101,6 +101,15 @@ pub enum ReplayStoreError {
     Unavailable,
 }
 
+/// Result of `purge_older_than`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurgeReport {
+    /// Rows deleted.
+    pub removed: u64,
+    /// Rows whose `written_at` could not be read; kept, never deleted.
+    pub skipped: u64,
+}
+
 /// Result of `put_first`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PutOutcome {
@@ -208,11 +217,12 @@ pub trait DecisionReplayRepo: Send + Sync {
         key: &str,
     ) -> impl Future<Output = Result<Option<StoredReply>, ReplayStoreError>> + Send;
 
-    /// Remove rows whose `written_at` instant is before `cutoff`; returns how many.
+    /// Remove rows whose `written_at` instant is before `cutoff`; reports how many were
+    /// removed and how many unreadable rows were kept (skipped).
     fn purge_older_than(
         &self,
         cutoff: DateTime<Tz>,
-    ) -> impl Future<Output = Result<u64, ReplayStoreError>> + Send;
+    ) -> impl Future<Output = Result<PurgeReport, ReplayStoreError>> + Send;
 }
 
 #[cfg(test)]

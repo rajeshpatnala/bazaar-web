@@ -539,7 +539,7 @@ async fn ac2703_purge_boundary_holds_with_sub_second_times() {
             .await
             .unwrap();
     }
-    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap(), 1);
+    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap().removed, 1);
     assert!(
         db.store
             .get("alice", INTENT, "key-subsec-0001")
@@ -554,7 +554,7 @@ async fn ac2703_purge_boundary_holds_with_sub_second_times() {
         );
     }
     // A cutoff 1 ns later now passes the whole-second row.
-    assert_eq!(db.store.purge_older_than(cutoff + ns(1)).await.unwrap(), 1);
+    assert_eq!(db.store.purge_older_than(cutoff + ns(1)).await.unwrap().removed, 1);
 }
 
 #[tokio::test]
@@ -584,7 +584,7 @@ async fn purge_removes_only_rows_before_cutoff() {
         let r = reply("alice", INTENT, k, ReplayOutcome::Blocked, w);
         db.store.put_first(r).await.unwrap();
     }
-    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap(), 2);
+    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap().removed, 2);
     assert_eq!(db.count().await, 3);
     for k in ["key-purge-0001", "key-purge-0002"] {
         assert!(
@@ -598,7 +598,7 @@ async fn purge_removes_only_rows_before_cutoff() {
             "{k}"
         );
     }
-    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap(), 0);
+    assert_eq!(db.store.purge_older_than(cutoff).await.unwrap().removed, 0);
 }
 
 #[tokio::test]
@@ -608,13 +608,13 @@ async fn ac2703_purge_compares_instants_not_text_offsets() {
     let r = reply("alice", INTENT, KEY, ReplayOutcome::Blocked, at(9, 59, 59));
     db.store.put_first(r).await.unwrap();
     let cutoff_utc = at(10, 0, 0).with_timezone(&chrono_tz::UTC);
-    assert_eq!(db.store.purge_older_than(cutoff_utc).await.unwrap(), 1);
+    assert_eq!(db.store.purge_older_than(cutoff_utc).await.unwrap().removed, 1);
 }
 
 #[tokio::test]
 async fn ac2703_purge_on_an_empty_table_removes_zero() {
     let db = Db::new().await;
-    assert_eq!(db.store.purge_older_than(at(23, 0, 0)).await.unwrap(), 0);
+    assert_eq!(db.store.purge_older_than(at(23, 0, 0)).await.unwrap().removed, 0);
 }
 
 #[tokio::test]
@@ -754,7 +754,7 @@ async fn purge_skips_unreadable_row_and_removes_old_rows() {
         "{INSERT}('alice','intent-1','key-fixr-0003','approve','blocked',NULL,'not-a-time')"
     );
     db.exec(&bad).await;
-    assert_eq!(db.store.purge_older_than(at(10, 0, 0)).await.unwrap(), 2);
+    assert_eq!(db.store.purge_older_than(at(10, 0, 0)).await.unwrap().removed, 2);
     assert_eq!(db.count().await, 1);
 }
 
@@ -765,10 +765,8 @@ async fn update_on_decision_replays_is_refused() {
         .put_first(base(ReplayOutcome::Blocked))
         .await
         .unwrap();
-    let r = sqlx::query("UPDATE decision_replays SET outcome = 'placed'")
-        .execute(&db.raw)
-        .await;
-    assert!(r.is_err());
+    let msg = refusal(&db, "UPDATE decision_replays SET outcome = 'placed'".into()).await;
+    assert!(msg.contains("never updated"), "{msg}");
     let o: String = sqlx::query_scalar("SELECT outcome FROM decision_replays")
         .fetch_one(&db.raw)
         .await
@@ -777,12 +775,30 @@ async fn update_on_decision_replays_is_refused() {
     let empty = format!(
         "{INSERT}('alice','','key-fixr-0009','approve','blocked',NULL,'2026-03-02T10:00:00+05:30')"
     );
-    assert!(
-        sqlx::query(sqlx::AssertSqlSafe(empty))
-            .execute(&db.raw)
-            .await
-            .is_err()
-    );
+    let msg = refusal(&db, empty).await;
+    assert!(msg.contains("intent_id"), "{msg}");
+}
+
+#[tokio::test]
+async fn purge_reports_skipped_unreadable_rows() {
+    let db = Db::new().await;
+    db.store
+        .put_first(reply(
+            "alice",
+            INTENT,
+            "key-skip-0001",
+            ReplayOutcome::Blocked,
+            at(9, 0, 0),
+        ))
+        .await
+        .unwrap();
+    db.exec(&format!(
+        "{INSERT}('alice','{INTENT}','key-skip-0002','approve','blocked',NULL,'not-a-time')"
+    ))
+    .await;
+    let report = db.store.purge_older_than(at(23, 0, 0)).await.unwrap();
+    assert_eq!((report.removed, report.skipped), (1, 1));
+    assert_eq!(db.count().await, 1, "the unreadable row is kept");
 }
 
 async fn refusal(db: &Db, sql: String) -> String {

@@ -3,7 +3,7 @@
 //! A row that fails validation on read is `Unreadable`, never a default.
 
 use bazaar_core::decision_replay::{
-    DecisionReplayRepo, PutOutcome, ReplayOutcome, ReplayStoreError, StoredReply,
+    DecisionReplayRepo, PurgeReport, PutOutcome, ReplayOutcome, ReplayStoreError, StoredReply,
 };
 use bazaar_core::ports::ApprovalDecision;
 use chrono::{DateTime, SecondsFormat};
@@ -100,7 +100,10 @@ impl DecisionReplayRepo for SqliteStore {
         row.as_ref().map(to_reply).transpose()
     }
 
-    async fn purge_older_than(&self, cutoff: DateTime<Tz>) -> Result<u64, ReplayStoreError> {
+    async fn purge_older_than(
+        &self,
+        cutoff: DateTime<Tz>,
+    ) -> Result<PurgeReport, ReplayStoreError> {
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -137,6 +140,9 @@ impl DecisionReplayRepo for SqliteStore {
                 .map_err(|e| db_err(&e))?;
         }
         tx.commit().await.map_err(|e| db_err(&e))?;
-        Ok(u64::try_from(old.len()).unwrap_or(u64::MAX))
+        Ok(PurgeReport {
+            removed: u64::try_from(old.len()).unwrap_or(u64::MAX),
+            skipped,
+        })
     }
 }
