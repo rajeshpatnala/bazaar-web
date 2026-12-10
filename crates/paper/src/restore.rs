@@ -24,7 +24,7 @@ pub enum RestoreError {
 
 /// The open positions of the active session. Built only by [`restore`], so the executor can
 /// only be seeded from a ledger that passed every check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Restored {
     held: Vec<(String, Product, u32)>,
     mis_since: Option<NaiveDate>,
@@ -142,6 +142,8 @@ mod tests {
         let r = restore(&l, 2, TODAY).map(|r| format!("{:?} {:?}", r.held(), r.mis_since()));
         let held = r#"[("A", Mis, 1), ("B", Cnc, 1), ("B", Mis, 8), ("X", Cnc, 3)]"#;
         assert_eq!(r.unwrap(), format!("{held} Some(2026-11-07)"));
+        let l = ledger("1 o 4;1 b 4 X 1 mis;1 s 4 X 1 mis;1 b 4 X 3 cnc");
+        assert_eq!(restore(&l, 1, TODAY).unwrap().mis_since(), None);
     }
     /// Never an empty book: active 0, an active session with no lines, an empty ledger.
     #[test]
