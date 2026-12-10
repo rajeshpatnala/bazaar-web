@@ -11,7 +11,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     dto::{EngageRequestDto, KillSwitchDto, ReleaseRequestDto, escape_control},
-    error::{ApiError, ApiJson, Problem},
+    error::{ApiError, ApiJson, Problem, Recheck},
     security::Session,
     state::AppState,
 };
@@ -21,7 +21,7 @@ use crate::{
 fn map_err(e: PipelineError) -> ApiError {
     match e {
         PipelineError::Closed => ApiError::PipelineStopped,
-        PipelineError::ReplyLost => ApiError::Internal,
+        PipelineError::ReplyLost => ApiError::ResultUnknown(Recheck::KillSwitch),
         other => ApiError::from(other),
     }
 }
@@ -139,12 +139,24 @@ mod tests {
     #[test]
     fn killswitch_reply_lost_is_result_unknown() {
         let lost = map_err(PipelineError::ReplyLost);
-        assert_eq!(lost, ApiError::Internal);
+        assert_eq!(lost, ApiError::ResultUnknown(Recheck::KillSwitch));
         assert_eq!(
             (lost.status().as_u16(), lost.problem().type_.as_str()),
             (500, "urn:bazaar:problem:internal")
         );
         assert!(!lost.problem().detail.contains("Nothing was done"));
+    }
+
+    /// RISK-292-1: the lost-reply detail says the result is unknown and to check before a retry.
+    #[test]
+    fn killswitch_reply_lost_detail_says_check_before_retry() {
+        let p = map_err(PipelineError::ReplyLost).problem();
+        assert_eq!(
+            p.detail,
+            "The server lost the reply to this request, so the result is unknown. Check the kill switch state before you retry."
+        );
+        assert_ne!(p.detail, ApiError::Internal.problem().detail);
+        assert_eq!((p.code.as_str(), p.errors.len()), ("internal", 0));
     }
 
     #[test]
