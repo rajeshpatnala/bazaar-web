@@ -285,11 +285,18 @@ pub fn escape_control(s: &str) -> String {
     out
 }
 
-/// `GET /api/v1/kite/login-url`. No `Debug`: the link carries the API key and the login nonce.
+/// `GET /api/v1/kite/login-url`.
 #[derive(Serialize, ToSchema)]
 pub struct KiteLoginUrlDto {
     /// Open this in the browser to log in to Kite.
     pub url: String,
+}
+
+/// Hides the link: it carries the API key and the login nonce.
+impl std::fmt::Debug for KiteLoginUrlDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KiteLoginUrlDto").finish_non_exhaustive()
+    }
 }
 
 /// Why there is no Kite login.

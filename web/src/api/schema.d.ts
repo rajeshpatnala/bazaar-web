@@ -142,6 +142,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/kite/login-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The link that starts a Kite login. Asking for one replaces any login still waiting. */
+        get: operations["kite_login_url"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kite/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the daily Kite login is in place. Never carries a token. */
+        get: operations["kite_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -266,6 +300,24 @@ export interface components {
              */
             reason?: string | null;
         };
+        /** @description `GET /api/v1/kite/login-url`. No `Debug`: the link carries the API key and the login nonce. */
+        KiteLoginUrlDto: {
+            /** @description Open this in the browser to log in to Kite. */
+            url: string;
+        };
+        /** @description `GET /api/v1/kite/status`. All three fields are always sent; never a token. */
+        KiteStatusDto: {
+            /** @description When the token expires (IST, RFC 3339); null when not logged in. */
+            expires_at: string | null;
+            /** @description True only while an unexpired token is held. */
+            logged_in: boolean;
+            reason: components["schemas"]["KiteStatusReason"] | null;
+        };
+        /**
+         * @description Why there is no Kite login.
+         * @enum {string}
+         */
+        KiteStatusReason: "login_required" | "not_configured";
         /**
          * @description Execution mode on the wire (`snake_case`, same spelling as `risk.toml`).
          * @enum {string}
@@ -642,6 +694,84 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    kite_login_url: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KiteLoginUrlDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    kite_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KiteStatusDto"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -181,8 +181,6 @@ impl ApiError {
         match self {
             Self::BadRequest | Self::KiteCallbackRejected => StatusCode::BAD_REQUEST,
             Self::KiteLoginFailed => StatusCode::BAD_GATEWAY,
-            Self::KiteLoginBusy => StatusCode::CONFLICT,
-            Self::KiteNotConfigured => StatusCode::SERVICE_UNAVAILABLE,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::ReleasePhraseMismatch
@@ -200,8 +198,9 @@ impl ApiError {
             Self::AlreadyDecided(_) | Self::KillSwitchEngaged | Self::BreakerTripped => {
                 StatusCode::CONFLICT
             }
-            Self::KillSwitchChanged => StatusCode::CONFLICT,
-            Self::PipelineClosed
+            Self::KillSwitchChanged | Self::KiteLoginBusy => StatusCode::CONFLICT,
+            Self::KiteNotConfigured
+            | Self::PipelineClosed
             | Self::PipelineStopped
             | Self::KillSwitchNotSaved
             | Self::StorageUnavailable
