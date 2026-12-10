@@ -52,10 +52,11 @@ export function KillSwitchPanel() {
   // Where focus goes when the confirm closes with no dialog under it, however it was opened (some browsers do not focus
   // a clicked button). A disabled button cannot take focus, and neither can the box-less section: then the bar does.
   const stopButton = () => bar.current?.querySelector<HTMLElement>(".safety-stop:enabled") ?? bar.current;
-  // Open when not null; it keeps the reason that was on screen when the dialog opened.
-  const [releasing, setReleasing] = useState<null | { reason: string | null }>(null);
+  // Open when not null; it keeps the reason and the engage count that were read when the dialog opened.
+  const [releasing, setReleasing] = useState<null | { reason: string | null; count: string }>(null);
   const { query, state, badge, readAt } = useKillSwitchView();
   const reason = state === "engaged" ? (query.data?.reason ?? null) : null;
+  const count = state === "engaged" ? (query.data?.engage_count ?? "") : "";
   // Like the button, the hotkey waits while an engage is being sent. The confirm opens above any other dialog.
   useKillHotkey(() => {
     if (!engage.isPending) setEngaging(true);
@@ -91,7 +92,7 @@ export function KillSwitchPanel() {
             {TEXT[state]}
           </p>
           {state === "engaged" && (
-            <Button variant="ghost" onClick={() => setReleasing({ reason })}>
+            <Button variant="ghost" onClick={() => setReleasing({ reason, count })}>
               Release...
             </Button>
           )}
@@ -108,7 +109,8 @@ export function KillSwitchPanel() {
         {release.isError && <Failure><ErrorView message={failureText(release.error, "Release")} /></Failure>}
         <Disclosure summary="Why is there a kill switch?">
           It is your emergency stop. Use it if prices, orders or the app look wrong. It blocks new entries. {NOT_CANCELLED} Once saved,
-          it stays on after a restart, and you turn it off by typing the release phrase. Shortcut: Ctrl+Shift+K opens the
+          the real switch stays on after a restart (the demo switch resets when you reload), and you turn it off by
+          typing the release phrase. Shortcut: Ctrl+Shift+K opens the
           confirmation to engage; it never engages by itself.
         </Disclosure>
       </div>
@@ -133,12 +135,13 @@ export function KillSwitchPanel() {
       {releasing && (
         <ReleaseDialog
           reason={releasing.reason}
-          confirmable={state === "engaged" && reason === releasing.reason}
+          // An engage since the dialog opened changes the count even when the reason is the same.
+          confirmable={state === "engaged" && reason === releasing.reason && count === releasing.count}
           onCancel={() => setReleasing(null)}
           onConfirm={(phrase) => {
             setReleasing(null);
             if (!engage.isPending) engage.reset();
-            release.mutate({ phrase });
+            release.mutate({ phrase, engage_count: releasing.count });
           }}
         />
       )}

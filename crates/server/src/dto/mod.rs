@@ -204,6 +204,14 @@ pub struct EngageRequestDto {
 pub struct ReleaseRequestDto {
     /// The typed confirmation phrase (500 bytes at most); never logged or echoed.
     pub phrase: String,
+    /// The `engage_count` the release dialog showed when it opened (required; 500 bytes at most).
+    /// A different value means the switch was engaged again since: 409, nothing released.
+    pub engage_count: String,
+}
+
+impl ReleaseRequestDto {
+    /// Field names a body rejection may name (`ApiError::from_json_rejection`).
+    pub const FIELDS: &'static [&'static str] = &["phrase", "engage_count"];
 }
 
 impl std::fmt::Debug for ReleaseRequestDto {

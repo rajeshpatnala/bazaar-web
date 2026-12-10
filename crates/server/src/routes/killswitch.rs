@@ -1,10 +1,14 @@
 //! `GET /api/v1/killswitch`, `POST /api/v1/killswitch/engage` and `/release`. Writes go only
-//! through `PipelineHandle::set_kill_switch` (never the repo); the actor is the session's, never
+//! through the `PipelineHandle` (engage: `set_kill_switch`, release: `release_if` with the
+//! `engage_count` the user saw; never the repo); the actor is the session's, never
 //! the body's. Reason, actor and phrase are capped at 500 bytes (422 `TooLong`, nothing written);
 //! a wrong, empty or short phrase is 403 and writes nothing. Reads fail closed: an unreadable
 //! state is reported engaged (see `KillSwitchDto`). The kill switch never places an order.
 
-use axum::{Extension, Json, extract::State};
+use axum::{
+    Extension, Json,
+    extract::{State, rejection::JsonRejection},
+};
 use bazaar_execution::{executor::ExecError, killswitch::ReleaseError, pipeline::PipelineError};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -77,33 +81,44 @@ async fn engage(
     current(&s).await
 }
 
-/// Release with the typed phrase. A wrong, empty or short phrase is 403 and nothing is written;
-/// a failed audit write is 503 and the switch stays engaged.
+/// Release with the typed phrase and the `engage_count` the dialog showed. A missing or
+/// wrong-type count is 422 naming `engage_count`; a wrong, empty or short phrase is 403; then a
+/// count that is no longer current is 409 `kill_switch_changed` (engaged again since). Phrase and
+/// count are compared in the actor's one `release_if` step; any refusal writes nothing. A failed
+/// audit write is 503 and the switch stays engaged.
 #[utoipa::path(post, path = "/killswitch/release", tag = "killswitch",
     request_body = ReleaseRequestDto,
     responses(
         (status = 200, body = KillSwitchDto),
         (status = 401, body = Problem, content_type = "application/problem+json"),
         (status = 403, body = Problem, content_type = "application/problem+json"),
+        (status = 409, body = Problem, content_type = "application/problem+json"),
         (status = 422, body = Problem, content_type = "application/problem+json"),
         (status = 503, body = Problem, content_type = "application/problem+json"),
     ))]
 async fn release(
     State(s): State<AppState>,
     Extension(sess): Extension<Session>,
-    ApiJson(body): ApiJson<ReleaseRequestDto>,
+    body: Result<Json<ReleaseRequestDto>, JsonRejection>,
 ) -> Result<Json<KillSwitchDto>, ApiError> {
+    let Json(body) =
+        body.map_err(|r| ApiError::from_json_rejection(&r, ReleaseRequestDto::FIELDS))?;
     s.kill_switch()?;
     s.pipeline()?
-        .set_kill_switch(false, &sess.actor, &body.phrase)
+        .release_if(&body.engage_count, &sess.actor, &body.phrase)
         .await
         .map_err(|e| {
-            if matches!(e, PipelineError::Release(ReleaseError::WrongPhrase)) {
-                // Never log the phrase itself.
-                tracing::warn!(
+            // Never log the phrase or either count.
+            match e {
+                PipelineError::Release(ReleaseError::WrongPhrase) => tracing::warn!(
                     actor = %escape_control(&sess.actor),
                     "kill switch release refused: wrong phrase"
-                );
+                ),
+                PipelineError::CountChanged => tracing::warn!(
+                    actor = %escape_control(&sess.actor),
+                    "kill switch release refused: engaged again since the read"
+                ),
+                _ => {}
             }
             map_err(e)
         })?;
@@ -140,5 +155,7 @@ mod tests {
             (w.status().as_u16(), w.code()),
             (403, "release_phrase_mismatch")
         );
+        let c = map_err(PipelineError::CountChanged);
+        assert_eq!((c.status().as_u16(), c.code()), (409, "kill_switch_changed"));
     }
 }

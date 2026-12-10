@@ -34,19 +34,24 @@ const trimmed = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu
 
 /** The stored reason, unescaped. `null` means released. */
 let engagedFor: string | null = null;
+// `engage_count` as the server builds it: an id for this load of the page, then the engages since. A reload picks a
+// new id, so a value read before it never matches.
+const loadId = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+let engages = 0;
+const engageCount = () => `${loadId}.${engages}`;
 
 export const demoKillSwitch = (): S["KillSwitchDto"] => ({
   engaged: engagedFor !== null,
   latched: engagedFor !== null,
   readable: true,
   reason: engagedFor === null ? null : escapeControl(engagedFor),
-  // Placeholder: the demo release checks the count in slice 43b (AC-434).
-  engage_count: "demo.0",
+  engage_count: engageCount(),
 });
 
-export type KillAnswer = { status: 200; body: S["KillSwitchDto"] } | { status: 400 | 403 | 422; body: S["Problem"] };
+type Refused = 400 | 403 | 409 | 422;
+export type KillAnswer = { status: 200; body: S["KillSwitchDto"] } | { status: Refused; body: S["Problem"] };
 
-const refuse = (status: 400 | 403 | 422, code: string, detail: string, errors: S["FieldError"][] = []): KillAnswer => ({
+const refuse = (status: Refused, code: string, detail: string, errors: S["FieldError"][] = []): KillAnswer => ({
   status,
   body: { ...problemFixture(status, code), detail, errors },
 });
@@ -56,40 +61,59 @@ const badSyntax = () => refuse(400, "bad_request", "The request could not be par
 const invalid = (errors: S["FieldError"][] = []) =>
   refuse(422, "validation_error", "One or more fields are invalid.", errors);
 
-/** The one text field of a body that holds nothing else, or the refusal. Never echoes what was sent. */
-function field(raw: string, name: "reason" | "phrase"): string | KillAnswer {
+/**
+ * The text fields of a body that holds exactly those keys (any order), or the refusal. Never echoes what was sent.
+ * `named`: a missing or non-string field is a 422 naming it, as the release route does; otherwise no field is named.
+ */
+function fields<K extends string>(raw: string, names: readonly K[], named: boolean): Record<K, string> | KillAnswer {
   let body: unknown;
   try {
     body = JSON.parse(raw);
   } catch {
     return badSyntax();
   }
-  const value =
-    typeof body === "object" && body !== null && Object.keys(body).join() === name
-      ? (body as Record<string, unknown>)[name]
-      : undefined;
-  if (typeof value !== "string") return invalid();
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return invalid();
+  const keys = Object.keys(body);
+  if (keys.some((k) => !(names as readonly string[]).includes(k))) return invalid();
+  const out: Partial<Record<K, string>> = {};
+  for (const name of names) {
+    const value = (body as Record<string, unknown>)[name];
+    if (typeof value !== "string") return invalid(named ? [{ field: name, message: "Required, as a string." }] : []);
+    out[name] = value;
+  }
+  const values: string[] = Object.values(out);
   // A lone half of a character pair is a syntax error to the server's parser.
-  if (/\p{Cs}/u.test(value)) return badSyntax();
-  if (new TextEncoder().encode(value).length > MAX_BYTES) {
+  if (values.some((v) => /\p{Cs}/u.test(v))) return badSyntax();
+  if (values.some((v) => new TextEncoder().encode(v).length > MAX_BYTES)) {
     return invalid([{ field: "text", message: `Too long (${MAX_BYTES} bytes at most).` }]);
   }
-  return value;
+  return out as Record<K, string>;
 }
 
+const refused = (a: Record<string, string> | KillAnswer): a is KillAnswer => typeof a.status === "number";
+
 export function demoEngage(raw: string): KillAnswer {
-  const reason = field(raw, "reason");
-  if (typeof reason !== "string") return reason;
-  // Engaging again writes nothing: the first reason is kept, as in `KillSwitch::engage`.
-  engagedFor ??= trimmed(reason) || "unspecified";
+  const body = fields(raw, ["reason"], false);
+  if (refused(body)) return body;
+  // Engaging again writes nothing: the first reason is kept, as in `KillSwitch::engage`. The count still moves.
+  engagedFor ??= trimmed(body.reason) || "unspecified";
+  engages += 1;
   return ok();
 }
 
+/** The checks of the release route, in its order: body (422), phrase (403), then the count read by the dialog (409). */
 export function demoRelease(raw: string): KillAnswer {
-  const phrase = field(raw, "phrase");
-  if (typeof phrase !== "string") return phrase;
-  if (phrase !== RELEASE_PHRASE) {
+  const body = fields(raw, ["phrase", "engage_count"], true);
+  if (refused(body)) return body;
+  if (body.phrase !== RELEASE_PHRASE) {
     return refuse(403, "release_phrase_mismatch", "The typed release phrase does not match. The kill switch is unchanged.");
+  }
+  if (body.engage_count !== engageCount()) {
+    return refuse(
+      409,
+      "kill_switch_changed",
+      "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged.",
+    );
   }
   engagedFor = null;
   return ok();
