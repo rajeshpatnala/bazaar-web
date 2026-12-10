@@ -33,20 +33,20 @@ async fn ac3_exchange_and_symbol_filters_exclude_other_rows() {
     let store = SqliteStore::open(&dir.path().join("f.db")).await.unwrap();
     // Dates ascending (the store refuses an import older than the newest one). A BSE-only date
     // (8) sits between NSE's 5 and 10.
-    // One call per date: each import is a whole file.
-    let all = || {
-        [
-            inst(Exchange::Nse, "ABC", 1, 5),
-            inst(Exchange::Bse, "ABC", 2, 7),
-            inst(Exchange::Nse, "XYZ", 3, 9),
-        ]
-    };
-    for (d, rows) in [
-        (5, all().to_vec()),
-        (8, vec![inst(Exchange::Bse, "ABC", 2, 7)]),
-        (10, all().to_vec()),
-    ] {
-        store.upsert_instruments(&rows, day(d)).await.unwrap();
+    let rows = [
+        (Exchange::Nse, "ABC", 1, 5, 5),
+        (Exchange::Bse, "ABC", 2, 7, 5),
+        (Exchange::Nse, "XYZ", 3, 9, 5),
+        (Exchange::Bse, "ABC", 2, 7, 8),
+        (Exchange::Nse, "ABC", 1, 5, 10),
+        (Exchange::Bse, "ABC", 2, 7, 10),
+        (Exchange::Nse, "XYZ", 3, 9, 10),
+    ];
+    for (ex, sym, tok, lot, d) in rows {
+        store
+            .upsert_instruments(&[inst(ex, sym, tok, lot)], day(d))
+            .await
+            .unwrap();
     }
     for (ex, sym, lot, n) in [
         (Exchange::Nse, "ABC", 5, 2),

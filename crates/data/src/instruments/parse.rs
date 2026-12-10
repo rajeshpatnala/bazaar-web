@@ -79,7 +79,7 @@ pub struct ParsedInstruments {
 
 type Columns = HashMap<&'static str, usize>;
 
-/// Parse and clean `bytes`: the whole file or nothing, since the result replaces the master.
+/// Parse and clean `bytes`: the whole file or nothing.
 /// Extra columns are ignored; `INDICES` rows are only counted in `index_rows`. A row repeating
 /// an earlier `(exchange, tradingsymbol)` or instrument token is `Duplicate`. If the input
 /// does not end in a newline the last record is `Truncated`, since it may be cut inside any
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn ac94_bad_row_refuses_whole_file() {
         use RejectReason as R;
-        let cases: [(&[u8], RejectReason); 13] = [
+        let cases: [(&[u8], RejectReason); 14] = [
             (b"3,3,C,C,,0,0,1,EQ,NSE,NSE\n", R::NonPositiveTick),
             (b"3,3,C,C,,0,0.05,0,EQ,NSE,NSE\n", R::NonPositiveLot),
             (b"3,3,C,C,,0,0.05,-3,EQ,NSE,NSE\n", R::NonPositiveLot),
@@ -318,6 +318,7 @@ mod tests {
             (b"3,3,C,C,,0,0.05,1,EQ,NSE,NS", R::Truncated),
             (b"3,3,\xff\xfe,C,,0,0.05,1,EQ,NSE,NSE\n", R::InvalidEncoding),
             (b"3,3,C,C,,0,0.05,1,EQ,NSE,\n", R::MissingField),
+            (b"3,3,C,C,,0,0.05,1,,NSE,NSE\n", R::MissingField),
         ];
         assert_eq!(after_good(b"").unwrap().instruments.len(), 2);
         for (row, reason) in cases {
@@ -423,13 +424,5 @@ mod tests {
         b.extend_from_slice(b"2001,4,TESTEQ,TEST EQUITY,0,,0,0.05,1,EQ,BSE,BSE\n");
         let p = parse_instruments(&b, &ParseLimits::default()).unwrap();
         assert_eq!(p.report.accepted, 6);
-    }
-
-    #[test]
-    fn empty_type_is_missing_field() {
-        assert_eq!(
-            after_good(b"3,3,C,C,,0,0.05,1,,NSE,NSE\n").unwrap_err(),
-            bad(3, RejectReason::MissingField)
-        );
     }
 }

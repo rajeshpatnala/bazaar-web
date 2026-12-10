@@ -44,8 +44,7 @@ pub enum CommandError {
     /// The file held no valid row, so nothing was imported.
     #[error("no valid rows")]
     NoValidRows,
-    /// One bad row refuses the whole file, since an import replaces the master. `row` counts
-    /// data rows from 1.
+    /// One bad row refuses the whole file. `row` counts data rows from 1.
     #[error("row {row} breaks the rule {reason:?}")]
     InvalidRow { row: u64, reason: RejectReason },
     /// The store failed; the label is the `RepoError` category.
