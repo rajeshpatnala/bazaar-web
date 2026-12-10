@@ -332,3 +332,33 @@ fn flip_with_queued_squareoff_requeues_opposite_side_for_full_net() {
     ];
     assert_eq!(book, want, "only square-offs that match the net are left");
 }
+
+/// CR-305-1: a call before the square-off time on the same date replaces a stale square-off but
+/// leaves the user's working MIS orders alone (only a due or new-date call cancels them).
+#[test]
+fn stale_repair_before_time_keeps_working_mis_orders() {
+    let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
+    trade(&mut b, "FLIP", 2, Product::Mis);
+    assert_eq!(so.on_clock(on(0, 10, 0), &mut b), SquareOffRun::default());
+    let first = so.on_clock(on(1, 8, 0), &mut b);
+    trade(&mut b, "FLIP", -4, Product::Mis);
+    let mut working = order(5, Side::Buy, 3, OrderKind::Market);
+    working.product = Product::Mis;
+    b.orders.push(working);
+    let run = so.on_clock(on(1, 8, 5), &mut b);
+    let want = SquareOffRun {
+        cancelled: vec![first.queued[0].0],
+        queued: vec![(run.queued[0].0, "FLIP".into(), 2)],
+        failed: vec![],
+        overdue: false,
+    };
+    assert_eq!(
+        run, want,
+        "the flip cleared the carry; order 5 is not cancelled"
+    );
+    assert!(
+        b.orders
+            .iter()
+            .any(|o| o.id == IntentId(5) && !o.square_off)
+    );
+}
