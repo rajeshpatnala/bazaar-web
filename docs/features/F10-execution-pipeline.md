@@ -184,6 +184,11 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - A sell above the ledger pool while the book allows it is refused (`Pool(SellAboveHeld)`): unreachable while book and ledger move together.
 - Store: stored amount text is read exactly (`-?digits[.digits]`, at most 28 digits, round-trips through `Decimal::to_string`), else `Corrupt`, never rounded; `check()` refuses a zero or positive charge or buy and a zero or negative sell (`Other`) before the transaction.
 
+## BZ-F10-S10 slice 3c (restore core, unwired until 3a; AC-52)
+- `paper::restore::restore(entries, active, today)` rebuilds the active session's held (symbol, product, qty), sorted, and `mis_since` (the date the still-open MIS position went from flat to held). It runs `pnl::checked_sessions`, the same checks `session_figures` runs, without a mark. A refusal is `RestoreError::Ledger(PnlError)` with a line index and session number, never row text; `active` 0 is `NoActiveSession`. Nothing outside tests calls it; `ensure_no_open_lots` still refuses startup with open lots.
+- `paper::line_cap` holds the session bounds (`SESSION_BUY_CAP`, `SESSION_EXIT_CAP`, `MAX_WORKING_ORDERS`, `RESTORE_READ_BOUND`) and a compile-time check between them. None is enforced yet: 3a enforces the read bound, 3b the caps.
+- Error order: `OpenOutsideActive` is now checked in `checked_sessions`, so in `session_figures` it wins over `MissingMark` and the sum errors (CR-3c-T7). Only which refusal is returned changed; no `Ok` result did.
+
 ## Config ceiling tests
 - Tests only: `approval_ttl_secs = 3600` and `max_quote_drift_bps = 500` are accepted; zero `equity_derivatives` and `commodity` paper slippage are refused naming the key (`core/src/config/risk.rs`).
 
