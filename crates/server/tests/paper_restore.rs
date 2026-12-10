@@ -454,7 +454,7 @@ fn calls_of(name: &str) -> Vec<(String, usize)> {
                 if file != "tests" {
                     walk(&path, name, out);
                 }
-            } else if file.ends_with(".rs") && file != "tests.rs" {
+            } else if path.extension().is_some_and(|e| e == "rs") && file != "tests.rs" {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let code: String = production(&source)
                     .lines()
