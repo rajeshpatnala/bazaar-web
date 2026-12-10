@@ -3,7 +3,7 @@
 //! A blocked MIS square-off leaves a position open. The watch is fed every [`TickOutcome`] and
 //! [`ClockOutcome`] and says whether any square-off is still outstanding: an order stays blocked
 //! until a fill that COMPLETES it is booked (a partial fill leaves the position open, so it does
-//! not clear it). `ClockOutcome` carries no fills, so clock passes never clear a blocked order.
+//! not clear it), or until a clock pass replaces it (`SquareOffRun::replaced`).
 
 use std::collections::HashSet;
 
@@ -33,8 +33,7 @@ impl SquareOffWatch {
 
     /// Apply one clock call's outcome (the run is repeated until nothing fails).
     pub fn on_clock(&mut self, out: &ClockOutcome) {
-        // RISK-305-4: a replaced square-off is gone from the book; its replacement is tracked
-        // when it blocks, a symbol that could not be queued again raises the clock alarm.
+        // RISK-305-4: a replaced square-off left the book; a failed re-queue sets clock_alarm.
         for id in &out.square_off.replaced {
             self.blocked.remove(id);
         }
