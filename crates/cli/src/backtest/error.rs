@@ -37,6 +37,14 @@ pub enum AssembleError {
         /// First missing day.
         date: NaiveDate,
     },
+    /// The store returned a bar dated on a day the market was closed.
+    #[error("{symbol}: the candle of {date} is on a day the market was closed")]
+    NonTradingDayBar {
+        /// Trading symbol.
+        symbol: String,
+        /// The first such bar's date.
+        date: NaiveDate,
+    },
     /// The store returned an unadjusted bar.
     #[error("{symbol}: the candle of {date} is not adjusted for corporate actions")]
     UnadjustedCandle {
