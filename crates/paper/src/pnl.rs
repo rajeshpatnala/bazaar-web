@@ -22,7 +22,9 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::account::LedgerKind;
-use crate::cost_pool::replay::{LineFault, ReplayError, ReplayLine, date_of, replay_pools};
+use crate::cost_pool::replay::{
+    LineFault, ReplayError, ReplayLine, Replayed, date_of, replay_pools,
+};
 use crate::cost_pool::{PaperSessionId, PoolError};
 
 /// Largest magnitude any sum may reach, in rupees (1e15: 10,000 lines of 1e11). With at most
@@ -157,6 +159,52 @@ impl SessionWindow {
     }
 }
 
+/// The checks every reader of the whole ledger runs (RISK-202-3): replay, each session starts
+/// with its one opening line, no line is dated before the one ahead of it in its session, the
+/// active session has lines and no other session holds shares. `each` sees every line with its
+/// session, kind and date. Returns the replay.
+pub(crate) fn checked_sessions<'a>(
+    lines: &[ReplayLine<'a>],
+    today: NaiveDate,
+    active: PaperSessionId,
+    mut each: impl FnMut(&ReplayLine<'a>, PaperSessionId, LedgerKind, NaiveDate) -> Result<(), PnlError>,
+) -> Result<Replayed, PnlError> {
+    let replayed = replay_pools(lines.iter().copied(), today)?;
+    // The date of each session's latest line.
+    let mut latest: BTreeMap<PaperSessionId, NaiveDate> = BTreeMap::new();
+    for (index, line) in lines.iter().enumerate() {
+        // Replay has accepted every line, so none of these three can fail here.
+        let bad = |fault| ReplayError { line: index, fault };
+        let session =
+            PaperSessionId::new(line.session).ok_or_else(|| bad(LineFault::BadSession))?;
+        let kind = LedgerKind::parse(line.kind).ok_or_else(|| bad(LineFault::UnknownKind))?;
+        let date = date_of(line.ts_ist_rfc3339, today).map_err(bad)?;
+        let opening = kind == LedgerKind::Opening;
+        match latest.get_mut(&session) {
+            Some(_) if opening => return Err(PnlError::SecondOpening { line: index }),
+            // A backdated line would make "cash at the window start" ambiguous.
+            Some(last) if date < *last => return Err(PnlError::DateOrder { line: index }),
+            Some(last) => *last = date,
+            None if !opening => return Err(PnlError::NoOpening { line: index }),
+            None => {
+                latest.insert(session, date);
+            }
+        }
+        each(line, session, kind, date)?;
+    }
+    if !latest.contains_key(&active) {
+        return Err(PnlError::NoActiveSession);
+    }
+    // The lowest such session, so one ledger always gives the same error.
+    let outside = replayed
+        .pools
+        .iter()
+        .filter(|(k, p)| p.qty() > 0 && k.session != active)
+        .map(|(k, _)| k.session)
+        .min();
+    outside.map_or(Ok(replayed), |s| Err(PnlError::OpenOutsideActive(s)))
+}
+
 /// Computes every session's day and week figures. `lines` is the whole ledger in id order,
 /// `today` the IST date from the `Clock`. `mark` gives a symbol's usable price: `None` when it is
 /// missing or stale. It is asked only for pools that hold shares.
@@ -169,42 +217,15 @@ pub fn session_figures(
     active: PaperSessionId,
     mark: impl Fn(&str) -> Option<Decimal>,
 ) -> Result<Sessions, PnlError> {
-    let replayed = replay_pools(lines.iter().copied(), today)?;
     let monday = today
         .checked_sub_days(Days::new(today.weekday().num_days_from_monday().into()))
         .ok_or(PnlError::Calendar)?;
-    // Each session's figures and the date of its latest line.
-    let mut seen: BTreeMap<PaperSessionId, (SessionFigures, NaiveDate)> = BTreeMap::new();
-    for (index, line) in lines.iter().enumerate() {
-        // Replay has accepted every line, so none of these three can fail here.
-        let bad = |fault| ReplayError { line: index, fault };
-        let session =
-            PaperSessionId::new(line.session).ok_or_else(|| bad(LineFault::BadSession))?;
-        let kind = LedgerKind::parse(line.kind).ok_or_else(|| bad(LineFault::UnknownKind))?;
-        let date = date_of(line.ts_ist_rfc3339, today).map_err(bad)?;
-        let opening = kind == LedgerKind::Opening;
-        if seen.contains_key(&session) {
-            if opening {
-                return Err(PnlError::SecondOpening { line: index });
-            }
-        } else if !opening {
-            return Err(PnlError::NoOpening { line: index });
-        }
-        let (figures, latest) = seen
-            .entry(session)
-            .or_insert((SessionFigures::default(), date));
-        // A backdated line would make "cash at the window start" ambiguous.
-        if date < *latest {
-            return Err(PnlError::DateOrder { line: index });
-        }
-        *latest = date;
+    let mut by_session: BTreeMap<PaperSessionId, SessionFigures> = BTreeMap::new();
+    let replayed = checked_sessions(lines, today, active, |line, session, kind, date| {
+        let figures = by_session.entry(session).or_default();
         figures.day.line(kind, line.amount, date, today)?;
-        figures.week.line(kind, line.amount, date, monday)?;
-    }
-    let mut by_session: BTreeMap<_, _> = seen.into_iter().map(|(id, (f, _))| (id, f)).collect();
-    if !by_session.contains_key(&active) {
-        return Err(PnlError::NoActiveSession);
-    }
+        figures.week.line(kind, line.amount, date, monday)
+    })?;
     for s in &replayed.sales {
         // Every sale's session has lines, so the entry exists.
         let f = by_session.entry(s.key.session).or_default();
@@ -214,11 +235,8 @@ pub fn session_figures(
     }
     let mut held: Vec<_> = replayed.pools.iter().filter(|(_, p)| p.qty() > 0).collect();
     // A fixed order, so one ledger with several bad pools always gives the same error.
-    held.sort_by_key(|(k, _)| (k.session, k.symbol.as_str(), k.product.as_str()));
+    held.sort_by_key(|(k, _)| (k.symbol.as_str(), k.product.as_str()));
     for (key, pool) in held {
-        if key.session != active {
-            return Err(PnlError::OpenOutsideActive(key.session));
-        }
         let loss = pool.open_loss(mark(&key.symbol).ok_or(PnlError::MissingMark)?)?;
         let f = by_session.entry(key.session).or_default();
         f.day.holding(loss)?;
