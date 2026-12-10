@@ -913,6 +913,17 @@ mod tests {
         }
     }
 
+    /// The seed sets the last date seen: today's restored MIS, still open at the first clock
+    /// call of the next IST date, is carried, queued before the square-off time and overdue.
+    #[tokio::test]
+    async fn todays_restored_mis_is_carried_on_the_next_date() {
+        let (r, _, _) = restored_rig(&[("ABC", Product::Mis, 5, 0)]).await;
+        r.clock.set(at(10, 0, 0) + chrono::Duration::days(1));
+        let run = r.ex.on_clock().await.square_off;
+        assert_eq!(run.queued, [(run.queued[0].0, "ABC".to_owned(), 5)]);
+        assert!(run.overdue, "{run:?}");
+    }
+
     async fn tick_at(r: &Rig, price: &str, vol: u64, s: u32) -> TickOutcome {
         let t = tick(price, vol, s);
         r.clock.set(t.at);
