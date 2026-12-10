@@ -157,11 +157,7 @@ fn run_assembler_hashes_params_text_and_refuses_a_blank_or_repeated_key() {
     // Never last-one-wins, whether or not the two values agree.
     for second in ["2", "1"] {
         let twice = set(&[("k", "1"), ("a", "0"), ("k", second)]);
-        assert_refused(
-            std::slice::from_ref(&twice),
-            "k",
-            ParamRule::DuplicateKey,
-        );
+        assert_refused(std::slice::from_ref(&twice), "k", ParamRule::DuplicateKey);
         assert_refused(&[set(&[("k", "1")]), twice], "k", ParamRule::DuplicateKey);
     }
 }
