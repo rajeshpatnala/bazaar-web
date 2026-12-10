@@ -7348,7 +7348,7 @@ class FewerReviewRoundsTests(Base):
         kit = self.kitmod()
         kit.open_pr_lookup = lambda b: (True, 7)
         self.r.write(".agents/reviews/F1/pr-7/code-review.md", "Verdict: REQUEST CHANGES\n")
-        self.r.write(f".agents/reviews/F1/pr-7/{kit.APPROVAL_FILE}", f"Commit: {head}\n")
+        self.r.write(f".agents/reviews/F1/pr-7/{kit.APPROVAL_FILE}", f"Verdict: REQUEST CHANGES\nCommit: {head}\n")
         self.assertFalse(kit.has_had_review("F1", self.B), "neither is a reviewer's report on a commit")
         why = " ".join(kit.required_reviews("feat", [(340, 0, "src/lib.rs")], live="yes")[1])
         self.assertIn("over the 300-line slice cap", why)
