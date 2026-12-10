@@ -135,8 +135,14 @@ async fn instrument_cli_exit_codes() {
     let mut bad = good();
     bad.extend_from_slice(b"9,9,A,A,0,,0,0.05,0,EQ,NSE,NSE\n");
     refused_at(&data, Fixed(Ok(bad)), 7, "validate").await;
-    // A clock behind the latest import: the store refuses.
-    refused_at(&data, Fixed(Ok(good())), 5, "store").await;
+    // The same IST day again, then a clock behind the latest import: each named.
+    for (day, cause) in [(6, "already refreshed"), (5, "older")] {
+        refused_at(&data, Fixed(Ok(good())), day, "store").await;
+        let failure = run_refresh(&data, &Fixed(Ok(good())), day)
+            .await
+            .unwrap_err();
+        assert!(failure.to_string().contains(cause), "{failure}");
+    }
 
     // The binary exits 1 and names the step. An empty config dir means it can reach nothing.
     let empty_config = tmp.path().join("config");
@@ -213,22 +219,55 @@ async fn ac91_store_failure_on_a_late_row_changes_no_table_and_no_snapshot() {
     refused_at(data, Fixed(Ok(good())), 7, "store").await;
 }
 
+/// The real store: the master is replaced, and earlier snapshots keep what left it.
 #[tokio::test]
-async fn ac92_two_refreshes_on_one_day_keep_both_snapshot_files() {
+async fn ac92_delisted_symbol_leaves_the_master_and_stays_in_earlier_snapshots() {
     let tmp = tempfile::tempdir().unwrap();
-    let first = run_refresh(tmp.path(), &Fixed(Ok(good())), 6)
+    let data = tmp.path();
+    let first = run_refresh(data, &Fixed(Ok(good())), 6).await.unwrap();
+    let second = run_refresh(data, &Fixed(Ok(good())), 7).await.unwrap();
+    let earlier: Vec<String> = tables(data)
         .await
-        .unwrap();
-    let changed = String::from_utf8(good())
+        .into_iter()
+        .filter(|r| r.starts_with("snapshot|"))
+        .collect();
+    assert_eq!(earlier.len(), 10);
+
+    // The future's lot changes and TESTGB is gone.
+    let changed: String = String::from_utf8(good())
         .unwrap()
-        .replace(",50,FUT,", ",75,FUT,")
-        .into_bytes();
-    let second = run_refresh(tmp.path(), &Fixed(Ok(changed.clone())), 6)
+        .lines()
+        .filter(|l| !l.contains("TESTGB"))
+        .map(|l| l.replace(",50,FUT,", ",75,FUT,") + "\n")
+        .collect();
+    let changed = changed.into_bytes();
+    refused_at(data, Fixed(Ok(changed.clone())), 7, "store").await;
+    let third = run_refresh(data, &Fixed(Ok(changed.clone())), 8)
         .await
         .unwrap();
-    assert_ne!(first.snapshot, second.snapshot);
+
+    let now = tables(data).await;
+    let master: Vec<&String> = now.iter().filter(|r| r.starts_with("master|")).collect();
+    assert_eq!(master.len(), 4, "{master:?}");
+    assert!(!master.iter().any(|r| r.contains("|TESTGB|")), "{master:?}");
+    assert!(
+        master
+            .iter()
+            .any(|r| r.contains("|TESTU25JANFUT|") && r.ends_with("|75|2031-01-08")),
+        "{master:?}"
+    );
+    // Both earlier days read back row for row, TESTGB and the old lot included.
+    for row in &earlier {
+        assert!(now.contains(row), "lost {row}");
+    }
+    assert!(
+        earlier
+            .iter()
+            .any(|r| r.starts_with("snapshot|2031-01-06|NSE|TESTGB|"))
+    );
     assert_eq!(std::fs::read(first.snapshot).unwrap(), good());
-    assert_eq!(std::fs::read(second.snapshot).unwrap(), changed);
+    assert_eq!(std::fs::read(second.snapshot).unwrap(), good());
+    assert_eq!(std::fs::read(third.snapshot).unwrap(), changed);
 }
 
 fn shipped_kite() -> KiteSection {

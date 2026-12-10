@@ -1,6 +1,7 @@
 //! LIVE slice 9 acceptance tests (AC-91, AC-92): download, check, then replace the master.
 //! Mock servers on 127.0.0.1 and temp dirs only. Wire in from `kite/mod.rs`:
 //! `#[cfg(test)] #[path = "tests/instrument_refresh.rs"] mod instrument_refresh_acceptance;`
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ const GOOD: &[u8] = include_bytes!("../../../../../fixtures/data/instruments_goo
 const GOOD_GZ: &[u8] = include_bytes!("../../../../../fixtures/data/instruments_good.csv.gz");
 const CUT_GZ: &[u8] = include_bytes!("../../../../../fixtures/data/instruments_cut_trailer.csv.gz");
 const BAD_CRC_GZ: &[u8] = include_bytes!("../../../../../fixtures/data/instruments_bad_crc.csv.gz");
+const BAD_LEN_GZ: &[u8] =
+    include_bytes!("../../../../../fixtures/data/instruments_bad_length.csv.gz");
 /// About 1 KiB that unpacks to about 1 MiB.
 const BOMB_GZ: &[u8] = include_bytes!("../../../../../fixtures/data/instruments_bomb.csv.gz");
 
@@ -227,15 +230,21 @@ fn with_row(row: &str) -> Vec<u8> {
     body
 }
 
-fn reasons(error: RefreshError) -> Vec<(RejectReason, u64)> {
+/// Data rows are numbered from 1, header not counted: a row appended to GOOD is row 6.
+fn assert_row_refused(error: RefreshError, row: u64, reason: RejectReason) {
+    let text = error.to_string();
+    assert!(text.contains(&format!("row {row}")), "{text}");
     match error {
-        RefreshError::InvalidRows(report) => report.reasons,
-        other => panic!("expected InvalidRows, got {other:?}"),
+        RefreshError::InvalidRow {
+            row: got_row,
+            reason: got_reason,
+        } => assert_eq!((got_row, got_reason), (row, reason)),
+        other => panic!("expected InvalidRow, got {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn ac91_good_download_replaces_the_master_with_every_row() {
+async fn ac91_plain_csv_download_replaces_the_master_with_every_row() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::default();
     let server = MockServer::start().await;
@@ -282,13 +291,23 @@ async fn instrument_refresh_keeps_old_master_on_bad_file() {
             "9,9,A,A,0,2031-13-40,0,0.05,1,FUT,NFO-FUT,NFO\n",
             RejectReason::MalformedDate,
         ),
+        (
+            "1001,4,TESTEQ,TEST EQUITY,0,,0,0.05,1,EQ,NSE,NSE\n",
+            RejectReason::Duplicate,
+        ),
         // The last row cut with no newline: the valid prefix must not be written.
         ("9,9,A,A,0,,0,0.05,1,EQ,NSE,NS", RejectReason::Truncated),
     ];
     for (row, reason) in bad_rows {
         let error = seeded.refused_reply(ok(&with_row(row))).await;
-        assert_eq!(reasons(error), vec![(reason, 1)], "{row}");
+        assert_row_refused(error, 6, reason);
     }
+
+    // A bad row ahead of the good ones is named by its own number.
+    let text = std::str::from_utf8(GOOD).unwrap();
+    let first_bad = text.replacen('\n', "\n9,9,A,A,0,,0,0.05,0,EQ,NSE,NSE\n", 1);
+    let error = seeded.refused_reply(ok(first_bad.as_bytes())).await;
+    assert_row_refused(error, 1, RejectReason::NonPositiveLot);
 
     let error = seeded
         .refused_reply(ok(b"instrument_token,name\n1,x\n"))
@@ -328,7 +347,7 @@ async fn ac91_control_character_in_symbol_keeps_old_master() {
     let seeded = Seeded::new().await;
     let body = with_row("9,9,AB\u{1b}CD,A,0,,0,0.05,1,EQ,NSE,NSE\n");
     let error = seeded.refused_reply(ok(&body)).await;
-    assert_eq!(reasons(error), vec![(RejectReason::ControlCharacter, 1)]);
+    assert_row_refused(error, 6, RejectReason::ControlCharacter);
 }
 
 #[tokio::test]
@@ -336,7 +355,7 @@ async fn ac91_newline_inside_name_keeps_old_master() {
     let seeded = Seeded::new().await;
     let body = with_row("9,9,A,\"AB\nCD\",0,,0,0.05,1,EQ,NSE,NSE\n");
     let error = seeded.refused_reply(ok(&body)).await;
-    assert_eq!(reasons(error), vec![(RejectReason::ControlCharacter, 1)]);
+    assert_row_refused(error, 6, RejectReason::ControlCharacter);
 }
 
 #[tokio::test]
@@ -484,7 +503,10 @@ async fn ac91_unterminated_quote_is_stopped_by_the_cap_or_refused_as_invalid() {
     );
 
     let error = seeded.refused_reply(ok(&body)).await;
-    assert!(matches!(error, RefreshError::InvalidRows(_)), "{error:?}");
+    assert!(
+        matches!(error, RefreshError::InvalidRow { row: 6, .. }),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -508,9 +530,9 @@ async fn ac91_gzip_download_is_unpacked_and_accepted() {
 #[tokio::test]
 async fn ac91_cut_or_corrupt_gzip_keeps_old_master() {
     let seeded = Seeded::new().await;
-    for body in [CUT_GZ, BAD_CRC_GZ] {
+    for body in [CUT_GZ, BAD_CRC_GZ, BAD_LEN_GZ] {
         let error = seeded.refused_reply(ok(body)).await;
-        assert!(matches!(error, RefreshError::Gzip), "{error:?}");
+        assert!(matches!(error, RefreshError::PartialDownload), "{error:?}");
     }
 }
 
@@ -578,13 +600,14 @@ async fn ac92_snapshot_failure_names_the_snapshot_and_keeps_old_master() {
     assert_eq!(std::fs::read(&not_a_dir).unwrap(), b"in the way");
 }
 
+/// Day 6, day 7, day 7 again (refused), day 8 with a changed lot and a removed symbol.
 #[tokio::test]
 async fn instrument_refresh_keeps_dated_snapshots() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("snapshots");
     let repo = Repo::default();
     let text = std::str::from_utf8(GOOD).unwrap();
-    // Third file: the future's lot changes and the last symbol is gone.
+    // The future's lot changes and the last symbol is gone.
     let changed: String = text
         .lines()
         .filter(|l| !l.contains("TESTGB"))
@@ -593,7 +616,30 @@ async fn instrument_refresh_keeps_dated_snapshots() {
     assert_eq!(rows(changed.as_bytes()).len(), 4);
 
     let mut made: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    for (day, body) in [(6, GOOD), (7, GOOD), (7, changed.as_bytes())] {
+    for (day, body) in [(6, GOOD), (7, GOOD), (8, changed.as_bytes())] {
+        if day == 8 {
+            // A second run on the 7th, with different content, writes nothing.
+            let server = serve(ok(changed.as_bytes())).await;
+            let (writes, before) = (repo.writes(), files(&dir));
+            for hour in [10, 15] {
+                let error = refresh_with(
+                    &config(&server.uri()),
+                    &repo,
+                    &dir,
+                    &at(7, hour),
+                    &ParseLimits::default(),
+                )
+                .await
+                .unwrap_err();
+                assert!(error.to_string().contains("already refreshed"), "{error}");
+                assert!(
+                    matches!(error, RefreshError::AlreadyRefreshed { on } if on == date(7)),
+                    "{error:?}"
+                );
+                assert_eq!(repo.writes(), writes);
+                assert_eq!(files(&dir), before);
+            }
+        }
         let server = serve(ok(body)).await;
         let summary = refresh_with(
             &config(&server.uri()),
@@ -608,6 +654,7 @@ async fn instrument_refresh_keeps_dated_snapshots() {
         let file = summary.snapshot.file_name().unwrap().to_str().unwrap();
         assert!(file.contains(&format!("2031-01-0{day}")), "{file}");
         assert_eq!(summary.snapshot.parent(), Some(dir.as_path()));
+        assert_eq!(repo.writes().last(), Some(&(rows(body), date(day))));
         made.push((summary.snapshot, body.to_vec()));
         // Every earlier snapshot is still there, byte for byte.
         let mut expected = made.clone();
@@ -617,28 +664,46 @@ async fn instrument_refresh_keeps_dated_snapshots() {
 }
 
 #[tokio::test]
-async fn ac92_two_refreshes_at_the_same_instant_keep_both_snapshots() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("snapshots");
-    let repo = Repo::default();
+async fn ac92_clock_date_older_than_the_latest_import_is_refused_by_name() {
+    let seeded = Seeded::new().await;
     let server = serve(ok(GOOD)).await;
-    let mut paths = Vec::new();
-    for _ in 0..3 {
-        let summary = refresh_with(
-            &config(&server.uri()),
-            &repo,
-            &dir,
-            &at(6, 10),
-            &ParseLimits::default(),
-        )
-        .await
-        .unwrap();
-        paths.push(summary.snapshot);
-    }
-    paths.sort();
-    paths.dedup();
-    assert_eq!(paths.len(), 3);
-    assert_eq!(files(&dir).len(), 3);
+    let (writes, before) = (seeded.repo.writes(), files(&seeded.dir()));
+    let error = refresh_with(
+        &config(&server.uri()),
+        &seeded.repo,
+        &seeded.dir(),
+        &at(5, 10),
+        &ParseLimits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("older"), "{error}");
+    assert!(
+        matches!(error, RefreshError::OlderThanLatest { latest } if latest == date(6)),
+        "{error:?}"
+    );
+    assert_eq!(seeded.repo.writes(), writes);
+    assert_eq!(files(&seeded.dir()), before);
+}
+
+/// Index rows are dropped by their segment before validation, so lot 0 and tick 0 refuse nothing.
+#[tokio::test]
+async fn ac91_index_row_is_counted_not_stored_and_does_not_refuse_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::default();
+    let body = with_row("9,9,TEST INDEX,TEST INDEX,0,,0,0,0,EQ,INDICES,NSE\n");
+    let server = serve(ok(&body)).await;
+    let summary = refresh_with(
+        &config(&server.uri()),
+        &repo,
+        &tmp.path().join("snapshots"),
+        &at(6, 10),
+        &ParseLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((summary.written, summary.index_rows), (5, 1));
+    assert_eq!(repo.writes(), vec![(rows(GOOD), date(6))]);
 }
 
 /// 02:00 IST on the 7th is still the 6th in UTC; 2031 is not today's wall clock.
