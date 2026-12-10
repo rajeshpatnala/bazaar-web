@@ -162,19 +162,95 @@ pub fn parse_params<P: ParamSet>(id: &str, table: &toml::Table) -> Result<P, Par
     Ok(p)
 }
 
-/// Provenance hash of a whole `[strategy.<id>]` table except `enabled`: params, regime cells and
-/// penalty weight all change behaviour. SHA-256 of the canonical TOML (keys sorted, since
-/// `toml::Table` is a sorted map), hex.
+/// The canonical text of a whole `[strategy.<id>]` table except `enabled` (AC-56b): ONE line of
+/// inline TOML with keys sorted (`toml::Table` is a sorted map), e.g. `{ a = 1, b = { c = "x" } }`.
+/// Strings are basic strings with every control character escaped (`\n`, `\u001B`, ...), never
+/// the raw multi-line form `toml` would pick, so the text holds no control character and two
+/// tables that differ only in a line break never share a text. It is the run record's
+/// `params_text` and exactly what [`params_hash`] hashes.
 ///
 /// # Errors
-/// `Parse` when the table cannot be serialised (never silently hashed as empty).
-pub fn params_hash(id: &str, table: &toml::Table) -> Result<String, ParamError> {
-    let mut t = table.clone();
-    t.remove("enabled");
-    let text = toml::to_string(&t).map_err(|e| ParamError::Parse {
-        id: id.to_owned(),
-        reason: e.to_string(),
+/// `Parse` when a value cannot be rendered (never silently rendered as empty).
+pub fn canonical_params_text(id: &str, table: &toml::Table) -> Result<String, ParamError> {
+    let mut out = String::new();
+    write_table(&mut out, table.iter().filter(|(k, _)| k.as_str() != "enabled")).map_err(|_| {
+        ParamError::Parse {
+            id: id.to_owned(),
+            reason: "a value cannot be rendered as TOML".to_owned(),
+        }
     })?;
+    Ok(out)
+}
+
+fn write_table<'a>(
+    out: &mut String,
+    entries: impl Iterator<Item = (&'a String, &'a toml::Value)>,
+) -> std::fmt::Result {
+    let mut empty = true;
+    for (key, value) in entries {
+        out.push_str(if empty { "{ " } else { ", " });
+        empty = false;
+        let bare = !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if bare {
+            out.push_str(key);
+        } else {
+            write_string(out, key)?;
+        }
+        out.push_str(" = ");
+        write_value(out, value)?;
+    }
+    out.push_str(if empty { "{}" } else { " }" });
+    Ok(())
+}
+
+fn write_string(out: &mut String, s: &str) -> std::fmt::Result {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => write!(out, "\\u{:04X}", u32::from(c))?,
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Ok(())
+}
+
+fn write_value(out: &mut String, value: &toml::Value) -> std::fmt::Result {
+    match value {
+        toml::Value::String(s) => write_string(out, s),
+        toml::Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_value(out, item)?;
+            }
+            out.push(']');
+            Ok(())
+        }
+        toml::Value::Table(t) => write_table(out, t.iter()),
+        // Numbers, booleans and datetimes: one token, no string content.
+        other => write!(out, "{other}"),
+    }
+}
+
+/// Provenance hash of a whole `[strategy.<id>]` table except `enabled`: params, regime cells and
+/// penalty weight all change behaviour. Hex SHA-256 of [`canonical_params_text`] (one code path),
+/// so a run record's `params_sha256` equals the live `Signal.params_hash`.
+///
+/// # Errors
+/// As [`canonical_params_text`] (never silently hashed as empty).
+pub fn params_hash(id: &str, table: &toml::Table) -> Result<String, ParamError> {
+    let text = canonical_params_text(id, table)?;
     Ok(Sha256::digest(text.as_bytes())
         .iter()
         .fold(String::new(), |mut acc, b| {
@@ -308,6 +384,27 @@ weak_cells = ["up:high"]
         assert_ne!(h("penalty_weight = 0.5"), h("penalty_weight = 0.4"));
         assert_eq!(h("enabled = true\nx = 1"), h("enabled = false\nx = 1"));
         assert_eq!(h("a = 1").len(), 64);
+    }
+
+    #[test]
+    fn canonical_params_text_is_one_sorted_inline_table() {
+        let t = tbl(concat!(
+            "enabled = true\nz = 1.5\na = [1, 2]\n\"odd key\" = \"q\\\"\\\\\\u0007\"\n",
+            "[cells]\nb = { c = \"x\\ny\" }\n"
+        ));
+        assert_eq!(
+            canonical_params_text("d", &t).unwrap(),
+            r#"{ a = [1, 2], cells = { b = { c = "x\ny" } }, "odd key" = "q\"\\\u0007", z = 1.5 }"#
+        );
+        assert_eq!(canonical_params_text("d", &tbl("enabled = true")).unwrap(), "{}");
+        let text = canonical_params_text("d", &t).unwrap();
+        let hex = Sha256::digest(text.as_bytes())
+            .iter()
+            .fold(String::new(), |mut acc, b| {
+                let _ = write!(acc, "{b:02x}");
+                acc
+            });
+        assert_eq!(params_hash("d", &t).unwrap(), hex);
     }
 
     #[test]
