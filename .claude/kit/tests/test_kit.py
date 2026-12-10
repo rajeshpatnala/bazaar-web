@@ -5554,7 +5554,13 @@ class AuditGateTests(GuardBase):
         self.r.write("src/review_fix.rs", "pub fn f() {}\n")
         self.r.commit("fix: review")
         self.r.git("switch", "-q", "develop")
-        self.assertRegex(self.early_line(final), rf"FAIL .*still carries {draft}")
+        from unittest import mock
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)) as lookup:  # only the --after note refuses
+            ((_, ok, why),) = k.early_checks(final)
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {draft}", why)
+        lookup.assert_not_called()
 
     def test_merge_check_refuses_same_slice_branch_with_open_pr(self):  # CR-296-1, SEC-296-2
         part1, part2 = "feat/F1-s3-part1", "feat/F1-s3-part2"
