@@ -210,6 +210,15 @@ impl<'a> GatePolicy<'a> {
                 "run limits differ from the gate config".into(),
             ));
         }
+        // Not a silent zero-trade run.
+        let approximate = Tri::Known(bazaar_risk::rules::inputs::CostBasis::Approximate);
+        let mode = cfg.mode();
+        if env.evidence.cost_basis == approximate && mode != bazaar_core::mode::ExecutionMode::Paper
+        {
+            return Err(BacktestError::Invalid(format!(
+                "approximate costs count for paper only: the gate config's mode is {mode:?}"
+            )));
+        }
         Ok(Self {
             spec,
             cfg,
