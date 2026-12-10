@@ -151,7 +151,7 @@ async fn quotes_send_only_the_token_passed_per_call() {
     let later = now() + TimeDelta::hours(1);
     quotes.quotes(&token("FIRST", later), &["INFY"]).await;
     let second = token("SECOND", later);
-    assert!(quotes.with_token(&second).quote("INFY").await.is_err());
+    assert!(quotes.quotes(&second, &["INFY"]).await[0].is_err());
     // An expired token sends nothing, whatever was sent before.
     quotes.quotes(&token("OLD", now()), &["INFY"]).await;
     let sent: Vec<_> = server
@@ -183,7 +183,7 @@ async fn trace_logs_carry_no_key_token_url_or_body() {
             .await;
         let token = token("TOKEN-zzz222", now() + TimeDelta::hours(1));
         let quotes = quotes_at(server.uri());
-        assert!(quotes.with_token(&token).quote("INFY").await.is_err());
+        assert!(quotes.quotes(&token, &["INFY"]).await[0].is_err());
     }
     let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("kite quotes unknown"), "nothing captured");

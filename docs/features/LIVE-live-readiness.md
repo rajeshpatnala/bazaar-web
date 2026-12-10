@@ -15,7 +15,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
 - Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
-  through its own rate-limited queue; `with_token` gives a `QuoteSource` for one read, so no token is kept. A missing
+  through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
   price or exchange time, an old or missing last trade, or a failed read, is unknown;
   a missing or non-positive circuit limit is `None`. Nothing calls it yet (the gate wiring is slice 18:
   `err_quote_reaches_gate_as_unknown_and_names_g15`). Config key: `[kite] quote_per_sec` (unverified until O13).
@@ -25,8 +25,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
-- SEC-319-1: a test that a quote read after logout sends nothing: defer: slice 18 (with the wiring that reads the
-  token from the login on each call).
+- SEC-319-1: the `QuoteSource` that reads the token from the login, and a test that a read after logout sends nothing:
+  `defer: slice 18a (quote_source_reads_current_login_token, quote_read_after_logout_sends_nothing)`
 - RISK-307-1: `complete` runs in a spawned task so a client disconnect cannot cancel it: defer: slice 7
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).

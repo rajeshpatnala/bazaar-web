@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use bazaar_core::clock::Clock;
 use bazaar_core::config::KiteSection;
-use bazaar_core::ports::{QuoteSnapshot, QuoteSource, SourceError};
+use bazaar_core::ports::{QuoteSnapshot, SourceError};
 use bazaar_core::secret::{AccessToken, Secret};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, TimeZone};
 use chrono_tz::{Asia::Kolkata, Tz};
@@ -89,16 +89,6 @@ impl KiteQuotes {
         }
     }
 
-    /// A [`QuoteSource`] for one read with this token. Build it for each read from the
-    /// current login; never keep it.
-    #[must_use]
-    pub fn with_token<'a>(&'a self, token: &'a AccessToken) -> KiteQuotesRead<'a> {
-        KiteQuotesRead {
-            quotes: self,
-            token,
-        }
-    }
-
     /// One result per symbol (plain NSE symbols), in the order given. A symbol that cannot be
     /// sent as one instrument is unknown and is not sent.
     pub async fn quotes(
@@ -151,26 +141,6 @@ impl KiteQuotes {
         tokio::time::timeout(self.deadline, call)
             .await
             .unwrap_or(Err(KiteError::Timeout))
-    }
-}
-
-/// [`KiteQuotes`] with a borrowed token, from [`KiteQuotes::with_token`].
-pub struct KiteQuotesRead<'a> {
-    quotes: &'a KiteQuotes,
-    token: &'a AccessToken,
-}
-
-/// Shows nothing, like [`KiteQuotes`].
-impl std::fmt::Debug for KiteQuotesRead<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KiteQuotesRead").finish_non_exhaustive()
-    }
-}
-
-impl QuoteSource for KiteQuotesRead<'_> {
-    async fn quote(&self, symbol: &str) -> Result<QuoteSnapshot, SourceError> {
-        let mut results = self.quotes.quotes(self.token, &[symbol]).await;
-        results.pop().unwrap_or(Err(SourceError::Unavailable))
     }
 }
 

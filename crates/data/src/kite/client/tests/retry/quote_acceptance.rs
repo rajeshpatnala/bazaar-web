@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::{QuoteSnapshot, QuoteSource, SourceError};
+use bazaar_core::ports::{QuoteSnapshot, SourceError};
 use bazaar_core::secret::AccessToken;
 use chrono::{DateTime, TimeZone};
 use chrono_tz::{Asia::Kolkata, Tz};
@@ -52,7 +52,7 @@ struct Source {
 
 impl Source {
     async fn quote(&self, symbol: &str) -> Result<QuoteSnapshot, SourceError> {
-        self.inner.with_token(&self.token).quote(symbol).await
+        self.quotes(&[symbol]).await.pop().unwrap()
     }
 
     async fn quotes(&self, symbols: &[&str]) -> Vec<Result<QuoteSnapshot, SourceError>> {
@@ -62,8 +62,7 @@ impl Source {
 
 impl std::fmt::Debug for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let one_read = self.inner.with_token(&self.token);
-        write!(f, "{:?} {one_read:?}", self.inner)
+        write!(f, "{:?}", self.inner)
     }
 }
 
