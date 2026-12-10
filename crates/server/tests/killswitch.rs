@@ -519,6 +519,7 @@ async fn kill_switch_reply_lost_is_unknown_not_nothing_done() {
         let v = body_json(res).await;
         assert_eq!(v["type"], "urn:bazaar:problem:internal", "{path}: {v}");
         assert!(!v.to_string().contains("Nothing was done"), "{path}: {v}");
+        assert!(!v.to_string().contains(PHRASE), "{path}: {v}");
         // The next request is never taken, so it can still say that nothing was done.
         let next = r.post(path, &body).await;
         assert_eq!(next.status(), 503, "{path}");
