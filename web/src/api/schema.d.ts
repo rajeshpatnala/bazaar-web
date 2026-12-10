@@ -112,7 +112,7 @@ export interface paths {
         /**
          * Engage the kill switch. Already engaged writes no second row. A failed write is 503, but the
          *     in-process latch stays set, so orders are still refused; the 503 body says so, and the GET
-         *     shows `engaged: true, latched: true` (stored OR latched).
+         *     shows `engaged: true, latched: true` (stored OR latched). A 500 means the result is unknown.
          */
         post: operations["engage"];
         delete?: never;
@@ -132,7 +132,8 @@ export interface paths {
         put?: never;
         /**
          * Release with the typed phrase and the dialog's `engage_count`: bad body 422, wrong phrase 403,
-         *     stale count 409; a refusal or failed audit write (503) leaves the switch engaged.
+         *     stale count 409; a refusal or failed audit write (503) leaves the switch engaged. A 500 means
+         *     the result is unknown.
          */
         post: operations["release"];
         delete?: never;
@@ -561,6 +562,14 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -617,6 +626,14 @@ export interface operations {
                 };
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -4,7 +4,13 @@
 
 mod common;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+};
 
 use axum::{
     body::Body,
@@ -13,6 +19,7 @@ use axum::{
 use bazaar_cli::compose::{Ports, UnknownCost, build_pipeline, open_store};
 use bazaar_core::{
     calendar::MarketCalendar,
+    clock::Clock,
     config::{CalendarConfig, load},
     ports::KillSwitchRepo,
     testutil::FakeClock,
@@ -24,7 +31,8 @@ use bazaar_server::{
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
 use bazaar_store::SqliteStore;
-use chrono::TimeZone;
+use chrono::{DateTime, TimeZone};
+use chrono_tz::Tz;
 use common::{HOST, ORIGIN, TestApp, body_json};
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
@@ -114,9 +122,16 @@ async fn rig_with(fixed: Option<KillSwitchReading>) -> Rig {
 async fn rig_port(
     port: impl FnOnce(SqliteStore, PipelineHandle) -> Arc<dyn KillSwitchRead>,
 ) -> Rig {
+    rig_clock(|clock| Arc::new(clock), port).await
+}
+
+async fn rig_clock(
+    clock: impl FnOnce(FakeClock) -> Arc<dyn Clock>,
+    port: impl FnOnce(SqliteStore, PipelineHandle) -> Arc<dyn KillSwitchRead>,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
-    let clock = Arc::new(FakeClock::at(
+    let clock = clock(FakeClock::at(
         chrono_tz::Asia::Kolkata
             .with_ymd_and_hms(2026, 11, 19, 11, 0, 0)
             .unwrap(),
@@ -472,4 +487,44 @@ fn routes_use_the_pipeline_handle_not_the_repo_and_never_log_the_reason() {
     assert!(!prod.contains("KillSwitchRepo") && !prod.contains("bazaar_store"));
     // SEC-208-1 (slice 43a): the reason value is no longer logged, so it is not escaped for a log.
     assert!(!prod.contains("escape_control(&body.reason)"));
+}
+
+/// A clock that kills whoever reads it once armed: the pipeline task dies holding the command.
+struct DiesOnRead(FakeClock, Arc<AtomicBool>);
+impl Clock for DiesOnRead {
+    fn now_ist(&self) -> DateTime<Tz> {
+        assert!(!self.1.load(SeqCst), "armed: the pipeline task dies here");
+        self.0.now_ist()
+    }
+}
+
+/// AC-436: the pipeline took the engage or release and died, so the effect is unknown.
+#[tokio::test]
+async fn kill_switch_reply_lost_is_unknown_not_nothing_done() {
+    for path in [ENGAGE, RELEASE] {
+        let armed = Arc::new(AtomicBool::new(false));
+        let flag = armed.clone();
+        let r = rig_clock(
+            |clock| Arc::new(DiesOnRead(clock, flag)),
+            |store, _| Arc::new(StoreRead(store)),
+        )
+        .await;
+        let body = if path == ENGAGE {
+            r#"{"reason":"x"}"#.to_owned()
+        } else {
+            assert_eq!(r.post(ENGAGE, r#"{"reason":"x"}"#).await.status(), 200);
+            let count = r.get().await["engage_count"].clone();
+            serde_json::json!({ "phrase": PHRASE, "engage_count": count }).to_string()
+        };
+        armed.store(true, SeqCst);
+        let res = r.post(path, &body).await;
+        assert_eq!(res.status(), 500, "{path}");
+        let v = body_json(res).await;
+        assert_eq!(v["type"], "urn:bazaar:problem:internal", "{path}: {v}");
+        assert!(!v.to_string().contains("Nothing was done"), "{path}: {v}");
+        // The next request is never taken, so it can still say that nothing was done.
+        let next = r.post(path, &body).await;
+        assert_eq!(next.status(), 503, "{path}");
+        assert_eq!(body_json(next).await["code"], "pipeline_stopped", "{path}");
+    }
 }
