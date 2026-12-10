@@ -23,24 +23,18 @@ const LOGGED_IN: &str = "Kite login complete. You can close this tab and go back
 const EXPIRED: &str = "Login required: this Kite session has already expired. \
 Start the Kite login again from Bazaar.";
 
-/// What Kite's redirect must carry; its other parameters are ignored.
+/// What Kite's redirect must carry; its other parameters are ignored. No `Debug`: never logged.
 #[derive(Deserialize)]
-pub struct CallbackQuery {
+pub(crate) struct CallbackQuery {
     request_token: String,
     state: String,
-}
-
-impl std::fmt::Debug for CallbackQuery {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CallbackQuery").finish_non_exhaustive()
-    }
 }
 
 /// `GET /api/v1/kite/callback` (public, not in the `OpenAPI` document).
 ///
 /// The exchange runs in its own task, so a browser that disconnects cannot stop it between
 /// Kite issuing the token and the token being saved.
-pub async fn callback(
+pub(crate) async fn callback(
     State(s): State<AppState>,
     query: Result<Query<CallbackQuery>, QueryRejection>,
 ) -> Result<&'static str, ApiError> {
