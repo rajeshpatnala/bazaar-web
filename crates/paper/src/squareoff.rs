@@ -124,7 +124,8 @@ impl SquareOff {
 
     /// Run once per IST date when `now` has reached the configured time (repeated while a symbol
     /// fails). On the first call of a new IST date any MIS position still open was carried over
-    /// and is overdue: it is queued at once (it fills on the first in-session tick).
+    /// and is overdue: it is queued at once (it fills on the first in-session tick). Every call
+    /// replaces a square-off that no longer closes its net (CR-305-1).
     pub fn on_clock(&mut self, now: DateTime<Tz>, book: &mut WorkingBook) -> SquareOffRun {
         let today = now.date_naive();
         let new_day = self.last_seen.is_some_and(|d| d < today);
@@ -139,74 +140,94 @@ impl SquareOff {
         }
         self.carried
             .retain(|s, n| *n == book.mis_flats(s) && open.iter().any(|(o, _)| o == s));
-        if !due && !new_day {
-            return SquareOffRun {
-                overdue: !self.carried.is_empty(),
-                ..SquareOffRun::default()
-            };
-        }
-        let is_working_mis =
-            |o: &crate::fill::WorkingOrder| o.product == Product::Mis && !o.square_off;
         let mut run = SquareOffRun {
-            cancelled: book
-                .orders
-                .iter()
-                .filter(|o| is_working_mis(o))
-                .map(|o| o.id)
-                .collect(),
             overdue: !self.carried.is_empty(),
             ..SquareOffRun::default()
         };
+        // CR-305-1, RISK-305-1: on every call, a queued square-off counts only while its side and
+        // unfilled qty still close the net. One that no longer does (flat, side flipped, qty
+        // changed) would open or add to a position if it filled: it is cancelled, and the full net
+        // of a symbol still open is queued again at once.
+        let stale = |o: &WorkingOrder| {
+            o.square_off && !open.iter().any(|(s, n)| *s == o.symbol && closes(o, *n))
+        };
+        let resend: Vec<String> = (book.orders.iter().filter(|o| stale(o)))
+            .map(|o| o.symbol.clone())
+            .collect();
+        run.cancelled = (book.orders.iter().filter(|o| stale(o)))
+            .map(|o| o.id)
+            .collect();
+        book.orders.retain(|o| !stale(o));
+        for (symbol, net) in open.iter().filter(|(s, _)| resend.contains(s)) {
+            queue(book, symbol.clone(), *net, now, &mut run);
+        }
+        if !due && !new_day {
+            return run;
+        }
+        let is_working_mis = |o: &WorkingOrder| o.product == Product::Mis && !o.square_off;
+        run.cancelled.extend(
+            book.orders
+                .iter()
+                .filter(|o| is_working_mis(o))
+                .map(|o| o.id),
+        );
         book.orders.retain(|o| !is_working_mis(o));
-        // CR-305-1: a square-off for a symbol now flat would open a position if it filled.
-        let flat_sq = |o: &WorkingOrder| o.square_off && !open.iter().any(|(s, _)| *s == o.symbol);
-        run.cancelled
-            .extend(book.orders.iter().filter(|o| flat_sq(o)).map(|o| o.id));
-        book.orders.retain(|o| !flat_sq(o));
-        for (symbol, net) in book.open_positions(Product::Mis) {
-            let side = if net > 0 { Side::Sell } else { Side::Buy };
-            // CR-305-1, RISK-305-1: already queued only if its side and unfilled qty still match
-            // the net; one that no longer does (side flipped, qty changed) would add to the
-            // position if it filled, so it is cancelled and the full net is queued again.
-            let is_sq = |o: &WorkingOrder| o.square_off && o.symbol == symbol;
-            let left = net.unsigned_abs();
-            if book.orders.iter().any(|o| {
-                is_sq(o) && o.side == side && u64::from(o.qty.saturating_sub(o.filled)) == left
-            }) {
-                continue; // already queued
+        for (symbol, net) in open {
+            // Every square-off left closes its net (above); a failed symbol is not tried twice.
+            let queued = book
+                .orders
+                .iter()
+                .any(|o| o.square_off && o.symbol == symbol);
+            if !queued && !run.failed.contains(&symbol) {
+                queue(book, symbol, net, now, &mut run);
             }
-            run.cancelled
-                .extend(book.orders.iter().filter(|o| is_sq(o)).map(|o| o.id));
-            book.orders.retain(|o| !is_sq(o));
-            let Some(spec) = book.specs.get(&symbol).cloned() else {
-                run.failed.push(symbol);
-                continue;
-            };
-            let Ok(qty) = u32::try_from(left) else {
-                run.failed.push(symbol);
-                continue;
-            };
-            let id = book.synth_id();
-            book.orders.push(WorkingOrder {
-                id,
-                symbol: symbol.clone(),
-                side,
-                qty,
-                filled: 0,
-                kind: OrderKind::Market,
-                product: Product::Mis,
-                spec,
-                accepted_at: now,
-                stale_flagged: false,
-                square_off: true,
-            });
-            run.queued.push((id, symbol, qty));
         }
         if due && run.failed.is_empty() {
             self.done_on = Some(today);
         }
         run
     }
+}
+
+/// Whether a square-off order's side and unfilled qty close the signed `net` exactly.
+fn closes(o: &WorkingOrder, net: i64) -> bool {
+    let side = if net > 0 { Side::Sell } else { Side::Buy };
+    o.side == side && u64::from(o.qty.saturating_sub(o.filled)) == net.unsigned_abs()
+}
+
+/// Queue a market MIS order closing `net` for `symbol`; with no spec or a qty too large the
+/// symbol goes to `run.failed` instead.
+fn queue(
+    book: &mut WorkingBook,
+    symbol: String,
+    net: i64,
+    now: DateTime<Tz>,
+    run: &mut SquareOffRun,
+) {
+    let Some(spec) = book.specs.get(&symbol).cloned() else {
+        run.failed.push(symbol);
+        return;
+    };
+    let Ok(qty) = u32::try_from(net.unsigned_abs()) else {
+        run.failed.push(symbol);
+        return;
+    };
+    let side = if net > 0 { Side::Sell } else { Side::Buy };
+    let id = book.synth_id();
+    book.orders.push(WorkingOrder {
+        id,
+        symbol: symbol.clone(),
+        side,
+        qty,
+        filled: 0,
+        kind: OrderKind::Market,
+        product: Product::Mis,
+        spec,
+        accepted_at: now,
+        stale_flagged: false,
+        square_off: true,
+    });
+    run.queued.push((id, symbol, qty));
 }
 
 #[cfg(test)]

@@ -104,11 +104,17 @@ fn carried_mis_stays_overdue_while_any_symbol_is_open() {
     put(&mut b, "XYZ", Side::Buy, Product::Mis);
     let mut so = SquareOff::new(vt(13, 30));
     assert_eq!(so.on_clock(at(10, 0, 0), &mut b), SquareOffRun::default());
-    assert!(so.on_clock(next(0), &mut b).overdue);
+    let first = so.on_clock(next(0), &mut b);
+    assert!(first.overdue);
     put(&mut b, "ABC", Side::Sell, Product::Mis);
     assert!(so.on_clock(next(5), &mut b).overdue, "XYZ still open");
     put(&mut b, "XYZ", Side::Sell, Product::Mis);
-    assert_eq!(so.on_clock(next(10), &mut b), SquareOffRun::default());
+    // XYZ is flat: its square-off from the first call is cancelled (CR-305-1).
+    let want = SquareOffRun {
+        cancelled: vec![first.queued[1].0],
+        ..SquareOffRun::default()
+    };
+    assert_eq!(so.on_clock(next(10), &mut b), want);
 }
 
 /// TS-295-2: an MIS book that is flat at the first call of a new date was not carried.
@@ -166,10 +172,14 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     );
     trade(&mut b, "XYZ", 1, Product::Mis);
     trade(&mut b, "ABC", -1, Product::Mis);
-    assert!(
-        so.on_clock(on(1, 8, 5), &mut b).overdue,
-        "FLIP still carried"
-    );
+    // ABC is flat: its SELL 1 from 8:00 is cancelled (it would open a short if it filled).
+    let (abc_sell, flip_sell) = (run.queued[0].0, run.queued[1].0);
+    let want = SquareOffRun {
+        cancelled: vec![abc_sell],
+        overdue: true,
+        ..SquareOffRun::default()
+    };
+    assert_eq!(so.on_clock(on(1, 8, 5), &mut b), want, "FLIP still carried");
     trade(&mut b, "FLIP", 1, Product::Cnc);
     trade(&mut b, "FLIP", -1, Product::Cnc);
     assert!(
@@ -178,18 +188,21 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     );
     trade(&mut b, "FLIP", -3, Product::Mis);
     assert_eq!(b.position("FLIP", Product::Mis), -1, "+2 to -1");
-    assert_eq!(so.on_clock(on(1, 8, 10), &mut b), SquareOffRun::default());
-    // At the square-off time today's XYZ is queued, and FLIP's SELL 2 from 8:00 no longer matches
-    // its -1: it is cancelled and BUY 1 queued (CR-305-1); ABC is flat, so its SELL 1 from 8:00
-    // is cancelled too (it would open a short if it filled).
-    let (abc_sell, flip_sell) = (run.queued[0].0, run.queued[1].0);
-    let run = so.on_clock(on(1, 13, 30), &mut b);
-    let ids = (run.queued[0].0, run.queued[1].0);
+    // FLIP's SELL 2 from 8:00 no longer closes its -1: it is cancelled and BUY 1 queued at once
+    // (CR-305-1); the carry is cleared by the flip.
+    let run = so.on_clock(on(1, 8, 10), &mut b);
     let want = SquareOffRun {
-        cancelled: vec![abc_sell, flip_sell],
-        queued: vec![(ids.0, "FLIP".into(), 1), (ids.1, "XYZ".into(), 1)],
+        cancelled: vec![flip_sell],
+        queued: vec![(run.queued[0].0, "FLIP".into(), 1)],
         failed: vec![],
         overdue: false,
+    };
+    assert_eq!(run, want);
+    // At the square-off time only today's XYZ is queued (FLIP's BUY 1 closes its net and stands).
+    let run = so.on_clock(on(1, 13, 30), &mut b);
+    let want = SquareOffRun {
+        queued: vec![(run.queued[0].0, "XYZ".into(), 1)],
+        ..SquareOffRun::default()
     };
     assert_eq!(run, want);
     assert_eq!(b.open_positions(Product::Mis).len(), 2);
@@ -214,6 +227,7 @@ fn carry_is_renewed_for_every_open_symbol_on_each_new_date() {
         overdue: true,
     };
     assert_eq!(run, want, "FLIP's matching order stands");
+    let xyz_sell = run.queued[0].0;
     let run = so.on_clock(on(2, 8, 0), &mut b);
     assert_eq!(
         (queued(&run), run.overdue),
@@ -226,7 +240,11 @@ fn carry_is_renewed_for_every_open_symbol_on_each_new_date() {
         "XYZ carried since day 1"
     );
     trade(&mut b, "XYZ", -1, Product::Mis);
-    assert_eq!(so.on_clock(on(2, 8, 10), &mut b), SquareOffRun::default());
+    let want = SquareOffRun {
+        cancelled: vec![xyz_sell],
+        ..SquareOffRun::default()
+    };
+    assert_eq!(so.on_clock(on(2, 8, 10), &mut b), want, "XYZ flat");
 
     let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
     trade(&mut b, "ABC", 1, Product::Mis);
@@ -258,9 +276,17 @@ fn carried_short_clears_only_on_its_own_flip() {
         "partial cover -2 to -1"
     );
     trade(&mut b, "SHORT", -1, Product::Mis);
-    assert!(so.on_clock(on(1, 8, 7), &mut b).overdue, "further sell");
+    let run = so.on_clock(on(1, 8, 7), &mut b);
+    assert!(run.overdue, "further sell");
     trade(&mut b, "SHORT", 4, Product::Mis);
-    assert_eq!(so.on_clock(on(1, 8, 8), &mut b), SquareOffRun::default());
+    // Its BUY 2 (re-queued at 8:07) no longer closes +2: replaced by SELL 2 (CR-305-1).
+    let next = so.on_clock(on(1, 8, 8), &mut b);
+    let want = SquareOffRun {
+        cancelled: vec![run.queued[0].0],
+        queued: vec![(next.queued[0].0, "SHORT".into(), 2)],
+        ..SquareOffRun::default()
+    };
+    assert_eq!(next, want);
     assert_eq!(
         b.position("LONG", Product::Mis),
         1,
