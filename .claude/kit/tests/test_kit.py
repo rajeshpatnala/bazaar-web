@@ -7022,6 +7022,9 @@ class LeanReviewTests(GuardBase):
         words = {"Q1": "2", "Q2": "2"}
         kit.owner_questions = lambda: list(qs.values())
         kit.q_words = lambda qid: words.get(qid, "")
+        kit.answer_confirmed = lambda q: False
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, [], ok))  # words nobody typed clear nothing
+        kit.answer_confirmed = lambda q: bool(words.get(q["id"]))
         # T-a: a reviewer-written `defer: backlog` with no owner question never passes (SEC-263-1)
         self.assertFalse(kit.review_approves("risk.md", wm, backlog, [], ok))
         self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q7)")], [], ok))  # no such question
