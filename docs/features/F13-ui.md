@@ -114,3 +114,4 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - 2026-11-28: LIVE plan slice 44 part b1 (stale kill switch reading and unreachable alert).
 - 2026-12-07: LIVE plan slice 43a (server kill-switch engage count, SEC-208-1 log line).
 - 2026-12-10: LIVE plan slice 43c (lost kill switch reply is an unknown result; release-body helper and 409 key ahead of 43b, for the review size cap).
+- 2026-12-10: LIVE plan slice 43b (release checks the engage count). Done: RISK-231-3, RISK-231-5 (never on the Deferred list). Its Deferred lines (slice 43, 43b) close in a docs follow-up: the review size cap.

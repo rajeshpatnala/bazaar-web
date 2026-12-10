@@ -30,7 +30,8 @@ export async function allBodies(): Promise<Record<string, any>> {
   out["POST approve"] = (await call("POST", "/api/v1/approvals/appr-1/approve")).body;
   out["POST engage"] = (await call("POST", "/api/v1/killswitch/engage", { reason: "" })).body;
   out["GET killswitch engaged"] = await get("/api/v1/killswitch");
-  out["POST release"] = (await call("POST", "/api/v1/killswitch/release", { phrase: PHRASE })).body;
+  const { engage_count } = out["GET killswitch engaged"] as Json;
+  out["POST release"] = (await call("POST", "/api/v1/killswitch/release", { phrase: PHRASE, engage_count })).body;
   return out;
 }
 

@@ -204,6 +204,8 @@ pub struct EngageRequestDto {
 pub struct ReleaseRequestDto {
     /// The typed confirmation phrase (500 bytes at most); never logged or echoed.
     pub phrase: String,
+    /// The `engage_count` the dialog showed; a stale one is 409.
+    pub engage_count: String,
 }
 
 impl std::fmt::Debug for ReleaseRequestDto {

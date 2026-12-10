@@ -17,6 +17,8 @@ const isKillSwitch = (v: unknown): v is KillSwitch =>
   typeof v.engaged === "boolean" &&
   typeof v.readable === "boolean" &&
   typeof v.latched === "boolean" &&
+  typeof v.engage_count === "string" &&
+  v.engage_count !== "" &&
   (v.reason === undefined || v.reason === null || typeof v.reason === "string");
 
 const isAlarm = (v: unknown): v is Alarm =>
@@ -93,8 +95,8 @@ export function useKillSwitchWrites() {
   });
 
   // The phrase is taken out of its box as it is sent, so the mutation cache does not keep it.
-  const release = useKillSwitchWrite((box: { phrase: string }) => {
-    const body = { phrase: box.phrase };
+  const release = useKillSwitchWrite((box: { phrase: string; engage_count: string }) => {
+    const body = { phrase: box.phrase, engage_count: box.engage_count };
     box.phrase = "";
     const signal = AbortSignal.timeout(TIMEOUT_MS);
     const sent = (async () => unwrap(await api.POST("/api/v1/killswitch/release", { body, signal })))();
