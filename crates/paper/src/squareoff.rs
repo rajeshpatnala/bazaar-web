@@ -7,6 +7,8 @@
 //! CR-96-5: [`check_square_off_time`] bounds the configured time to the normal session of the
 //! calendar (a time such as 00:00 is refused).
 
+use std::collections::BTreeMap;
+
 use bazaar_core::calendar::{CalendarError, MarketCalendar, Session};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_execution::types::{OrderKind, Product, Side};
@@ -97,15 +99,15 @@ pub struct SquareOffRun {
 }
 
 /// Square-off trigger; holds only the configured time, the dates it last ran / was called and the
-/// carry marker (`mis_flats` when a position was carried).
+/// carried symbols.
 #[derive(Debug, Clone)]
 pub struct SquareOff {
     at: NaiveTime,
     done_on: Option<NaiveDate>,
     last_seen: Option<NaiveDate>,
-    /// `WorkingBook::mis_flats` when an MIS position was open at the first call of a new IST
-    /// date; cleared once the MIS book was flat (seen by a call or by a fill in between).
-    carried: Option<u64>,
+    /// Per MIS symbol open at the first call of a new IST date: its `WorkingBook::mis_flats`
+    /// then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
+    carried: BTreeMap<String, u64>,
 }
 
 impl SquareOff {
@@ -115,7 +117,7 @@ impl SquareOff {
             at: at.0,
             done_on: None,
             last_seen: None,
-            carried: None,
+            carried: BTreeMap::new(),
         }
     }
 
@@ -127,13 +129,18 @@ impl SquareOff {
         let new_day = self.last_seen.is_some_and(|d| d < today);
         self.last_seen = Some(today);
         let due = now.time() >= self.at && self.done_on != Some(today);
-        let open = !book.open_positions(Product::Mis).is_empty();
-        let flats = book.mis_flats();
-        let kept = self.carried.is_some_and(|n| n == flats);
-        self.carried = (open && (kept || new_day)).then_some(flats);
+        let open = book.open_positions(Product::Mis);
+        if new_day {
+            // Overwrite, never keep an older count: a symbol flat and reopened since is carried anew.
+            for (symbol, _) in &open {
+                self.carried.insert(symbol.clone(), book.mis_flats(symbol));
+            }
+        }
+        self.carried
+            .retain(|s, n| *n == book.mis_flats(s) && open.iter().any(|(o, _)| o == s));
         if !due && !new_day {
             return SquareOffRun {
-                overdue: self.carried.is_some(),
+                overdue: !self.carried.is_empty(),
                 ..SquareOffRun::default()
             };
         }
@@ -146,7 +153,7 @@ impl SquareOff {
                 .filter(|o| is_working_mis(o))
                 .map(|o| o.id)
                 .collect(),
-            overdue: self.carried.is_some(),
+            overdue: !self.carried.is_empty(),
             ..SquareOffRun::default()
         };
         book.orders.retain(|o| !is_working_mis(o));

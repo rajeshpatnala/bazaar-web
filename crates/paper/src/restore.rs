@@ -27,7 +27,7 @@ pub enum RestoreError {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Restored {
     held: Vec<(String, Product, u32)>,
-    mis_since: Option<NaiveDate>,
+    mis_since: Vec<(String, NaiveDate)>,
 }
 
 impl Restored {
@@ -37,10 +37,11 @@ impl Restored {
         &self.held
     }
 
-    /// The earliest IST date an MIS position still open went from flat to held.
+    /// Per MIS symbol still open, sorted by symbol: the IST date its position went from flat to
+    /// held (RISK-295-1: each symbol keeps its own date, never one earliest date for the book).
     #[must_use]
-    pub const fn mis_since(&self) -> Option<NaiveDate> {
-        self.mis_since
+    pub fn mis_since(&self) -> &[(String, NaiveDate)] {
+        &self.mis_since
     }
 }
 
@@ -84,8 +85,8 @@ pub fn restore(
     let mis_since = held
         .iter()
         .filter(|(_, product, _)| *product == Product::Mis)
-        .filter_map(|(symbol, _, _)| mis.get(symbol.as_str()).map(|h| h.1))
-        .min();
+        .filter_map(|(symbol, _, _)| mis.get(symbol.as_str()).map(|h| (symbol.clone(), h.1)))
+        .collect();
     Ok(Restored { held, mis_since })
 }
 
@@ -132,18 +133,27 @@ mod tests {
         out
     }
     /// Only a reopen moves the MIS date: not a top-up, sale, CNC, closed MIS (X) or session 1.
+    /// RISK-295-1: each open MIS symbol has its own date (A 11-08, B 11-07, C today), never one
+    /// earliest date for the book; a closed MIS or CNC-only symbol is not listed.
     #[test]
     fn mis_since_is_when_the_open_position_started() {
         let l = ledger(concat!(
             "1 o 4;1 b 4 B 5 mis;2 o 5;2 b 5 X 3 cnc;2 b 5 X 1 mis;2 s 5 X 1 mis;2 b 6 B 5 mis;",
             "2 s 6 B 5 mis;2 b 6 B 2 cnc;2 b 7 B 5 mis;1 s 7 B 5 mis;2 b 8 B 5 mis;2 s 8 B 2 mis;",
-            "2 s 8 B 1 cnc;2 b 8 A 1 mis"
+            "2 s 8 B 1 cnc;2 b 8 A 1 mis;2 b 18 C 2 mis"
         ));
-        let r = restore(&l, 2, TODAY).map(|r| format!("{:?} {:?}", r.held(), r.mis_since()));
-        let held = r#"[("A", Mis, 1), ("B", Cnc, 1), ("B", Mis, 8), ("X", Cnc, 3)]"#;
-        assert_eq!(r.unwrap(), format!("{held} Some(2026-11-07)"));
+        let r = restore(&l, 2, TODAY).unwrap();
+        let held = r#"[("A", Mis, 1), ("B", Cnc, 1), ("B", Mis, 8), ("C", Mis, 2), ("X", Cnc, 3)]"#;
+        assert_eq!(format!("{:?}", r.held()), held);
+        let day = |d| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let want = [
+            ("A".into(), day(8)),
+            ("B".into(), day(7)),
+            ("C".into(), TODAY),
+        ];
+        assert_eq!(r.mis_since(), want);
         let l = ledger("1 o 4;1 b 4 X 1 mis;1 s 4 X 1 mis;1 b 4 X 3 cnc");
-        assert_eq!(restore(&l, 1, TODAY).unwrap().mis_since(), None);
+        assert_eq!(restore(&l, 1, TODAY).unwrap().mis_since(), []);
     }
     /// Never an empty book: active 0, an active session with no lines, an empty ledger.
     #[test]
