@@ -18,7 +18,7 @@ use bazaar_core::ports::{AuditDraft, AuditRepo, PaperLedgerRepo};
 use bazaar_execution::audit::chain_hash;
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product, Side};
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
@@ -26,14 +26,20 @@ use crate::account::{AccountError, ChargeSource, FillBooking, PaperAccount};
 use crate::cost_pool::PoolError;
 use crate::cost_pool::replay::LineFault;
 use crate::fill::{
-    FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, SpecFreshness, Tick,
-    WorkingBook, WorkingOrder,
+    FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook, WorkingOrder,
 };
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 
 /// Instrument master lookup (lot, tick, freeze, segment).
 pub trait SpecSource: Send + Sync {
     fn spec(&self, symbol: &str) -> Option<InstrumentSpec>;
+
+    /// The spec as it stands on `today` (IST). A source whose freshness was judged on one date
+    /// must override this and mark its specs stale on any other date (RISK-320-3).
+    fn spec_on(&self, symbol: &str, today: NaiveDate) -> Option<InstrumentSpec> {
+        let _ = today;
+        self.spec(symbol)
+    }
 }
 
 /// What one tick did.
@@ -149,13 +155,15 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         let _d = self.driver.lock().await;
         let spec = self
             .specs
-            .spec(&i.symbol)
+            .spec_on(&i.symbol, self.clock.now_ist().date_naive())
             .ok_or(ExecError::InvalidInput("unknown instrument"))?;
-        // AC-97: a stale master serves only an exit. Paper is long-only cash, so that is a
-        // `reduce_only` SELL (the flag alone is no proof); `validate` still caps it at held less
-        // working sells and re-checks lot and tick from the stored spec.
-        if spec.freshness == SpecFreshness::Stale && !(i.reduce_only && i.side == Side::Sell) {
-            return Err(ExecError::InvalidInput("stale instrument master"));
+        // AC-97: a stale or exit-only spec serves only an exit. Paper is long-only cash, so that
+        // is a `reduce_only` SELL (the flag alone is no proof); `validate` still caps it at held
+        // less working sells and re-checks lot and tick from the stored spec.
+        if let Some(rule) = spec.freshness.entry_refusal()
+            && !(i.reduce_only && i.side == Side::Sell)
+        {
+            return Err(ExecError::InvalidInput(rule));
         }
         let reference = self.validate(i, &spec)?;
         if i.side == Side::Buy {
@@ -622,14 +630,21 @@ mod tests {
 
     struct Specs;
     impl SpecSource for Specs {
+        /// "ABC"; "OFF" is the same instrument loaded exit-only (a held symbol on no watchlist).
         fn spec(&self, s: &str) -> Option<InstrumentSpec> {
-            (s == "ABC").then(|| InstrumentSpec {
+            use crate::fill::SpecFreshness::{ExitOnly, Fresh};
+            let freshness = match s {
+                "ABC" => Fresh,
+                "OFF" => ExitOnly,
+                _ => return None,
+            };
+            Some(InstrumentSpec {
                 segment: Segment::Equity,
                 kind: InstrumentKind::CashNonFno,
                 lot_size: 5,
                 tick_size: d("0.05"),
                 freeze_qty: Some(100),
-                freshness: crate::fill::SpecFreshness::Fresh,
+                freshness,
             })
         }
     }
@@ -1648,4 +1663,7 @@ mod tests {
 
     /// AC-97: a stale spec serves only a `reduce_only` sell.
     mod stale;
+
+    /// RISK-320-1: an exit-only spec serves only a `reduce_only` sell.
+    mod exit_only;
 }

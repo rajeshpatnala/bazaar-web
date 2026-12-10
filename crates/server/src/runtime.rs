@@ -444,13 +444,18 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    let (specs, warnings) = InstrumentSnapshot::load(store, config_dir, &*clock).await;
-    if !warnings.is_empty() {
-        // Fixed category and a count; the warning texts are not echoed (SEC-152-2).
+    // RISK-320-1: no held symbols yet, because open lots still stop startup (`ensure_no_open_lots`).
+    let (specs, warnings) = InstrumentSnapshot::load_held(store, config_dir, &*clock, &[]).await;
+    for w in &warnings {
+        // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
+        let f = w.log_fields();
         tracing::warn!(
-            category = "instrument_master",
-            count = warnings.len(),
-            "instrument master warnings: symbols without specs are refused"
+            category = f.category,
+            reason = f.reason,
+            count = f.count,
+            symbols = %f.symbols,
+            "{}",
+            f.message
         );
     }
     let account = Arc::new(PaperAccount::new(
@@ -1976,4 +1981,7 @@ mod tests {
 
     /// AC-97: a start on a stale master, through the wired server.
     mod stale_master;
+
+    /// RISK-320-3: `Fresh` lasts one IST date without a restart.
+    mod rollover;
 }
