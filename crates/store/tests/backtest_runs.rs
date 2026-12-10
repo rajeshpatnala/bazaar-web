@@ -431,7 +431,7 @@ macro_rules! sql {
         include_str!(concat!("../migrations/", $file))
     };
 }
-const OLD: [&str; 12] = [
+const OLD: [&str; 13] = [
     sql!("0001_instruments.sql"),
     sql!("0002_candles.sql"),
     sql!("0003_orders.sql"),
@@ -444,6 +444,7 @@ const OLD: [&str; 12] = [
     sql!("0010_paper_session_events.sql"),
     sql!("0011_paper_ledger_fill_fields.sql"),
     sql!("0012_append_only_no_replace.sql"),
+    sql!("0013_decision_replays.sql"),
 ];
 
 /// Test-side audit hash: sha256(prev || seq || ts || actor || kind || payload).
@@ -537,7 +538,17 @@ async fn ac12_upgrade_from_previous_latest_leaves_existing_rows_unchanged() {
     .execute(&raw)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO decision_replays (actor, intent_id, idem_key, decision, outcome, detail, \
+         written_at) VALUES ('owner', 'i-1', 'key-00000001', 'approve', 'placed', NULL, \
+         '2026-03-02T09:00:00+05:30')",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
     let dumps = [
+        "SELECT hex(actor)||'|'||hex(intent_id)||'|'||hex(idem_key)||'|'||hex(decision)||'|'||\
+         hex(outcome)||'|'||typeof(detail)||'|'||hex(written_at) FROM decision_replays",
         "SELECT typeof(id)||hex(id)||'|'||hex(epoch)||'|'||hex(kind)||'|'||hex(amount)||'|'||\
          typeof(ref_id)||hex(ref_id)||'|'||hex(ts_ist) FROM paper_ledger ORDER BY id",
         "SELECT seq||'|'||hex(ts_ist)||'|'||hex(actor)||'|'||hex(kind)||'|'||hex(payload)||'|'||\
