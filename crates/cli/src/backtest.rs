@@ -12,10 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bazaar_backtest::{BacktestError, InstrumentHistory};
+use bazaar_core::backtest_run::InstrumentBasis;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
-use bazaar_core::backtest_run::InstrumentBasis;
 use bazaar_core::config::{self, CalendarConfig};
 use bazaar_core::instrument::{Exchange, InstrumentType};
 use bazaar_core::ports::{
