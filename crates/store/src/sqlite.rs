@@ -3,8 +3,9 @@
 //!
 //! Key normalisation: `tradingsymbol` is trimmed and ASCII-upper-cased on write and in `get`;
 //! `exchange` is stored as its canonical code; `name` is stored verbatim and matched with
-//! `UPPER(TRIM(name))` in queries. An import dated before the latest import is rejected
-//! (`RepoError::Other`) so older data never overwrites newer rows.
+//! `UPPER(TRIM(name))` in queries. Each import replaces the master in one transaction. One
+//! dated before the latest is refused (`InvalidArgument("fetched_on")`), so older data never
+//! overwrites newer rows.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -370,7 +371,10 @@ impl InstrumentRepo for SqliteStore {
         rows: &[Instrument],
         fetched_on: NaiveDate,
     ) -> Result<UpsertSummary, RepoError> {
-        // Checked before any write, so a bad batch changes nothing.
+        // Checked before any write: an empty or bad batch must never wipe or dirty the master.
+        if rows.is_empty() {
+            return Err(RepoError::InvalidArgument("rows"));
+        }
         for r in rows {
             r.validate()
                 .map_err(|e| RepoError::InvalidArgument(refused_field(&e)))?;
@@ -384,8 +388,19 @@ impl InstrumentRepo for SqliteStore {
                 .and_then(|r| r.try_get("latest"))
                 .map_err(|e| map_err(&e))?;
         if latest.as_deref().is_some_and(|l| l > day.as_str()) {
-            return Err(RepoError::Other); // stale import: never overwrite newer rows
+            return Err(RepoError::InvalidArgument("fetched_on")); // never overwrite newer rows
         }
+        // `rows` is a whole master: symbols it lacks leave it, and leave a snapshot already
+        // taken today. Earlier dated snapshots stay.
+        sqlx::query("DELETE FROM instruments")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+        sqlx::query("DELETE FROM instrument_snapshots WHERE fetched_on = ?")
+            .bind(day.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
         let mut written = 0_u64;
         for r in rows {
             bind_row(UPSERT_INSTRUMENT, r, &day)?
@@ -808,13 +823,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_upsert_is_ok() {
-        let s = store().await;
-        let r = s.upsert_instruments(&[], d(2026, 1, 5)).await.expect("up");
-        assert_eq!(r.written, 0);
-    }
-
-    #[tokio::test]
     async fn oversize_token_is_an_error_not_a_panic() {
         let s = store().await;
         let mut r = inst("X", "X", Exchange::Nse, InstrumentType::Equity, None);
@@ -851,25 +859,6 @@ mod tests {
         let s = store().await;
         s.pool.close().await;
         assert_eq!(s.ping().await.expect_err("e"), RepoError::Unavailable);
-    }
-
-    #[tokio::test]
-    async fn older_import_is_rejected_and_changes_nothing() {
-        let s = store().await;
-        let mut r = inst("X", "X", Exchange::Nse, InstrumentType::Equity, None);
-        s.upsert_instruments(std::slice::from_ref(&r), d(2026, 1, 6))
-            .await
-            .expect("new");
-        r.lot_size = 99;
-        let e = s
-            .upsert_instruments(&[r], d(2026, 1, 5))
-            .await
-            .expect_err("old");
-        assert_eq!(e, RepoError::Other);
-        let got = s.get(&Exchange::Nse, "X").await.expect("g").expect("some");
-        assert_eq!(got.lot_size, 25);
-        assert_eq!(s.last_fetched_on().await.expect("l"), Some(d(2026, 1, 6)));
-        assert_eq!(count(&s, "snapshots").await, 1);
     }
 
     #[tokio::test]

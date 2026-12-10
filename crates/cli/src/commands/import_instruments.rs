@@ -15,8 +15,9 @@ use super::{CommandError, DB_FILE, ensure_data_dir, repo_label};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportSummary {
     pub accepted: u64,
-    pub rejected: u64,
     pub written: u64,
+    /// Rows of segment `INDICES`, skipped as not tradable.
+    pub index_rows: u64,
 }
 
 /// Read `path` without ever holding more than `max_bytes + 1` bytes: the metadata length is
@@ -75,7 +76,7 @@ pub async fn import_instruments(
         .map_err(repo_label)?;
     Ok(ImportSummary {
         accepted: parsed.report.accepted,
-        rejected: parsed.report.rejected,
         written: summary.written,
+        index_rows: parsed.index_rows,
     })
 }
