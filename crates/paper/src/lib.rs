@@ -14,8 +14,10 @@ pub mod account;
 pub mod cost_pool;
 pub mod executor;
 pub mod fill;
+pub mod line_cap;
 pub mod pnl;
 pub mod reset_guard;
+pub mod restore;
 #[cfg(test)]
 mod session_fake;
 pub mod squareoff;
