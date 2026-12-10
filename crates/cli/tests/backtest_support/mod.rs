@@ -179,6 +179,8 @@ pub struct FakeHistory {
     pub rows: BTreeMap<String, Vec<InstrumentSnapshot>>,
     pub ignore_range: bool,
     pub fail: Option<(String, RepoError)>,
+    /// Fails only a read that asks past this date (the extra read widening needs).
+    pub fail_past: Option<(NaiveDate, RepoError)>,
     /// `(symbol, from, to)` of every read.
     pub calls: Mutex<Vec<(String, NaiveDate, NaiveDate)>>,
 }
@@ -199,7 +201,8 @@ impl InstrumentHistoryRepo for FakeHistory {
             .fail
             .as_ref()
             .filter(|f| f.0 == tradingsymbol)
-            .map(|f| f.1);
+            .map(|f| f.1)
+            .or_else(|| self.fail_past.filter(|f| to > f.0).map(|f| f.1));
         let mut all = self.rows.get(tradingsymbol).cloned().unwrap_or_default();
         all.sort_by_key(|s| s.fetched_on);
         let out = if self.ignore_range {
