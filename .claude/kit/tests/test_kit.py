@@ -3757,30 +3757,33 @@ class LoopholeTests(Base):
         rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
         self.assertNotIn("SEC-x-1", out)
 
-    def test_with_proof_off_a_recorded_owner_answer_counts(self):
+    def test_with_proof_off_an_agent_answer_does_not_clear_a_finding(self):
         b = "feat/F1-sx"
         self.r.branch(b, {"src/auth.rs": "pub fn login() {}\n"})
         self.r.review(b, "code-review.md", "APPROVE", [])
         self.r.approve(b)
         self.r.gate_pass(b)
-        self.r.set("owner_answer_proof", "off")
 
         def blocked(qid: str, *reply, typed: str = "") -> bool:
             self.assertEqual(self.r.kit("ask-owner", "--holds", "nothing", "--findings", "SEC-x-1", "-",
                                         stdin=FINDING_Q)[0], 0)
             if typed:
                 self.r.owner_says(typed)
-            self.assertEqual(self.r.kit("answered", qid, *reply)[0], 0)
+            rc, out = self.r.kit("answered", qid, *reply)
+            self.assertEqual(rc, 0, out)
             self.r.review(b, "security.md", "PASS", [row("SEC-x-1", "high", "src/auth.rs:1", dec=f"accepted: owner {qid}")])
             return "SEC-x-1" in self.r.kit("merge-check", "--branch", b, "--feature", "F1")[1]
 
-        self.assertTrue(blocked("Q1", "1"))  # "fix it first" accepts nothing
-        self.assertTrue(blocked("Q2", "--quote", "do not accept the risk", "accept the risk"))  # the reply decides
-        self.assertFalse(blocked("Q3", "2"))
-        self.assertFalse(blocked("Q4", "--quote", "accept the risk", "go", typed="accept the risk"))
-        # proof back on: an answer recorded while it was off was never checked, even if such a message exists
+        self.r.set("owner_answer_proof", "off")
+        self.assertTrue(blocked("Q1", "2"))
+        self.assertTrue(blocked("Q2", "accept the risk"))
+        self.assertTrue(blocked("Q3", "--quote", "2"))
+        self.assertTrue(blocked("Q4", "--quote", "accept the risk", "go", typed="accept the risk"))
+        # under `quote` the owner's really typed reply accepts the risk the first time
         self.r.set("owner_answer_proof", "quote")
-        self.assertIn("SEC-x-1", self.r.kit("merge-check", "--branch", b, "--feature", "F1")[1])
+        self.assertTrue(blocked("Q5", "--quote", "1", typed="1"))  # "fix it first" accepts nothing
+        self.assertFalse(blocked("Q6", "--quote", "2", typed="2"))
+        self.assertFalse(blocked("Q7", "--quote", "Q7: accept the risk", typed="Q7: accept the risk"))
 
     def test_review_rounds_past_the_limit_need_the_owner(self):
         b = "feat/F1-rr"
@@ -5321,6 +5324,10 @@ class AuditOwnerProofTests(GuardBase):
             self.r.owner_says(no)
             rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", no)
             self.assertEqual(rc, 1, (no, out))
+        self.r.owner_says("Q1: 1")  # `answered` reads the number too, though Q2 was asked last
+        rc, out = self.r.kit("answered", "Q2", "--quote", "Q1: 1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("starts with Q1, not Q2", out)
         self.r.owner_says("Q2: 1")
         rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", "Q2: 1")
         self.assertEqual(rc, 0, out)

@@ -4924,8 +4924,9 @@ def owner_cleared(decision: str, finding: str = "") -> bool:
             return False
         acc = q["meta"].get("accept", "")
         words = q_words(q["id"])
-        return acc.isdigit() and bool(words) and (_picked(words, q["id"]) == int(acc) or
-                                                  _accepts_risk(words, q["id"]))
+        # answer_confirmed: a message the owner really typed, whatever owner_answer_proof says
+        return acc.isdigit() and answer_confirmed(q) and (_picked(words, q["id"]) == int(acc) or
+                                                          _accepts_risk(words, q["id"]))
     return all(f"Q{i}" in closed and cleared_by(closed[f"Q{i}"]) for i in ids)
 
 
@@ -8727,6 +8728,10 @@ def owner_said_problem(quote: str, since: str = "", purpose: str = "", tie: dict
             if not qid:
                 reason = reason or "a reply counts only as the answer to a question asked with `just ask-owner`"
                 continue
+            lead = re.match(r"(q\d+)\s*:", q)
+            if lead and lead.group(1).upper() != qid.upper():
+                reason = reason or f"that reply starts with {lead.group(1).upper()}, not {qid}"
+                continue
             if not names_any(quote, [qid]):
                 prior = [t for t in _question_times() if (t[5] <= idx if t[5] >= 0 else (t[0] and t[0] < r.get("at", "")))]
                 last = max(prior, key=lambda t: t[1])[2] if prior else ""
@@ -9336,8 +9341,8 @@ def answered_cmd(argv: list) -> int:
             print(f"answered: {qid} NOT closed - {why}.\n{usage}")
             return 1
         owner_said_use(qid)
-    # proof off: the recorded reply is the owner's word, so an accepted safety finding can count (owner_cleared)
-    freed, still = close_question(qid, quote if proof else quote or " ".join(argv[1:]), answer, proven=proof)
+    # proof off: the quote is kept unchecked, so it closes the question but clears no safety finding (owner_cleared)
+    freed, still = close_question(qid, quote, answer, proven=proof)
     print(f"answered: {qid} closed and noted in decisions.md."
           + (f" Free to go on now: {', '.join(freed)} (`just next`, `just slice-ready`)." if freed else "")
           + (f" Still held by another question: {', '.join(still)}." if still else ""))
