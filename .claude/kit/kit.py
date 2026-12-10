@@ -1049,8 +1049,9 @@ def generated_globs() -> list:
     return GENERATED_DEFAULT + stack().get("generated_globs", [])
 
 
+TESTS_RS_GLOBS = ["**/tests.rs", "tests.rs"]  # Rust `#[cfg(test)] mod tests;` files
 TEST_GLOBS_DEFAULT = ["**/tests/**", "**/test/**", "**/__tests__/**", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
-                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**", "**/tests.rs", "tests.rs"]
+                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**"] + TESTS_RS_GLOBS
 
 
 def test_globs_all() -> list:
@@ -1069,12 +1070,23 @@ def size_split(stats: list) -> tuple:
     return counted, sum(n for n, _ in g), [p for _, p in g], sum(n for n, _ in docs)
 
 
+def _tests_rs_has_tests(path: str) -> bool:
+    """A tests.rs counts as a test only if it holds a #[test] or #[tokio::test] (SEC-282-1); unreadable = not a test."""
+    if not matches(path, TESTS_RS_GLOBS):
+        return True
+    try:
+        text = (ROOT / path).read_text(errors="replace")
+    except OSError:
+        return False
+    return "#[test]" in text or "#[tokio::test" in text
+
+
 def slice_cap(paths=(), live: bool = False) -> tuple:
     """(cap, why) for one slice/PR: team.md max_slice_changed_lines, or the lower risky_slice_max_lines (owner,
     2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests."""
     cap = int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
     risky = int((team_setting("risky_slice_max_lines", "300") or "300").replace(",", "") or 300)
-    hit = [p for p in paths if matches(p, safety_globs()) and not matches(p, test_globs_all())]
+    hit = [p for p in paths if matches(p, safety_globs()) and not (matches(p, test_globs_all()) and _tests_rs_has_tests(p))]
     if risky < cap and (live or hit):
         return risky, ("live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})")
     return cap, ""
@@ -9985,7 +9997,7 @@ def tests_branch(head: str) -> tuple:
 
 def is_test_file(path: str) -> bool:
     globs = (stack().get("test_check") or {}).get("test_globs") or ["tests/**", "**/tests/**", "**/*_test.*", "**/*.test.*"]
-    return matches(path, globs + ["**/tests.rs", "tests.rs"])  # Rust `mod tests;` file, whatever stack.json lists
+    return matches(path, globs + TESTS_RS_GLOBS)  # whatever stack.json lists
 
 
 def test_brief(argv: list) -> int:

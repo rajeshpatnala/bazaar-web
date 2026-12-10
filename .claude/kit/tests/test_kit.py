@@ -6704,6 +6704,13 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True)[0], 300)
         self.assertEqual(kit.slice_cap(["tests/risk_test.rs"])[0], 500, "tests on a risky path don't make it risky")
 
+    def test_tests_rs_without_a_test_marker_on_a_risky_path_still_hits_the_300_cap(self):
+        kit = self.kitmod()
+        self.r.write("risk/tests.rs", "pub fn limit() -> i32 { 5 }\n")
+        self.r.write("risk/real/tests.rs", "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n")
+        self.assertEqual(kit.slice_cap(["risk/tests.rs"])[0], 300, "no #[test] marker: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 500)
+
     # --- approve with minors (A2)
     def test_approve_with_minors_passes_and_can_be_switched_off(self):
         rc, out = self.r.review(self.b, "code-review.md", "APPROVE WITH MINORS", [row("CR-1-1", "minor")])
