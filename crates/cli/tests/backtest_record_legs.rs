@@ -1,0 +1,99 @@
+//! F9E slice 15a4, developer tests: the pooled totals are checked against the legs, so a run
+//! output whose trade net disagrees with its legs' charges builds no record.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod backtest_support;
+#[path = "backtest_support/run.rs"]
+mod run_support;
+
+use backtest_support::*;
+use bazaar_backtest::engine::RunOutput;
+use bazaar_cli::backtest::{AssembleError, Assembly};
+use bazaar_core::backtest_run::BacktestRunRecord;
+use bazaar_core::config::{self, StrategiesConfig};
+use run_support::*;
+use rust_decimal::Decimal;
+
+const ID: &str = "donchian_breakout";
+
+async fn runs() -> (World, Assembly, Vec<(String, RunOutput)>) {
+    let w = World::one();
+    let a = w.ok(&request(&["ABC"])).await;
+    let out = run_with(&a, "ABC", "500000", &mut fire(&[1, 8], &[4]));
+    assert_eq!(out.trades.len(), 2, "fixture");
+    (w, a, vec![("ABC".to_owned(), out)])
+}
+
+fn try_record(
+    w: &World,
+    a: &Assembly,
+    runs: &[(String, RunOutput)],
+) -> Result<BacktestRunRecord, AssembleError> {
+    let cfg: StrategiesConfig = config::load(w.config.path()).unwrap();
+    a.plain_record(ID, 1, &cfg.strategy[ID], runs, &w.clock)
+}
+
+fn refused_as_trades(got: &Result<BacktestRunRecord, AssembleError>) {
+    assert!(
+        matches!(got, Err(AssembleError::InvalidRequest { field: "trades" })),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_trade_net_that_disagrees_with_its_legs_builds_no_record() {
+    let (w, a, runs) = runs().await;
+    assert!(try_record(&w, &a, &runs).is_ok(), "control");
+
+    // The net is off by one paisa.
+    let mut net = runs.clone();
+    net[0].1.trades[1].net_pnl += Decimal::new(1, 2);
+    refused_as_trades(&try_record(&w, &a, &net));
+
+    // A leg's charge changed, the trade's net did not.
+    let mut leg = runs.clone();
+    leg[0].1.trades[0].exit.charges.stt += Decimal::ONE;
+    refused_as_trades(&try_record(&w, &a, &leg));
+}
+
+#[tokio::test]
+async fn pooled_totals_overflowing_build_no_record() {
+    let (w, a, runs) = runs().await;
+    let mut big = runs.clone();
+    for t in &mut big[0].1.trades {
+        let charges = t.entry.charges.total().unwrap() + t.exit.charges.total().unwrap();
+        t.gross_pnl = Decimal::MAX;
+        t.net_pnl = Decimal::MAX - charges;
+    }
+    refused_as_trades(&try_record(&w, &a, &big));
+}
+
+/// The config bytes are read once, capped, and must be a regular file; the refusal names the file.
+#[tokio::test]
+async fn config_files_are_read_once_from_regular_files_within_the_cap() {
+    for file in ["charges.toml", "backtest.toml"] {
+        let w = World::one();
+        let path = w.config.path().join(file);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let e = w.refused(&request(&["ABC"])).await;
+        assert!(
+            matches!(&e, AssembleError::Config(m) if m.starts_with(file)),
+            "{file}: {e:?}"
+        );
+
+        let w = World::one();
+        let path = w.config.path().join(file);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        let cap = usize::try_from(config::MAX_CONFIG_BYTES).unwrap();
+        text.push_str(&"#".repeat(cap));
+        std::fs::write(&path, text).unwrap();
+        let e = w.refused(&request(&["ABC"])).await;
+        let want = format!("{file}: larger than the size cap");
+        assert!(
+            matches!(&e, AssembleError::Config(m) if *m == want),
+            "{file}: {e:?}"
+        );
+    }
+}

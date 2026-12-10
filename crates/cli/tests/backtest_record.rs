@@ -125,7 +125,7 @@ async fn plain_run_is_recorded_not_assessed() {
         let r = record(&w, &a, runs);
         assert_eq!(r.verdict(), &Verdict::NotAssessed);
         assert_eq!(r.kind(), RunKind::Plain);
-        assert!(r.folds().is_empty());
+        assert_eq!(r.folds().len(), 0);
         assert_eq!(r.interval(), RunInterval::Day);
     }
 }
@@ -676,7 +676,7 @@ fn run_assembler_hashes_params_text_and_is_the_only_builder_of_run_input() {
         .skip(1)
         .map(|f| f.split_once("->").map_or(f, |x| x.0))
         .collect();
-    assert!(!signatures.is_empty());
+    assert_ne!(signatures.len(), 0);
     for sig in signatures {
         for banned in [
             "params_text",

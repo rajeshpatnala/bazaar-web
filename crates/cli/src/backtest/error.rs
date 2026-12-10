@@ -1,6 +1,7 @@
 //! Why a run was not assembled.
 
 use bazaar_backtest::BacktestError;
+use bazaar_core::backtest_run::RunRecordError;
 use bazaar_core::calendar::CalendarError;
 use bazaar_core::candle::Interval;
 use bazaar_core::instrument::InstrumentType;
@@ -119,4 +120,25 @@ pub enum AssembleError {
     /// A config file could not be read or is invalid.
     #[error("config: {0}")]
     Config(String),
+    /// `BacktestRunRecord::new` refused the record; the error names the field, never the value.
+    #[error(transparent)]
+    Record(#[from] RunRecordError),
+    /// A symbol of the assembled universe has no run.
+    #[error("{symbol}: no run for this symbol of the universe")]
+    MissingRun {
+        /// Trading symbol (from the universe).
+        symbol: String,
+    },
+    /// A symbol was run twice.
+    #[error("{symbol}: run passed twice")]
+    DuplicateRun {
+        /// Trading symbol (from the universe).
+        symbol: String,
+    },
+    /// A run for a symbol that was not assembled. Shown escaped (`Debug`): it is the caller's text.
+    #[error("run for {symbol:?}, which is not in the universe")]
+    UnknownRun {
+        /// Trading symbol, as given.
+        symbol: String,
+    },
 }

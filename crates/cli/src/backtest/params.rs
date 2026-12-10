@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bazaar_backtest::provenance::hash_hex;
 use rust_decimal::Decimal;
-use sha2::{Digest, Sha256};
 
 use super::error::{AssembleError, ParamRule};
 
@@ -69,16 +69,10 @@ pub fn params_text(sets: &[Vec<(String, String)>]) -> Result<String, AssembleErr
     Ok(texts.into_iter().collect::<Vec<_>>().join(";"))
 }
 
-/// SHA-256 of the canonical text, 64 lowercase hex digits.
+/// SHA-256 of the canonical text, 64 lowercase hex digits (the provenance `hash_hex`, CR-309-2).
 #[must_use]
 pub fn params_sha256(text: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for b in Sha256::digest(text.as_bytes()) {
-        out.push(char::from(HEX[usize::from(b >> 4)]));
-        out.push(char::from(HEX[usize::from(b & 0x0f)]));
-    }
-    out
+    hash_hex(text.as_bytes())
 }
 
 #[cfg(test)]

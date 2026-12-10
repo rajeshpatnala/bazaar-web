@@ -24,17 +24,17 @@ chrono.workspace = true
 chrono-tz.workspace = true
 clap.workspace = true
 rust_decimal.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 bazaar-core = { workspace = true, features = ["test-util"] }
 bazaar-regime = { path = "../regime" }
 tempfile.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
-toml.workspace = true
 
 [features]
 default = []

@@ -173,11 +173,13 @@ pub fn parse_params<P: ParamSet>(id: &str, table: &toml::Table) -> Result<P, Par
 /// `Parse` when a value cannot be rendered (never silently rendered as empty).
 pub fn canonical_params_text(id: &str, table: &toml::Table) -> Result<String, ParamError> {
     let mut out = String::new();
-    write_table(&mut out, table.iter().filter(|(k, _)| k.as_str() != "enabled")).map_err(|_| {
-        ParamError::Parse {
-            id: id.to_owned(),
-            reason: "a value cannot be rendered as TOML".to_owned(),
-        }
+    write_table(
+        &mut out,
+        table.iter().filter(|(k, _)| k.as_str() != "enabled"),
+    )
+    .map_err(|_| ParamError::Parse {
+        id: id.to_owned(),
+        reason: "a value cannot be rendered as TOML".to_owned(),
     })?;
     Ok(out)
 }
@@ -396,7 +398,10 @@ weak_cells = ["up:high"]
             canonical_params_text("d", &t).unwrap(),
             r#"{ a = [1, 2], cells = { b = { c = "x\ny" } }, "odd key" = "q\"\\\u0007", z = 1.5 }"#
         );
-        assert_eq!(canonical_params_text("d", &tbl("enabled = true")).unwrap(), "{}");
+        assert_eq!(
+            canonical_params_text("d", &tbl("enabled = true")).unwrap(),
+            "{}"
+        );
         let text = canonical_params_text("d", &t).unwrap();
         let hex = Sha256::digest(text.as_bytes())
             .iter()
