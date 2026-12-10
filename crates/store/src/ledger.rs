@@ -1119,4 +1119,81 @@ pub(crate) mod tests {
             assert_eq!(read.tail, read.lines.len() as u64);
         }
     }
+
+    /// Opens each session in turn by hand: an opening line of 5 and its `opened` event.
+    async fn sessions(epochs: &[i64]) -> SqliteStore {
+        let s = store().await;
+        for &epoch in epochs {
+            raw(&s, epoch, "5", None).await;
+            attest(&s, epoch).await;
+        }
+        s
+    }
+
+    /// AC-53: active is the latest event's session (2 then 1 gives 1), every line of every
+    /// session comes back in id order with each field, and an empty ledger is active 0.
+    #[tokio::test]
+    async fn ledger_all_sessions_returns_active_and_all_lines() {
+        let empty = Ok(AllSessions::Lines {
+            active: 0,
+            lines: vec![],
+        });
+        assert_eq!(store().await.ledger_all_sessions(3).await, empty);
+        let s = sessions(&[2, 1]).await;
+        let (one, two) = (
+            pair(entry(1, "charge", "-2", Some(7))),
+            pair(entry(1, "charge", "-3", Some(8))),
+        );
+        s.ledger_append_many(&one).await.unwrap();
+        raw(&s, 2, "6", Some("9")).await;
+        s.ledger_append_many(&two).await.unwrap();
+        let opening = |epoch, amt, r| LedgerEntry {
+            ts_ist_rfc3339: "t".into(),
+            ..entry(epoch, "opening", amt, r)
+        };
+        let (first, mid) = (
+            vec![opening(2, "5", None), opening(1, "5", None)],
+            vec![opening(2, "6", Some(9))],
+        );
+        let lines = [first, one.to_vec(), mid, two.to_vec()].concat();
+        assert_eq!(
+            s.ledger_all_sessions(9).await,
+            Ok(AllSessions::Lines { active: 1, lines })
+        );
+    }
+
+    /// AC-53, CR-T12: the bound is per session (any session, not the active one or the total):
+    /// at the bound it reads, one over names that session, and two over name the lowest.
+    #[tokio::test]
+    async fn restore_read_bound_is_per_session() {
+        let s = sessions(&[1, 2, 3]).await;
+        for epoch in [1, 1, 2, 2] {
+            raw(&s, epoch, "1", None).await;
+        }
+        let read = s.ledger_all_sessions(3).await.unwrap();
+        assert!(matches!(read, AllSessions::Lines { active: 3, ref lines } if lines.len() == 7));
+        raw(&s, 2, "1", None).await;
+        assert_eq!(
+            s.ledger_all_sessions(3).await,
+            Ok(AllSessions::OverBound { session: 2 })
+        );
+        raw(&s, 1, "1", None).await;
+        assert_eq!(
+            s.ledger_all_sessions(3).await,
+            Ok(AllSessions::OverBound { session: 1 })
+        );
+    }
+
+    /// AC-53, L9: one undecodable row in a non-active session, or lines of a session with no
+    /// `opened` event, fail the whole read as `Corrupt`; never a partial set.
+    #[tokio::test]
+    async fn ledger_all_sessions_corrupt_row_fails_whole_read() {
+        let bad_row = sessions(&[1, 2]).await;
+        raw(&bad_row, 1, "not-a-number", None).await;
+        let no_event = sessions(&[1]).await;
+        raw(&no_event, 2, "5", None).await;
+        for s in [bad_row, no_event] {
+            assert_eq!(s.ledger_all_sessions(9).await, Err(RepoError::Corrupt));
+        }
+    }
 }
