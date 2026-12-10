@@ -346,6 +346,9 @@ impl ApiError {
         let named = match r {
             JsonRejection::JsonDataError(_) => {
                 let text = r.body_text();
+                // An unknown key is shown as a path too, so a key like "phrase: " could pose as a field.
+                let unknown = text.contains("unknown field");
+                let text = if unknown { "" } else { text.as_str() };
                 text.split_once("target type: ").and_then(|(_, rest)| {
                     fields.iter().copied().find(|f| {
                         rest.starts_with(&format!("missing field `{f}`"))
