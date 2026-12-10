@@ -6710,6 +6710,9 @@ class LeanReviewTests(GuardBase):
         self.r.write("risk/real/tests.rs", "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n")
         self.assertEqual(kit.slice_cap(["risk/tests.rs"])[0], 300, "no #[test] marker: not a test")
         self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 500)
+        self.r.write("risk/tok/tests.rs", "#[tokio::test]\nasync fn a() {}\n")
+        self.assertEqual(kit.slice_cap(["risk/tok/tests.rs"])[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/missing/tests.rs"])[0], 300, "unreadable: not a test")
 
     # --- approve with minors (A2)
     def test_approve_with_minors_passes_and_can_be_switched_off(self):
