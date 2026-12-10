@@ -6704,6 +6704,25 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True)[0], 300)
         self.assertEqual(kit.slice_cap(["tests/risk_test.rs"])[0], 500, "tests on a risky path don't make it risky")
 
+    def test_tests_rs_without_a_test_marker_on_a_risky_path_still_hits_the_300_cap(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-tr", {"risk/tests.rs": "pub fn limit() -> i32 { 5 }\n",
+                                      "risk/real/tests.rs": "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n",
+                                      "risk/tok/tests.rs": "#[tokio::test]\nasync fn a() {}\n"})
+        ref = "feat/F9-tr"  # read at the branch head: develop (the checked-out tree) has none of these files
+        self.assertEqual(kit.slice_cap(["risk/tests.rs"], ref=ref)[0], 300, "no #[test] marker: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/tok/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/missing/tests.rs"], ref=ref)[0], 300, "unreadable: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 300, "no ref: not a test")
+
+    def test_tests_rs_without_a_test_marker_counts_in_full_in_size_split(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-sz", {"a/tests.rs": "pub fn x() {}\n", "b/tests.rs": "#[test]\nfn t() {}\n"})
+        stats = [(100, 0, "a/tests.rs"), (100, 0, "b/tests.rs")]
+        self.assertEqual(kit.size_split(stats, "feat/F9-sz")[0], 150, "marker-less in full, real tests at half")
+        self.assertEqual(kit.size_split([(100, 0, "b/tests.rs")], "feat/F9-sz")[0], 50)
+
     # --- approve with minors (A2)
     def test_approve_with_minors_passes_and_can_be_switched_off(self):
         rc, out = self.r.review(self.b, "code-review.md", "APPROVE WITH MINORS", [row("CR-1-1", "minor")])
@@ -6955,6 +6974,16 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(rc, 1, out)
         self.assertIn("HELD", out)
         self.assertEqual(self.r.kit("slice-ready", "--branch", self.b, agent_env={"PATH": "/usr/bin:/bin"})[0], 1)
+
+
+class TestsRsIsATestFile(Base):
+    def test_rust_tests_rs_counts_as_a_test_file(self):
+        kit = load_module("kit_testsrs", self.r.dir / ".claude" / "kit" / "kit.py")
+        for p in ("crates/backtest/src/engine/tests.rs", "tests.rs"):
+            self.assertTrue(kit.is_test_file(p), p)
+            self.assertTrue(kit.matches(p, kit.TEST_GLOBS_DEFAULT), p)
+        self.assertFalse(kit.is_test_file("crates/backtest/src/engine/mod.rs"))
+        self.assertFalse(kit.is_test_file("crates/backtest/src/my_tests.rs"))
 
 
 if __name__ == "__main__":

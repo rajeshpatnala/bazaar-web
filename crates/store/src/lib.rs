@@ -9,6 +9,7 @@ mod audit;
 #[cfg(test)]
 mod audit_tests;
 mod candles;
+mod decision_replays;
 mod duck;
 mod killswitch;
 mod ledger;

@@ -25,8 +25,7 @@ use crate::{
 
 /// Header that makes a retried decision return the first reply.
 pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
-const KEY_MIN: usize = 8;
-const KEY_MAX: usize = 64;
+use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN};
 
 fn bad(field: &str, message: &str) -> ApiError {
     ApiError::Validation(vec![FieldError {
