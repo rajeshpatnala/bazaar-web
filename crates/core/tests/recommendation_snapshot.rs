@@ -270,7 +270,7 @@ fn snapshot_accepts_real_nse_symbols_ac4() {
 
 #[test]
 fn idea_id_changes_with_price_qty_stop_ac5() {
-    assert_eq!(IDEA_ID_LEN, 64);
+    assert_eq!(id_of(base()).len(), 64);
     assert_eq!(id_of(base()), BASE_ID, "known input vector");
     assert_eq!(id_of(base()), id_of(base()), "equal inputs, equal id");
 
