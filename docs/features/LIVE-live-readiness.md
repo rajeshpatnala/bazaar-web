@@ -19,6 +19,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
   bind) and on each write. A failed lookup, or no store wired, is 503 `storage_unavailable` and nothing is decided.
   Details: `F10-execution-pipeline.md`.
+- Slice 9a1, exits on a stale master (AC-97): a stale stock list still loads the stored specs marked stale; paper
+  then accepts only a `reduce_only` sell of what is held and refuses entries naming the stale master.
+  Details: `F10-execution-pipeline.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).

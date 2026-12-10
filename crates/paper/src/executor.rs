@@ -139,7 +139,8 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
     /// can put an order on the paper book without the gate and the approval.
     ///
     /// # Errors
-    /// `InvalidInput` (lot, tick, freeze, quantity, position, unknown instrument, duplicate),
+    /// `InvalidInput` (lot, tick, freeze, quantity, position, unknown instrument, stale
+    /// instrument master for anything but a `reduce_only` sell, duplicate),
     /// `MarginUnavailable` (no reference price or no charge estimate), `InsufficientFunds`,
     /// `Storage`.
     pub(crate) async fn accept(&self, i: &OrderIntent) -> Result<ExecAck, ExecError> {
