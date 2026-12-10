@@ -8,6 +8,9 @@ use std::path::Path;
 use bazaar_core::secret::Secret;
 use thiserror::Error;
 
+#[path = "token_store.rs"]
+mod token;
+
 const KEY_FILE: &str = "kite_api_key";
 const SECRET_FILE: &str = "kite_api_secret";
 const MAX_BYTES: u64 = 4096;
@@ -120,7 +123,7 @@ fn read_value(path: &Path) -> Result<Secret, Rule> {
 
 #[cfg(unix)]
 mod sys {
-    use std::fs::{self, OpenOptions};
+    use std::fs::{self, Metadata, OpenOptions};
     use std::io::{self, Read};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
@@ -160,8 +163,8 @@ mod sys {
         rustix::process::geteuid().as_raw()
     }
 
-    /// A real directory (not a link), ours, closed to group and others.
-    pub(super) fn check_dir(dir: &Path) -> Result<(), Rule> {
+    /// A real directory, not a link to one. No owner or mode check.
+    pub(super) fn real_dir(dir: &Path) -> Result<Metadata, Rule> {
         // A trailing `/` or `/.` would make lstat follow a link; `components` drops both.
         let dir: PathBuf = dir.components().collect();
         let meta = fs::symlink_metadata(dir).map_err(|e| rule_of(&e))?;
@@ -171,6 +174,12 @@ mod sys {
         if !meta.is_dir() {
             return Err(Rule::NotRegular);
         }
+        Ok(meta)
+    }
+
+    /// A real directory (not a link), ours, closed to group and others.
+    pub(super) fn check_dir(dir: &Path) -> Result<(), Rule> {
+        let meta = real_dir(dir)?;
         check_perms(meta.uid(), euid(), meta.mode(), 0o077, Rule::DirMode)
     }
 

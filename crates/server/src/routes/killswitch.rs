@@ -1,9 +1,10 @@
 //! `GET /api/v1/killswitch`, `POST /api/v1/killswitch/engage` and `/release`. Writes go only
-//! through `PipelineHandle::set_kill_switch` (never the repo); the actor is the session's, never
+//! through the `PipelineHandle` (never the repo); the actor is the session's, never
 //! the body's. Reason, actor and phrase are capped at 500 bytes (422 `TooLong`, nothing written);
 //! a wrong, empty or short phrase is 403 and writes nothing. Reads fail closed: an unreadable
 //! state is reported engaged (see `KillSwitchDto`). The kill switch never places an order.
 
+use axum::extract::rejection::JsonRejection;
 use axum::{Extension, Json, extract::State};
 use bazaar_execution::{executor::ExecError, killswitch::ReleaseError, pipeline::PipelineError};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -80,14 +81,16 @@ async fn engage(
     current(&s).await
 }
 
-/// Release with the typed phrase. A wrong, empty or short phrase is 403 and nothing is written;
-/// a failed audit write is 503 and the switch stays engaged. A 500 means the result is unknown.
+/// Release with the typed phrase and the dialog's `engage_count`: bad body 422, wrong phrase 403,
+/// stale count 409; a refusal or failed audit write (503) leaves the switch engaged. A 500 means
+/// the result is unknown.
 #[utoipa::path(post, path = "/killswitch/release", tag = "killswitch",
     request_body = ReleaseRequestDto,
     responses(
         (status = 200, body = KillSwitchDto),
         (status = 401, body = Problem, content_type = "application/problem+json"),
         (status = 403, body = Problem, content_type = "application/problem+json"),
+        (status = 409, body = Problem, content_type = "application/problem+json"),
         (status = 422, body = Problem, content_type = "application/problem+json"),
         (status = 500, body = Problem, content_type = "application/problem+json"),
         (status = 503, body = Problem, content_type = "application/problem+json"),
@@ -95,11 +98,13 @@ async fn engage(
 async fn release(
     State(s): State<AppState>,
     Extension(sess): Extension<Session>,
-    ApiJson(body): ApiJson<ReleaseRequestDto>,
+    body: Result<Json<ReleaseRequestDto>, JsonRejection>,
 ) -> Result<Json<KillSwitchDto>, ApiError> {
+    let Json(body) =
+        body.map_err(|r| ApiError::from_json_rejection(&r, &["phrase", "engage_count"]))?;
     s.kill_switch()?;
     s.pipeline()?
-        .set_kill_switch(false, &sess.actor, &body.phrase)
+        .release_if(&body.engage_count, &sess.actor, &body.phrase)
         .await
         .map_err(|e| {
             if matches!(e, PipelineError::Release(ReleaseError::WrongPhrase)) {
@@ -108,6 +113,9 @@ async fn release(
                     actor = %escape_control(&sess.actor),
                     "kill switch release refused: wrong phrase"
                 );
+            }
+            if matches!(e, PipelineError::CountChanged) {
+                tracing::warn!(actor = %escape_control(&sess.actor), "kill switch release refused: engaged again");
             }
             map_err(e)
         })?;

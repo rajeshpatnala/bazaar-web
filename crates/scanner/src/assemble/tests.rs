@@ -1002,6 +1002,14 @@ impl crate::ports::EvidenceSource for E2eEvidence {
     fn for_strategy(&self, _: &str, _: DateTime<Tz>) -> Option<Evidence> {
         Some(evidence(50))
     }
+    fn run_evidence(
+        &self,
+        _: &str,
+        _: u64,
+        _: DateTime<Tz>,
+    ) -> Option<bazaar_core::evidence::RunEvidence> {
+        None
+    }
 }
 
 /// A real (non-empty, no rows) calendar: absence of events is then a checked fact.
