@@ -125,6 +125,24 @@ async fn ac97_stale_master_with_a_store_read_error_refuses_that_symbol() {
     );
 }
 
+/// RISK-317-4, the minimum the finding asks for: a held symbol whose stored row is refused on
+/// read does not lose its exit path silently, because the load names it. It gets no spec, so
+/// entries stay refused. A fake returns the read error: the store re-check that refuses such a
+/// row (PR 317) is not merged. Letting that exit through needs the owner's decision.
+#[tokio::test]
+async fn exit_of_held_symbol_when_stored_row_refused_on_read() {
+    let (_d, cfg, store) = setup(&["TESTEQ", "BROKEN"]).await;
+    let repo = FlakyGet(&store, "BROKEN");
+    let (snap, w) = InstrumentSnapshot::load(&repo, cfg.path(), &clock(20)).await;
+    assert_eq!(snap.spec("BROKEN"), None);
+    assert_eq!(snap.spec("TESTEQ").unwrap().freshness, SpecFreshness::Stale);
+    assert!(
+        w.iter()
+            .any(|w| w.starts_with("instrument store read failed") && w.contains("BROKEN")),
+        "the warning names the symbol that cannot be exited: {w:?}"
+    );
+}
+
 /// No specs at all, and one warning that names the master category `cat`.
 fn assert_none((snap, w): (InstrumentSnapshot, Vec<String>), cat: Option<&str>) {
     assert!(snap.is_empty(), "{cat:?}");
@@ -165,11 +183,8 @@ async fn no_specs_when_master_missing() {
     );
     let cal = cfg.path().join("calendar.toml");
     let text = std::fs::read_to_string(&cal).unwrap();
-    let marked = text.replacen(
-        "schema_version = 1\n",
-        "schema_version = 1\nplaceholder = true\n",
-        1,
-    );
+    // A placeholder file must not claim verification, so the date goes.
+    let marked = text.replacen("verified_on = \"2026-01-05\"", "placeholder = true", 1);
     assert_ne!(marked, text, "placeholder edit was a no-op");
     std::fs::write(&cal, marked).unwrap();
     assert_none(

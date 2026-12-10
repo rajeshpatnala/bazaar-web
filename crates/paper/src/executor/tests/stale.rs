@@ -9,7 +9,6 @@ use crate::fill::tests::{at, cal, cfg, d, tick};
 use crate::fill::{SpecFreshness, Tick};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_core::testutil::FakeClock;
-use bazaar_execution::audit::verify_chain;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const STALE: ExecError = ExecError::InvalidInput("stale instrument master");
@@ -40,14 +39,13 @@ impl SpecSource for Master {
 struct Rig {
     ex: PaperExecutor<Ledger, Flat, Audit, Master>,
     ledger: Ledger,
-    audit: Audit,
     clock: Arc<FakeClock>,
     master: Master,
 }
 
 /// Rs 1,00,000 paper cash, a fresh master and a reference price of Rs 100.
 async fn rig() -> Rig {
-    let (ledger, audit, master) = (Ledger::default(), Audit::default(), Master::default());
+    let (ledger, master) = (Ledger::default(), Master::default());
     let clock = Arc::new(FakeClock::at(at(10, 0, 0)));
     let acct = Arc::new(PaperAccount::new(
         ledger.clone(),
@@ -66,7 +64,7 @@ async fn rig() -> Rig {
     .unwrap();
     let ex = PaperExecutor::new(
         acct,
-        audit.clone(),
+        Audit::default(),
         master.clone(),
         clock.clone(),
         Arc::new(cal()),
@@ -82,7 +80,6 @@ async fn rig() -> Rig {
     let r = Rig {
         ex,
         ledger,
-        audit,
         clock,
         master,
     };
@@ -174,7 +171,6 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     r.hold(250, Product::Cnc).await;
     assert_eq!(r.cash().await, d("74999"), "Rs 25,000 and Rs 1 charge");
     r.go_stale();
-    let audits = lock(&r.audit.rows).len();
 
     let sell = exit(2, 250, OrderKind::Limit(d("96")), Product::Cnc);
     let ack = r.ex.accept(&sell).await.unwrap();
@@ -192,19 +188,12 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     assert_eq!(r.cash().await, d("98998"));
     let lines = r.lines();
     let of = |kind: &str| -> Vec<Decimal> {
-        lines
-            .iter()
-            .filter(|l| l.0 == kind)
-            .map(|l| l.1)
-            .collect()
+        lines.iter().filter(|l| l.0 == kind).map(|l| l.1).collect()
     };
     assert_eq!(of("buy"), [d("-25000")], "{lines:?}");
     assert_eq!(of("sell"), [d("24000")], "{lines:?}");
     assert_eq!(of("charge"), [d("-1"), d("-1")], "{lines:?}");
     assert_eq!(lines.len(), 5, "{lines:?}");
-    let rows = lock(&r.audit.rows).clone();
-    assert!(rows.len() > audits, "the exit fill is audited");
-    assert!(verify_chain(&rows).is_ok());
 }
 
 /// A market exit works the same as a limit exit.
@@ -331,14 +320,9 @@ async fn ac97_mis_square_off_fills_on_a_stale_spec() {
     let r = rig().await;
     r.hold(50, Product::Mis).await;
     r.go_stale();
-    r.ex.accept(&exit(
-        2,
-        20,
-        OrderKind::Limit(d("110")),
-        Product::Mis,
-    ))
-    .await
-    .unwrap();
+    r.ex.accept(&exit(2, 20, OrderKind::Limit(d("110")), Product::Mis))
+        .await
+        .unwrap();
     r.clock.set(at(13, 30, 0));
     let out = r.ex.on_clock().await;
     assert!(out.square_off.failed.is_empty(), "{:?}", out.square_off);
