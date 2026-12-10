@@ -554,7 +554,14 @@ async fn ac2703_purge_boundary_holds_with_sub_second_times() {
         );
     }
     // A cutoff 1 ns later now passes the whole-second row.
-    assert_eq!(db.store.purge_older_than(cutoff + ns(1)).await.unwrap().removed, 1);
+    assert_eq!(
+        db.store
+            .purge_older_than(cutoff + ns(1))
+            .await
+            .unwrap()
+            .removed,
+        1
+    );
 }
 
 #[tokio::test]
@@ -608,13 +615,23 @@ async fn ac2703_purge_compares_instants_not_text_offsets() {
     let r = reply("alice", INTENT, KEY, ReplayOutcome::Blocked, at(9, 59, 59));
     db.store.put_first(r).await.unwrap();
     let cutoff_utc = at(10, 0, 0).with_timezone(&chrono_tz::UTC);
-    assert_eq!(db.store.purge_older_than(cutoff_utc).await.unwrap().removed, 1);
+    assert_eq!(
+        db.store.purge_older_than(cutoff_utc).await.unwrap().removed,
+        1
+    );
 }
 
 #[tokio::test]
 async fn ac2703_purge_on_an_empty_table_removes_zero() {
     let db = Db::new().await;
-    assert_eq!(db.store.purge_older_than(at(23, 0, 0)).await.unwrap().removed, 0);
+    assert_eq!(
+        db.store
+            .purge_older_than(at(23, 0, 0))
+            .await
+            .unwrap()
+            .removed,
+        0
+    );
 }
 
 #[tokio::test]
@@ -754,7 +771,14 @@ async fn purge_skips_unreadable_row_and_removes_old_rows() {
         "{INSERT}('alice','intent-1','key-fixr-0003','approve','blocked',NULL,'not-a-time')"
     );
     db.exec(&bad).await;
-    assert_eq!(db.store.purge_older_than(at(10, 0, 0)).await.unwrap().removed, 2);
+    assert_eq!(
+        db.store
+            .purge_older_than(at(10, 0, 0))
+            .await
+            .unwrap()
+            .removed,
+        2
+    );
     assert_eq!(db.count().await, 1);
 }
 
