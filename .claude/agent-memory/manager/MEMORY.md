@@ -16,4 +16,8 @@
 - [F16 after M1](project_f16_after_m1.md) — owner agreed 2026-12-06: roadmap first; F16 planned during the 40 paper days, daily review first
 - [Lean-review trial](project_lean_review_trial.md) — write recommendation with numbers AFTER SLICE 3b (owner). MUST READ before any slice: testers+reviewers build tests together, then developer, same agents on call; slice 4 restart pending; .agents/handoffs/review-lean-trial.md
 - [No report re-asks](feedback_no_report_reask.md) — agent ends without report: read its saved files, don't ask again (owner, 2026-12-04)
+- [Only my PRs](feedback_only_my_prs.md) — track/work only PRs this session creates (F9E); skip other sessions' PRs (owner, 2026-12-07)
+- [Questions friction](feedback_questions_friction.md) — owner always picks recommended; fewer questions, batch plan edits, never block other work (2026-12-11)
 - [Keep working when owner offline](feedback_keep_working_offline.md) — owner logs off: keep pulling roadmap items, don't stop for input (2026-12-06)
+- [Only own-session PRs](feedback_only_own_session_prs.md) — review/ship only PRs this session created; leave other sessions' PRs alone (owner, 2026-12-07)
+- [Answer with Q number](feedback_answer_with_q_number.md) — owner replies "Q<n>: 1"; show Q id when asking, record with just answered (2026-12-09)

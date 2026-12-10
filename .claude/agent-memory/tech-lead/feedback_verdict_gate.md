@@ -18,4 +18,15 @@ Kit update 2026-12-03 (202612022000) changed merge-check and save-review from `s
 **How to apply:** when deferring everything on a REQUEST CHANGES/BLOCK review, tell the manager up front that a
 reviewer re-check is needed for the verdict; use full reviewers (not the one-call recheck) on `.claude/**` PRs. Check
 whether the template/skill now match the kit before blaming a reviewer for "WITH MINORS".
+2026-12-07 (PR 258): kit 2026-12-06 added approve_with_minors=pass (save-review accepts it, approving_verdict() honours it)
+but merge-check review_checks (kit.py ~6689 code `v == "APPROVE"`, ~6710 domain `v in ok_words`) never calls
+approving_verdict(), so WITH MINORS still fails there. Kit fix needed; workaround = reviewer re-saves `Verdict: APPROVE`.
+2026-12-07 (PR 262) refined: code/security now go through review_approves (WITH MINORS ok). But (a) risk.md WITH MINORS
+fails whenever any non-info row is not fixed, because review_approves treats every risk.md row as safety (is_safety by
+file stem) - deferred rows, even owner-accepted, block; only exact `Verdict: APPROVE` passes. (b) tester sign-off
+(kit.py ~6742) still compares `== "SIGN-OFF"`, so SIGN-OFF WITH MINORS always fails. Both need reviewer re-save or kit fix.
+2026-12-09 (PR 271): risk.md WITH MINORS passes only if every non-info unfixed row is minor/low/nit AND decided
+`defer: backlog ... owner Qn` (review_approves ~5700). A `defer: slice N (test)` row, or any `question`-severity row,
+can never pass that path, even owner-accepted: the risk-guardian must re-save `Verdict: APPROVE`. Also: `just decide`
+on a PR that already has approval.md deletes it - check before re-deciding.
 Related: [[findings-table-pipes]], [[review-file-edits]]. Editing decision cells by script: an empty last cell shifts split columns; check the status cell survived.
