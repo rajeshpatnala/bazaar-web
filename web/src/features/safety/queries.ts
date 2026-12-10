@@ -94,8 +94,7 @@ export function useKillSwitchWrites() {
     return post();
   });
 
-  // The phrase is taken out of its box as it is sent, so the mutation cache does not keep it. `engage_count` is the
-  // value the dialog showed: if the switch was engaged again since, the server refuses (409) and nothing is released.
+  // The phrase is taken out of its box as it is sent, so the mutation cache does not keep it.
   const release = useKillSwitchWrite((box: { phrase: string; engage_count: string }) => {
     const body = { phrase: box.phrase, engage_count: box.engage_count };
     box.phrase = "";

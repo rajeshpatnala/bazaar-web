@@ -34,9 +34,7 @@ const trimmed = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu
 
 /** The stored reason, unescaped. `null` means released. */
 let engagedFor: string | null = null;
-// `engage_count` as the server builds it: an id for this load of the page, then the engages since. The id is the load
-// time, so a value read before a reload never matches, and like every other demo time it is the only part that moves
-// with the clock (AC-458).
+// `engage_count`: the load time (so a reload makes old values stale), then the engages since.
 const loadId = new Date(startedAt).toISOString();
 let engages = 0;
 const engageCount = () => `${loadId}.${engages}`;
@@ -62,10 +60,7 @@ const badSyntax = () => refuse(400, "bad_request", "The request could not be par
 const invalid = (errors: S["FieldError"][] = []) =>
   refuse(422, "validation_error", "One or more fields are invalid.", errors);
 
-/**
- * The text fields of a body that holds exactly those keys (any order), or the refusal. Never echoes what was sent.
- * `named`: a missing or non-string field is a 422 naming it, as the release route does; otherwise no field is named.
- */
+/** The text fields of a body with exactly those keys, or the refusal (never echoing what was sent). */
 function fields<K extends string>(raw: string, names: readonly K[], named: boolean): Record<K, string> | KillAnswer {
   let body: unknown;
   try {
@@ -102,7 +97,7 @@ export function demoEngage(raw: string): KillAnswer {
   return ok();
 }
 
-/** The checks of the release route, in its order: body (422), phrase (403), then the count read by the dialog (409). */
+/** The release route's order: body (422), phrase (403), count (409). */
 export function demoRelease(raw: string): KillAnswer {
   const body = fields(raw, ["phrase", "engage_count"], true);
   if (refused(body)) return body;
