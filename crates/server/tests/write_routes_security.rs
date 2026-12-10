@@ -122,6 +122,7 @@ async fn rig() -> Rig {
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
+    let replays = store.clone();
     let pending = Arc::new(StorePending {
         store,
         clock,
@@ -130,6 +131,7 @@ async fn rig() -> Rig {
     let app = TestApp::with_state(false, |s| {
         s.with_pipeline(handle, Arc::new(QuietKill))
             .with_pending(pending)
+            .with_decision_replays(replays, 3600)
     });
     let cookie = app.login().await;
     let me = body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
