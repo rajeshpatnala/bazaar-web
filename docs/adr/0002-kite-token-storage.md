@@ -9,8 +9,7 @@ survive a server restart within the day, never appear in logs, errors, Debug out
 the repo, and never be read by agents.
 
 ## Decision
-- **API key and secret:** written only by the human `just set-secret` recipe into `secrets/`;
-  the process reads them at start. Agents never run it and never read `secrets/`.
+- **API key and secret:** written only by the human `just set-secret <name>` recipe (the `bazaar-cli set-secret` command, LIVE slice 5) as one file per name in the git-ignored credential directory, mode `0600` in a `0700` directory, written atomically; the process reads them at start. Agents never run it and never read that directory. No OS keychain (see Alternatives).
 - **Access token:** one file under `secrets/` (default `secrets/kite_token`), mode `0600`
   (directory `0700`), written atomically (temp file in the same directory created with `0600`,
   fsync, rename). It stores the token and its expiry instant (IST RFC 3339).

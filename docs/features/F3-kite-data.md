@@ -19,6 +19,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - BZ-404 (contracts): `core::config::DataConfig` (typed `[kite]`, `[nse]`, `[staleness]`, `[history]`; loader rejects missing `verified_on`, non-https URLs, hosts off the allowlist, userinfo/port in a host, zero timeouts/limits/spans, oversize caps). `core::secret::{Secret, AccessToken}` (redacting Debug, no Display/Serialize/Clone). `core::ports::{TokenStore, TokenError}`.
 - Config keys: `data.toml` `kite.*`, `kite.span_days.*`, `nse.*`, `staleness.*`, `history.*`, `unverified`. `config/data.toml` is no longer a placeholder.
 - BZ-405a (client base): `data::kite::{KiteClient, KiteCredentials, KiteError, ApiErrorType}`. GET only (no order surface), HTTPS and allowlisted host only (which must also be under `.kite.trade`, a code constant), no redirects, no proxy, no automatic retry, timeouts and body cap from `[kite]`. 403 `TokenException` = `LoginRequired`; errors carry no URL, header, body or upstream text. Token expiry is the caller's check.
+- BZ-406a1 part a (credential read): `data::secrets::read_credentials(dir)` reads `kite_api_key` and `kite_api_secret` from the secrets directory passed by the caller and returns `Secret`s, one trailing newline trimmed. Refused with a typed `CredentialError` (category and file name, never contents): missing, blank, over 4096 bytes, symlink (file or directory), not a regular file, other owner, any file bit beyond 0600, directory open to group or others, not UTF-8, unreadable. Unix only; other targets refuse every call. Known limits: a CRLF file keeps the `\r`; the directory is checked and then the file opened (swapping it needs write access on the parent); parent directories are not checked; macOS extended ACLs are not checked (a 0600 file can still be ACL-readable by another account); memory is not zeroized. The file `TokenStore` is part b.
 
 ## Decisions
 - `data.toml` `verified_on` means "checked against the provider docs": while `unverified` is non-empty it is only the authoring date, the file is reported UNVERIFIED (never fresh) by `stale_warnings` and `check-connections` until the owner check (BZ-490/BZ-491) clears the list.
@@ -32,6 +33,18 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 
 ## Deferred
 - BZ-411 (WebSocket ticks, optional).
+- BZ-406a1 part two, the file `TokenStore` (`FileTokenStore` save, load, clear), moved out of LIVE slice 4 (tech lead 2026-12-10):
+  - AC-42 atomic save: defer: slice 4b (ac42_failed_rename_keeps_old_token, ac42_saved_file_is_0600_in_0700_dir, ac42_two_saves_never_mix).
+  - AC-43 load fails closed: defer: slice 4b (ac43_corrupt_token_file_is_error_not_repaired, ac43_wide_permissions_is_error).
+  - AC-44 expiry via `Clock`: defer: slice 4b (ac44_expired_token_not_returned).
+  - AC-45 clear and secrecy: defer: slice 4b (ac45_clear_failure_is_error, ac45_no_secret_in_debug_errors_or_logs).
+  - The token store's share of AC-46 (a failing-without-it proof for each of its guards, its design line and History entry), now AC-47: defer: slice 4b.
+- Credential read review (PR 289) minors:
+  - CR-289-1: no test covers the setuid, setgid or sticky bits of the file mask `0o7177`: defer: backlog (minor, 2026-12-10; team.md minor_policy = backlog).
+  - CR-289-2: `Rule` and `CredentialErrorKind` are the same ten variants: defer: backlog (minor, 2026-12-10; team.md minor_policy = backlog).
+  - CR-289-3: most helpers in `data/tests/common/mod.rs` have no user until the token store: defer: backlog (nit, 2026-12-10; team.md minor_policy = backlog).
+  - CR-289-4: on non-Unix targets `MAX_BYTES` and most `Rule` variants are unused: defer: backlog (nit, 2026-12-10; team.md minor_policy = backlog).
+  - CR-289-5: the PR 289 guard-proof table has no row for the owner, not-regular (fifo) or UTF-8 guards: defer: backlog (nit, 2026-12-10; team.md minor_policy = backlog).
 - QUAN-254-2: quote endpoints paced in their own bucket at a sourced `quote_per_sec`: defer: slice 8 (quote_paths_use_their_own_bucket, quote_bucket_paced_at_configured_rate).
 - RISK-254-1: gate and exit quote reads in their own lane, never queued behind bulk calls: defer: slice 8 (quote_read_not_queued_behind_bulk_calls).
 - RISK-254-2: a Busy, rate-limited or over-timeout quote read maps to Unknown and blocks the gate naming the rule: defer: slice 8 (kite_busy_or_rate_limited_quote_blocks_gate_g15).
@@ -43,4 +56,5 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - 2026-11-25: BZ-405a Kite HTTP client base.
 - 2026-12-06: BZ-405b part a: rate limiter and bounded queue (`KiteError::Busy`), four new `[kite]` keys; retry follows in 3b.
 - 2026-12-06: BZ-405b part b: bounded retry of `GET` (`kite/retry.rs`), CR-186-2 closed (old `a_failed_call_is_not_repeated` replaced by the retry tests and `retry_decision` unit tests).
+- 2026-12-07: BZ-406a1 part a: credential files read with owner, mode, link and size checks (`data/src/secrets.rs`, ADR 0002); new direct dependency `rustix`.
 - 2026-12-10: Kite client backlog batch (LIVE slice 48): a refused retry returns the upstream error, `Retry-After` floor and overflow, worst-case wait documented, test tidy-ups (CR-254-1/2/3, QUAN-254-3/5, CR-256-1/2/3/4, QUAN-256-2/3, CR-258-1/2, QUAN-258-1/2/3/4).
