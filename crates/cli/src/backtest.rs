@@ -5,27 +5,37 @@
 //! Dates before the first snapshot use the earliest one (owner's P3 = Q139): the assembler
 //! re-dates that row to the run's start and the run's instrument basis is `Approximate`;
 //! `InstrumentHistory::as_of` stays strict. Any failure fails the whole run; nothing is written.
+//! [`Assembly::run`] runs the engine on one symbol with the limits of `risk.toml` (G16 included)
+//! and today's charge rates (`LatestForAll`, labelled approximate; owner's O2 = B).
 
 mod error;
+mod params;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use bazaar_backtest::{BacktestError, InstrumentHistory};
+use bazaar_backtest::engine::{EntryPolicy, RegimeProvider, RunOutput, RunSpec};
+use bazaar_backtest::{
+    BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
+};
 use bazaar_core::backtest_run::InstrumentBasis;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{self, CalendarConfig};
+use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig};
 use bazaar_core::instrument::{Exchange, InstrumentType};
 use bazaar_core::ports::{
     CandleRange, CandleSource, InstrumentHistoryRepo, InstrumentSnapshot, RepoError,
 };
 use bazaar_core::segment::Segment;
+use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
+use bazaar_strategies::Strategy;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone};
 use chrono_tz::{Asia::Kolkata, Tz};
+use rust_decimal::Decimal;
 
-pub use error::{AssembleError, SourceKind};
+pub use error::{AssembleError, ParamRule, SourceKind};
+pub use params::{params_sha256, params_text};
 
 /// End of the read that looks for the earliest snapshot after the range. A four-digit year, so
 /// its text form still compares as a date in the store (`NaiveDate::MAX` would not).
@@ -49,7 +59,14 @@ pub struct AssembleRequest {
 /// Checked inputs, ready to run. Built only by [`assemble`].
 #[derive(Debug)]
 pub struct Assembly {
+    /// Bars dated after `to` never reach here ([`read_bars`]), so no run sees them (AC-16).
     symbols: BTreeMap<String, Inputs>,
+    calendar: MarketCalendar,
+    config: BacktestConfig,
+    charges: ChargesConfig,
+    exchange: ChargeExchange,
+    /// From `risk.toml`, no baseline: the G16 per-order cap holds in every run (AC-17).
+    limits: EffectiveLimits,
 }
 
 #[derive(Debug)]
@@ -90,6 +107,60 @@ impl Assembly {
     pub fn widened_from(&self, symbol: &str) -> Option<NaiveDate> {
         self.symbols.get(symbol).and_then(|s| s.widened_from)
     }
+
+    /// One plain engine run of `symbol` over the assembled range: its bars and dated history,
+    /// `risk.toml` limits and today's charge rates for every date. This is the plain, ungated run:
+    /// its output is always recorded as `NotAssessed`, never as evidence (that is `walk_forward_gated`).
+    ///
+    /// # Errors
+    /// `InvalidRequest { field: "symbol" }` for a symbol that was not assembled, or
+    /// `{ field: "capital" }` for a capital of zero or less (nothing runs); the engine's own
+    /// errors unchanged as `Backtest`.
+    pub fn run(
+        &self,
+        symbol: &str,
+        product: Product,
+        capital: Decimal,
+        strategy: &mut dyn Strategy,
+        regimes: &dyn RegimeProvider,
+        policy: &mut dyn EntryPolicy,
+    ) -> Result<RunOutput, AssembleError> {
+        let inputs = self
+            .symbols
+            .get(symbol)
+            .ok_or(AssembleError::InvalidRequest { field: "symbol" })?;
+        if capital <= Decimal::ZERO {
+            return Err(AssembleError::InvalidRequest { field: "capital" });
+        }
+        let spec = RunSpec {
+            bars: &inputs.bars,
+            history: &inputs.history,
+            calendar: &self.calendar,
+            config: &self.config,
+            cost: CostModel::new(&self.charges, HistoryPolicy::LatestForAll, self.exchange),
+            limits: &self.limits,
+            product,
+            capital,
+            slippage_multiplier: Decimal::ONE,
+            warmup: 0,
+        };
+        Ok(bazaar_backtest::engine::run(
+            &spec, strategy, regimes, policy,
+        )?)
+    }
+}
+
+fn config_error(file: &str, e: impl std::fmt::Display) -> AssembleError {
+    AssembleError::Config(format!("{file}: {e}"))
+}
+
+/// The limits a run sizes with: `risk.toml` as written, no baseline.
+fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
+    let file = "risk.toml";
+    let text =
+        std::fs::read_to_string(config_dir.join(file)).map_err(|e| config_error(file, e.kind()))?;
+    let gate = GateConfig::from_toml_str(&text).map_err(|e| config_error(file, e))?;
+    Ok(gate.effective(&Baseline::none()))
 }
 
 fn check_request(req: &AssembleRequest) -> Result<BTreeSet<&str>, AssembleError> {
@@ -316,6 +387,16 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     let config = config::load::<CalendarConfig>(config_dir)
         .map_err(|e| AssembleError::Config(e.to_string()))?;
     let calendar = MarketCalendar::from_config(&config);
+    let charges =
+        config::load::<ChargesConfig>(config_dir).map_err(|e| config_error("charges.toml", e))?;
+    let backtest =
+        BacktestConfig::load(config_dir).map_err(|e| config_error("backtest.toml", e))?;
+    let limits = read_limits(config_dir)?;
+    let exchange = match req.exchange {
+        Exchange::Nse => ChargeExchange::Nse,
+        Exchange::Bse => ChargeExchange::Bse,
+        _ => return Err(AssembleError::InvalidRequest { field: "exchange" }),
+    };
     let mut symbols = BTreeMap::new();
     for name in universe {
         let bars = read_bars(req, name, &calendar, candles).await?;
@@ -328,5 +409,12 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
         };
         symbols.insert(name.to_owned(), inputs);
     }
-    Ok(Assembly { symbols })
+    Ok(Assembly {
+        symbols,
+        calendar,
+        config: backtest,
+        charges,
+        exchange,
+        limits,
+    })
 }
