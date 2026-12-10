@@ -31,6 +31,8 @@ use chrono_tz::Tz;
 use reqwest::Url;
 use tokio::sync::Notify;
 
+mod guards;
+
 use crate::kite::client::{KiteClient, Scheme};
 use crate::kite::test_server::{Mock, MockServer, ResponseTemplate, raw_server};
 use crate::kite::{
