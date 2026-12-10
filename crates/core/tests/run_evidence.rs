@@ -1,5 +1,4 @@
-//! LIVE slice 0, AC-01: `UniverseBasis` and `RunEvidence`. Written before the code: every name
-//! below is assumed (see the shared test list); adjust `base()` in ONE place if a name moves.
+//! LIVE slice 0a, AC-01: `UniverseBasis` and `RunEvidence`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -31,6 +30,28 @@ fn base() -> RunEvidenceInput {
     }
 }
 
+/// No own trades on this stock, so no own expectancy and no own net.
+fn no_own() -> RunEvidenceInput {
+    RunEvidenceInput {
+        own_trades: 0,
+        own_net_after_charges: Decimal::ZERO,
+        own_expectancy_r: None,
+        ..base()
+    }
+}
+
+/// A run that never traded: no pooled trades, so no pooled or own figures.
+fn never_traded() -> RunEvidenceInput {
+    RunEvidenceInput {
+        pooled_trades: 0,
+        pooled_profit_factor: None,
+        pooled_expectancy_r: None,
+        walk_forward_pass: false,
+        traded_instruments: 0,
+        ..no_own()
+    }
+}
+
 /// The exact variant refused, and it names the field.
 fn refused(input: RunEvidenceInput, want: RunEvidenceError, field: &str) {
     let err = RunEvidence::new(input).expect_err("must be refused");
@@ -42,83 +63,170 @@ fn refused(input: RunEvidenceInput, want: RunEvidenceError, field: &str) {
     );
 }
 
+/// One case per rule, in the order `new` checks them. Each breaks no earlier rule.
 #[test]
 fn run_evidence_refuses_inconsistent_counts_ac1() {
-    // K = 0 (everything else zero, so no other rule can be the one that fires).
-    let mut i = base();
+    use RunEvidenceError as E;
+    // (1) K = 0.
+    let mut i = never_traded();
     i.universe_size = 0;
-    i.traded_instruments = 0;
-    i.pooled_trades = 0;
-    i.own_trades = 0;
-    i.own_expectancy_r = None;
-    refused(i, RunEvidenceError::UniverseEmpty, "universe_size");
+    refused(i, E::UniverseEmpty, "universe_size");
 
-    // M > K, by one.
+    // (2) M > K, by one.
     let mut i = base();
     i.traded_instruments = 13;
-    refused(
-        i,
-        RunEvidenceError::TradedAboveUniverse,
-        "traded_instruments",
-    );
+    refused(i, E::TradedAboveUniverse, "traded_instruments");
 
-    // M > pooled trades, by one (M 9 is within K 12, own 5 within the 8 pooled).
-    let mut i = base();
+    // (3) M > N, by one.
+    let mut i = no_own();
     i.pooled_trades = 8;
-    refused(i, RunEvidenceError::TradedAbovePooled, "traded_instruments");
+    refused(i, E::TradedAbovePooled, "traded_instruments");
 
-    // Own trades on this stock while no stock traded at all.
+    // (4) Own trades while no stock traded; with N 40 this also breaks (5), and (4) wins.
     for own in [1, 5] {
         let mut i = base();
         i.traded_instruments = 0;
         i.own_trades = own;
+        refused(i, E::OwnTradesWithoutTradedStocks, "own_trades");
+    }
+
+    // (5) Pooled trades while no stock traded.
+    let mut i = no_own();
+    i.traded_instruments = 0;
+    refused(i, E::PooledTradesWithoutTradedStocks, "traded_instruments");
+
+    // (6) A pooled figure with no pooled trades.
+    let mut i = never_traded();
+    i.walk_forward_pass = true;
+    refused(i, E::PooledFiguresWithoutTrades, "pooled_trades");
+
+    // (7) A profit factor below 0; 0 itself is a run with no winning trade.
+    let mut i = base();
+    i.pooled_profit_factor = Some(dec("-0.01"));
+    refused(i, E::NegativeProfitFactor, "pooled_profit_factor");
+    let mut i = base();
+    i.pooled_profit_factor = Some(Decimal::ZERO);
+    assert!(RunEvidence::new(i).is_ok(), "PF 0 is consistent");
+
+    // (8) The other 8 traded stocks hold at least one of the 40 trades each.
+    let mut i = base();
+    i.own_trades = 33;
+    refused(i, E::OwnTradesAbovePooled, "own_trades");
+
+    // (9) An expectancy with no own trades, even a zero one.
+    for value in ["-0.30", "0", "0.50"] {
+        let mut i = no_own();
+        i.own_expectancy_r = Some(dec(value));
+        refused(i, E::OwnExpectancyWithoutTrades, "own_expectancy_r");
+    }
+    // (9) is checked before (10).
+    let mut i = base();
+    i.own_trades = 0;
+    refused(i, E::OwnExpectancyWithoutTrades, "own_expectancy_r");
+
+    // (10) A rupee figure with no own trades.
+    let mut i = no_own();
+    i.own_net_after_charges = dec("-1234.55");
+    refused(i, E::OwnNetWithoutTrades, "own_net_after_charges");
+
+    // (11) This member did not trade, so not all K did; K - 1 can.
+    let mut i = no_own();
+    i.traded_instruments = 12;
+    refused(i, E::UntradedMemberButAllTraded, "traded_instruments");
+    let mut i = no_own();
+    i.traded_instruments = 11;
+    assert!(RunEvidence::new(i).is_ok(), "M == K - 1 is consistent");
+}
+
+#[test]
+fn run_evidence_refuses_pooled_trades_with_no_traded_stock() {
+    let mut i = no_own();
+    i.traded_instruments = 0;
+    assert_eq!(i.pooled_trades, 40);
+    refused(
+        i,
+        RunEvidenceError::PooledTradesWithoutTradedStocks,
+        "traded_instruments",
+    );
+}
+
+#[test]
+fn run_evidence_refuses_pooled_figures_without_pooled_trades() {
+    assert!(RunEvidence::new(never_traded()).is_ok());
+    let with = |set: fn(&mut RunEvidenceInput)| {
+        let mut i = never_traded();
+        set(&mut i);
         refused(
             i,
-            RunEvidenceError::OwnTradesWithoutTradedStocks,
+            RunEvidenceError::PooledFiguresWithoutTrades,
+            "pooled_trades",
+        );
+    };
+    with(|i| i.pooled_profit_factor = Some(dec("1.45")));
+    with(|i| i.pooled_profit_factor = Some(Decimal::ZERO));
+    with(|i| i.pooled_expectancy_r = Some(dec("0.21")));
+    with(|i| i.pooled_expectancy_r = Some(Decimal::ZERO));
+    with(|i| i.walk_forward_pass = true);
+}
+
+#[test]
+fn run_evidence_refuses_own_trades_above_pooled_less_other_stocks() {
+    let input = |pooled_trades, traded_instruments, own_trades| RunEvidenceInput {
+        pooled_trades,
+        traded_instruments,
+        own_trades,
+        ..base()
+    };
+    // (N, M, n): the most this stock can hold is N - (M - 1).
+    for (n_pooled, m, own) in [(40, 9, 32), (40, 1, 40), (u32::MAX, 2, u32::MAX - 1)] {
+        assert!(
+            RunEvidence::new(input(n_pooled, m, own)).is_ok(),
+            "N {n_pooled}, M {m}, n {own} is consistent"
+        );
+    }
+    // u32::MAX with M 2 must refuse without wrapping or saturating into an accept.
+    for (n_pooled, m, own) in [
+        (40, 9, 33),
+        (40, 9, 40),
+        (40, 2, 40),
+        (40, 1, 41),
+        (u32::MAX, 2, u32::MAX),
+    ] {
+        refused(
+            input(n_pooled, m, own),
+            RunEvidenceError::OwnTradesAbovePooled,
             "own_trades",
         );
     }
+}
 
-    // n > pooled trades, by one.
-    let mut i = base();
-    i.own_trades = 41;
-    refused(i, RunEvidenceError::OwnTradesAbovePooled, "own_trades");
-
-    // An expectancy with no own trades, even a zero one.
-    for value in ["-0.30", "0", "0.50"] {
-        let mut i = base();
-        i.own_trades = 0;
-        i.own_expectancy_r = Some(dec(value));
+#[test]
+fn run_evidence_refuses_own_net_without_own_trades() {
+    for net in ["-1234.55", "1234.55", "0.01"] {
+        let mut i = no_own();
+        i.own_net_after_charges = dec(net);
         refused(
             i,
-            RunEvidenceError::OwnExpectancyWithoutTrades,
-            "own_expectancy_r",
+            RunEvidenceError::OwnNetWithoutTrades,
+            "own_net_after_charges",
         );
     }
 }
 
 #[test]
 fn run_evidence_accepts_the_edges_ac1() {
-    // M == K.
+    // M == K, when this stock is one of those that traded.
     let mut i = base();
     i.traded_instruments = 12;
     assert!(RunEvidence::new(i).is_ok(), "M == K is consistent");
-    // n == pooled trades.
-    let mut i = base();
-    i.own_trades = 40;
-    assert!(RunEvidence::new(i).is_ok(), "n == N is consistent");
-    // M == pooled trades (one trade on each traded stock).
+    // M == pooled trades (one trade on each traded stock, this one included).
     let mut i = base();
     i.pooled_trades = 9;
+    i.own_trades = 1;
     assert!(RunEvidence::new(i).is_ok(), "M == N is consistent");
     // M = 0 with n = 0: a run that never traded.
-    let mut i = base();
-    i.pooled_trades = 0;
-    i.traded_instruments = 0;
-    i.own_trades = 0;
-    i.own_expectancy_r = None;
     assert!(
-        RunEvidence::new(i).is_ok(),
+        RunEvidence::new(never_traded()).is_ok(),
         "M = 0 with n = 0 is consistent"
     );
     // n > 0 with no expectancy: every trade may lack an R figure.
@@ -127,12 +235,8 @@ fn run_evidence_accepts_the_edges_ac1() {
     let e = RunEvidence::new(i).expect("n > 0 with None expectancy is allowed");
     assert_eq!(e.own_trades(), 5);
     assert_eq!(e.own_expectancy_r(), None);
-    // n = 0 with no expectancy.
-    let mut i = base();
-    i.own_trades = 0;
-    i.own_net_after_charges = Decimal::ZERO;
-    i.own_expectancy_r = None;
-    let e = RunEvidence::new(i).expect("n = 0 with None is consistent");
+    // n = 0 with no expectancy and no net.
+    let e = RunEvidence::new(no_own()).expect("n = 0 with None is consistent");
     assert_eq!(e.own_trades(), 0);
     assert_eq!(e.own_expectancy_r(), None);
 }
