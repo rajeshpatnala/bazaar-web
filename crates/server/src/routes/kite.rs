@@ -1,6 +1,5 @@
-//! Kite login routes (LIVE slice 7). `login-url` and `status` need a session; the callback is
-//! the one exempt path, because Kite's redirect carries no app cookie. Its guard is the one-use
-//! `state` nonce checked by the login itself. Nothing from the request is echoed or logged.
+//! Kite login routes. Only the callback is exempt from the session (Kite's redirect has no app
+//! cookie); its guard is the login's one-use `state`. Nothing from the request is echoed or logged.
 
 use std::sync::Arc;
 
