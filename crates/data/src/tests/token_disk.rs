@@ -186,6 +186,27 @@ fn ac48_clear_refuses_linked_dir() {
     assert_eq!(fs::read(dir.join(TOKEN_FILE)).unwrap(), OLD);
 }
 
+struct FailSyncOf(PathBuf);
+impl Ops for FailSyncOf {
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        if dir == self.0 {
+            return Err(io::Error::other("forced"));
+        }
+        RealOps.sync_dir(dir)
+    }
+}
+
+/// Every new directory's parent is synced, and the token directory's parent on a retry too.
+#[test]
+fn ac48_failed_parent_fsync_is_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("a/secrets");
+    for parent in [tmp.path(), &tmp.path().join("a")] {
+        let failure = disk::save(&dir, NEW, &FailSyncOf(parent.into())).unwrap_err();
+        assert_eq!(failure.rule, Rule::Io, "{parent:?}");
+    }
+}
+
 /// The umask is process-wide; it only widens here, and is restored before anything can panic.
 #[test]
 fn ac42_open_helper_born_0600_under_umask_000() {
