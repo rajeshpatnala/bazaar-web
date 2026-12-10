@@ -86,3 +86,27 @@ fn snapshot_keeps_ordinary_unicode_in_why_sec_310_1() {
     input.why = vec!["Max loss \u{20B9}451.35 incl. charges \u{2014} 2.1R target.".into()];
     assert!(RecommendationSnapshot::new(input).is_ok());
 }
+
+#[test]
+fn snapshot_refuses_hangul_filler_names_and_hidden_why_sec_310_3() {
+    let cases: [(&str, SetText); 2] = [
+        ("strategy_id", |i, s| i.strategy_id = s),
+        ("symbol", |i, s| i.symbol = s),
+    ];
+    for name in ["\u{3164}", "REL\u{3164}IANCE", "RELIANC\u{C9}"] {
+        for (field, set) in cases {
+            let mut input = base();
+            set(&mut input, name.into());
+            let got = RecommendationSnapshot::new(input);
+            assert_eq!(got, Err(SnapshotError::BadText { field }), "{name:?}");
+        }
+    }
+    for c in [
+        '\u{3164}', '\u{115F}', '\u{FFA0}', '\u{034F}', '\u{206A}', '\u{FFFB}', '\u{FE0F}',
+    ] {
+        let mut input = base();
+        input.why = vec![format!("Break{c}out")];
+        let got = RecommendationSnapshot::new(input);
+        assert_eq!(got, Err(SnapshotError::BadText { field: "why" }), "{c:?}");
+    }
+}

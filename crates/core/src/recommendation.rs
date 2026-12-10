@@ -118,9 +118,18 @@ fn is_hidden(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}')
         || matches!(
             c,
-            '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}'
+            '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}' | '\u{034F}'
         )
-        || matches!(c, '\u{E0000}'..='\u{E007F}')
+        || matches!(
+            c,
+            '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+        )
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// Symbols and strategy ids are printable ASCII only (NSE symbols are, e.g. `M&M`, `NIFTY 50`).
+fn name_ok(s: &str) -> bool {
+    text_ok(s, MAX_NAME_LEN) && s.chars().all(|c| matches!(c, ' '..='~'))
 }
 
 fn text_ok(s: &str, max: usize) -> bool {
@@ -129,10 +138,10 @@ fn text_ok(s: &str, max: usize) -> bool {
 
 /// The first text field that is blank, too long or has a control or hidden character.
 fn bad_text(i: &SnapshotInput) -> Option<&'static str> {
-    if !text_ok(&i.strategy_id, MAX_NAME_LEN) {
+    if !name_ok(&i.strategy_id) {
         return Some("strategy_id");
     }
-    if !text_ok(&i.symbol, MAX_NAME_LEN) {
+    if !name_ok(&i.symbol) {
         return Some("symbol");
     }
     let why = &i.why;
