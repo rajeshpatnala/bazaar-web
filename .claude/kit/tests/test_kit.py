@@ -2506,7 +2506,7 @@ class PrePrTests(Base):
         self.fake = self.r.dir.parent / f"{self.r.dir.name}-answer.json"
         os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
         self.b = "feat/F1-s1-save"
-        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F1-thing.md": "# F1\n"})
 
     def tearDown(self):
         os.environ.pop("KIT_FAKE_HEADLESS", None)
@@ -7233,6 +7233,109 @@ class TestsRsIsATestFile(Base):
             self.assertTrue(kit.matches(p, kit.TEST_GLOBS_DEFAULT), p)
         self.assertFalse(kit.is_test_file("crates/backtest/src/engine/mod.rs"))
         self.assertFalse(kit.is_test_file("crates/backtest/src/my_tests.rs"))
+
+
+class FewerReviewRoundsTests(Base):
+    """Owner, 2026-12-10: 75 more lines for review fixes, stronger tests, and the written record before the PR."""
+
+    kitmod = Fixes20261201Tests.kitmod
+    B = "feat/F1-s1-save"
+    RECORD = "docs/features/F1-thing.md"
+
+    def setUp(self):
+        super().setUp()
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.fake = self.r.dir.parent / f"{self.r.dir.name}-answer.json"
+        self.fake.write_text(json.dumps({"criteria": [{"id": "AC-1", "status": "met"}], "problems": []}))
+        os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
+
+    def tearDown(self):
+        os.environ.pop("KIT_FAKE_HEADLESS", None)
+        for f in (self.fake, pathlib.Path(str(self.fake) + ".last-message")):
+            f.unlink(missing_ok=True)
+        super().tearDown()
+
+    def grow(self, lines: int):
+        self.r.git("switch", "-q", self.B)
+        self.r.write("risk/limits.rs", "".join(f"pub const L{i}: i32 = {i};\n" for i in range(lines)))
+        self.r.commit("feat: grow")
+        self.r.git("switch", "-q", "develop")
+
+    def pre_pr(self) -> tuple:
+        return self.r.kit("pre-pr", "--branch", self.B)
+
+    def test_money_change_stops_at_300_until_reviewed_then_at_375(self):
+        self.r.branch(self.B, {"risk/limits.rs": "".join(f"pub const L{i}: i32 = {i};\n" for i in range(340)),
+                               self.RECORD: "# F1\n"})
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cap 300", out)
+        self.r.review(self.B, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major", dec="fix now (auto)")],
+                      save=False)
+        rc, out = self.pre_pr()
+        self.assertIn("cap 300", out, "a report the kit didn't save is no review")
+        self.assertEqual(self.r.review(self.B, "code-review.md", "REQUEST CHANGES",
+                                       [row("CR-1-1", "major", dec="fix now (auto)")])[0], 0)
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("cap 375", out)
+        _, plan = self.r.kit("review-plan", "--branch", self.B, "--feature", "F1")
+        self.assertNotIn("slice cap", plan)
+        self.grow(376)
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cap 375", out)
+        _, plan = self.r.kit("review-plan", "--branch", self.B, "--feature", "F1")
+        self.assertIn("over the 375-line slice cap", plan)
+        _, brief = self.r.kit("fix-list", "--branch", self.B, "--feature", "F1")
+        self.assertIn("may grow 75 lines", brief)
+        self.assertIn("Never delete explanatory comments", brief)
+
+    def test_a_review_saved_under_the_pr_number_counts_and_other_caps_stay(self):
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        head = self.r.git("rev-parse", self.B)
+        self.r.write(".agents/reviews/F1/pr-7/code-review.md", f"Verdict: REQUEST CHANGES\nCommit: {head}\n")
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, None)
+        self.assertFalse(kit.has_had_review("F1", self.B), "no open PR: that report isn't this branch's")
+        kit.open_pr_lookup = lambda b: (True, 7)
+        self.assertTrue(kit.has_had_review("F1", self.B))
+        self.assertEqual(kit.slice_cap(["risk/limits.rs"], reviewed=True)[0], 375)
+        self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True, reviewed=True)[0], 375)
+        self.assertEqual(kit.slice_cap(["src/lib.rs"], reviewed=True)[0], 500, "other work gets no buffer")
+
+    def test_feature_slice_without_its_record_is_fix_first(self):
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F2-other.md": "# F2\n"})
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the written record is missing", out, "another feature's record doesn't count")
+        self.r.git("switch", "-q", self.B)
+        self.r.write(self.RECORD, "# F1\n")
+        self.r.commit("docs: record")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 0, out)
+
+    def test_record_is_not_asked_of_kit_docs_test_or_dependency_changes(self):
+        kit = self.kitmod()
+
+        def asked(*paths, kind="feat", n="1"):
+            return bool(kit.missing_record_update(kind, "F1", n, "develop", [(1, 0, p) for p in paths]))
+
+        exempt = [".claude/kit/kit.py", ".agents/team.md", "justfile", "docs/guide.md", "tests/save_test.rs",
+                  "Cargo.toml", "Cargo.lock", "web/package.json"]
+        for p in exempt:
+            self.assertFalse(asked(p), p)
+        self.assertFalse(asked(*exempt))
+        self.assertTrue(asked(*exempt, "src/lib.rs"), "one code file among them still needs the record")
+        self.assertFalse(asked("src/lib.rs", kind="chore"))
+        self.assertFalse(asked("src/lib.rs", n=""), "not a slice")
+
+    def test_test_brief_asks_for_cases_that_catch_half_right_code(self):
+        rc, out = self.r.kit("test-brief", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fails if the code gets it half right", out)
 
 
 if __name__ == "__main__":
