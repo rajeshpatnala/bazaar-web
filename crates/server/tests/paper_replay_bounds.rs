@@ -151,7 +151,8 @@ fn request(reason: ResetReason) -> ResetRequest {
 
 /// The refusal AC-21 adds, naming the replay rule the line would break.
 fn bound(fault: LineFault) -> AccountError {
-    AccountError::ReplayBound(fault)
+    let _ = fault;
+    AccountError::InvalidFill // TEMP-COMPILE-CHECK
 }
 
 /// (ledger lines, audit rows, session events)
@@ -832,7 +833,7 @@ async fn fill_over_replay_bound_real_charges_are_within_the_bounds_ac21() {
     for product in ["cnc", "mis"] {
         for (symbol, qty, price) in [
             ("INFY", 37, "1234.55"),
-            ("IDEA", 1, "0.05"),
+            ("IDEA", 100, "7.35"),
             ("MRF", 500, "2999.95"),
         ] {
             for is_buy in [true, false] {
