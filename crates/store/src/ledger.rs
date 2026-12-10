@@ -219,6 +219,18 @@ fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
     })
 }
 
+/// What [`SqliteStore::ledger_all_sessions`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllSessions {
+    /// Every line of every session; `active` is 0 on an empty ledger.
+    Lines {
+        active: u32,
+        lines: Vec<LedgerEntry>,
+    },
+    /// The lowest session over the bound; nothing was read.
+    OverBound { session: u32 },
+}
+
 /// True only for a well-formed `+05:30` timestamp dated before `day`. Anything else is kept.
 fn dated_before(ts: &str, day: NaiveDate) -> bool {
     ts.ends_with("+05:30") && DateTime::parse_from_rfc3339(ts).is_ok_and(|t| t.date_naive() < day)
@@ -278,6 +290,42 @@ impl SqliteStore {
         .map_err(|e| map_err(&e))?;
         tx.commit().await.map_err(|e| map_err(&e))?;
         rows.iter().map(decode).collect()
+    }
+
+    /// Every session's lines in id order with the active session, for the restore at startup.
+    /// The session-event check and every row come from one read transaction. A session with
+    /// more than `bound` lines is named instead and no row is read, so the caller never gets a
+    /// partial ledger. `Corrupt` when the check or a row decode fails; no row text is returned.
+    pub async fn ledger_all_sessions(&self, bound: usize) -> Result<AllSessions, RepoError> {
+        let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        let active = ledger_session_events(&mut tx).await?.active;
+        let over: Option<i64> = sqlx::query_scalar(
+            "SELECT epoch FROM paper_ledger GROUP BY epoch HAVING COUNT(*) > ? \
+             ORDER BY epoch LIMIT 1",
+        )
+        .bind(i64::try_from(bound).map_err(|_| RepoError::Other)?)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_err(&e))?;
+        let session = |n: i64| u32::try_from(n).map_err(|_| RepoError::Corrupt);
+        if let Some(epoch) = over {
+            tx.commit().await.map_err(|e| map_err(&e))?;
+            return Ok(AllSessions::OverBound {
+                session: session(epoch)?,
+            });
+        }
+        let rows = sqlx::query(
+            "SELECT epoch, kind, amount, ref_id, ts_ist, symbol, qty, product \
+             FROM paper_ledger ORDER BY id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| map_err(&e))?;
+        tx.commit().await.map_err(|e| map_err(&e))?;
+        Ok(AllSessions::Lines {
+            active: session(active)?,
+            lines: rows.iter().map(decode).collect::<Result<_, _>>()?,
+        })
     }
 
     /// See `PaperLedgerRepo::lines_since`. The tail and every row come from one read
