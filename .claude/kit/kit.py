@@ -3965,7 +3965,7 @@ def set_setting(argv: list) -> int:
         if q and not why:
             why = owner_said_problem(said, q["meta"].get("asked", ""), purpose=q["id"], tie={"question": q["id"]},
                                      after=q_after(q))
-        if q and not why and not _affirmative(said, [x for x in q["meta"].get("yes", "").split(";") if x]):
+        if q and not why and not _affirmative(said, [x for x in q["meta"].get("yes", "").split(";") if x], q["id"]):
             why = "the owner's reply doesn't say yes on its own"
         if why:
             sys.exit(f"kit: an agent changes a team setting only when the owner said yes to exactly this change: add "
@@ -4924,8 +4924,8 @@ def owner_cleared(decision: str, finding: str = "") -> bool:
             return False
         acc = q["meta"].get("accept", "")
         words = q_words(q["id"])
-        return acc.isdigit() and bool(words) and (_picked(words) == int(acc) or
-                                                  _accepts_risk(words))
+        return acc.isdigit() and bool(words) and (_picked(words, q["id"]) == int(acc) or
+                                                  _accepts_risk(words, q["id"]))
     return all(f"Q{i}" in closed and cleared_by(closed[f"Q{i}"]) for i in ids)
 
 
@@ -8366,30 +8366,53 @@ PICK_FILLER = (r"(?:(?:ok(?:ay)?|yes|yep|yeah|sure|fine|i|we|go(?: with)?|pick(?
                r"select(?:ed)?|take|let'?s go with)[\s,]+)*")
 
 
-def _picked(text: str) -> int:
-    """The option number a reply picks when the whole message is just that ("2", "option 2", "b", "okay approved 1");
-    0 otherwise, and 0 whenever the reply also says no, not, but, a question... (AUD-A-8)."""
+def _for_question(text: str, qid: str) -> str:
+    """The reply without a leading "Q12:" when 12 is the question being answered; another number stays, so it fails."""
+    m = re.match(r"\s*(q\d+)\s*:", text or "", re.I)
+    return text[m.end():] if m and m.group(1).upper() == qid.upper() else text
+
+
+def _picked(text: str, qid: str = "") -> int:
+    """The option number a reply picks when the whole message is just that ("2", "option 2", "b", "okay approved 1",
+    "Q12: 1" when answering Q12); 0 otherwise, and 0 whenever the reply also says no, not, but, a question...
+    (AUD-A-8)."""
+    text = _for_question(text, qid)
     if NO_RX.search((text or "").replace("\u2019", "'")):
         return 0
     m = re.fullmatch(PICK_FILLER + r"(?:option\s*|choice\s*|#)?([1-9]|[a-c])", _said_norm(text))
     return 0 if not m else int(m.group(1)) if m.group(1).isdigit() else "abc".index(m.group(1)) + 1
 
 
-def _accepts_risk(text: str) -> bool:
+def _accepts_risk(text: str, qid: str = "") -> bool:
     """The reply is the owner accepting the risk in so many words ("accept the risk", "I accept the risk")."""
+    text = _for_question(text, qid)
     if NO_RX.search((text or "").replace("\u2019", "'")):
         return False
     return bool(re.fullmatch(PICK_FILLER + r"accept(?:ed)? (?:the |this |that )?risks?", _said_norm(text)))
 
 
-def _affirmative(text: str, yes_opts=()) -> bool:
+def _affirmative(text: str, yes_opts=(), qid: str = "") -> bool:
     """The whole message says yes and nothing against it (AUD-A-8: "No." or "Should we? Absolutely not." never
     approves), or it is the number of an option that says yes."""
+    text = _for_question(text, qid)
     n = _picked(text)
     if n:
         return n in {int(x) for x in yes_opts if str(x).isdigit()}
     raw = (text or "").replace("\u2019", "'")
     return bool(YES_RX.match(_said_norm(raw))) and not NO_RX.search(raw)
+
+
+IDE_BLOCKS = re.compile(r"\A(?:\s*<(ide_opened_file|ide_selection)>.*?</\1>)+", re.S)
+
+
+def _typed(text: str) -> str:
+    """The message without the blocks the editor extension puts in front of what the person typed (the file or text
+    they have open). Nothing inside them is ever their words; any tag left over means we can't tell, so '' (no match)."""
+    m = IDE_BLOCKS.match(text or "")
+    if not m:
+        return text or ""
+    rest = text[m.end():]
+    return "" if re.search(r"</?ide_(opened_file|selection)>", rest) else rest.strip()
 
 
 def _said_sha(s: str) -> str:
@@ -8471,8 +8494,9 @@ def owner_said_hook(argv: list) -> int:
     if not isinstance(data, dict):
         return 0
     text = data.get("prompt") or ""
-    if data.get("agent_id") or not isinstance(text, str) or not text.strip():
+    if data.get("agent_id") or not isinstance(text, str) or not _typed(text).strip():
         return 0
+    text = _typed(text)  # before the cut below, so a long selection can't push the reply out
     session, tp = str(data.get("session_id") or ""), str(data.get("transcript_path") or "")
     if transcript_problem(tp, session):
         return 0  # not Claude Code's own record: nothing to keep
@@ -8538,7 +8562,7 @@ def owner_questions_raw() -> list:
 def _same_message(part: str, text: str) -> bool:
     """A typed message in Claude Code's record is this one: exactly the same words (AUD-A-10: a piece of a longer
     message never is). The kit keeps the first 8,000 characters, so only a message cut there compares by its start."""
-    a, b = _said_norm(part), _said_norm(text)
+    a, b = _said_norm(_typed(part)), _said_norm(_typed(text))
     if not b:
         return False
     return a == b or (len(text or "") >= 8000 and a.startswith(b))
@@ -8679,7 +8703,7 @@ def owner_said_problem(quote: str, since: str = "", purpose: str = "", tie: dict
         r = rows[idx]
         if (idx < after if after >= 0 else r.get("at", "") <= since) or (until and r.get("at", "") > until):
             continue
-        if q != _said_norm(r["text"]):  # the whole message, never a piece of it (AUD-A-9)
+        if q != _said_norm(_typed(r["text"])):  # the whole message, never a piece of it (AUD-A-9)
             continue
         tp = r.get("transcript") or ""
         if transcript_problem(tp, r.get("session") or "") or not pathlib.Path(tp).is_file():
@@ -8687,7 +8711,7 @@ def owner_said_problem(quote: str, since: str = "", purpose: str = "", tie: dict
             continue
         # the n-th time the owner typed these words in this conversation is the n-th such message in Claude Code's record
         nth = sum(1 for x in rows[:idx] if x.get("session") == r.get("session") and
-                  _said_norm(x["text"]) == _said_norm(r["text"]))
+                  _said_norm(_typed(x["text"])) == q)
         before = _transcript_turn(tp, r["text"], nth)
         if before is None:
             reason = reason or "the message is not in Claude Code's own record of the conversation"
@@ -8793,7 +8817,7 @@ def owner_ok_cmd(argv: list) -> int:
         return 1
     why = owner_said_problem(quote, q["meta"].get("asked", ""), purpose=q["id"], tie={"question": q["id"]}, after=q_after(q))
     yes = [x for x in q["meta"].get("yes", "").split(";") if x]
-    if not why and not _affirmative(quote, yes):
+    if not why and not _affirmative(quote, yes, q["id"]):
         why = ("the reply doesn't say yes on its own (a no, a question, a condition or a choice of a no-option is never "
                "an OK)")
     if not why and kind == "plan" and plan_hash(oid) != q["meta"].get("plan"):
@@ -8866,7 +8890,7 @@ def owner_oks(kind: str, oid: str) -> list:
             continue
         if kind == "plan" and (not r.get("plan") or r["plan"] != plan_hash(oid)):
             continue
-        if not _affirmative(r.get("quote", ""), r.get("yes") or []):
+        if not _affirmative(r.get("quote", ""), r.get("yes") or [], r["q"]):
             continue
         if not owner_said_problem(r.get("quote", ""), r.get("asked", ""), purpose=r["q"], until=r.get("at", ""),
                                   after=r["seq"] if isinstance(r.get("seq"), int) else -1):
@@ -9703,8 +9727,8 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
         if sid or o_sid:
             same = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid)
         else:
-            mine, other = (b.split("/", 1)[-1].lower() for b in (head, short))
-            same = mine != other and re.sub(r"-r\d+$", "", mine) == re.sub(r"-r\d+$", "", other)
+            mine, other = (re.sub(r"-r\d+$", "", b.lower()) for b in (head, short))  # the type counts too
+            same = mine == other
         known, number = True, None
         draft = False
         if same and not stacked_on(short):

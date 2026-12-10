@@ -1601,19 +1601,24 @@ KIT_IN_SCRIPT = re.compile(r"\.claude[/\\\"' ,]+(kit|hooks)\b|\b(kit|git_guard|t
 SHELL_WRITES = re.compile(r">|\b(cp|mv|tee|rm|ln|patch|install|truncate|dd)\b|\b(sed|perl)\s+-\w*i")
 
 
-def committed_unchanged(p: pathlib.Path, main: pathlib.Path) -> bool:
-    """A file inside the project that git has in HEAD exactly as it is on disk."""
+def trusted_script(p: pathlib.Path, main: pathlib.Path) -> bool:
+    """A project file exactly as the shared branch has it (so it was reviewed). The kit's own tests also count once
+    committed on a work branch: a kit change has to run them before its review."""
     if not p.as_posix().lower().startswith(os.path.realpath(main).lower() + "/"):
         return False
     git = lambda *args: subprocess.run(["git", *args], cwd=p.parent, capture_output=True, text=True, timeout=10)
-    head, disk = git("rev-parse", "--verify", "-q", f"HEAD:./{p.name}"), git("hash-object", "--", p.name)
-    return head.returncode == 0 and disk.returncode == 0 and head.stdout == disk.stdout
+    disk = git("hash-object", "--", p.name)
+    if disk.returncode != 0:
+        return False
+    shared = protected_names(main)[0]
+    refs = [f"origin/{shared}", shared] + (["HEAD"] if "/.claude/kit/tests/" in p.as_posix() else [])
+    return any(git("rev-parse", "--verify", "-q", f"{ref}:./{p.name}").stdout == disk.stdout for ref in refs)
 
 
 def script_problem(c: Cmd, base: str, main: pathlib.Path) -> str:
-    """'' or why the script file this command runs is refused: it isn't a committed, unchanged file of the project, it
-    names the kit or the hooks, and it can write files - the same rule inline code gets (SEC-296-4). Only the script's
-    own text is read: a path it puts together at run time, or a script made by the same command, is not seen."""
+    """'' or why the script file this command runs is refused: it isn't a trusted project file, it names the kit or
+    the hooks, and it can write files - the same rule inline code gets (SEC-296-4). Only the script's own text is
+    read: a path it puts together at run time, or a script made by the same command, is not seen."""
     name = os.path.basename(c[0]) if c else ""
     shell = name in SHELLS or name in ("source", ".")
     if shell or interp_name(name):
@@ -1638,18 +1643,19 @@ def script_problem(c: Cmd, base: str, main: pathlib.Path) -> str:
                 continue
             with p.open("rb") as fh:
                 raw = fh.read(2_000_001)
-            if not (shell or interp_name(name) or raw.startswith(b"#!")):
-                return ""  # a compiled program
-            if len(raw) > 2_000_000 and not committed_unchanged(p, main):
-                return f"{a}, a script too large for the guard to check"
-            if committed_unchanged(p, main):
-                return ""  # the project's own script: reviewed with the diff
+            if not (shell or interp_name(name)) and b"\0" in raw[:4096]:
+                continue  # a compiled program
+            if trusted_script(p, main):
+                continue
         except (OSError, subprocess.TimeoutExpired):
             return f"{a}, a script the guard can't check"
+        if len(raw) > 2_000_000:
+            return f"{a}, a script too large for the guard to check"
         code = raw.decode(errors="replace")
-        writes = inline_writes(code) or (shell or re.match(r"#!.*sh\b", code)) and SHELL_WRITES.search(code)
-        return f"{a}, a script that names the kit or hooks and can write files" if \
-            KIT_IN_SCRIPT.search(code) and writes else ""
+        sh_code = shell or re.match(r"#!.*sh\b", code) or not (interp_name(name) or code.startswith("#!"))
+        writes = inline_writes(code) or sh_code and SHELL_WRITES.search(code)
+        if KIT_IN_SCRIPT.search(code) and writes:
+            return f"{a}, a script that names the kit or hooks and can write files"
     return ""
 
 

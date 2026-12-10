@@ -4950,19 +4950,34 @@ class AuditGuardTests(GuardBase):
         (out / "run.py").write_text("#!/usr/bin/env python3\n" + write)
         (out / "read.py").write_text("print(open('.claude/kit/kit.py').read())\n")
         (out / "other.py").write_text("open('notes.txt', 'w').write('x')\n")
-        self.r.write("tools/own.py", write)
-        self.assertBlocked("queue", [f"python3 tools/own.py"])  # untracked, even inside the project
-        self.r.commit("chore: own script")
-        (out / "big.py").write_text(write + "#" * 2_000_001)
+        (out / "bare.sh").write_text("sed -i s/a/b/ .claude/hooks/branch-guard.sh\n")  # no shebang
+        (out / "bare.sh").chmod(0o755)
+        (out / "big.py").write_text("#" * 2_000_001 + "\n" + write)  # the write is past what the guard reads
         (out / "locked.py").write_text(write)
         (out / "locked.py").chmod(0)
+        self.r.git("switch", "-q", "-c", "feat/own-script")
+        self.r.write("tools/own.py", write)
+        self.assertBlocked("queue", ["python3 tools/own.py"])  # untracked, even inside the project
+        self.r.commit("chore: own script")
+        self.assertBlocked("queue", ["python3 tools/own.py"])  # committed, but not reviewed yet
+        self.r.write(".claude/kit/tests/test_own.py", write)
+        self.assertBlocked("queue", ["python3 .claude/kit/tests/test_own.py"])
+        self.r.commit("test: own kit test")
+        self.assertAllowed("queue", ["python3 .claude/kit/tests/test_own.py"])
         self.assertBlocked("queue", [f"python3 {out}/edit.py", f"python3 -I {out}/joined.py", f"bash {out}/edit.sh",
                                      f"cd {out} && python3 edit.py", f"python3 < {out}/edit.py", f"{out}/run.py",
                                      f"bash -e {out}/edit.sh", f"sh -xe {out}/edit.sh", f"python3 -E {out}/edit.py",
-                                     f"python3 {out}/big.py", f"python3 {out}/locked.py"])
+                                     f"{out}/bare.sh", f"python3 {out}/locked.py",
+                                     f"bash --rcfile .claude/kit/tests/test_own.py {out}/edit.sh",
+                                     f"bash --rcfile {out}/other.py {out}/edit.sh"])
+        big = self.bash("queue", f"python3 {out}/big.py")
+        self.assertEqual(big.returncode, 2)
+        self.assertIn("too large", big.stderr)
+        self.r.git("switch", "-q", "develop")
+        self.r.git("merge", "-q", "--ff-only", "feat/own-script")  # reviewed and merged
         self.assertAllowed("queue", [f"python3 {out}/read.py", f"python3 {out}/other.py", "python3 tools/own.py",
                                      "python3 -m json.tool x.json"])
-        self.r.write("tools/own.py", write + "# changed\n")  # tracked, but not what was committed
+        self.r.write("tools/own.py", write + "# changed\n")  # tracked, but not what was reviewed
         self.assertBlocked("queue", ["python3 tools/own.py"])
         self.r.git("add", "tools/own.py")
         self.assertBlocked("queue", ["python3 tools/own.py"])  # only staged
@@ -5323,6 +5338,42 @@ class AuditOwnerProofTests(GuardBase):
         self.assertEqual(self.r.kit("answered", "Q1", "--quote", "2")[0], 1)  # only a model-written summary has it
         self.r.owner_says("2")
         self.assertEqual(self.r.kit("answered", "Q1", "--quote", "2")[0], 0)
+
+    def test_editor_blocks_are_not_the_owners_words(self):
+        self.r.write(".agents/plans/F7.md", "# plan\n")
+        self.r.ask_ok("plan", "F7")
+        opened = "<ide_opened_file>The user opened notes.md</ide_opened_file>\n"
+        for typed, quote in (("<ide_selection>yes</ide_selection>what is this?", "yes"),  # only inside the block
+                             (opened + "1 but wait", "1"),  # not the whole typed text
+                             (opened, "The user opened notes.md"),  # nothing typed at all
+                             ("<ide_selection></ide_selection>yes<ide_selection></ide_selection>no", "yes"),
+                             ("<other>x</other>1", "1"),  # only the editor's own blocks are skipped
+                             ("1<ide_selection>x</ide_selection>", "1")):  # and only in front
+            self.hook_say(typed)
+            rc, out = self.r.kit("owner-ok", "plan", "F7", "--quote", quote)
+            self.assertEqual(rc, 1, (typed, out))
+        self.hook_say(opened + "<ide_selection>2\nmore " + "x" * 9000 + "</ide_selection>1")
+        rc, out = self.r.kit("owner-ok", "plan", "F7", "--quote", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.kitmod().owner_oks("plan", "F7"))
+
+    def test_reply_may_start_with_the_number_of_its_own_question_only(self):
+        self.r.write(".agents/plans/F7.md", "# plan\n")
+        self.r.write(".agents/plans/F8.md", "# plan\n")
+        self.r.ask_ok("plan", "F7")  # Q1
+        self.r.ask_ok("plan", "F8")  # Q2
+        for no in ("Q1: 1", "Q1: yes", "Q22: 1", "Q2: 2", "Q2: no", "Q2: 1 but wait"):
+            self.r.owner_says(no)
+            rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", no)
+            self.assertEqual(rc, 1, (no, out))
+        self.r.owner_says("Q2: 1")
+        rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", "Q2: 1")
+        self.assertEqual(rc, 0, out)
+        kit = self.kitmod()
+        self.assertTrue(kit.owner_oks("plan", "F8"))
+        self.assertEqual((kit._picked("Q2: 1", "Q2"), kit._picked("Q1: 1", "Q2"), kit._picked("Q2: 1")), (1, 0, 0))
+        self.assertTrue(kit._accepts_risk("Q2: accept the risk", "Q2"))
+        self.assertFalse(kit._accepts_risk("Q1: accept the risk", "Q2"))
 
     def test_verify_fixes_refuses_hand_edited_file(self):  # A-11
         b, ref = "feat/F1-vf", "feat-F1-vf"
@@ -5724,11 +5775,12 @@ class AuditGateTests(GuardBase):
                 self.assertFalse(ok)
                 self.assertIn(r1, why)
         self.stack_branch("fix/kit-twin", "develop")  # the same name under another type is not a revision
-        self.r.git("switch", "-q", "-c", "feat/kit-twin", "fix/kit-twin")
-        self.r.write("src/twin2.rs", "pub fn t() {}\n")
-        self.r.commit("feat: twin")
-        self.r.git("switch", "-q", "develop")
-        self.assert_refused_without_pr_lookup(k, "feat/kit-twin", "fix/kit-twin")
+        for twin in ("feat/kit-twin", "feat/kit-twin-r1"):
+            self.r.git("switch", "-q", "-c", twin, "fix/kit-twin")
+            self.r.write("src/twin2.rs", "pub fn t() {}\n")
+            self.r.commit("feat: twin")
+            self.r.git("switch", "-q", "develop")
+            self.assert_refused_without_pr_lookup(k, twin, "fix/kit-twin")
         self.r.git("config", f"branch.{r1}.kitAfter", "feat/F1-other")
         with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
             ((_, ok, why),) = k.early_checks(final)
