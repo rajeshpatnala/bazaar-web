@@ -922,6 +922,14 @@ mod tests {
         r.ex.accept(&buy).await.unwrap();
         assert_eq!(r.ex.seed_positions(&flat(&r)), refused);
         assert_eq!(r.ex.working_count(), 1);
+        // A held position alone: filled, no working order, no clock call.
+        tick_at(&r, "100", 1000, 1).await;
+        assert_eq!(
+            (r.ex.working_count(), r.ex.position("ABC", Product::Cnc)),
+            (0, 10)
+        );
+        assert_eq!(r.ex.seed_positions(&flat(&r)), refused);
+        assert_eq!(r.ex.position("ABC", Product::Cnc), 10);
     }
 
     /// AC-25, AC-57: of two restored MIS symbols, only the one held since an earlier IST day is
