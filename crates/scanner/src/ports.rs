@@ -2,6 +2,7 @@
 //! F13 composition adapts F9 stats, the NSE ban list and the events calendar to these traits.
 
 use bazaar_core::config::Event;
+use bazaar_core::evidence::RunEvidence;
 use bazaar_core::instrument::Instrument;
 use bazaar_risk::rules::inputs::DataInputs;
 use chrono::{DateTime, NaiveDate};
@@ -44,6 +45,19 @@ pub trait EvidenceSource: Send + Sync {
     /// Strategy-wide stats (same `as_of` cutoff); the shrink prior only when they hold enough
     /// trades, else `None` (no evidence).
     fn for_strategy(&self, strategy_id: &str, as_of: DateTime<Tz>) -> Option<Evidence>;
+    /// Pooled and own figures of `strategy_id` from one run (RES-1). `Some` only when the
+    /// instrument is a member of that run's universe and in the run's segment (cash equity,
+    /// daily bars); a non-member, another segment or no run gives `None` (no evidence), never
+    /// zeros. Every figure (trade counts, PF, expectancy, `walk_forward_pass`, M =
+    /// `traded_instruments` and K = `universe_size`) is computed only from trades and folds
+    /// closed before `as_of` (no look-ahead). G01 counts come only from the pooled part; the
+    /// own part only drives the shrink, `low_evidence` and the display.
+    fn run_evidence(
+        &self,
+        strategy_id: &str,
+        instrument_token: u64,
+        as_of: DateTime<Tz>,
+    ) -> Option<RunEvidence>;
 }
 
 /// State of the ban list as the source reports it.
