@@ -3757,6 +3757,34 @@ class LoopholeTests(Base):
         rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
         self.assertNotIn("SEC-x-1", out)
 
+    def test_with_proof_off_an_agent_answer_does_not_clear_a_finding(self):
+        b = "feat/F1-sx"
+        self.r.branch(b, {"src/auth.rs": "pub fn login() {}\n"})
+        self.r.review(b, "code-review.md", "APPROVE", [])
+        self.r.approve(b)
+        self.r.gate_pass(b)
+
+        def blocked(qid: str, *reply, typed: str = "") -> bool:
+            self.assertEqual(self.r.kit("ask-owner", "--holds", "nothing", "--findings", "SEC-x-1", "-",
+                                        stdin=FINDING_Q)[0], 0)
+            if typed:
+                self.r.owner_says(typed)
+            rc, out = self.r.kit("answered", qid, *reply)
+            self.assertEqual(rc, 0, out)
+            self.r.review(b, "security.md", "PASS", [row("SEC-x-1", "high", "src/auth.rs:1", dec=f"accepted: owner {qid}")])
+            return "SEC-x-1" in self.r.kit("merge-check", "--branch", b, "--feature", "F1")[1]
+
+        self.r.set("owner_answer_proof", "off")
+        self.assertTrue(blocked("Q1", "2"))
+        self.assertTrue(blocked("Q2", "accept the risk"))
+        self.assertTrue(blocked("Q3", "--quote", "2"))
+        self.assertTrue(blocked("Q4", "--quote", "accept the risk", "go", typed="accept the risk"))
+        # under `quote` the owner's really typed reply accepts the risk the first time
+        self.r.set("owner_answer_proof", "quote")
+        self.assertTrue(blocked("Q5", "--quote", "1", typed="1"))  # "fix it first" accepts nothing
+        self.assertFalse(blocked("Q6", "--quote", "2", typed="2"))
+        self.assertFalse(blocked("Q7", "--quote", "Q7: accept the risk", typed="Q7: accept the risk"))
+
     def test_review_rounds_past_the_limit_need_the_owner(self):
         b = "feat/F1-rr"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
@@ -5268,6 +5296,47 @@ class AuditOwnerProofTests(GuardBase):
         self.r.owner_says("2")
         self.assertEqual(self.r.kit("answered", "Q1", "--quote", "2")[0], 0)
 
+    def test_editor_blocks_are_not_the_owners_words(self):
+        self.r.write(".agents/plans/F7.md", "# plan\n")
+        self.r.ask_ok("plan", "F7")
+        opened = "<ide_opened_file>The user opened notes.md</ide_opened_file>\n"
+        for typed, quote in (("<ide_selection>yes</ide_selection>what is this?", "yes"),  # only inside the block
+                             (opened + "1 but wait", "1"),  # not the whole typed text
+                             (opened, "The user opened notes.md"),  # nothing typed at all
+                             ("<ide_selection></ide_selection>yes<ide_selection></ide_selection>no", "yes"),
+                             ("<ide_selection>a</ide_selection>yes</ide_selection>", "yes</ide_selection>"),  # leftover tag
+                             ("<other>x</other>1", "1"),  # only the editor's own blocks are skipped
+                             ("1<ide_selection>x</ide_selection>", "1")):  # and only in front
+            self.hook_say(typed)
+            rc, out = self.r.kit("owner-ok", "plan", "F7", "--quote", quote)
+            self.assertEqual(rc, 1, (typed, out))
+        self.hook_say(opened + "<ide_selection>2\nmore " + "x" * 9000 + "</ide_selection>1")
+        rc, out = self.r.kit("owner-ok", "plan", "F7", "--quote", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.kitmod().owner_oks("plan", "F7"))
+
+    def test_reply_may_start_with_the_number_of_its_own_question_only(self):
+        self.r.write(".agents/plans/F7.md", "# plan\n")
+        self.r.write(".agents/plans/F8.md", "# plan\n")
+        self.r.ask_ok("plan", "F7")  # Q1
+        self.r.ask_ok("plan", "F8")  # Q2
+        for no in ("Q1: 1", "Q1: yes", "Q22: 1", "Q2: 2", "Q2: no", "Q2: 1 but wait"):
+            self.r.owner_says(no)
+            rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", no)
+            self.assertEqual(rc, 1, (no, out))
+        self.r.owner_says("Q1: 1")  # `answered` reads the number too, though Q2 was asked last
+        rc, out = self.r.kit("answered", "Q2", "--quote", "Q1: 1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("starts with Q1, not Q2", out)
+        self.r.owner_says("Q2: 1")
+        rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", "Q2: 1")
+        self.assertEqual(rc, 0, out)
+        kit = self.kitmod()
+        self.assertTrue(kit.owner_oks("plan", "F8"))
+        self.assertEqual((kit._picked("Q2: 1", "Q2"), kit._picked("Q1: 1", "Q2"), kit._picked("Q2: 1")), (1, 0, 0))
+        self.assertTrue(kit._accepts_risk("Q2: accept the risk", "Q2"))
+        self.assertFalse(kit._accepts_risk("Q1: accept the risk", "Q2"))
+
     def test_verify_fixes_refuses_hand_edited_file(self):  # A-11
         b, ref = "feat/F1-vf", "feat-F1-vf"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 5 }\n"})
@@ -5622,7 +5691,12 @@ class AuditGateTests(GuardBase):
             ("no rows", {"stdout": "[]"}, (True, None)),
             ("fork", {"stdout": json.dumps([{**row, "isCrossRepository": True}])}, (True, None)),
             ("other head", {"stdout": json.dumps([{**row, "headRefName": "x"}])}, (True, None)),
-            ("number not int", {"stdout": json.dumps([{**row, "number": "12"}])}, (True, None)),
+            ("number not int", {"stdout": json.dumps([{**row, "number": "12"}])}, (False, None)),
+            ("number is a bool", {"stdout": json.dumps([{**row, "number": True}])}, (False, None)),
+            ("row not a dict", {"stdout": "[12]"}, (False, None)),
+            ("no fork flag", {"stdout": json.dumps([{"number": 12, "headRefName": b}])}, (False, None)),
+            ("no head name", {"stdout": json.dumps([{"number": 12, "isCrossRepository": False}])}, (False, None)),
+            ("bad row, then the PR", {"stdout": json.dumps([12, row])}, (True, 12)),
         )
         for name, fake, want in cases:
             with self.subTest(name), mock.patch.object(k, "git", return_value="url\n"), gh(**fake):
@@ -5648,11 +5722,37 @@ class AuditGateTests(GuardBase):
                 self.assert_refused_without_pr_lookup(k, top, under)
                 self.r.git("branch", "-q", "-D", top)
 
+    def test_merge_check_allows_earlier_revisions_of_a_branch_without_a_slice(self):
+        from unittest import mock
+        first, r1, final = "fix/kit-drafts", "fix/kit-drafts-r1", "fix/kit-drafts-r2"
+        self.stack_branch(first, "develop")
+        self.stack_branch(r1, first)
+        self.stack_branch(final, r1)
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(final), [])
+        for answer in ((True, 12), (False, None)):  # its own open PR, or can't tell: still refused
+            with self.subTest(answer), mock.patch.object(k, "open_pr_lookup", return_value=answer):
+                ((_, ok, why),) = k.early_checks(final)
+                self.assertFalse(ok)
+                self.assertIn(r1, why)
+        self.stack_branch("fix/kit-twin", "develop")  # the same name under another type is not a revision
+        for twin in ("feat/kit-twin", "feat/kit-twin-r1"):
+            self.r.git("switch", "-q", "-c", twin, "fix/kit-twin")
+            self.r.write("src/twin2.rs", "pub fn t() {}\n")
+            self.r.commit("feat: twin")
+            self.r.git("switch", "-q", "develop")
+            self.assert_refused_without_pr_lookup(k, twin, "fix/kit-twin")
+        self.r.git("config", f"branch.{r1}.kitAfter", "feat/F1-other")
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            ((_, ok, why),) = k.early_checks(final)
+        self.assertIn(f"still carries {r1}", why)
+
     def test_merge_check_still_refuses_when_a_branch_name_has_no_slice(self):
         k = self.in_process_kit()
         for under, top in (("feat/F1-notes", "feat/F1-s3-uses-notes"),  # the branch underneath has none
                            ("feat/F1-s4-base", "feat/F1-wrap"),  # the branch being merged has none
-                           ("feat/F1-first", "feat/F1-second")):  # neither has one: only `sid and` refuses
+                           ("feat/F1-first", "feat/F1-second")):  # neither has one: the names differ
             with self.subTest(top):
                 self.stack_branch(under, "develop")
                 self.stack_branch(top, under)
@@ -6922,6 +7022,9 @@ class LeanReviewTests(GuardBase):
         words = {"Q1": "2", "Q2": "2"}
         kit.owner_questions = lambda: list(qs.values())
         kit.q_words = lambda qid: words.get(qid, "")
+        kit.answer_confirmed = lambda q: False
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, [], ok))  # words nobody typed clear nothing
+        kit.answer_confirmed = lambda q: bool(words.get(q["id"]))
         # T-a: a reviewer-written `defer: backlog` with no owner question never passes (SEC-263-1)
         self.assertFalse(kit.review_approves("risk.md", wm, backlog, [], ok))
         self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q7)")], [], ok))  # no such question
