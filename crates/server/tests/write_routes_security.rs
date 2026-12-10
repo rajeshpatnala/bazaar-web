@@ -234,7 +234,9 @@ fn routes() -> [(String, String); 3] {
         ),
         (
             "/api/v1/killswitch/release".to_owned(),
-            format!(r#"{{"phrase":"{PHRASE}"}}"#),
+            // Not the current count: the guards refuse before the body is read. The control
+            // test below sends the current one.
+            format!(r#"{{"phrase":"{PHRASE}","engage_count":"x"}}"#),
         ),
     ]
 }
@@ -394,8 +396,10 @@ async fn control_the_decision_route_reaches_its_handler() {
 async fn control_the_release_route_reaches_its_handler() {
     let r = rig().await;
     let before = r.engaged_snapshot().await;
-    let [_, _, release] = routes();
-    let res = r.send_right(release).await;
+    let [_, _, (path, _)] = routes();
+    let state = body_json(r.app.get("/api/v1/killswitch", Some(&r.cookie)).await).await;
+    let body = serde_json::json!({ "phrase": PHRASE, "engage_count": state["engage_count"] });
+    let res = r.send_right((path, body.to_string())).await;
     assert_eq!(res.status(), 200);
     // `QuietKill` answers the read, so the stored release event is the proof, not the body.
     let after = r.snapshot().await;
