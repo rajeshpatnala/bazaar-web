@@ -897,7 +897,10 @@ mod tests {
             let run = r.ex.on_clock().await.square_off;
             assert_eq!(run.queued, [(run.queued[0].0, stale.to_owned(), 5)]);
             assert!(run.overdue && run.failed.is_empty(), "{run:?}");
-            assert!(r.ex.on_clock().await.square_off.overdue, "{stale}: still due");
+            assert!(
+                r.ex.on_clock().await.square_off.overdue,
+                "{stale}: still due"
+            );
             let mut t = tick("100", 1_000_000, 1);
             t.symbol = stale.into();
             r.clock.set(t.at);

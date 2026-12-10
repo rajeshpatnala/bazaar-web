@@ -21,17 +21,13 @@ use bazaar_cli::specs::InstrumentSnapshot;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{ChargesConfig, RiskConfig, parse_str};
-use bazaar_core::ports::{
-    OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError,
-};
+use bazaar_core::ports::{OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
 use bazaar_execution::pipeline::{PipelineHandle, ReloadReport};
 use bazaar_execution::types::OrderIntent;
-use bazaar_paper::account::{
-    ChargeSource, PaperAccount, RefuseAll, ResetReason, ResetRequest,
-};
+use bazaar_paper::account::{ChargeSource, PaperAccount, RefuseAll, ResetReason, ResetRequest};
 use bazaar_paper::executor::PaperExecutor;
 use bazaar_paper::fill::SimConfig;
 use bazaar_paper::line_cap::RESTORE_READ_BOUND;
