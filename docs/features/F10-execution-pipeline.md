@@ -273,7 +273,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - RISK-144-7 (PR 144: only some final outcomes replayed, so a retried blocked or refused decision got another answer) - done in 27a; persisted keys: slice 27b.
 - RISK-271-4 (PR 271): done in 27b3 (already_decided_carries_first_outcome): the 409 carries `first_outcome`, a closed list of 9 kinds.
 - CR-271-1 (PR 271): done in 27b3: `Problem.first_outcome` is optional and absent on every other problem.
-- TS-271-2 (PR 271): done in 27b3: the closed list is asserted in the OpenAPI document and `web/openapi.json`.
+- TS-271-2 (PR 271): done in 27b3: the closed list is asserted in the OpenAPI document and the committed `web/src/api/schema.d.ts` (not the generated, gitignored openapi file).
 - SEC-271-2 (PR 271): done in 27b3 (closed_after_accept_is_decision_unconfirmed): `PipelineError::ReplyLost`; a decision lost after the task took it is 500 `decision_unconfirmed`.
 - RISK-271-2 (PR 271): defer: slice 37 (approved_unsent_order_shows_restart_resume_warning)
 
