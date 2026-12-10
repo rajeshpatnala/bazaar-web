@@ -101,9 +101,11 @@ fn snapshot_refuses_hangul_filler_names_and_hidden_why_sec_310_3() {
             assert_eq!(got, Err(SnapshotError::BadText { field }), "{name:?}");
         }
     }
-    for c in [
-        '\u{3164}', '\u{115F}', '\u{FFA0}', '\u{034F}', '\u{206A}', '\u{FFFB}', '\u{FE0F}',
-    ] {
+    let why_hidden = [
+        "\u{3164}\u{115F}\u{1160}\u{FFA0}\u{034F}",
+        "\u{206A}\u{FFFB}\u{FE0F}\u{E0100}\u{E01EF}",
+    ];
+    for c in why_hidden.concat().chars() {
         let mut input = base();
         input.why = vec![format!("Break{c}out")];
         let got = RecommendationSnapshot::new(input);
