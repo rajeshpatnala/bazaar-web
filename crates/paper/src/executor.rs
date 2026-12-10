@@ -23,6 +23,8 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
 use crate::account::{AccountError, ChargeSource, FillBooking, PaperAccount};
+use crate::cost_pool::PoolError;
+use crate::cost_pool::replay::LineFault;
 use crate::fill::{
     FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook, WorkingOrder,
 };
@@ -392,8 +394,15 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
                     } else {
                         "paper_order_dropped"
                     };
+                    // Which replay bound fired, as fixed text only (RISK-286-1).
+                    let fault = match e {
+                        AccountError::ReplayBound(lf) => {
+                            format!("\"fault\":\"{}\",", fault_str(lf))
+                        }
+                        _ => String::new(),
+                    };
                     let payload = format!(
-                        "{{\"id\":\"{}\",\"reason\":\"{}\",\"symbol\":\"{}\"}}",
+                        "{{{fault}\"id\":\"{}\",\"reason\":\"{}\",\"symbol\":\"{}\"}}",
                         f.id,
                         reason_str(e),
                         esc(&f.symbol)
@@ -423,6 +432,38 @@ const fn reason_str(e: AccountError) -> &'static str {
     }
 }
 
+/// Stable audit label per replay fault: fixed text, never an amount, symbol or actor.
+const fn fault_str(f: LineFault) -> &'static str {
+    match f {
+        LineFault::UnknownKind => "unknown_kind",
+        LineFault::BadSession => "bad_session",
+        LineFault::BadDate => "bad_date",
+        LineFault::FutureDate => "future_date",
+        LineFault::TooPrecise => "too_precise",
+        LineFault::AmountTooLarge => "amount_too_large",
+        LineFault::WrongSign => "wrong_sign",
+        LineFault::MissingSymbol => "missing_symbol",
+        LineFault::MissingQty => "missing_qty",
+        LineFault::MissingProduct => "missing_product",
+        LineFault::UnknownProduct => "unknown_product",
+        LineFault::OrphanCharge => "orphan_charge",
+        LineFault::TwoCharges => "two_charges",
+        LineFault::MissingCharge => "missing_charge",
+        LineFault::PairRefId => "pair_ref_id",
+        LineFault::PairSession => "pair_session",
+        LineFault::PoolTooLarge => "pool_too_large",
+        LineFault::Pool(p) => match p {
+            PoolError::MissingQty => "pool_missing_qty",
+            PoolError::SellAboveHeld => "sell_above_held",
+            PoolError::WrongSign => "pool_wrong_sign",
+            PoolError::ZeroAmount => "pool_zero_amount",
+            PoolError::Overflow => "pool_overflow",
+            PoolError::BadMark => "pool_bad_mark",
+            PoolError::MarkOutOfBounds => "pool_mark_out_of_bounds",
+        },
+    }
+}
+
 const fn map_account(e: AccountError) -> ExecError {
     match e {
         AccountError::InsufficientFunds | AccountError::NotOpened => ExecError::InsufficientFunds,
@@ -449,8 +490,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> Executor
 mod tests {
     use super::*;
     use crate::cost_pool::PaperSessionId;
-    use crate::cost_pool::PoolError;
-    use crate::cost_pool::replay::{LineFault, PoolKey, ReplayLine, replay_pools};
+    use crate::cost_pool::replay::{PoolKey, ReplayLine, replay_pools};
     use crate::fill::tests::{at, cal, cfg, d, tick};
     use bazaar_core::ports::{AuditRow, LedgerEntry, RepoError, SourceError};
     use bazaar_core::segment::{InstrumentKind, Segment};
@@ -1380,6 +1420,44 @@ mod tests {
             .collect()
     }
 
+    /// RISK-286-1: every replay fault has its own fixed snake_case label.
+    #[test]
+    fn replay_fault_labels_are_distinct_fixed_text() {
+        use LineFault as L;
+        use PoolError as P;
+        let all = [
+            L::UnknownKind,
+            L::BadSession,
+            L::BadDate,
+            L::FutureDate,
+            L::TooPrecise,
+            L::AmountTooLarge,
+            L::WrongSign,
+            L::MissingSymbol,
+            L::MissingQty,
+            L::MissingProduct,
+            L::UnknownProduct,
+            L::OrphanCharge,
+            L::TwoCharges,
+            L::MissingCharge,
+            L::PairRefId,
+            L::PairSession,
+            L::PoolTooLarge,
+            L::Pool(P::MissingQty),
+            L::Pool(P::SellAboveHeld),
+            L::Pool(P::WrongSign),
+            L::Pool(P::ZeroAmount),
+            L::Pool(P::Overflow),
+            L::Pool(P::BadMark),
+            L::Pool(P::MarkOutOfBounds),
+        ];
+        let labels: std::collections::HashSet<_> = all.iter().map(|f| fault_str(*f)).collect();
+        assert_eq!(labels.len(), all.len());
+        for l in labels {
+            assert!(l.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{l}");
+        }
+    }
+
     #[tokio::test]
     async fn executor_maps_replay_bound_to_invalid_input_ac21() {
         let pool = AccountError::ReplayBound(LineFault::PoolTooLarge);
@@ -1424,6 +1502,12 @@ mod tests {
             "{}",
             dropped[0]
         );
+        // RISK-286-1: the row names which bound fired, as fixed text.
+        assert!(
+            dropped[0].contains("\"fault\":\"pool_too_large\""),
+            "{}",
+            dropped[0]
+        );
     }
 
     /// RG-11 / D2: the session's lines do not replay (a trade line with no charge and no fill),
@@ -1451,6 +1535,7 @@ mod tests {
             "{}",
             failed[0]
         );
+        assert!(!failed[0].contains("\"fault\""), "{}", failed[0]);
     }
 
     /// RG-11 / TL (3): the book holds 10 but the ledger pool only 4, so replay refuses the
@@ -1494,6 +1579,12 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert!(
             failed[0].contains("\"reason\":\"replay_bound\""),
+            "{}",
+            failed[0]
+        );
+        // RISK-286-1: which bound fired, fixed text; no amount or actor in the row.
+        assert!(
+            failed[0].contains("\"fault\":\"sell_above_held\""),
             "{}",
             failed[0]
         );
