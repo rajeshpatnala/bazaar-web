@@ -1,8 +1,8 @@
 ---
 name: dev-backtest
 description: Developer specialised in the backtester and risk engine - event-driven backtests without look-ahead, the Indian cost model (charges.toml) and slippage, walk-forward and out-of-sample tests, metrics, position sizing, portfolio limits and the DecisionGate. Launch one instance per slice; several can run in parallel.
-model: claude-sonnet-5-5
-effort: medium
+model: opus
+effort: high
 maxTurns: 80
 memory: project
 isolation: worktree

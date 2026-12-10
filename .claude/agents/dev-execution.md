@@ -1,8 +1,8 @@
 ---
 name: dev-execution
 description: Developer specialised in order execution - OrderIntent pipeline, ExecutionMode (paper, semi-auto, auto), approval queue, paper account with realistic fills and charges, kill switch, daily-loss circuit breaker, rate limiter, append-only audit log, and the feature-gated live broker crate. Launch one instance per slice; several can run in parallel.
-model: claude-sonnet-5-5
-effort: medium
+model: opus
+effort: high
 maxTurns: 80
 isolation: worktree
 tools: Read, Glob, Grep, Write, Edit, Bash

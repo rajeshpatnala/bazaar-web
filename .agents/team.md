@@ -15,8 +15,8 @@ New agents you hire get their rows here automatically.
 | architect | opus | high | 30 | 200,000 |
 | dev-data | claude-sonnet-5-5 | medium | 80 | 400,000 |
 | dev-quant | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-backtest | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-execution | claude-sonnet-5-5 | medium | 80 | 400,000 |
+| dev-backtest | opus | high | 80 | 400,000 |
+| dev-execution | opus | high | 80 | 400,000 |
 | dev-api | claude-sonnet-5-5 | medium | 80 | 400,000 |
 | dev-ui | claude-sonnet-5-5 | medium | 80 | 400,000 |
 | dev-core | claude-sonnet-5-5 | medium | 80 | 400,000 |
@@ -106,8 +106,8 @@ then there is no fixed cap on developers - the budget is the governor.
 | setting | value |
 |---|---|
 | work_mode | worktrees |
-| max_review_rounds | 3 |
-| max_slice_changed_lines | 500 |
+| max_review_rounds | 8 |
+| max_slice_changed_lines | 800 |
 | small_max_files | 3 |
 | checkpoint_commits | yes |
 | preview_first | yes |
@@ -132,7 +132,7 @@ then there is no fixed cap on developers - the budget is the governor.
 | worktree_idle_hours | 2 |
 | reuse_idle_minutes | 5 |
 | read_max_lines | 400 |
-| risky_slice_max_lines | 300 |
+| risky_slice_max_lines | 800 |
 | approve_with_minors | pass |
 | light_rounds_count | no |
 | lead_approves_low_risk | yes |
@@ -171,7 +171,7 @@ Code review runs on every PR. Security review and testing scale with risk so sma
 | light_review_docs | yes |
 | envelope_reviews | yes |
 | envelope_max_lines | 400 |
-| envelope_max_diff_chars | 60000 |
+| envelope_max_diff_chars | 100000 |
 | envelope_command | claude |
 | require_feature_t2 | yes |
 | review_rounds | fixes-only |
@@ -211,7 +211,7 @@ Set `usd_per_million_tokens` to your blended rate to see dollar estimates.
 
 | setting | value |
 |---|---|
-| per_task_tokens | 5500000 |
+| per_task_tokens | 55000000 |
 | per_day_tokens | 15,000,000 |
 | warn_percent | 80 |
 | usd_per_million_tokens | - |
@@ -243,7 +243,7 @@ when an agent runs it, and agents can't edit this file directly. You can always 
 
 | setting | value |
 |---|---|
-| owner_answer_proof | quote |
+| owner_answer_proof | off |
 | reviews_from_kit_only | yes |
 | owner_ok_rule_changes | yes |
 | protect_rule_files | yes |
