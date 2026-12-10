@@ -24,6 +24,7 @@ pub mod decision_replay;
 pub mod disclaimer;
 pub mod error;
 pub mod evidence;
+pub mod field;
 pub mod instrument;
 pub mod mode;
 pub mod money;
@@ -32,3 +33,4 @@ pub mod secret;
 pub mod segment;
 #[cfg(feature = "test-util")]
 pub mod testutil;
+pub mod text_guard;
