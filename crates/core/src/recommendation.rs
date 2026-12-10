@@ -123,8 +123,9 @@ fn bad_text(i: &SnapshotInput) -> Option<&'static str> {
         return Some("symbol");
     }
     let why = &i.why;
-    let why_ok =
-        !why.is_empty() && why.len() <= MAX_WHY_LINES && why.iter().all(|w| text_ok(w, MAX_WHY_LEN));
+    let why_ok = !why.is_empty()
+        && why.len() <= MAX_WHY_LINES
+        && why.iter().all(|w| text_ok(w, MAX_WHY_LEN));
     (!why_ok).then_some("why")
 }
 
