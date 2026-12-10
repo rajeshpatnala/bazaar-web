@@ -19,7 +19,6 @@ use bazaar_core::{
     ports::{ApprovalDecision, RepoError},
 };
 use bazaar_execution::{executor::ExecError, pipeline::GateOutcome, types::IntentId};
-use bazaar_server::state::IDEMPOTENCY_CAP;
 use common::{ORIGIN, body_bytes};
 use replay_rig::*;
 use rust_decimal::Decimal;
@@ -198,7 +197,7 @@ async fn unconfirmed_replays_under_key_ac272() {
 // ---- AC-273 -----------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn requeued_storage_failure_is_not_remembered_ac273() {
+async fn requeued_storage_failure_is_not_remembered_ac273_ac2706() {
     struct Case {
         name: &'static str,
         body: &'static str,
@@ -255,6 +254,8 @@ async fn requeued_storage_failure_is_not_remembered_ac273() {
         (c.arrange)(&r);
         assert_requeued(&r.post(1, KEY, c.body).await, name);
         assert_eq!(r.state_of(1).await, "pending_approval", "{name}");
+        let rows = r.replay_rows().await;
+        assert!(rows.is_empty(), "{name}: a 503 is not stored: {rows:?}");
         let one = r.moved().await;
         assert_eq!((one.placed.len(), one.approvals.len()), (0, 0), "{name}");
 
@@ -381,14 +382,14 @@ async fn upper_case_id_replays_under_the_same_key_ac273() {
     assert_eq!(r.moved().await, before);
 }
 
-/// Refused requests are never stored, so any number of them evicts nothing.
+/// Refused requests are never stored, and none of them displaces a stored reply.
 #[tokio::test]
 async fn refused_requests_never_evict_a_remembered_reply_ac273() {
     let r = rig(&[1]).await;
     let first = r.post(1, KEY, APPROVE).await;
     assert_eq!(first.json()["outcome"], "placed");
     let before = r.moved().await;
-    for n in 0..=IDEMPOTENCY_CAP {
+    for n in 0..20 {
         let key = format!("refused-{n:08}");
         let unknown = r.post(5000, &key, APPROVE).await;
         assert_eq!(unknown.json()["code"], "not_found");
@@ -402,6 +403,12 @@ async fn refused_requests_never_evict_a_remembered_reply_ac273() {
     assert_eq!(r.post(1, KEY, APPROVE).await, first);
     assert_eq!(r.placed(), 1);
     assert_eq!(r.moved().await.ledger, before.ledger);
+    let rows = r.replay_rows().await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "404, 409, 422 and 401 are not stored: {rows:?}"
+    );
 }
 
 /// A replayed `placed` debits the paper account once.
@@ -507,8 +514,9 @@ async fn requeued_retry_rechecks_ttl_and_kill_switch_ac273() {
 // ---- AC-274 -----------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn concurrent_same_key_one_decision_ac274() {
+async fn concurrent_same_key_one_decision_ac274_ac2708() {
     let r = rig(&[1]).await;
+    let (start, _) = r.money().await;
     r.exec.0.hold.store(true, SeqCst);
     let (a, b, ()) = tokio::join!(r.post(1, KEY, APPROVE), r.post(1, KEY, APPROVE), async {
         r.exec.0.entered.notified().await;
@@ -518,6 +526,17 @@ async fn concurrent_same_key_one_decision_ac274() {
         r.exec.0.release.notify_one();
     });
     assert_one_placed_and_other_is_replay_or_409(&r, &a, &b).await;
+    assert_eq!(
+        r.money().await,
+        (start - Decimal::from(25_001), Decimal::ONE)
+    );
+    let m = r.moved().await;
+    assert_eq!(m.orders.len(), 1, "{:?}", m.orders);
+    let buys = m.ledger.iter().filter(|(kind, _)| kind == "buy").count();
+    assert_eq!(buys, 1, "500 shares bought once: {:?}", m.ledger);
+    let rows = r.replay_rows().await;
+    assert_eq!(rows.len(), 1, "one stored reply: {rows:?}");
+    assert!(rows[0].contains("'placed'"), "the winner's reply: {rows:?}");
 }
 
 async fn assert_one_placed_and_other_is_replay_or_409(r: &Rig, a: &Reply, b: &Reply) {
@@ -560,37 +579,6 @@ async fn concurrent_same_key_unconfirmed_never_says_retry_ac274() {
     assert_eq!(&r.post(1, KEY, APPROVE).await, first);
 }
 
-#[tokio::test]
-async fn evicted_key_retry_is_409_not_second_order_ac274() {
-    let fill: Vec<u128> = (0..IDEMPOTENCY_CAP as u128).map(|n| 1000 + n).collect();
-    let mut seed = vec![1, 2];
-    seed.extend(&fill);
-    let r = rig(&seed).await;
-    let placed = r.post(1, KEY, APPROVE).await;
-    assert_eq!(placed.json()["outcome"], "placed");
-    r.fail_advance(Some("sent"));
-    let lost = r.post(2, KEY, APPROVE).await;
-    assert_unconfirmed(&lost, "second order");
-    r.heal();
-    // CAP entries in all: both are still held.
-    let (within, over) = fill.split_at(IDEMPOTENCY_CAP - 2);
-    for (n, id) in within.iter().enumerate() {
-        let res = r.post(*id, &format!("evict-{n:08}"), DECLINE).await;
-        assert_eq!(res.status, 200, "fill {n}: {}", res.json());
-    }
-    assert_eq!(r.post(1, KEY, APPROVE).await, placed, "at the cap");
-    assert_eq!(r.post(2, KEY, APPROVE).await, lost, "at the cap");
-    for (n, id) in over.iter().enumerate() {
-        let res = r.post(*id, &format!("over-{n:08}"), DECLINE).await;
-        assert_eq!(res.status, 200, "over {n}: {}", res.json());
-    }
-    let before = r.moved().await;
-    assert_already_decided(&r.post(1, KEY, APPROVE).await, "evicted placed");
-    assert_already_decided(&r.post(2, KEY, APPROVE).await, "evicted unconfirmed");
-    assert_eq!(r.moved().await, before);
-    assert_eq!(before.placed, vec![IntentId(1)]);
-}
-
 // ---- AC-275 -----------------------------------------------------------------------------------
 
 #[test]
@@ -600,7 +588,7 @@ fn f10_record_marks_both_deferrals_done_ac275() {
         assert!(
             record
                 .lines()
-                .any(|l| l.contains(id) && l.contains("done in 27a; persisted keys: slice 27b")),
+                .any(|l| l.contains(id) && l.contains("done in 27a")),
             "{id} is not marked done in the F10 record"
         );
     }
@@ -701,18 +689,16 @@ async fn concurrent_pair_second_gets_the_winners_first_outcome_ac2710() {
 
 #[tokio::test]
 async fn aged_out_key_retry_names_first_outcome_ac2710() {
-    let fill: Vec<u128> = (0..IDEMPOTENCY_CAP as u128).map(|n| 1000 + n).collect();
-    let mut seed = vec![1];
-    seed.extend(&fill);
-    let r = rig(&seed).await;
+    let r = rig(&[1, 2]).await;
     assert_eq!(r.post(1, KEY, APPROVE).await.json()["outcome"], "placed");
-    for (n, id) in fill.iter().enumerate() {
-        let res = r.post(*id, &format!("evict-{n:08}"), DECLINE).await;
-        assert_eq!(res.status, 200, "fill {n}");
-    }
+    let risk: RiskConfig = parse_str(RISK).unwrap();
+    let ceiling = i64::from(risk.hard_limits.max_approval_ttl_secs);
+    r.clock.advance(chrono::Duration::seconds(ceiling + 1));
+    // The next write purges the aged row.
+    assert_eq!(r.post(2, KEY, DECLINE).await.status, 200);
     let before = r.moved().await;
     let again = r.post(1, KEY, APPROVE).await;
-    assert_already_decided(&again, "evicted");
+    assert_already_decided(&again, "aged out");
     assert_eq!(again.json()["first_outcome"], "placed");
     assert_eq!(r.moved().await, before);
 }
