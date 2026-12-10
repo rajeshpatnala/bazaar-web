@@ -17,6 +17,19 @@ pub enum SourceKind {
     InstrumentHistory,
 }
 
+/// Why a parameter pair was refused for the canonical params text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamRule {
+    /// The key or value holds `,`, `;` or `=`.
+    Separator,
+    /// The key or value holds whitespace or a control character.
+    Whitespace,
+    /// The key is empty.
+    EmptyKey,
+    /// The key appears twice in one set.
+    DuplicateKey,
+}
+
 /// A refused or failed assembly. A symbol is named only after `assemble` has refused control
 /// characters in it, so no message carries a raw control character from the caller.
 #[derive(Debug, Error)]
@@ -93,6 +106,15 @@ pub enum AssembleError {
         symbol: String,
         /// The stored date of the foreign row.
         on: NaiveDate,
+    },
+    /// A strategy parameter cannot be written into the canonical text. The key is shown escaped
+    /// (`Debug`), so no control character from the caller is printed.
+    #[error("strategy parameter {key:?}: {rule:?}")]
+    Param {
+        /// The refused key, as given.
+        key: String,
+        /// What was wrong with it.
+        rule: ParamRule,
     },
     /// A config file could not be read or is invalid.
     #[error("config: {0}")]
