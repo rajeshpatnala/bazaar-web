@@ -18,6 +18,7 @@ use bazaar_paper::account::{
     AccountError, Balances, ChargeSource, FillBooking, PaperAccount, RefuseAll, ResetGuard,
     ResetReason, ResetRequest, ResetRule,
 };
+use bazaar_paper::cost_pool::PoolError;
 use bazaar_paper::cost_pool::replay::{
     LineFault, MAX_LINE_AMOUNT, MAX_POOL_AMOUNT, MAX_POOL_QTY, MAX_SCALE, ReplayLine, Replayed,
     replay_pools,
@@ -855,4 +856,61 @@ async fn fill_over_replay_bound_real_charges_are_within_the_bounds_ac21() {
         assert!(e.amount.normalize().scale() <= MAX_SCALE, "{}", e.amount);
     }
     book.replayed().await;
+}
+
+/// TL ruling D2: on a session that does not replay, every fill is refused, an exit too.
+#[tokio::test]
+async fn fill_refused_when_active_session_does_not_replay_ac21() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = Book::opened(&dir.path().join("x.db")).await;
+    sqlx::query("DROP TRIGGER paper_ledger_trade_fill")
+        .execute(&book.raw)
+        .await
+        .unwrap();
+    for (kind, amount) in [("charge", "-20"), ("buy", "-100")] {
+        sqlx::query(
+            "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) \
+             VALUES (1, ?, ?, '1', '2026-12-01T09:30:00+05:30')",
+        )
+        .bind(kind)
+        .bind(amount)
+        .execute(&book.raw)
+        .await
+        .unwrap();
+    }
+    let before = (book.lines().await, book.counts().await);
+    assert_eq!(before.0.len(), 3, "setup: the lines read back");
+    let want = Err(AccountError::Ledger(RepoError::Corrupt));
+    for fill in [
+        buy("INFY", 1, Decimal::ONE_HUNDRED),
+        sell("INFY", 1, Decimal::ONE_HUNDRED),
+    ] {
+        let case = format!("buy={}, held {}", fill.is_buy, fill.held_qty);
+        assert_eq!(book.account.check_funds(&fill).await, want, "{case}");
+        let got = book.account.apply_fill(&fill).await.map(|_| ());
+        assert_eq!(got, want, "{case}");
+        assert_eq!(book.spy.count("append_many"), 0, "{case}");
+        assert_eq!(book.spy.count("append"), 0, "{case}");
+        assert_eq!((book.lines().await, book.counts().await), before, "{case}");
+    }
+}
+
+/// TL ruling 3: the ledger pool holds 9. A sell of 10 is refused even though the caller says
+/// 10 are held, because replay would refuse the line.
+#[tokio::test]
+async fn sell_above_ledger_pool_refused_ac21() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = Book::opened(&dir.path().join("x.db")).await;
+    let flat = Decimal::from(FLAT);
+    let hundred = Decimal::ONE_HUNDRED;
+    book.accepts("buy 9", &buy("INFY", 9, hundred), flat).await;
+    book.refuses(
+        "sell 10 of 9",
+        &sell("INFY", 10, hundred),
+        flat,
+        LineFault::Pool(PoolError::SellAboveHeld),
+    )
+    .await;
+    book.accepts("sell 9", &sell("INFY", 9, hundred), flat)
+        .await;
 }
