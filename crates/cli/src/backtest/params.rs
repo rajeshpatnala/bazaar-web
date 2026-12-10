@@ -31,10 +31,17 @@ fn canonical(set: &[(String, String)]) -> Result<String, AssembleError> {
         if blank(key) || blank(value) {
             return Err(refused(ParamRule::Whitespace));
         }
-        // Exact parse: a value with more digits than a Decimal holds stays as written, never
-        // rounded into another value.
+        // Only a plain decimal (`-`, digits, at most one `.`) is normalised, by exact parse: a
+        // value with more digits than a Decimal holds, or any other form (`1_0`, `+5`, `1e3`),
+        // stays as written, never rewritten into another value.
+        let digits = value.strip_prefix('-').unwrap_or(value);
+        let plain = digits.split('.').count() <= 2
+            && digits.chars().any(|c| c.is_ascii_digit())
+            && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
         let value = Decimal::from_str_exact(value)
-            .map_or_else(|_| value.clone(), |d| d.normalize().to_string());
+            .ok()
+            .filter(|_| plain)
+            .map_or_else(|| value.clone(), |d| d.normalize().to_string());
         // Never last-one-wins, even when both values agree.
         if pairs.insert(key.as_str(), value).is_some() {
             return Err(refused(ParamRule::DuplicateKey));
@@ -86,6 +93,17 @@ mod tests {
     fn whitespace_or_control_in_a_key_or_value_is_refused_naming_the_key() {
         for (key, value) in [("a b", "1"), ("k", " 1"), ("k\n", "1"), ("k", "1\u{7}")] {
             assert_eq!(refused(key, value), (key.to_owned(), ParamRule::Whitespace));
+        }
+    }
+
+    #[test]
+    fn only_a_plain_decimal_is_normalised() {
+        let text = |v: &str| params_text(&[vec![("n".to_owned(), v.to_owned())]]).ok();
+        for (given, want) in [("-1.50", "n=-1.5"), (".50", "n=0.5"), ("10.", "n=10")] {
+            assert_eq!(text(given).as_deref(), Some(want), "{given}");
+        }
+        for kept in ["1_0", "+5", "1e3", "1.2.3", "-", "."] {
+            assert_eq!(text(kept), Some(format!("n={kept}")), "{kept}");
         }
     }
 
