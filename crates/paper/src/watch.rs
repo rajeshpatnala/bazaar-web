@@ -91,16 +91,7 @@ mod tests {
             qty: 4,
             price: rust_decimal::Decimal::ONE_HUNDRED,
             product: bazaar_execution::types::Product::Mis,
-            at: chrono::TimeZone::with_ymd_and_hms(
-                &chrono_tz::Asia::Kolkata,
-                2026,
-                1,
-                5,
-                13,
-                31,
-                0,
-            )
-            .unwrap(),
+            at: crate::fill::tests::at(13, 31, 0),
             complete: true,
             reason: crate::fill::FillReason::SquareOff,
         };
