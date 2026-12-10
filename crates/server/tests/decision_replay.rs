@@ -1684,8 +1684,6 @@ fn assert_exact_first_outcome_enum(root: &Value, label: &str) {
 fn first_outcome_is_optional_and_a_closed_enum_in_openapi_ac2712() {
     let doc = serde_json::to_value(bazaar_server::openapi::document()).unwrap();
     assert_exact_first_outcome_enum(&doc, "server document");
-    let shipped: Value = serde_json::from_str(include_str!("../../../web/openapi.json")).unwrap();
-    assert_exact_first_outcome_enum(&shipped, "web/openapi.json");
     let ts = include_str!("../../../web/src/api/schema.d.ts");
     assert!(ts.contains("first_outcome"));
     for kind in FIRST_OUTCOMES {

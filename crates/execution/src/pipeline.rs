@@ -123,7 +123,7 @@ pub enum PipelineError {
     TooLong,
     #[error("pipeline stopped")]
     Closed,
-    /// The task took the command and then died before it replied: the effect is unknown.
+    /// The command was queued or taken, then the task died with no reply: the effect is unknown.
     #[error("pipeline stopped after it took the request; the result is unknown")]
     ReplyLost,
     #[error(transparent)]
