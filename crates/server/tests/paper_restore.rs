@@ -636,7 +636,9 @@ async fn startup_refuses_undecodable_row_outside_active_session_as_store_error_a
     env.forge_line(2, "opening", "100000", TUE).await;
     env.open_session_event(2).await;
     let before = env.rows().await;
-    let e = env.boot().await.err().expect("startup was not refused");
+    let Err(e) = env.boot().await else {
+        panic!("startup was not refused")
+    };
     assert!(matches!(e, StartError::Store(RepoError::Corrupt)), "{e:?}");
     assert_eq!(env.rows().await, before, "a refused start wrote");
 }
