@@ -66,15 +66,66 @@ fn retry_after_within_the_cap_replaces_the_backoff_and_over_it_gives_up() {
 #[test]
 fn retry_after_is_whole_seconds_only() {
     assert_eq!(parse_retry_after(" 2 "), Some(ms(2000)));
-    for bad in [
-        "",
-        "-1",
-        "1.5",
-        "Wed, 21 Oct 2026 07:28:00 GMT",
-        "99999999999",
-    ] {
+    for bad in ["", "-1", "1.5", "Wed, 21 Oct 2026 07:28:00 GMT"] {
         assert_eq!(parse_retry_after(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn ac482_all_digit_retry_after_is_kept_however_large_so_it_gives_up() {
+    assert_eq!(
+        parse_retry_after("99999999999"),
+        Some(Duration::from_secs(99_999_999_999))
+    );
+    assert_eq!(
+        parse_retry_after("18446744073709551615"),
+        Some(Duration::from_secs(u64::MAX))
+    );
+    let thousand_digits = "9".repeat(1000);
+    let b = Backoff::new(3, 500, 30_000);
+    for huge in [
+        "18446744073709551616",
+        "99999999999999999999",
+        " 99999999999999999999 ",
+        thousand_digits.as_str(),
+    ] {
+        let asked = parse_retry_after(huge);
+        assert!(
+            asked.is_some_and(|d| d > ms(u32::MAX.into())),
+            "{huge:.24}: {asked:?}"
+        );
+        assert_eq!(b.wait(0, asked), None, "{huge:.24}");
+    }
+}
+
+#[test]
+fn ac482_retry_after_that_is_not_a_number_is_absent() {
+    // The empty string is the trap: "every character is a digit" is true of it.
+    for bad in [
+        "",
+        "   ",
+        "-99999999999999999999",
+        "99999999999999999999x",
+        "12abc",
+        "soon",
+        "\u{0661}\u{0662}",
+    ] {
+        assert_eq!(parse_retry_after(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn ac482_retry_after_below_the_base_waits_the_base() {
+    let b = Backoff::new(3, 500, 8000);
+    assert_eq!(parse_retry_after("0"), Some(Duration::ZERO));
+    // The base, on every retry (not the doubled backoff).
+    assert_eq!(b.wait(0, Some(Duration::ZERO)), Some(ms(500)));
+    assert_eq!(b.wait(2, Some(Duration::ZERO)), Some(ms(500)));
+    assert_eq!(b.wait(0, Some(ms(100))), Some(ms(500)));
+    assert_eq!(b.wait(0, Some(ms(500))), Some(ms(500)));
+    assert_eq!(b.wait(2, Some(ms(2000))), Some(ms(2000)));
+    // The floor does not buy extra retries.
+    assert_eq!(b.wait(3, Some(Duration::ZERO)), None);
 }
 
 #[test]
