@@ -245,7 +245,10 @@ async fn full_quote_lane_does_not_block_bulk_calls_ac82() {
         assert_eq!(get_path(&client, "/quote").await, Err(KiteError::Busy));
         assert_eq!(get_path(&client, "/instruments").await, Ok(vec![1]));
         assert_eq!(get_path(&client, HISTORICAL).await, Ok(vec![1]));
+        // A cancelled waiter frees its place in the queue.
         waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        assert_eq!(get_path(&client, "/quote").await, Ok(vec![1]));
     })
     .await;
 }
@@ -670,10 +673,21 @@ async fn sec_quote_failures_leak_nothing_ac83() {
     let (capture, _guard) = capture_logs();
     within_30s(async {
         let body = r#"{"error_type":"GeneralException","message":"BODYLEAK"}"#;
-        // 200 here is a body without a success envelope.
-        for status in [403, 429, 500, 200] {
-            let server = serve(ResponseTemplate::new(status).set_body_string(body)).await;
+        let reply = |status| ResponseTemplate::new(status).set_body_string(body);
+        let replies = [
+            reply(403),
+            reply(429),
+            reply(500),
+            // A body without a success envelope, bad JSON, and a timeout.
+            reply(200),
+            ResponseTemplate::new(200).set_body_string("{BODYLEAK"),
+            reply(200).set_delay(Duration::from_secs(4)),
+        ];
+        for reply in replies {
+            let server = serve(reply).await;
             let config = KiteSection {
+                connect_timeout_secs: 1,
+                request_timeout_secs: 1,
                 max_retries: 1,
                 ..quote_cfg(&server.uri())
             };
