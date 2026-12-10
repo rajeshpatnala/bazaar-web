@@ -7,7 +7,7 @@ use super::*;
 async fn log_fields_name_the_symbol_never_the_store_error_or_a_path() {
     let (d, cfg, store) = setup(&["TESTEQ", "BROKEN"]).await;
     let repo = FlakyGet(&store, "BROKEN");
-    let (_, w) = InstrumentSnapshot::load_typed(&repo, cfg.path(), &clock(6)).await;
+    let (_, w) = InstrumentSnapshot::load_held(&repo, cfg.path(), &clock(6), &[]).await;
     let f = w[0].log_fields();
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(
@@ -23,7 +23,7 @@ async fn log_fields_name_the_symbol_never_the_store_error_or_a_path() {
     {
         assert!(!all.contains(bad), "{bad} in {all}");
     }
-    let (_, w) = InstrumentSnapshot::load_typed(&store, cfg.path(), &clock(20)).await;
+    let (_, w) = InstrumentSnapshot::load_held(&store, cfg.path(), &clock(20), &[]).await;
     let f = w[0].log_fields();
     assert_eq!(
         (f.category, f.message),
