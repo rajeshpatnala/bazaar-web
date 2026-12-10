@@ -1,5 +1,6 @@
 //! F9E-evidence slice 15a1: what the run assembler reads and refuses
-//! (AC-14, AC-19, AC-43, AC-44, AC-80). Widening and the non-equity check are slice 15a2.
+//! (AC-14, AC-19, AC-43, AC-44, AC-80). Widening and the row checks (slice 15a2) are in
+//! `backtest_widen.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod backtest_support;
@@ -282,42 +283,6 @@ async fn ac43_the_snapshot_before_from_and_changes_in_range_are_kept_later_ones_
 }
 
 #[tokio::test]
-async fn ac43_no_snapshot_in_or_before_the_range_is_refused_not_widened() {
-    // None at all; only one dated after `to`, from an honest repo and from one ignoring the range.
-    let later = date(2027, 1, 4);
-    for (rows, ignore_range) in [
-        (vec![], false),
-        (vec![(later, "EQ", "0.05", 3)], false),
-        (vec![(later, "EQ", "0.05", 3)], true),
-    ] {
-        let mut w = World::one();
-        w.rows("ABC", &rows);
-        w.history.ignore_range = ignore_range;
-        let e = w.refused(&request(&["ABC"])).await;
-        assert!(
-            matches!(&e, AssembleError::Backtest(BacktestError::NoInstrumentSnapshot { symbol, on, first: None })
-                if symbol == "ABC" && *on == from()),
-            "{rows:?} {ignore_range}: {e:?}"
-        );
-    }
-}
-
-/// Slice 15a1 does not widen: a bar before the first snapshot refuses the run.
-/// Slice 15a2 (AC-18) replaces this test.
-#[tokio::test]
-async fn ac43_a_bar_before_the_first_snapshot_refuses_the_run() {
-    let mut w = World::one();
-    let days = w.days();
-    w.rows("ABC", &[(days[3], "EQ", "0.05", 5)]);
-    let e = w.refused(&request(&["ABC"])).await;
-    assert!(
-        matches!(&e, AssembleError::Backtest(BacktestError::NoInstrumentSnapshot { symbol, on, .. })
-            if symbol == "ABC" && *on == days[0]),
-        "{e:?}"
-    );
-}
-
-#[tokio::test]
 async fn ac43_snapshot_rows_go_through_the_history_constructor_checks() {
     for (tick, lot, word) in [("0.05", 0, "lot"), ("0", 1, "tick")] {
         let mut w = World::one();
@@ -443,8 +408,13 @@ async fn an_exchange_without_cash_equity_is_refused_naming_exchange() {
     req.exchange = Exchange::Nfo;
     assert_field(&w.refused(&req).await, "exchange");
     untouched(&w);
-    // The other cash-equity exchange is not refused.
+    // The other cash-equity exchange is not refused (its rows say BSE, AC-81).
     req.exchange = Exchange::Bse;
+    let mut w = World::one();
+    for r in &mut *w.history.rows.get_mut("ABC").unwrap() {
+        r.instrument.exchange = Exchange::Bse;
+        r.instrument.segment = "BSE".into();
+    }
     w.ok(&req).await;
 }
 
