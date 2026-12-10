@@ -77,7 +77,7 @@ impl CredentialError {
     }
 }
 
-/// The API key and secret written by `just set-secret`.
+/// The Kite API key and secret.
 #[derive(Debug)]
 pub struct Credentials {
     api_key: Secret,
@@ -94,7 +94,9 @@ impl Credentials {
     }
 }
 
-/// Read `kite_api_key` and `kite_api_secret` from `dir`, trimming one trailing newline.
+/// Reads `kite_api_key` and `kite_api_secret` from the caller's credential directory (ADR 0002: files, not the OS keychain). The owner writes them with the HUMAN-ONLY `just set-secret <name>` command, built in LIVE slice 5 (file born 0600 in a 0700 directory, atomic, symlink refused). Until then there is no supported writer and nothing calls this function.
+///
+/// One trailing newline is trimmed from each value.
 pub fn read_credentials(dir: &Path) -> Result<Credentials, CredentialError> {
     sys::check_dir(dir).map_err(|r| CredentialError::new(r, KEY_FILE))?;
     let read = |file| read_value(&dir.join(file)).map_err(|r| CredentialError::new(r, file));
