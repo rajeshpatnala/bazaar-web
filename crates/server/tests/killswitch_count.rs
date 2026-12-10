@@ -813,13 +813,13 @@ async fn ac433_count_and_phrase_are_never_logged_or_echoed() {
         "echoed: {body}"
     );
     assert_eq!(r.release(PHRASE, &current).await.status(), 200);
-    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    let captured = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
     assert!(
-        log.contains("kill switch released"),
-        "capture is not working: {log}"
+        captured.contains("kill switch released"),
+        "capture is not working: {captured}"
     );
     for secret in ["SENT", "abc123", PHRASE, "987654321", current.as_str()] {
-        assert!(!log.contains(secret), "{secret} logged: {log}");
+        assert!(!captured.contains(secret), "{secret} logged: {captured}");
     }
 }
 
