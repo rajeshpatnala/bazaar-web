@@ -4,6 +4,17 @@
 //! Round trips run on the REAL tokio clock (AC-36) inside a 30 s outer timeout. "Now" comes only
 //! from the fake `Clock`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unnecessary_to_owned,
+    clippy::items_after_statements,
+    clippy::type_complexity,
+    clippy::format_push_string,
+    clippy::too_many_lines
+)]
+
 use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,8 +32,10 @@ use reqwest::Url;
 use tokio::sync::Notify;
 
 use crate::kite::client::{KiteClient, Scheme};
-use crate::kite::test_server::{Mock, MockServer, ResponseTemplate};
-use crate::kite::{ApiErrorType, KiteError, KiteLogin, LoginError, LoginStatus};
+use crate::kite::test_server::{Mock, MockServer, ResponseTemplate, raw_server};
+use crate::kite::{
+    ApiErrorType, KiteError, KiteLogin, LoginError, LoginStatus, MAX_REQUEST_TOKEN_LEN,
+};
 
 // Known vector (AC-63). CHECKSUM is `shasum -a 256` of the bytes
 // `kitekey01reqtok9Zx7secretAB` (api key + request token + api secret, no newline), computed
@@ -189,12 +202,22 @@ fn build(
     store: &FakeStore,
     clock: &FakeClock,
 ) -> Result<KiteLogin<FakeStore>, LoginError> {
+    build_with(config, store, clock, API_KEY, API_SECRET)
+}
+
+fn build_with(
+    config: &KiteSection,
+    store: &FakeStore,
+    clock: &FakeClock,
+    api_key: &str,
+    api_secret: &str,
+) -> Result<KiteLogin<FakeStore>, LoginError> {
     let client = KiteClient::build(config, Scheme::LoopbackHttp).unwrap();
     KiteLogin::new(
         client,
         config,
-        Secret::new(API_KEY.to_owned()),
-        Secret::new(API_SECRET.to_owned()),
+        Secret::new(api_key.to_owned()),
+        Secret::new(api_secret.to_owned()),
         store.clone(),
         Arc::new(clock.clone()),
     )
@@ -228,17 +251,17 @@ impl Rig {
         assert_eq!(self.login.status(), LoginStatus::LoggedIn);
     }
 
-    async fn restore(&self) {
-        drop_value(self.login.restore().await);
+    /// `restore` when nothing is running: never an error, and it agrees with `status`.
+    async fn restore(&self) -> LoginStatus {
+        let said = self.login.restore().await.unwrap();
+        assert_eq!(said, self.login.status());
+        said
     }
 
     async fn logout(&self) -> Option<LoginError> {
         self.login.logout().await.err()
     }
 }
-
-/// Accepts whatever `restore` returns, including `()`.
-fn drop_value<T>(_value: T) {}
 
 async fn rig_full(
     response: ResponseTemplate,
@@ -365,12 +388,24 @@ async fn ac61_login_url_host_off_the_allowlist_is_refused() {
         "https://kite.zerodha.com.evil.example/connect/login",
         "https://kite.zerodha.com@evil.example/connect/login",
         "not a url",
+        "http://kite.zerodha.com/connect/login",
+        "https://kite.zerodha.com:8443/connect/login",
+        "https://user@kite.zerodha.com/connect/login",
+        "https://user:pw@kite.zerodha.com/connect/login",
     ] {
         let mut config = cfg("http://127.0.0.1:9");
         config.login_url = bad.to_owned();
-        let got = build(&config, &FakeStore::default(), &FakeClock::at(morning()))
-            .and_then(|login| login.start().map(|url| url.to_string()));
-        assert_eq!(got.err(), Some(LoginError::BadLoginUrl), "{bad}");
+        match build(&config, &FakeStore::default(), &FakeClock::at(morning())) {
+            Err(error) => assert_eq!(error, LoginError::BadLoginUrl, "{bad}"),
+            Ok(login) => {
+                assert_eq!(login.start().err(), Some(LoginError::BadLoginUrl), "{bad}");
+                assert_eq!(
+                    login.complete(REQUEST_TOKEN, &"0".repeat(64)).await.err(),
+                    Some(LoginError::NotStarted),
+                    "{bad}: no pending login is left"
+                );
+            }
+        }
     }
 }
 
@@ -428,6 +463,7 @@ async fn ac61_start_refused_while_exchanging() {
             Some(LoginError::Busy)
         );
         assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
+        assert_clean("while exchanging", &format!("{:?}", rig.login));
         assert_eq!(running.await.err(), None, "the first exchange is unharmed");
         assert_eq!(rig.login.status(), LoginStatus::LoggedIn);
         assert_eq!(rig.requests().await, 1);
@@ -521,7 +557,8 @@ async fn ac62_complete_refusals_send_nothing() {
 
         // Wrong state: same length, one character off, prefix, longer, empty, upper case.
         type Twist = fn(&str) -> String;
-        let wrong_states: [(&str, Twist); 6] = [
+        let wrong_states: [(&str, Twist); 7] = [
+            ("upper case", str::to_uppercase),
             ("same length", |_| "z".repeat(64)),
             ("last character differs", |s| {
                 let last = if s.ends_with('0') { "1" } else { "0" };
@@ -546,8 +583,10 @@ async fn ac62_complete_refusals_send_nothing() {
             );
         }
 
-        let too_long = "a".repeat(129);
+        assert_eq!(MAX_REQUEST_TOKEN_LEN, 128);
+        let too_long = "a".repeat(MAX_REQUEST_TOKEN_LEN + 1);
         for bad in [
+            "\u{ff11}\u{ff12}",
             "",
             "   ",
             too_long.as_str(),
@@ -714,7 +753,8 @@ async fn ac63_exchange_sent_once_never_retried() {
             (503, upstream(503)),
             (504, upstream(504)),
         ] {
-            let rig = rig_with(ResponseTemplate::new(status)).await;
+            let rig =
+                rig_with(ResponseTemplate::new(status).insert_header("Retry-After", "1")).await;
             let state = rig.start();
             assert_eq!(rig.complete(REQUEST_TOKEN, &state).await, Some(want));
             assert_eq!(rig.requests().await, 1, "status {status}");
@@ -954,7 +994,25 @@ fn failures() -> Vec<(&'static str, ResponseTemplate, fn(&LoginError) -> bool)> 
             reply(200, r#"{"status":"success","data":{"access_token":"  "}}"#),
             |e| *e == LoginError::BadResponse,
         ),
+        (
+            "data null",
+            reply(200, r#"{"status":"success","data":null}"#),
+            unusable_token,
+        ),
+        (
+            "access_token not a string",
+            reply(200, r#"{"status":"success","data":{"access_token":12345}}"#),
+            unusable_token,
+        ),
     ]
+}
+
+/// Valid JSON with no usable token: either category says so.
+fn unusable_token(error: &LoginError) -> bool {
+    matches!(
+        error,
+        LoginError::BadResponse | LoginError::Exchange(KiteError::Decode { .. })
+    )
 }
 
 #[tokio::test]
@@ -995,16 +1053,21 @@ async fn ac65_redirect_is_not_followed() {
             .mount(&target)
             .await;
         let location = format!("{}/session/token", target.uri());
-        let rig =
-            rig_with(ResponseTemplate::new(307).insert_header("Location", location.as_str())).await;
-        let state = rig.start();
-        assert_eq!(
-            rig.complete(REQUEST_TOKEN, &state).await,
-            Some(LoginError::Exchange(KiteError::Redirect { status: 307 }))
-        );
-        assert!(target.received_requests().await.unwrap().is_empty());
-        assert_eq!(rig.store.saves(), 0);
-        assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
+        for status in [302, 307, 308] {
+            let rig = rig_with(
+                ResponseTemplate::new(status).insert_header("Location", location.as_str()),
+            )
+            .await;
+            let state = rig.start();
+            assert_eq!(
+                rig.complete(REQUEST_TOKEN, &state).await,
+                Some(LoginError::Exchange(KiteError::Redirect { status }))
+            );
+            assert!(target.received_requests().await.unwrap().is_empty());
+            assert_eq!(rig.requests().await, 1);
+            assert_eq!(rig.store.saves(), 0);
+            assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
+        }
     })
     .await;
 }
@@ -1028,7 +1091,13 @@ async fn ac65_save_failure_stays_logged_out() {
             );
             assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
             assert_eq!(rig.store.saves(), 1, "tried once");
-            assert_eq!(rig.store.held(), Some((OLD_ACCESS.to_owned(), old_expiry)));
+            // With no valid token held, clearing the expired one is allowed but not required.
+            assert!(
+                rig.store
+                    .held()
+                    .is_none_or(|held| held == (OLD_ACCESS.to_owned(), old_expiry)),
+                "the new token is not stored"
+            );
             assert_eq!(
                 rig.complete(REQUEST_TOKEN, &state).await,
                 Some(LoginError::NotStarted)
@@ -1238,6 +1307,7 @@ fn assert_clean(what: &str, text: &str) {
         ("checksum", CHECKSUM),
         ("access token", ACCESS),
         ("upstream body", BODY_SENTINEL),
+        ("login URL query", "redirect_params"),
     ] {
         assert!(!text.contains(secret), "{what} leaks the {name}");
     }
@@ -1262,6 +1332,7 @@ async fn ac67_login_never_logs_secrets() {
         .with_writer(capture.clone())
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    let mut states = Vec::new();
 
     within_30s(async {
         let leaky_success = format!(
@@ -1281,27 +1352,51 @@ async fn ac67_login_never_logs_secrets() {
                 false,
             ),
             ("save failure", reply(200, &leaky_success), true),
+            (
+                "token not a string",
+                reply(200, &format!(r#"{{"status":"success","data":{{"access_token":["{ACCESS}"]}}}}"#)),
+                false,
+            ),
+            (
+                "timeout",
+                reply(200, &leaky_success).set_delay(Duration::from_secs(5)),
+                false,
+            ),
         ];
         for (what, response, save_fails) in responses {
-            let rig = rig_with(response).await;
+            let rig = rig_full(response, |c| c.request_timeout_secs = 1, FakeStore::default()).await;
             if save_fails {
                 rig.store.fail_save(TokenError::Unavailable);
             }
             assert_clean(what, &format!("{:?}", rig.login));
             let state = rig.start();
-            assert_clean(what, &format!("{:?}", rig.login));
+            states.push(state.clone());
+            let pending = format!("{:?} {:#?}", rig.login, rig.login);
+            assert_clean(what, &pending);
+            assert!(!pending.contains(&state), "{what}: Debug shows the nonce");
             let error = rig.complete(REQUEST_TOKEN, &state).await;
             assert_eq!(error.is_none(), what == "success", "{what}");
             if let Some(error) = error {
                 assert_clean(what, &shown(&error));
+                assert!(!shown(&error).contains(&state), "{what}: error shows the nonce");
             }
             assert_clean(what, &format!("{:?} {:#?}", rig.login, rig.login));
+            assert_clean(what, &format!("{:?}", rig.login.status()));
             rig.restore().await;
             rig.store.fail_clear(Some(TokenError::Unavailable));
             if let Some(error) = rig.logout().await {
                 assert_clean(what, &shown(&error));
             }
         }
+
+        // A transport failure: nothing listens on port 1.
+        let store = FakeStore::default();
+        let login = build(&cfg("http://127.0.0.1:1"), &store, &FakeClock::at(morning())).unwrap();
+        let state = state_of(login.start().unwrap().as_str());
+        states.push(state.clone());
+        let error = login.complete(REQUEST_TOKEN, &state).await.unwrap_err();
+        assert_eq!(error, LoginError::Exchange(KiteError::Transport));
+        assert_clean("transport", &shown(&error));
 
         // Refusals that were handed a secret do not echo it.
         let rig = rig().await;
@@ -1326,4 +1421,306 @@ async fn ac67_login_never_logs_secrets() {
         "no log line from the kite module was captured"
     );
     assert_clean("logs", &logs);
+    for state in states {
+        assert!(!logs.contains(&state), "logs show a state nonce");
+    }
+}
+
+// ---------------------------------------------------------------- tech lead decisions (AC-65, AC-66)
+
+const NEXT_CUTOFF: (i32, u32, u32) = (2026, 12, 11);
+
+/// A rig whose store holds a still-valid token that has been restored.
+async fn rig_holding_valid(response: ResponseTemplate) -> Rig {
+    let (y, mo, d) = NEXT_CUTOFF;
+    let store = FakeStore::holding(OLD_ACCESS, ist(y, mo, d, 6, 0, 0));
+    let rig = rig_full(response, |_| {}, store).await;
+    assert_eq!(rig.restore().await, LoginStatus::LoggedIn);
+    rig
+}
+
+/// What a restarted app would say, over the same store and clock.
+async fn fresh_restore(rig: &Rig) -> LoginStatus {
+    let again = build(&cfg(&rig.server.uri()), &rig.store, &rig.clock).unwrap();
+    let said = again.restore().await.unwrap();
+    assert_eq!(again.status(), said);
+    said
+}
+
+#[tokio::test]
+async fn ac65_failed_relogin_memory_and_store_agree() {
+    within_30s(async {
+        // (a) The exchange fails: no new token was issued, so the old one stays everywhere.
+        for (what, response, is_expected) in failures() {
+            let rig = rig_holding_valid(response).await;
+            let held = rig.store.held();
+            let state = rig.start();
+            assert_eq!(
+                rig.login.status(),
+                LoginStatus::LoggedIn,
+                "{what}: start() never drops the held token"
+            );
+            let error = rig.complete(REQUEST_TOKEN, &state).await.expect(what);
+            assert!(is_expected(&error), "{what}: {error:?}");
+            assert_eq!(rig.login.status(), LoginStatus::LoggedIn, "{what}");
+            assert_eq!(rig.store.saves(), 0, "{what}");
+            assert_eq!(rig.store.clears(), 0, "{what}");
+            assert_eq!(rig.store.held(), held, "{what}");
+            assert_eq!(fresh_restore(&rig).await, LoginStatus::LoggedIn, "{what}");
+            // Only until that token's own expiry.
+            rig.clock.set(ist(2026, 12, 11, 6, 0, 0));
+            assert_eq!(rig.login.status(), LoginStatus::LoggedOut, "{what}");
+        }
+
+        // (b) The save fails after a good exchange: drop the held token and clear once.
+        for failure in [TokenError::Unavailable, TokenError::Corrupt] {
+            let rig = rig_holding_valid(ok_response()).await;
+            rig.store.fail_save(failure);
+            let state = rig.start();
+            assert_eq!(
+                rig.complete(REQUEST_TOKEN, &state).await,
+                Some(LoginError::Store(failure))
+            );
+            assert_eq!(rig.login.status(), LoginStatus::LoggedOut, "{failure:?}");
+            assert_eq!(rig.store.saves(), 1, "{failure:?}");
+            assert_eq!(rig.store.clears(), 1, "{failure:?}: clear once");
+            assert_eq!(rig.store.held(), None, "{failure:?}");
+            assert_eq!(
+                fresh_restore(&rig).await,
+                LoginStatus::LoggedOut,
+                "{failure:?}: a restart agrees"
+            );
+        }
+
+        // (c) The clear fails too: a Store error and LoggedOut in the running app.
+        let rig = rig_holding_valid(ok_response()).await;
+        rig.store.fail_save(TokenError::Unavailable);
+        rig.store.fail_clear(Some(TokenError::Unavailable));
+        let state = rig.start();
+        assert_eq!(
+            rig.complete(REQUEST_TOKEN, &state).await,
+            Some(LoginError::Store(TokenError::Unavailable))
+        );
+        assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
+        assert_eq!(rig.store.clears(), 1, "tried once, not in a loop");
+        assert_eq!(
+            rig.complete(REQUEST_TOKEN, &state).await,
+            Some(LoginError::NotStarted)
+        );
+        assert!(rig.login.start().is_ok(), "not left busy");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac66_restore_refuses_expiry_beyond_next_cutoff() {
+    within_30s(async {
+        let second = chrono::Duration::seconds(1);
+        let default: fn(&mut KiteSection) = |_| {};
+        let half_past_seven: fn(&mut KiteSection) = |c| {
+            c.token_expiry_hour_ist = 7;
+            c.token_expiry_minute_ist = 30;
+        };
+        // (config, now, the next configured expiry strictly after now)
+        let cases = [
+            (default, morning(), ist(2026, 12, 11, 6, 0, 0)),
+            (
+                default,
+                ist(2026, 12, 10, 5, 0, 0),
+                ist(2026, 12, 10, 6, 0, 0),
+            ),
+            (
+                default,
+                ist(2026, 12, 10, 6, 0, 0),
+                ist(2026, 12, 11, 6, 0, 0),
+            ),
+            (half_past_seven, morning(), ist(2026, 12, 11, 7, 30, 0)),
+        ];
+        for (config, now, cutoff) in cases {
+            for (expires_at, want) in [
+                (cutoff, LoginStatus::LoggedIn),
+                (cutoff + second, LoginStatus::LoggedOut),
+                (cutoff + chrono::Duration::days(1), LoginStatus::LoggedOut),
+                (ist(2099, 1, 1, 6, 0, 0), LoginStatus::LoggedOut),
+            ] {
+                let store = FakeStore::holding(ACCESS, expires_at);
+                let rig = rig_full(ok_response(), config, store).await;
+                rig.clock.set(now);
+                assert_eq!(rig.restore().await, want, "now {now}, stored {expires_at}");
+                assert_eq!(rig.login.status(), want, "now {now}, stored {expires_at}");
+                assert_eq!(rig.store.clears(), 0, "the store is not cleared");
+                assert_eq!(rig.store.saves(), 0);
+                assert_eq!(rig.store.held(), Some((ACCESS.to_owned(), expires_at)));
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac66_logout_refused_while_exchanging() {
+    within_30s(async {
+        // While the HTTP exchange is in flight, with an older valid session held.
+        let rig = rig_holding_valid(ok_response().set_delay(Duration::from_millis(800))).await;
+        let held = rig.store.held();
+        let loads = rig.store.loads();
+        let state = rig.start();
+        let running = rig.login.complete(REQUEST_TOKEN, &state);
+        tokio::pin!(running);
+        tokio::select! {
+            biased;
+            _ = &mut running => panic!("the exchange ended before the server answered"),
+            () = wait_for_request(&rig.server) => {}
+        }
+        assert_eq!(rig.logout().await, Some(LoginError::Busy));
+        assert_eq!(rig.login.restore().await, Err(LoginError::Busy));
+        assert_eq!(rig.store.clears(), 0, "Busy changes nothing");
+        assert_eq!(rig.store.loads(), loads, "Busy changes nothing");
+        assert_eq!(rig.store.held(), held);
+        assert_eq!(rig.login.status(), LoginStatus::LoggedIn);
+        assert_eq!(running.await.err(), None);
+        assert_eq!(rig.logout().await, None, "works once the exchange ended");
+        assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
+
+        // While the save is still running.
+        let rig = self::rig().await;
+        rig.store.0.gate_save.store(true, Ordering::SeqCst);
+        let state = rig.start();
+        let running = rig.login.complete(REQUEST_TOKEN, &state);
+        tokio::pin!(running);
+        tokio::select! {
+            biased;
+            _ = &mut running => panic!("complete returned before save did"),
+            () = rig.store.0.save_entered.notified() => {}
+        }
+        assert_eq!(rig.logout().await, Some(LoginError::Busy));
+        assert_eq!(rig.login.restore().await, Err(LoginError::Busy));
+        assert_eq!(rig.store.clears(), 0);
+        assert_eq!(rig.store.loads(), 0);
+        rig.store.0.release_save.notify_one();
+        assert_eq!(running.await.err(), None);
+        assert_eq!(rig.login.status(), LoginStatus::LoggedIn);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac66_callback_after_logout_is_not_started() {
+    within_30s(async {
+        let rig = rig().await;
+        let state = rig.start();
+        assert_eq!(rig.logout().await, None);
+        assert_eq!(
+            rig.complete(REQUEST_TOKEN, &state).await,
+            Some(LoginError::NotStarted)
+        );
+        assert_eq!(rig.requests().await, 0);
+        assert_eq!(rig.store.saves(), 0);
+        assert_eq!(rig.login.status(), LoginStatus::LoggedOut);
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------- security list extras
+
+#[tokio::test]
+async fn ac61_api_key_with_an_ampersand_stays_one_value() {
+    let key = "ab&v=9#x";
+    let login = build_with(
+        &cfg("http://127.0.0.1:9"),
+        &FakeStore::default(),
+        &FakeClock::at(morning()),
+        key,
+        API_SECRET,
+    )
+    .unwrap();
+    let url = login.start().unwrap();
+    assert_eq!(query(&url, "api_key"), [key]);
+    assert_eq!(query(&url, "v"), ["3"]);
+    assert_eq!(url.query_pairs().count(), 3);
+    assert_eq!(url.fragment(), None);
+}
+
+#[tokio::test]
+async fn ac63_checksum_second_vector() {
+    within_30s(async {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ok_response())
+            .mount(&server)
+            .await;
+        let login = build_with(
+            &cfg(&server.uri()),
+            &FakeStore::default(),
+            &FakeClock::at(morning()),
+            "kitekey0001",
+            "apisecret0003",
+        )
+        .unwrap();
+        let state = state_of(login.start().unwrap().as_str());
+        assert_eq!(login.complete("reqTok0002", &state).await.err(), None);
+        let requests = server.received_requests().await.unwrap();
+        let body = String::from_utf8(requests[0].body.clone()).unwrap();
+        assert!(
+            body.split('&').any(|field| field
+                == "checksum=4984a5c341f67b1a7083ea8810a1f72f0db217c88f32f4cde9c81acbdb6c0dc7"),
+            "api key + request token + api secret, lowercase hex"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac63_dropped_connection_is_not_retried() {
+    within_30s(async {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&connections);
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { break };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _read = io::Read::read(&mut socket, &mut [0; 4096]);
+            } // each socket is closed here with no reply
+        });
+        let store = FakeStore::default();
+        let login = build(&cfg(&base), &store, &FakeClock::at(morning())).unwrap();
+        let state = state_of(login.start().unwrap().as_str());
+        assert_eq!(
+            login.complete(REQUEST_TOKEN, &state).await.err(),
+            Some(LoginError::Exchange(KiteError::Transport))
+        );
+        // Long enough for a retry (backoff 50 ms) to have shown up.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(store.saves(), 0);
+        assert_eq!(login.status(), LoginStatus::LoggedOut);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ac65_chunked_body_over_the_cap_is_refused() {
+    within_30s(async {
+        let body = format!(
+            r#"{{"status":"success","data":{{"access_token":"{ACCESS}","pad":"{}"}}}}"#,
+            "x".repeat(usize::try_from(MAX_BYTES).unwrap())
+        );
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        );
+        let base = raw_server(reply, 500);
+        let store = FakeStore::default();
+        let login = build(&cfg(&base), &store, &FakeClock::at(morning())).unwrap();
+        let state = state_of(login.start().unwrap().as_str());
+        assert_eq!(
+            login.complete(REQUEST_TOKEN, &state).await.err(),
+            Some(LoginError::Exchange(KiteError::TooLarge { limit: MAX_BYTES }))
+        );
+        assert_eq!(store.saves(), 0);
+        assert_eq!(login.status(), LoginStatus::LoggedOut);
+    })
+    .await;
 }
