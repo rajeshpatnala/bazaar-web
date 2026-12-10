@@ -1077,7 +1077,7 @@ def _tests_rs_has_tests(path: str, ref: str = None) -> bool:
         return True
     if not ref:
         return False
-    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True, errors="replace")
     if r.returncode != 0:
         return False
     text = r.stdout
@@ -1628,7 +1628,7 @@ def envelope(argv: list) -> int:
         print(f"envelope: not eligible (diff with context is {len(diff)} chars > {max_chars}). Launch the reviewers instead: "
               + ", ".join(agents.get(r, r) for r in covered))
         return 3
-    parts = [f"# Change to review\nBranch {head} -> {base}; feature {feature}; {len(stats)} files, {size_note(stats, head)}."
+    parts = [f"# Change to review\nBranch {head} -> {base}; feature {feature}; {len(stats)} files, {size_note(stats, headref)}."
              + ("\nNot shown:\n" + "\n".join(gen_lines) if gen_lines else ""),
              "Requested reviews: " + ", ".join(covered)]
     if acc:
@@ -7523,11 +7523,11 @@ def review_pack(argv: list) -> int:
     s = stack()
     max_lines = int(team_setting("review_pack_max_diff_lines", "1200"))
     collect_reviews(quiet=True)
-    print(f"# Review pack: {head} -> {base}  (feature {feature or '?'}, {len(stats)} files, {size_note(stats, head)})")
+    print(f"# Review pack: {head} -> {base}  (feature {feature or '?'}, {len(stats)} files, {size_note(stats, headref)})")
     print(f"Reviews needed: {', '.join(req)}  ({'; '.join(why)})")
     big = int(team_setting("review_save_as_you_go_lines", "1500").replace(",", "") or 1500)
-    if size_split(stats, head)[0] > big:  # 2026-12-01: a 6,000-line review ran out of steps with nothing saved
-        print(f"LARGE: {size_split(stats, head)[0]} counted lines (over {big}). Save as you go: after each part, write your "
+    if size_split(stats, headref)[0] > big:  # 2026-12-01: a 6,000-line review ran out of steps with nothing saved
+        print(f"LARGE: {size_split(stats, headref)[0]} counted lines (over {big}). Save as you go: after each part, write your "
               "report with a `## Not reviewed` list and run `just save-review <path>`, so a stop at the step limit "
               "still leaves a saved partial report. Until the last part, the Verdict is not an approving one.")
     pr_no = argv[0] if argv and not argv[0].startswith("--") else ""
