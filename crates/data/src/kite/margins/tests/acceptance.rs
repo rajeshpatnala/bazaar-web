@@ -380,7 +380,14 @@ async fn sec_margins_input_cannot_alter_request_ac87() {
         assert_eq!(hits(&server).await, 2);
 
         let long = "A".repeat(200);
-        let bad_symbols = ["", long.as_str(), "IN\nFY", "IN\u{0}FY", "INFY\r", "BSE:INFY"];
+        let bad_symbols = [
+            "",
+            long.as_str(),
+            "IN\nFY",
+            "IN\u{0}FY",
+            "INFY\r",
+            "BSE:INFY",
+        ];
         for symbol in bad_symbols {
             let got = rig.ask(symbol, 10, true, "CNC").await;
             assert_eq!(got, Err(MarginUnknown::InvalidRequest), "{symbol:?}");
@@ -462,8 +469,15 @@ async fn margins_fail_is_unknown_ac87() {
             ("500", ResponseTemplate::new(500)),
             ("503", ResponseTemplate::new(503)),
             ("400", ResponseTemplate::new(400).set_body_string(body)),
-            ("201", ResponseTemplate::new(201).set_body_json(json!({"status": "success", "data": [row()]}))),
-            ("200 status=error", ResponseTemplate::new(200).set_body_json(not_success)),
+            (
+                "201",
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"status": "success", "data": [row()]})),
+            ),
+            (
+                "200 status=error",
+                ResponseTemplate::new(200).set_body_json(not_success),
+            ),
         ];
         for (name, reply) in refused {
             let server = serve_then(good(), reply).await;
@@ -471,7 +485,11 @@ async fn margins_fail_is_unknown_ac87() {
             assert_eq!(rig.infy().await, Ok(dec("1498.25")), "{name}");
             assert_eq!(rig.infy().await, Err(MarginUnknown::Refused), "{name}");
             assert_eq!(hits(&server).await, 2, "{name}: sent once, not retried");
-            assert_eq!(rig.infy_port().await, Err(SourceError::Unavailable), "{name}");
+            assert_eq!(
+                rig.infy_port().await,
+                Err(SourceError::Unavailable),
+                "{name}"
+            );
             assert_eq!(hits(&server).await, 3, "{name}: sent once, not retried");
         }
 
@@ -479,10 +497,19 @@ async fn margins_fail_is_unknown_ac87() {
         let filler = "a".repeat(5000);
         let oversize = json!({"status": "success", "data": [row()], "x": filler});
         let unreadable = [
-            ("not json", ResponseTemplate::new(200).set_body_string("not json")),
-            ("cut off", ResponseTemplate::new(200).set_body_string(r#"{"status":"success","data":[{"#)),
+            (
+                "not json",
+                ResponseTemplate::new(200).set_body_string("not json"),
+            ),
+            (
+                "cut off",
+                ResponseTemplate::new(200).set_body_string(r#"{"status":"success","data":[{"#),
+            ),
             ("empty", ResponseTemplate::new(200)),
-            ("too large", ResponseTemplate::new(200).set_body_json(oversize)),
+            (
+                "too large",
+                ResponseTemplate::new(200).set_body_json(oversize),
+            ),
         ];
         for (name, reply) in unreadable {
             let server = serve_then(good(), reply).await;
@@ -666,10 +693,19 @@ async fn margins_missing_field_is_unknown_ac87() {
             ("two rows", json!([row(), row()])),
             ("right row second", json!([other, row()])),
             ("other symbol", json!([other])),
-            ("other exchange", json!([changed("exchange", Some(json!("BSE")))])),
-            ("derivative exchange", json!([changed("exchange", Some(json!("NFO")))])),
+            (
+                "other exchange",
+                json!([changed("exchange", Some(json!("BSE")))]),
+            ),
+            (
+                "derivative exchange",
+                json!([changed("exchange", Some(json!("NFO")))]),
+            ),
             ("no symbol", json!([changed("tradingsymbol", None)])),
-            ("null symbol", json!([changed("tradingsymbol", Some(Value::Null))])),
+            (
+                "null symbol",
+                json!([changed("tradingsymbol", Some(Value::Null))]),
+            ),
             ("object, not array", row()),
             ("null data", Value::Null),
             ("number data", json!(1498.25)),
@@ -893,5 +929,18 @@ async fn sec_margins_failures_leak_nothing_ac87() {
     let logs = capture.text();
     // An empty log must not pass by default.
     assert!(logs.contains("WARN"), "nothing logged: {logs}");
-    assert_clean(&logs, "log", &[]);
+    // No line from any library may carry a secret, the symbol or the reply body. The HTTP
+    // libraries name the loopback address at trace level, so that is held against our lines only.
+    let lower = logs.to_lowercase();
+    for secret in [KEY, TOKEN, "SYMLEAK", "BODYLEAK"] {
+        assert!(
+            !lower.contains(&secret.to_lowercase()),
+            "log leaks {secret}: {logs}"
+        );
+    }
+    let ours: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains(" bazaar_data::"))
+        .collect();
+    assert_clean(&ours.join("\n"), "log", &[]);
 }
