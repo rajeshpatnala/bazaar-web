@@ -47,6 +47,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - Login review (PR 307), accepted by the owner (Q237):
   - RISK-307-1: the callback route runs `complete` in a spawned task, so a client disconnect cannot cancel the exchange, save or clear: defer: slice 7 (callback_disconnect_mid_exchange_still_saves_and_logs_in).
   - SEC-307-3: the route never logs the login link or callback query, keeps the callback strict and spawns `complete`: defer: slice 7 (slice 7 review).
+  - RISK-307-2 (slice 7 part): the callback answer and the UI read `status()` after `complete`, never `Ok` alone: defer: slice 7 (callback_reply_after_cutoff_says_login_required). Accepted by the owner (Q237).
 - AC-31 client-level proof under the AC names: defer: slice 3c (ac31_paces_calls_to_config_rate, ac31_clones_share_one_budget).
 - QUAN-254-7: the client test proves the held historical call is sent once the slot frees: defer: slice 3c (ac31_paces_calls_to_config_rate).
 

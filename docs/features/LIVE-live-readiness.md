@@ -20,6 +20,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
   Accepted by the owner (Q237).
+- RISK-307-2 (slice 7 part): the callback answer and the UI read `status()` after `complete`, never `Ok` alone: defer: slice 7 (callback_reply_after_cutoff_says_login_required). Accepted by the owner (Q237).
 
 ## History
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
