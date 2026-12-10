@@ -34,6 +34,8 @@ fn workdir() -> tempfile::TempDir {
 fn run(tmp: &tempfile::TempDir, args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
         .arg(COMMAND)
+        .arg("--secrets-dir")
+        .arg(tmp.path().join("secrets"))
         .args(args)
         .current_dir(tmp.path())
         .env_clear()

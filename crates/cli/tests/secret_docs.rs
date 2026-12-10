@@ -52,4 +52,11 @@ fn secret_docs_say_files_not_keychain_ac55() {
     let comment = recipe_comment(&justfile, "set-secret ");
     assert!(comment.contains("HUMAN-ONLY"), "{comment}");
     assert!(comment.contains("0600"), "{comment}");
+    // The name still reaches the binary as one quoted argument.
+    let body = justfile
+        .lines()
+        .skip_while(|l| !l.starts_with("set-secret "))
+        .nth(1)
+        .unwrap();
+    assert!(body.trim_end().ends_with("set-secret \"$1\""), "{body}");
 }

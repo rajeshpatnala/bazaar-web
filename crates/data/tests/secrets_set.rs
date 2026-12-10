@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use bazaar_data::secrets::{CredentialErrorKind, SetSecretError, read_credentials, set_secret};
+use bazaar_data::secrets::{
+    CredentialErrorKind, HiddenInput, SecretName, SetSecretError, read_credentials, set_secret,
+};
 
 const KEY: &str = "kite_api_key";
 const SECRET: &str = "kite_api_secret";
@@ -56,18 +58,47 @@ fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-fn typed(value: &str) -> impl FnOnce() -> io::Result<String> {
-    let value = value.to_owned();
-    move || Ok(value)
+/// A fake terminal: whether it is one, what typing returns, and how often it was read.
+struct Input {
+    terminal: bool,
+    typed: Option<io::Result<String>>,
+    reads: Cell<usize>,
 }
 
-/// AC-51: the exact refusal, before any prompt, and nothing is created or changed.
+impl Input {
+    fn new(typed: io::Result<String>) -> Self {
+        Self {
+            terminal: true,
+            typed: Some(typed),
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl HiddenInput for Input {
+    fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
+    fn read_hidden(&mut self) -> io::Result<String> {
+        self.reads.set(self.reads.get() + 1);
+        self.typed.take().expect("read twice")
+    }
+}
+
+fn typed(value: &str) -> Input {
+    Input::new(Ok(value.to_owned()))
+}
+
+/// What the command does: parse the name against the allow-list, only then ask for the value.
+fn set(dir: &Path, name: &str, mut input: Input) -> Result<(), SetSecretError> {
+    set_secret(dir, SecretName::parse(name)?, &mut input)
+}
+
+/// AC-51: only the two credential names parse; everything else is the exact refusal. The writer
+/// takes the parsed type, so a refused name cannot reach the prompt or the disk.
 #[test]
 fn set_secret_refuses_unlisted_name_ac51() {
-    let (_tmp, dir) = seeded();
-    let before = snapshot(&dir);
-    let absent = tempfile::tempdir().unwrap();
-    let absent_dir = absent.path().join("secrets");
     for name in [
         "kite_token",
         "kite_token.tmp",
@@ -80,34 +111,41 @@ fn set_secret_refuses_unlisted_name_ac51() {
         "kite_api_key\n",
         "",
     ] {
-        for target in [&dir, &absent_dir] {
-            let prompts = Cell::new(0);
-            let got = set_secret(target, name, || {
-                prompts.set(prompts.get() + 1);
-                Ok(SENTINEL.to_owned())
-            });
-            assert_eq!(got, Err(SetSecretError::UnlistedName), "{name:?}");
-            assert_eq!(prompts.get(), 0, "prompted for {name:?}");
-        }
+        assert_eq!(
+            SecretName::parse(name).err(),
+            Some(SetSecretError::UnlistedName),
+            "{name:?}"
+        );
     }
-    assert_eq!(snapshot(&dir), before);
-    assert!(!absent_dir.exists(), "a refused name created the directory");
-    assert_eq!(fs::read_dir(absent.path()).unwrap().count(), 0);
 }
 
-/// AC-51: the two names `read_credentials` reads are accepted, and the prompt runs once.
+/// AC-51: the two names `read_credentials` reads are accepted, and the value is asked once.
 #[test]
 fn set_secret_accepts_exactly_the_two_credential_names_ac51() {
     let (_tmp, dir) = seeded();
     for name in [KEY, SECRET] {
-        let prompts = Cell::new(0);
-        let got = set_secret(&dir, name, || {
-            prompts.set(prompts.get() + 1);
-            Ok(SENTINEL.to_owned())
-        });
-        assert_eq!(got, Ok(()), "{name}");
-        assert_eq!(prompts.get(), 1, "{name}");
+        let mut input = typed(SENTINEL);
+        let parsed = SecretName::parse(name).unwrap();
+        assert_eq!(set_secret(&dir, parsed, &mut input), Ok(()), "{name}");
+        assert_eq!(input.reads.get(), 1, "{name}");
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), SENTINEL);
     }
+}
+
+/// AC-52: without a terminal the value is never read, even if one is waiting.
+#[test]
+fn set_secret_refuses_no_terminal_before_reading_ac52() {
+    let (_tmp, dir) = seeded();
+    let before = snapshot(&dir);
+    let mut input = typed(SENTINEL);
+    input.terminal = false;
+    let name = SecretName::parse(SECRET).unwrap();
+    assert_eq!(
+        set_secret(&dir, name, &mut input),
+        Err(SetSecretError::NoTerminal)
+    );
+    assert_eq!(input.reads.get(), 0, "read without a terminal");
+    assert_eq!(snapshot(&dir), before);
 }
 
 /// AC-52: each bad input gives its own refusal, keeps the old value and leaves no temp file.
@@ -117,7 +155,7 @@ fn set_secret_refuses_empty_or_no_tty_ac52() {
     let (_tmp, dir) = seeded();
     let before = snapshot(&dir);
     for kind in [io::ErrorKind::NotFound, io::ErrorKind::UnexpectedEof] {
-        let got = set_secret(&dir, SECRET, || Err(io::Error::from(kind)));
+        let got = set(&dir, SECRET, Input::new(Err(io::Error::from(kind))));
         assert_eq!(got, Err(NoTerminal), "{kind:?}");
         assert_eq!(snapshot(&dir), before, "{kind:?}");
     }
@@ -132,7 +170,7 @@ fn set_secret_refuses_empty_or_no_tty_ac52() {
         ("abc\0def", ControlCharacter),
         (too_large.as_str(), TooLarge),
     ] {
-        let got = set_secret(&dir, SECRET, typed(value));
+        let got = set(&dir, SECRET, typed(value));
         assert_eq!(got, Err(want), "{} bytes", value.len());
         assert_eq!(snapshot(&dir), before, "{} bytes", value.len());
     }
@@ -143,7 +181,7 @@ fn set_secret_refuses_empty_or_no_tty_ac52() {
 fn set_secret_refuses_without_creating_a_file_ac52() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("secrets");
-    let got = set_secret(&dir, KEY, typed(""));
+    let got = set(&dir, KEY, typed(""));
     assert_eq!(got, Err(SetSecretError::Blank));
     assert!(!dir.join(KEY).exists());
 }
@@ -153,7 +191,7 @@ fn set_secret_refuses_without_creating_a_file_ac52() {
 fn set_secret_accepts_a_value_at_the_readers_cap_ac52() {
     let (_tmp, dir) = seeded();
     let value = "a".repeat(CAP);
-    assert_eq!(set_secret(&dir, SECRET, typed(&value)), Ok(()));
+    assert_eq!(set(&dir, SECRET, typed(&value)), Ok(()));
     let read = read_credentials(&dir).unwrap();
     assert_eq!(read.api_secret().expose(), value);
 }
@@ -165,8 +203,8 @@ fn set_secret_writes_0600_atomically_ac53() {
     let dir = tmp.path().join("secrets");
     let key = format!("{SENTINEL}-key");
     let secret = format!("{SENTINEL}-secret");
-    assert_eq!(set_secret(&dir, KEY, typed(&key)), Ok(()));
-    assert_eq!(set_secret(&dir, SECRET, typed(&secret)), Ok(()));
+    assert_eq!(set(&dir, KEY, typed(&key)), Ok(()));
+    assert_eq!(set(&dir, SECRET, typed(&secret)), Ok(()));
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join(KEY)), 0o600);
     assert_eq!(mode(&dir.join(SECRET)), 0o600);
@@ -188,7 +226,7 @@ fn set_secret_replaces_by_rename_and_touches_one_file_ac53() {
         let mut want = snapshot(&dir);
         want.insert(name.to_owned(), SENTINEL.as_bytes().to_vec());
 
-        assert_eq!(set_secret(&dir, name, typed(SENTINEL)), Ok(()));
+        assert_eq!(set(&dir, name, typed(SENTINEL)), Ok(()));
 
         let got = snapshot(&dir);
         assert_eq!(
@@ -223,7 +261,7 @@ const UMASK_CHILD: &str = "BAZAAR_TEST_UMASK_DIR";
 fn set_secret_modes_hold_under_open_umask_ac53() {
     if let Some(dir) = std::env::var_os(UMASK_CHILD) {
         let dir = PathBuf::from(dir);
-        assert_eq!(set_secret(&dir, KEY, typed(SENTINEL)), Ok(()));
+        assert_eq!(set(&dir, KEY, typed(SENTINEL)), Ok(()));
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -246,7 +284,7 @@ fn set_secret_modes_hold_under_open_umask_ac53() {
 fn set_secret_refuses_unsafe_paths_ac53() {
     use CredentialErrorKind::{DirMode, NotRegular, Symlink};
     let refused = |dir: &Path, want| {
-        let got = set_secret(dir, SECRET, typed(SENTINEL));
+        let got = set(dir, SECRET, typed(SENTINEL));
         assert_eq!(got, Err(SetSecretError::File(want)), "{want:?}");
     };
 
@@ -256,6 +294,7 @@ fn set_secret_refuses_unsafe_paths_ac53() {
     let link = tmp.path().join("linked");
     symlink(&real, &link).unwrap();
     refused(&link, Symlink);
+    refused(&PathBuf::from(format!("{}/", link.display())), Symlink);
     assert_eq!(snapshot(&real), before);
 
     // The directory is open to group and others.
@@ -303,7 +342,7 @@ fn set_secret_failed_write_keeps_old_value_when_temp_is_blocked_ac53() {
     let (_tmp, dir) = seeded();
     fs::create_dir(dir.join(format!("{SECRET}.tmp"))).unwrap();
     let before = snapshot(&dir);
-    let got = set_secret(&dir, SECRET, typed(SENTINEL));
+    let got = set(&dir, SECRET, typed(SENTINEL));
     assert_eq!(
         got,
         Err(SetSecretError::File(CredentialErrorKind::Unreadable))
@@ -318,7 +357,7 @@ fn set_secret_never_writes_through_a_leftover_temp_ac53() {
     let outside = tmp.path().join("outside");
     fs::write(&outside, OLD).unwrap();
     symlink(&outside, dir.join(format!("{SECRET}.tmp"))).unwrap();
-    assert_eq!(set_secret(&dir, SECRET, typed(SENTINEL)), Ok(()));
+    assert_eq!(set(&dir, SECRET, typed(SENTINEL)), Ok(()));
     assert_eq!(fs::read_to_string(&outside).unwrap(), OLD);
     assert!(
         fs::symlink_metadata(dir.join(format!("{SECRET}.tmp"))).is_err(),
@@ -355,22 +394,22 @@ fn set_secret_never_echoes_value_ac54() {
         let mut fail = |got: Result<(), SetSecretError>| errors.push(got.unwrap_err());
 
         let (_tmp, dir) = seeded();
-        assert_eq!(set_secret(&dir, SECRET, typed(SENTINEL)), Ok(()));
+        assert_eq!(set(&dir, SECRET, typed(SENTINEL)), Ok(()));
         // The value typed where the name belongs.
-        fail(set_secret(&dir, SENTINEL, typed(SENTINEL)));
-        fail(set_secret(&dir, SECRET, || Err(io::Error::other(SENTINEL))));
-        fail(set_secret(&dir, SECRET, typed(&SENTINEL.repeat(CAP))));
-        fail(set_secret(
+        fail(set(&dir, SENTINEL, typed(SENTINEL)));
+        fail(set(
             &dir,
             SECRET,
-            typed(&format!("{SENTINEL}\n{SENTINEL}")),
+            Input::new(Err(io::Error::other(SENTINEL))),
         ));
+        fail(set(&dir, SECRET, typed(&SENTINEL.repeat(CAP))));
+        fail(set(&dir, SECRET, typed(&format!("{SENTINEL}\n{SENTINEL}"))));
         // A failed write.
         fs::create_dir(dir.join(format!("{KEY}.tmp"))).unwrap();
-        fail(set_secret(&dir, KEY, typed(SENTINEL)));
+        fail(set(&dir, KEY, typed(SENTINEL)));
         // A refused directory.
         chmod(&dir, 0o755);
-        fail(set_secret(&dir, SECRET, typed(SENTINEL)));
+        fail(set(&dir, SECRET, typed(SENTINEL)));
         errors
     });
     assert_eq!(errors.len(), 6);
