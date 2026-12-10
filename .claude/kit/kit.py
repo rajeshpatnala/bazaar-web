@@ -5458,23 +5458,31 @@ def slice_checklist_cmd(argv: list) -> int:
 PR_LOOKUP_SECONDS = 8  # well inside the slice-ready hook's 30 s
 
 
-def branch_open_pr(branch: str):
-    """The number of an open PR from this repository's own `branch`, or None. Anything that can't be told (no remote,
-    gh missing, failing, hung or unreadable, a fork's PR) is None, so the caller keeps its refusal (BZ-595)."""
+def open_pr_lookup(branch: str) -> tuple:
+    """(known, number) for an open PR from this repository's own `branch`. (False, None): it couldn't be checked (no
+    remote, gh missing, failing, hung or unreadable). Only (True, None) confirms there is no such PR."""
     if not git("remote", "get-url", "origin").strip():
-        return None
+        return False, None
     try:
         r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
                             "number,headRefName,isCrossRepository"],
                            cwd=ROOT, capture_output=True, text=True, timeout=PR_LOOKUP_SECONDS)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    for x in rows if isinstance(rows, list) else []:
+        return False, None
+    if not isinstance(rows, list):
+        return False, None
+    for x in rows:
         if (isinstance(x, dict) and x.get("isCrossRepository") is False and x.get("headRefName") == branch
                 and isinstance(x.get("number"), int)):
-            return x["number"]
-    return None
+            return True, x["number"]
+    return True, None
+
+
+def branch_open_pr(branch: str):
+    """The number of an open PR from this repository's own `branch`, or None. Anything that can't be told (no remote,
+    gh missing, failing, hung or unreadable, a fork's PR) is None, so the caller keeps its refusal (BZ-595)."""
+    return open_pr_lookup(branch)[1]
 
 
 def branch_own_plan(branch: str, fid: str) -> tuple:
@@ -9662,7 +9670,8 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     the local `kitAfter` note, which an unset, a rename or another clone loses: another work branch whose tip is in
     this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base.
     Another branch of this branch's own work id and slice is an earlier draft of it, not another slice.
-    Split parts of one slice are stacked with --after or have their own open PR; only a same-slice branch with neither counts as a draft."""
+    Split parts of one slice are stacked with --after or have their own open PR; only a same-slice branch with neither,
+    where the lookup confirms there is no PR, counts as a draft."""
     after = stacked_on(head)
     if after:
         return [("started-early slice caught up", False, f"started on {after}: once that merges, the developer runs `just catch-up`")]
@@ -9679,9 +9688,14 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
         if not (sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref)):
             continue
         o_wid, o_sid = _split_slice(short)
-        draft = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid) and not stacked_on(short) and branch_open_pr(short) is None
+        same = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid)
+        known, number = True, None
+        draft = False
+        if same and not stacked_on(short):
+            known, number = open_pr_lookup(short)
+            draft = known and number is None
         if not draft:
-            under.append(short)
+            under.append(short if known else f"{short} (its open-PR state couldn't be checked)")
     merged = [x for x in kit_merged()[1] if x and sha_of(x) and x != h_sha and is_ancestor(x, h_sha) and not is_ancestor(x, b_ref)]
     if under or merged:
         what = ", ".join(sorted(set(under))[:3]) or f"work the kit already merged ({merged[0][:9]})"

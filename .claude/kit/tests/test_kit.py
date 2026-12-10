@@ -5523,13 +5523,26 @@ class AuditGateTests(GuardBase):
         out = self.r.kit("merge-check", "--branch", branch)[1]
         return next((l for l in out.splitlines() if "started-early slice caught up" in l), "")
 
+    def in_process_kit(self):
+        """The temp repo's kit.py loaded here, so a test can fake the open-PR lookup (no real gh call)."""
+        from unittest import mock
+        env = mock.patch.dict(os.environ, {"KIT_ROOT": str(self.r.dir)})
+        env.start()
+        self.addCleanup(env.stop)
+        return load_module("kit_open_pr", self.r.dir / ".claude" / "kit" / "kit.py")
+
     def test_merge_check_allows_earlier_drafts_of_the_same_slice(self):
+        from unittest import mock
         draft, final = "feat/F1-s27b2a-draft", "fix/f1-s27b2a-final"  # prefix and id case don't matter
         self.stack_branch(draft, "develop")
         self.stack_branch(final, draft)
-        self.assertEqual(self.early_line(final), "")
         self.stack_branch("feat/F1-s27b2b-next", draft)  # control: the same draft under another slice is refused
-        self.assertRegex(self.early_line("feat/F1-s27b2b-next"), r"FAIL .*still carries feat/F1-s27b2a-draft")
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(final), [])
+            ((_, ok, why),) = k.early_checks("feat/F1-s27b2b-next")
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {draft}", why)
 
     def test_merge_check_refuses_draft_started_on_another_slice_that_moved(self):  # SEC-296-1
         first, draft, final = "feat/F1-s1-base", "feat/F1-s2-draft", "feat/F1-s2-final"
@@ -5548,14 +5561,67 @@ class AuditGateTests(GuardBase):
         self.stack_branch(part1, "develop")
         self.stack_branch(part2, part1)
         from unittest import mock
-        with mock.patch.dict(os.environ, {"KIT_ROOT": str(self.r.dir)}):
-            k = load_module("kit_open_pr", self.r.dir / ".claude" / "kit" / "kit.py")
-            with mock.patch.object(k, "branch_open_pr", return_value=None):
-                self.assertEqual(k.early_checks(part2), [])  # control: without a PR it is a draft
-            with mock.patch.object(k, "branch_open_pr", return_value=12):
-                ((_, ok, why),) = k.early_checks(part2)
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(part2), [])  # control: without a PR it is a draft
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, 12)):
+            ((_, ok, why),) = k.early_checks(part2)
         self.assertFalse(ok)
         self.assertIn(f"still carries {part1}", why)
+        self.assertNotIn("couldn't be checked", why)
+
+    def test_merge_check_refuses_same_slice_draft_when_pr_lookup_fails(self):  # AC-14
+        draft, final = "feat/F1-s3-draft", "feat/F1-s3-final"
+        self.stack_branch(draft, "develop")
+        self.stack_branch(final, draft)
+        # the temp repo has no origin remote, so the real lookup can't be completed
+        self.assertRegex(self.early_line(final),
+                         rf"FAIL .*still carries {draft} \(its open-PR state couldn't be checked\)")
+
+    def test_merge_check_skips_pr_lookup_for_other_slices(self):  # AC-15, SEC-296-1
+        from unittest import mock
+        under = "feat/F1-s27b2a-under"
+        self.stack_branch(under, "develop")
+        tops = ("feat/F1-s27b2b-sibling", "feat/F2-s27b2a-other-work", "feat/F1-no-slice")
+        for top in tops:
+            self.stack_branch(top, under)
+        k = self.in_process_kit()
+        for top in tops:
+            with self.subTest(top), mock.patch.object(k, "open_pr_lookup", return_value=(True, None)) as lookup:
+                ((_, ok, why),) = k.early_checks(top)
+                self.assertFalse(ok)
+                self.assertIn(f"still carries {under}", why)
+                lookup.assert_not_called()
+
+    def test_open_pr_lookup_tells_no_pr_apart_from_unchecked(self):  # AC-14
+        from unittest import mock
+        k = self.in_process_kit()
+        b = "feat/F1-s3-part1"
+        row = {"number": 12, "headRefName": b, "isCrossRepository": False}
+
+        def gh(stdout="", code=0, error=None):
+            done = subprocess.CompletedProcess([], code, stdout=stdout, stderr="")
+            return mock.patch.object(k.subprocess, "run", side_effect=error, return_value=done)
+
+        with mock.patch.object(k, "git", return_value=""), gh(json.dumps([row])) as run:
+            self.assertEqual(k.open_pr_lookup(b), (False, None))  # no origin remote
+            run.assert_not_called()
+        cases = (
+            ("gh missing", {"error": OSError("no gh")}, (False, None)),
+            ("timeout", {"error": subprocess.TimeoutExpired("gh", 8)}, (False, None)),
+            ("exit not 0", {"stdout": "[]", "code": 1}, (False, None)),
+            ("not JSON", {"stdout": "oops"}, (False, None)),
+            ("not a list", {"stdout": "{}"}, (False, None)),
+            ("open PR", {"stdout": json.dumps([row])}, (True, 12)),
+            ("no rows", {"stdout": "[]"}, (True, None)),
+            ("fork", {"stdout": json.dumps([{**row, "isCrossRepository": True}])}, (True, None)),
+            ("other head", {"stdout": json.dumps([{**row, "headRefName": "x"}])}, (True, None)),
+            ("number not int", {"stdout": json.dumps([{**row, "number": "12"}])}, (True, None)),
+        )
+        for name, fake, want in cases:
+            with self.subTest(name), mock.patch.object(k, "git", return_value="url\n"), gh(**fake):
+                self.assertEqual(k.open_pr_lookup(b), want)
+                self.assertEqual(k.branch_open_pr(b), want[1])
 
     def test_merge_check_still_refuses_another_slice_or_work_id(self):
         under = "feat/F1-s27b2a-under"
