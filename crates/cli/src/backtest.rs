@@ -382,8 +382,8 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     let config = config::load::<CalendarConfig>(config_dir)
         .map_err(|e| AssembleError::Config(e.to_string()))?;
     let calendar = MarketCalendar::from_config(&config);
-    let charges = config::load::<ChargesConfig>(config_dir)
-        .map_err(|e| config_error("charges.toml", e))?;
+    let charges =
+        config::load::<ChargesConfig>(config_dir).map_err(|e| config_error("charges.toml", e))?;
     let backtest =
         BacktestConfig::load(config_dir).map_err(|e| config_error("backtest.toml", e))?;
     let limits = read_limits(config_dir)?;
