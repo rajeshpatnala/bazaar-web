@@ -3189,7 +3189,7 @@ class SpeedTests(Base):
         self.assertIn("AC-1: Given a timeout", out)
         self.r.branch("test/F1-s1-acceptance", {"tests/acc_test.rs": "assert_eq!(save(), Ok(()));\n"})
         dev = "feat/F1-s1-a"
-        self.r.branch(dev, {"src/a.rs": "pub fn save() {}\n"})
+        self.r.branch(dev, {"src/a.rs": "pub fn save() {}\n", "docs/features/F1-thing.md": "# F1\n"})
         rc, out = self.r.kit("pre-pr", "--branch", dev, "--dry-run")
         self.assertEqual(rc, 1, out)
         self.assertIn("take-tests", out)
@@ -3387,7 +3387,7 @@ class ReviewFixTests(Base):
         fake = proj.parent / f"{proj.name}-answer.json"
         fake.write_text(json.dumps({"criteria": [{"id": "AC-1", "status": "met"}], "problems": []}))
         self.addCleanup(fake.unlink, True)
-        self.r.branch("feat/F1-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 9 }\n"})
+        self.r.branch("feat/F1-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 9 }\n", "docs/features/F1-thing.md": "# F1\n"})
         r = subprocess.run([sys.executable, str(proj / ".claude/kit/kit.py"), "pre-pr", "--branch", "feat/F1-s1-x"], cwd=proj,
                            capture_output=True, text=True,
                            env=dict(os.environ, KIT_ROOT=str(proj), KIT_FAKE_HEADLESS=str(fake), PATH="/usr/bin:/bin"))
@@ -3535,7 +3535,7 @@ class ShippedDefaultsTests(Base):
             self.assertIn("tests alongside", out)
         if self.setting("parallel_tests") in ("on", "yes") or self.setting("tests_first") in ("team", "on"):
             self.r.branch("test/F1-s1-acceptance", {"tests/save_test.rs": "#[test] fn ac1() {}\n"})
-        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F1-thing.md": "# F1\n"})
         if self.setting("tests_first") in ("team", "on"):  # 2026-12-06: tests first, agreed before the developer starts
             self.assertIn("tests first", out)
             self.assertEqual(self.r.kit("test-list", "open", "F1", "--slice", "1")[0], 0)
@@ -4441,7 +4441,7 @@ class Fixes20261201Tests(GuardBase):
         self.r.git("switch", "-q", "develop")
         for name, text in plans.items():
             self.r.write(f".agents/plans/{name}.md", text)
-        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n"})
+        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n", "docs/features/F10-x.md": "# F10\n"})
         return b
 
     def test_pre_pr_ignores_worktree_plan_over_main(self):  # SEC-232-1
