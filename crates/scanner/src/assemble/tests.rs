@@ -10,7 +10,7 @@ use bazaar_risk::config::ConfigHash;
 use bazaar_risk::config::{Baseline, GateConfig};
 use bazaar_risk::gate::{CostModel, ModeEvidence};
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::PortfolioSnapshot;
 use bazaar_risk::verdict::{GateVerdict, RuleId, RuleResult};
 use bazaar_strategies::{ExitPlan, Signal};
@@ -89,6 +89,7 @@ fn data() -> DataInputs {
             profit_factor: Tri::Known(d("2")),
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
+            cost_basis: Tri::Known(CostBasis::Dated),
         },
         ban_list: Tri::Unknown,
         stock_fno_underlying: Tri::Known(None),

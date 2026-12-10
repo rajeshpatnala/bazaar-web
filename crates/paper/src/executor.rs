@@ -23,6 +23,8 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
 use crate::account::{AccountError, ChargeSource, FillBooking, PaperAccount};
+use crate::cost_pool::PoolError;
+use crate::cost_pool::replay::LineFault;
 use crate::fill::{
     FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook, WorkingOrder,
 };
@@ -392,8 +394,15 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
                     } else {
                         "paper_order_dropped"
                     };
+                    // Which replay bound fired, as fixed text only (RISK-286-1).
+                    let fault = match e {
+                        AccountError::ReplayBound(lf) => {
+                            format!("\"fault\":\"{}\",", fault_str(lf))
+                        }
+                        _ => String::new(),
+                    };
                     let payload = format!(
-                        "{{\"id\":\"{}\",\"reason\":\"{}\",\"symbol\":\"{}\"}}",
+                        "{{{fault}\"id\":\"{}\",\"reason\":\"{}\",\"symbol\":\"{}\"}}",
                         f.id,
                         reason_str(e),
                         esc(&f.symbol)
@@ -418,7 +427,40 @@ const fn reason_str(e: AccountError) -> &'static str {
         AccountError::BadCharge => "bad_charge",
         AccountError::NotOpened => "not_opened",
         AccountError::Ledger(_) => "ledger_error",
+        AccountError::ReplayBound(_) => "replay_bound",
         AccountError::ResetRefused(_) | AccountError::BadActor => "reset_refused",
+    }
+}
+
+/// Stable audit label per replay fault: fixed text, never an amount, symbol or actor.
+const fn fault_str(f: LineFault) -> &'static str {
+    match f {
+        LineFault::UnknownKind => "unknown_kind",
+        LineFault::BadSession => "bad_session",
+        LineFault::BadDate => "bad_date",
+        LineFault::FutureDate => "future_date",
+        LineFault::TooPrecise => "too_precise",
+        LineFault::AmountTooLarge => "amount_too_large",
+        LineFault::WrongSign => "wrong_sign",
+        LineFault::MissingSymbol => "missing_symbol",
+        LineFault::MissingQty => "missing_qty",
+        LineFault::MissingProduct => "missing_product",
+        LineFault::UnknownProduct => "unknown_product",
+        LineFault::OrphanCharge => "orphan_charge",
+        LineFault::TwoCharges => "two_charges",
+        LineFault::MissingCharge => "missing_charge",
+        LineFault::PairRefId => "pair_ref_id",
+        LineFault::PairSession => "pair_session",
+        LineFault::PoolTooLarge => "pool_too_large",
+        LineFault::Pool(p) => match p {
+            PoolError::MissingQty => "pool_missing_qty",
+            PoolError::SellAboveHeld => "sell_above_held",
+            PoolError::WrongSign => "pool_wrong_sign",
+            PoolError::ZeroAmount => "pool_zero_amount",
+            PoolError::Overflow => "pool_overflow",
+            PoolError::BadMark => "pool_bad_mark",
+            PoolError::MarkOutOfBounds => "pool_mark_out_of_bounds",
+        },
     }
 }
 
@@ -427,6 +469,7 @@ const fn map_account(e: AccountError) -> ExecError {
         AccountError::InsufficientFunds | AccountError::NotOpened => ExecError::InsufficientFunds,
         AccountError::NoPosition => ExecError::InvalidInput("no position to sell"),
         AccountError::InvalidFill => ExecError::InvalidInput("invalid fill"),
+        AccountError::ReplayBound(_) => ExecError::InvalidInput("over a ledger replay bound"),
         AccountError::ChargesUnavailable | AccountError::BadCharge => ExecError::MarginUnavailable,
         // Reset errors cannot come from a fill; fail closed as storage if they ever did.
         AccountError::Ledger(_) | AccountError::ResetRefused(_) | AccountError::BadActor => {
@@ -1336,5 +1379,217 @@ mod tests {
         .unwrap();
         r.clock.set(at(10, 0, 0) + chrono::Duration::days(2));
         assert_eq!(r.ex.on_clock().await.audit_failed, vec![IntentId(3)]);
+    }
+
+    /// Seeds session 1 with a replay-valid ABC cnc pool already at `MAX_POOL_QTY`.
+    fn plant_full_pool(r: &Rig) {
+        let fill = bazaar_core::ports::LedgerFill {
+            symbol: "ABC".into(),
+            qty: crate::cost_pool::replay::MAX_POOL_QTY,
+            product: "cnc".into(),
+        };
+        let (mut c, mut b) = (line(1, "charge", "-1"), line(1, "buy", "-1"));
+        (c.ref_id, b.ref_id, b.fill) = (Some(900), Some(900), Some(fill));
+        lock(&r.ledger.epochs)[0].extend([c, b]);
+    }
+
+    /// Ledger lines, cash, charges paid, entries, working orders, ABC positions (cnc, mis).
+    async fn state(r: &Rig) -> (Vec<LedgerEntry>, Decimal, Decimal, usize, usize, i64, i64) {
+        let b = r.ex.account.balances().await.unwrap();
+        let l = lock(&r.ledger.epochs)[0].clone();
+        let (cnc, mis) = (
+            r.ex.position("ABC", Product::Cnc),
+            r.ex.position("ABC", Product::Mis),
+        );
+        (
+            l,
+            b.cash,
+            b.charges_paid,
+            b.entries,
+            r.ex.working_count(),
+            cnc,
+            mis,
+        )
+    }
+
+    fn audited(r: &Rig, kind: &str) -> Vec<String> {
+        let rows = lock(&r.audit.rows).clone();
+        rows.into_iter()
+            .filter(|x| x.draft.kind == kind)
+            .map(|x| x.draft.payload)
+            .collect()
+    }
+
+    /// RISK-286-1: every replay fault has its own fixed `snake_case` label.
+    #[test]
+    fn replay_fault_labels_are_distinct_fixed_text() {
+        use LineFault as L;
+        use PoolError as P;
+        let all = [
+            L::UnknownKind,
+            L::BadSession,
+            L::BadDate,
+            L::FutureDate,
+            L::TooPrecise,
+            L::AmountTooLarge,
+            L::WrongSign,
+            L::MissingSymbol,
+            L::MissingQty,
+            L::MissingProduct,
+            L::UnknownProduct,
+            L::OrphanCharge,
+            L::TwoCharges,
+            L::MissingCharge,
+            L::PairRefId,
+            L::PairSession,
+            L::PoolTooLarge,
+            L::Pool(P::MissingQty),
+            L::Pool(P::SellAboveHeld),
+            L::Pool(P::WrongSign),
+            L::Pool(P::ZeroAmount),
+            L::Pool(P::Overflow),
+            L::Pool(P::BadMark),
+            L::Pool(P::MarkOutOfBounds),
+        ];
+        let labels: std::collections::HashSet<_> = all.iter().map(|f| fault_str(*f)).collect();
+        assert_eq!(labels.len(), all.len());
+        for l in labels {
+            assert!(
+                l.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{l}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_maps_replay_bound_to_invalid_input_ac21() {
+        let pool = AccountError::ReplayBound(LineFault::PoolTooLarge);
+        assert_eq!(
+            map_account(pool),
+            ExecError::InvalidInput("over a ledger replay bound")
+        );
+        assert_eq!(reason_str(pool), "replay_bound");
+        // At placement: check_funds refuses the buy; no order is accepted.
+        let r = rig("100000").await;
+        plant_full_pool(&r);
+        tick_at(&r, "100", 1000, 0).await;
+        let before = state(&r).await;
+        assert_eq!(
+            r.ex.accept(&intent(1, Side::Buy, 5, OrderKind::Market, Product::Cnc))
+                .await,
+            Err(ExecError::InvalidInput("over a ledger replay bound"))
+        );
+        assert_eq!(state(&r).await, before);
+        // At booking (RG-5): the bound is passed between accept and fill; the order is dropped.
+        let r = rig("100000").await;
+        tick_at(&r, "100", 1000, 0).await;
+        r.ex.accept(&intent(1, Side::Buy, 5, OrderKind::Market, Product::Cnc))
+            .await
+            .unwrap();
+        plant_full_pool(&r);
+        let (lines, cash, charges, entries, _, cnc, mis) = state(&r).await;
+        let o = tick_at(&r, "100", 1000, 1).await;
+        assert_eq!((o.fills.len(), o.rejected.len()), (0, 1));
+        assert_eq!(
+            o.rejected[0].1,
+            ExecError::InvalidInput("over a ledger replay bound")
+        );
+        assert_eq!(
+            state(&r).await,
+            (lines, cash, charges, entries, 0, cnc, mis)
+        );
+        let dropped = audited(&r, "paper_order_dropped");
+        assert_eq!(dropped.len(), 1);
+        assert!(
+            dropped[0].contains("\"reason\":\"replay_bound\""),
+            "{}",
+            dropped[0]
+        );
+        // RISK-286-1: the row names which bound fired, as fixed text.
+        assert!(
+            dropped[0].contains("\"fault\":\"pool_too_large\""),
+            "{}",
+            dropped[0]
+        );
+    }
+
+    /// RG-11 / D2: the session's lines do not replay (a trade line with no charge and no fill),
+    /// so the square-off sell is refused as a ledger error, audited once, and kept with the alarm.
+    #[tokio::test]
+    async fn auto_square_off_refused_when_session_does_not_replay() {
+        let r = rig("100000").await;
+        open_mis_and_reach_square_off(&r).await;
+        lock(&r.ledger.epochs)[0].push(line(1, "buy", "-5"));
+        let before = state(&r).await;
+        let mut w = crate::watch::SquareOffWatch::default();
+        for s in 1..3 {
+            let o = r.ex.on_tick(&so_tick(&r, s)).await;
+            assert_eq!((o.fills.len(), o.blocked_square_offs.len()), (0, 1));
+            assert_eq!(o.blocked_square_offs[0].1, ExecError::Storage);
+            w.on_tick(&o);
+            assert_eq!(w.outstanding(), 1);
+            assert_eq!(state(&r).await, before);
+        }
+        assert_eq!(before.6, 10);
+        let failed = audited(&r, "auto_square_off_failed");
+        assert_eq!(failed.len(), 1);
+        assert!(
+            failed[0].contains("\"reason\":\"ledger_error\""),
+            "{}",
+            failed[0]
+        );
+        assert!(!failed[0].contains("\"fault\""), "{}", failed[0]);
+    }
+
+    /// RG-11 / TL (3): the book holds 10 but the ledger pool only 4, so replay refuses the
+    /// square-off sell (`SellAboveHeld`): refused, audited as `replay_bound`, kept with the alarm.
+    #[tokio::test]
+    async fn auto_square_off_refused_when_sell_passes_the_ledger_pool() {
+        let r = rig("100000").await;
+        open_mis_and_reach_square_off(&r).await;
+        let held = |r: &Rig| {
+            let g = lock(&r.ledger.epochs);
+            g[0].iter()
+                .filter_map(|e| e.fill.as_ref().map(|f| f.qty))
+                .sum::<u32>()
+        };
+        assert_eq!(held(&r), 10);
+        if let Some(f) = lock(&r.ledger.epochs)[0][2].fill.as_mut() {
+            f.qty = 4;
+        }
+        assert_eq!(held(&r), 4);
+        let sell = FillBooking {
+            ref_id: 77,
+            symbol: "ABC".into(),
+            is_buy: false,
+            qty: 10,
+            price: d("100"),
+            product: "mis".into(),
+            held_qty: 10,
+        };
+        let fault = AccountError::ReplayBound(LineFault::Pool(PoolError::SellAboveHeld));
+        assert_eq!(r.ex.account.check_funds(&sell).await, Err(fault));
+        let before = state(&r).await;
+        let mut w = crate::watch::SquareOffWatch::default();
+        let o = r.ex.on_tick(&so_tick(&r, 1)).await;
+        assert_eq!((o.fills.len(), o.blocked_square_offs.len()), (0, 1));
+        assert_eq!(o.blocked_square_offs[0].1, map_account(fault));
+        w.on_tick(&o);
+        assert_eq!(w.outstanding(), 1);
+        assert_eq!(state(&r).await, before);
+        assert_eq!(before.6, 10);
+        let failed = audited(&r, "auto_square_off_failed");
+        assert_eq!(failed.len(), 1);
+        assert!(
+            failed[0].contains("\"reason\":\"replay_bound\""),
+            "{}",
+            failed[0]
+        );
+        // RISK-286-1: which bound fired, fixed text; no amount or actor in the row.
+        assert!(
+            failed[0].contains("\"fault\":\"sell_above_held\""),
+            "{}",
+            failed[0]
+        );
     }
 }

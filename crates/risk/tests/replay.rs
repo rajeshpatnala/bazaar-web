@@ -17,7 +17,7 @@ use bazaar_risk::config::{Baseline, GateConfig};
 use bazaar_risk::gate::{CostModel, Evaluation, Gate, GateInputs, ModeEvidence};
 use bazaar_risk::rules::behaviour::EntryZone;
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::{LosingExit, Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{OrderIntent, Side, Tri};
 use bazaar_risk::verdict::RuleId;
@@ -148,6 +148,7 @@ fn eval(i: &OrderIntent, s: &PortfolioSnapshot, at: DateTime<Tz>) -> Evaluation 
             profit_factor: Tri::Known(d("2")),
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
+            cost_basis: Tri::Known(CostBasis::Dated),
         },
         ban_list: Tri::Unknown,
         stock_fno_underlying: Tri::Known(None),

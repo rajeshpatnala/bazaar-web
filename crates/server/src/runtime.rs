@@ -144,6 +144,7 @@ impl GateContext for ProdBase {
                     profit_factor: Tri::Unknown,
                     expectancy_r: Tri::Unknown,
                     walk_forward_pass: Tri::Unknown,
+                    cost_basis: Tri::Unknown,
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Unknown,
@@ -522,6 +523,7 @@ mod tests {
     use bazaar_execution::approval::Outcome;
     use bazaar_execution::audit::chain_hash;
     use bazaar_execution::types::{IntentId, OrderKind, Product};
+    use bazaar_risk::rules::inputs::CostBasis;
     use bazaar_risk::types::Side;
     use chrono::TimeZone;
     use chrono_tz::Asia::Kolkata;
@@ -1056,6 +1058,7 @@ mod tests {
                 profit_factor: Tri::Known(d("2")),
                 expectancy_r: Tri::Known(d("0.3")),
                 walk_forward_pass: Tri::Known(true),
+                cost_basis: Tri::Known(CostBasis::Dated),
             };
             g.data.stock_fno_underlying = Tri::Known(None);
             g.data.events = EventFlags {

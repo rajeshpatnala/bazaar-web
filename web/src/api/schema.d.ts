@@ -239,6 +239,13 @@ export interface components {
             /** @description User-safe message. */
             message: string;
         };
+        /**
+         * @description How the first decision on an approval ended, named on a 409 `already_decided`. A closed list:
+         *     the first reply's text is never carried, and an unresolved or unknown first result is
+         *     `decision_unconfirmed`, never a "nothing sent" kind.
+         * @enum {string}
+         */
+        FirstOutcome: "declined" | "expired" | "placed" | "placed_unrecorded" | "blocked" | "quote_drifted" | "guard_blocked" | "exec_failed" | "decision_unconfirmed";
         /** @description `GET /api/v1/killswitch`. */
         KillSwitchDto: {
             /**
@@ -276,6 +283,7 @@ export interface components {
             detail: string;
             /** @description Validation errors (422 only; empty otherwise). */
             errors: components["schemas"]["FieldError"][];
+            first_outcome?: components["schemas"]["FirstOutcome"] | null;
             /**
              * Format: int32
              * @description HTTP status.

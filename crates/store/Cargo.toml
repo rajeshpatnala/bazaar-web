@@ -21,6 +21,8 @@ serde_json.workspace = true
 duckdb.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+bazaar-core = { workspace = true, features = ["test-util"] }

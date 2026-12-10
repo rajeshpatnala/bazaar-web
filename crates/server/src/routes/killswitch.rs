@@ -19,7 +19,7 @@ use crate::{
 /// Unwired stays `pipeline_closed`; a pipeline that stopped under us is `pipeline_stopped`.
 fn map_err(e: PipelineError) -> ApiError {
     match e {
-        PipelineError::Closed => ApiError::PipelineStopped,
+        PipelineError::Closed | PipelineError::ReplyLost => ApiError::PipelineStopped,
         other => ApiError::from(other),
     }
 }
@@ -130,6 +130,13 @@ pub fn router() -> OpenApiRouter<AppState> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn killswitch_reply_lost_maps_like_closed() {
+        let lost = map_err(PipelineError::ReplyLost);
+        assert_eq!(lost, map_err(PipelineError::Closed));
+        assert_eq!(lost.code(), "pipeline_stopped");
+    }
 
     #[test]
     fn stopped_pipeline_differs_from_unwired() {
