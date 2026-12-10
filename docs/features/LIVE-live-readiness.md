@@ -9,6 +9,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   and exchanges the reply for the daily access token through the `TokenStore` port. No route calls it yet (slice 7).
   Config keys: `[kite] login_url`, `allowed_hosts`, `token_expiry_hour_ist`, `token_expiry_minute_ist`.
   Details and design: `F3-kite-data.md`.
+- Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
+  Nothing calls it yet. Details and design: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
@@ -21,3 +23,4 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 
 ## History
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
+- 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).

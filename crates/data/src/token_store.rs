@@ -1,18 +1,186 @@
-//! The disk steps under the Kite access token file `<dir>/kite_token` (ADR 0002).
+//! The file [`TokenStore`] (ADR 0002): the Kite access token in `<dir>/kite_token`.
 //!
-//! Nothing here logs: a failure is only the rule that refused, never contents, a path or I/O
-//! error text. The caller must not run `save` or `clear` twice at once.
+//! A child module of `secrets`, sharing its file checks. A refusal is logged as the file name and
+//! the rule, never contents, a path or I/O error text, to the caller's log subscriber, even when
+//! the caller has stopped waiting. The disk steps in `disk` log nothing.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by FileTokenStore in slice 4b")
-)]
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
-use super::{Rule, sys};
+use bazaar_core::clock::Clock;
+use bazaar_core::ports::{TokenError, TokenStore};
+use bazaar_core::secret::{AccessToken, Secret};
+use chrono::DateTime;
+use chrono_tz::Asia::Kolkata;
 
-/// Temp file of an atomic save; the name is fixed.
-const TEMP_FILE: &str = "kite_token.tmp";
+use super::{MAX_BYTES, Rule, sys};
+
+/// Temp file of an atomic save; fixed, and only touched under the write lock.
+pub const TEMP_FILE: &str = "kite_token.tmp";
 const TOKEN_FILE: &str = "kite_token";
+const VERSION: u64 = 1;
+
+/// One process-wide lock for `save` and `clear`. The blocking work owns the guard, so a dropped
+/// future cannot let a later call overtake a write that is still running.
+static WRITE_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
+
+/// Why the token was refused: a file check, or the content of a file that passed them.
+#[derive(Debug, Clone, Copy)]
+enum Refusal {
+    File(Rule),
+    BadJson,
+    Version,
+    BadExpiresAt,
+    MissingField,
+}
+
+impl From<Rule> for Refusal {
+    fn from(rule: Rule) -> Self {
+        Self::File(rule)
+    }
+}
+
+/// Log the refusing rule and map it to the port's error: `Corrupt` when the content is wrong,
+/// `Unavailable` when the file cannot be trusted, read or written.
+fn refuse(refusal: impl Into<Refusal>) -> TokenError {
+    use TokenError::{Corrupt, Unavailable};
+    let (rule, error) = match refusal.into() {
+        Refusal::File(Rule::Missing) => ("missing", Unavailable),
+        Refusal::File(Rule::Symlink) => ("symlink", Unavailable),
+        Refusal::File(Rule::NotRegular) => ("not_regular", Unavailable),
+        Refusal::File(Rule::Owner) => ("owner", Unavailable),
+        Refusal::File(Rule::FileMode) => ("file_mode", Unavailable),
+        Refusal::File(Rule::DirMode) => ("dir_mode", Unavailable),
+        Refusal::File(Rule::Io) => ("io", Unavailable),
+        Refusal::File(Rule::TooLarge) => ("too_large", Corrupt),
+        Refusal::File(Rule::NotUtf8) => ("not_utf8", Corrupt),
+        Refusal::File(Rule::Blank) => ("blank_token", Corrupt),
+        Refusal::BadJson => ("bad_json", Corrupt),
+        Refusal::Version => ("version", Corrupt),
+        Refusal::BadExpiresAt => ("bad_expires_at", Corrupt),
+        Refusal::MissingField => ("missing_field", Corrupt),
+    };
+    tracing::warn!(file = TOKEN_FILE, rule, "kite token refused");
+    error
+}
+
+/// The access token in `<dir>/kite_token`.
+pub struct FileTokenStore {
+    dir: PathBuf,
+    clock: Arc<dyn Clock>,
+    ops: Arc<dyn disk::Ops>,
+}
+
+impl fmt::Debug for FileTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileTokenStore").finish_non_exhaustive()
+    }
+}
+
+impl FileTokenStore {
+    /// `dir` is the secrets directory, whose parent must exist; `clock` decides whether a stored
+    /// token has expired.
+    pub fn new(dir: PathBuf, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            dir,
+            clock,
+            ops: Arc::new(disk::RealOps),
+        }
+    }
+}
+
+/// The stored token, expired or not; `None` when there is no directory or no file.
+fn read_token(dir: &Path) -> Result<Option<AccessToken>, Refusal> {
+    let bytes = match sys::check_dir(dir).and_then(|()| sys::read_file(&dir.join(TOKEN_FILE))) {
+        Err(Rule::Missing) => return Ok(None),
+        other => other?,
+    };
+    parse_token(bytes).map(Some)
+}
+
+/// Parser errors are dropped on purpose: their text can quote the value.
+fn parse_token(bytes: Vec<u8>) -> Result<AccessToken, Refusal> {
+    let text = String::from_utf8(bytes).map_err(|_| Rule::NotUtf8)?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| Refusal::BadJson)?;
+    let json = json.as_object().ok_or(Refusal::BadJson)?;
+    let field = |name| json.get(name).ok_or(Refusal::MissingField);
+    if field("version")?.as_u64() != Some(VERSION) {
+        return Err(Refusal::Version);
+    }
+    let token = field("access_token")?.as_str();
+    let token = Secret::new(token.ok_or(Refusal::MissingField)?.to_owned());
+    if token.is_blank() {
+        return Err(Rule::Blank.into());
+    }
+    let expires_at = field("expires_at")?
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .ok_or(Refusal::BadExpiresAt)?;
+    Ok(AccessToken::new(token, expires_at.with_timezone(&Kolkata)))
+}
+
+/// Run `work` on the blocking pool under the caller's log subscriber, so a refusal it logs is not
+/// lost when the caller drops this future.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, TokenError> + Send + 'static,
+) -> Result<T, TokenError> {
+    let log = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || tracing::dispatcher::with_default(&log, work))
+        .await
+        .map_err(|_| refuse(Rule::Io))?
+}
+
+/// [`blocking`] while `work` owns the write lock.
+async fn locked(
+    work: impl FnOnce() -> Result<(), TokenError> + Send + 'static,
+) -> Result<(), TokenError> {
+    let guard = Arc::clone(&WRITE_LOCK).lock_owned().await;
+    blocking(move || {
+        let _guard = guard;
+        work()
+    })
+    .await
+}
+
+impl TokenStore for FileTokenStore {
+    async fn load(&self) -> Result<Option<AccessToken>, TokenError> {
+        let dir = self.dir.clone();
+        let token = blocking(move || read_token(&dir).map_err(refuse)).await?;
+        Ok(token.filter(|t| t.is_valid_at(self.clock.now_ist())))
+    }
+
+    async fn save(&self, token: &AccessToken) -> Result<(), TokenError> {
+        // What `load` would refuse is never written over a good token.
+        if token.secret().is_blank() {
+            return Err(refuse(Rule::Blank));
+        }
+        let body = serde_json::json!({
+            "version": VERSION,
+            "access_token": token.secret().expose(),
+            "expires_at": token.expires_at().with_timezone(&Kolkata).to_rfc3339(),
+        })
+        .to_string();
+        if body.len() as u64 > MAX_BYTES {
+            return Err(refuse(Rule::TooLarge));
+        }
+        let (dir, ops) = (self.dir.clone(), Arc::clone(&self.ops));
+        locked(move || {
+            disk::save(&dir, body.as_bytes(), ops.as_ref()).map_err(|failure| {
+                let error = refuse(failure.rule);
+                // A second line: the temp file, holding a token, may still be there.
+                failure.cleanup.map(refuse);
+                error
+            })
+        })
+        .await
+    }
+
+    async fn clear(&self) -> Result<(), TokenError> {
+        let (dir, ops) = (self.dir.clone(), Arc::clone(&self.ops));
+        locked(move || disk::clear(&dir, ops.as_ref()).map_err(refuse)).await
+    }
+}
 
 /// A failed save: the first rule, and a second one when the temp file could not be removed.
 #[derive(Debug)]
@@ -110,15 +278,18 @@ mod disk {
         Ok(())
     }
 
-    /// Remove the token. No mode checks (this is the way out of a wide directory or file), but a
-    /// linked directory is refused. The directory is synced even when the file was already gone,
-    /// so a retry after a failed sync cannot report an unsynced removal as done.
+    /// Remove the token, and a temp file a crashed save left holding one. No mode checks (this is
+    /// the way out of a wide directory or file), but a linked directory is refused. The directory
+    /// is synced even when the files were already gone, so a retry after a failed sync cannot
+    /// report an unsynced removal as done.
     pub(super) fn clear(dir: &Path, ops: &dyn Ops) -> Result<(), Rule> {
         match sys::real_dir(dir) {
             Err(Rule::Missing) => return Ok(()),
             other => other?,
         };
-        ops.remove(&dir.join(TOKEN_FILE)).map_err(|_| Rule::Io)?;
+        for name in [TOKEN_FILE, TEMP_FILE] {
+            ops.remove(&dir.join(name)).map_err(|_| Rule::Io)?;
+        }
         ops.sync_dir(dir).map_err(|_| Rule::Io)
     }
 }
@@ -147,3 +318,9 @@ mod disk {
 #[cfg(test)]
 #[path = "tests/token_disk.rs"]
 mod disk_tests;
+
+#[cfg(unix)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[cfg(test)]
+#[path = "tests/token_store.rs"]
+mod tests;
