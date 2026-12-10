@@ -1084,14 +1084,55 @@ def _tests_rs_has_tests(path: str, ref: str = None) -> bool:
     return "#[test]" in text or "#[tokio::test" in text
 
 
-def slice_cap(paths=(), live: bool = False, ref: str = None) -> tuple:
+# Extra lines a 300-capped (money/live) change may grow by in a review fix round (owner, 2026-12-10).
+RISKY_FIX_BUFFER_LINES = 75
+ASKS_FOR_FIX = ("REQUEST CHANGES", "CHANGES REQUESTED", "BLOCK", "FAIL")
+
+
+def risky_fix_buffer() -> int:
+    v = (team_setting("risky_slice_fix_buffer_lines", "") or "").replace(",", "").strip()
+    return int(v) if v.isdigit() else RISKY_FIX_BUFFER_LINES
+
+
+def has_had_review(feature: str, head: str) -> bool:
+    """A reviewer's report that asked for a fix, saved by the kit, on a commit of this branch's own work, exists for
+    this branch or its open PR. A rewritten history closes the buffer again (the safe way to be wrong)."""
+    if not (feature and head):
+        return False
+    base = base_ref()
+
+    def asked_for_a_fix(f: pathlib.Path) -> bool:
+        text = f.read_text(errors="replace")
+        commit = file_commit(text)
+        # an unknown commit is nobody's ancestor; one already in the base was read on earlier work
+        if not commit or not is_ancestor(commit, head) or is_ancestor(commit, base):
+            return False
+        verdict, rows = findings_text(text)  # a finding row still counts once it is marked fixed
+        return verdict in ASKS_FOR_FIX or any(re.search(r"\d", r.get("id", "")) for r in rows)
+
+    def reviewed(ref: str) -> bool:
+        return any(f.name != APPROVAL_FILE and asked_for_a_fix(f) and kit_written(f)
+                   for f in review_dir(feature, ref).glob("*.md"))
+
+    if reviewed(review_ref(branch=head)):
+        return True
+    number = open_pr_lookup(head)[1]
+    return bool(number) and reviewed(review_ref(pr=str(number)))
+
+
+def slice_cap(paths=(), live: bool = False, ref: str = None, reviewed: bool = False) -> tuple:
     """(cap, why) for one slice/PR: team.md max_slice_changed_lines, or the lower risky_slice_max_lines (owner,
-    2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests."""
+    2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests.
+    Once it has had a review, that lower cap gets risky_slice_fix_buffer_lines more for the fixes."""
     cap = int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
     risky = int((team_setting("risky_slice_max_lines", "300") or "300").replace(",", "") or 300)
     hit = [p for p in paths if matches(p, safety_globs()) and not (matches(p, test_globs_all()) and _tests_rs_has_tests(p, ref))]
     if risky < cap and (live or hit):
-        return risky, ("live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})")
+        why = "live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})"
+        if not reviewed:
+            return risky, why
+        extra = risky_fix_buffer()
+        return min(cap, risky + extra), f"{why}; {risky} plus {extra} for review fixes"
     return cap, ""
 
 
@@ -1156,7 +1197,9 @@ def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> 
             and all(matches(p, LIGHT_GLOBS) and not never_light(p) for _, _, p in stats):
         return ["light"], [f"docs only ({len(stats)} files, {total} lines): no reviewer launch; tech lead reads the diff"]
     req, why = ["code"], [f"{size_note(stats, head or None)}, {src_lines} production"]
-    cap_n, cap_why = slice_cap([p for _, _, p in stats], ref=head or None)
+    cap_n, cap_why = slice_cap([p for _, _, p in stats], bool(live), head or None)
+    if counted > cap_n and cap_why and has_had_review(classify(head)[1], head):
+        cap_n, cap_why = slice_cap([p for _, _, p in stats], bool(live), head, reviewed=True)
     if counted > cap_n:
         why.append(f"over the {cap_n}-line slice cap{' (' + cap_why + ')' if cap_why else ''}: the plan should cut "
                    "smaller slices next time (a flag, not a question)")
@@ -1855,7 +1898,10 @@ def pre_pr_cmd(argv: list) -> int:
     except Exception:  # noqa: BLE001
         plan_row = {}
     live = any("live" in k and v.strip().lower().startswith("yes") for k, v in plan_row.items())
-    cap, cap_why = slice_cap([p for _, _, p in stats if p not in theirs], live, head)
+    mine = [p for _, _, p in stats if p not in theirs]
+    cap, cap_why = slice_cap(mine, live, head)
+    if counted > cap and cap_why and has_had_review(feature, head):
+        cap, cap_why = slice_cap(mine, live, head, reviewed=True)
     if stacked_on(head):
         print(f"pre-pr {head}: FIX FIRST - this slice was started early on {stacked_on(head)}; once that has merged run "
               "`just catch-up`, then `just pre-pr` again. Nothing was sent.")
@@ -1871,6 +1917,10 @@ def pre_pr_cmd(argv: list) -> int:
                  + (f"; the tester's {len(theirs)} test file(s) not counted" if theirs else "") + ".")
     if counted > cap:
         print(f"pre-pr {head}: FIX FIRST - {size_line} Split the change before opening the PR; nothing was sent.")
+        return 1
+    no_record = missing_record_update(kind, feature, n, head, stats)
+    if no_record:
+        print(f"pre-pr {head}: FIX FIRST - {no_record}. Nothing was sent.")
         return 1
     feat_plan = plan_path(feature)  # main checkout first
     # resolved paths: a symlinked checkout (macOS /private/var) must not count as another folder
@@ -1957,6 +2007,37 @@ def pre_pr_cmd(argv: list) -> int:
     print(f"Put this line in the PR description: Pre-PR check: PASS at {head_sha[:9]} ({len(crit)} criteria checked, "
           f"{len(probs)} minor note(s)). {size_line}")
     return 0
+
+
+# The team's own tools: a change to them needs no feature record (docs, tests and dependency files are told apart
+# by the usual globs).
+RECORD_EXEMPT_KIT = [".claude/**", ".agents/**", ".github/**", "justfile", "AGENT-*.md", "CLAUDE.md", "**/CLAUDE.md"]
+
+
+def missing_record_update(kind: str, feature: str, n: str, head: str, stats: list) -> str:
+    """Why a feature slice isn't ready: its product code changed but docs/features/<id>-*.md did not (owner,
+    2026-12-10). '' for bug fixes, work without a slice, and kit, docs-only, test-only or dependency changes."""
+    if not n or kind not in ("feat", "fix", "refactor", "perf") or re.fullmatch(r"B\d+", feature, re.I) \
+            or team_setting("require_feature_record", "yes").lower() == "no":
+        return ""
+    paths = [p for _, _, p in stats]
+    product = [p for p in paths
+               if not matches(p, RECORD_EXEMPT_KIT + generated_globs())
+               and not (matches(p, LIGHT_GLOBS) and not never_light(p, head))
+               and not (matches(p, test_globs_all()) and _tests_rs_has_tests(p, head))
+               and not re.search(DEP_FILES, p) and not re.search(DEP_UNREAD, p)]
+    if not product:
+        return ""
+    # F9E's branches classify as F9, so the id as written in the branch name counts too
+    ids = {x.upper() for x in (feature, _split_slice(head)[0].split("-")[0]) if x}
+    for p in paths:
+        name = pathlib.PurePosixPath(p).name.upper()
+        if p.startswith(FEATURE_DIR + "/") and p.endswith(".md") and any(name.startswith(i + "-") for i in ids) \
+                and git("ls-tree", "--name-only", head, "--", p).strip():  # a deleted record doesn't count
+            return ""
+    return (f"the written record is missing: this slice changes code ({', '.join(product[:3])}) but not "
+            f"{FEATURE_DIR}/{feature}-*.md. Add what this slice did to it (new record: "
+            ".agents/templates/feature-record.md), commit, and run `just pre-pr` again")
 
 
 def feature_arg(argv: list, fid: str, what: str) -> str:
@@ -7650,6 +7731,12 @@ FIX_RULES = """Fix-round rules:
 9. Before pushing, run `just pre-pr` again: it prints the size figure reviewers use and refuses a change over the cap."""
 
 
+def fix_rules() -> str:
+    # before the last rule: `pre-pr` stays the final thing the developer reads
+    return FIX_RULES.replace("\n9. ", f"\n9. In a fix round a money/live change may grow {risky_fix_buffer()} lines past "
+                             "its first-push cap.\n10. ")
+
+
 VERIFY_BY_RX = re.compile(r"verify[- ]by\s*:?\s*(.+?)(?:$|(?<=\.)\s)", re.I)
 
 
@@ -7694,7 +7781,7 @@ def fix_list_backlog(feature: str) -> int:
     print(f"Task: {feature} backlog batch - one PR (branch fix/{feature}-backlog-<date>) for these {len(items)} minor point(s):\n"
           + "\n".join(f"- {x['id']} [{x['severity']}{', ' + x['priority'] if x['priority'] else ''}] {x['where'] or '-'}: "
                       f"{x['issue'][:200]}\n  Fix: {(x['fix'] or '(see the issue)')[:240]}" for x in items)
-          + "\n\n" + FIX_RULES + f"\n\nAfter the batch PR merges, the tech lead runs `just backlog {feature} --done "
+          + "\n\n" + fix_rules() + f"\n\nAfter the batch PR merges, the tech lead runs `just backlog {feature} --done "
           + " ".join(x["id"] for x in items[:12]) + " --pr <n>`.")
     return 0
 
@@ -7725,7 +7812,7 @@ def fix_list(argv: list) -> int:
         print(f"fix-list {ref}: " + (later if undecided else "nothing to fix"))
         return 1 if undecided else 0
     print(f"Task: {feature} fix round for {ref}\nFix exactly these {len(items)} finding(s):\n" + "\n".join(items)
-          + "\n\n" + FIX_RULES + (f"\n\n{later}" if undecided else ""))
+          + "\n\n" + fix_rules() + (f"\n\n{later}" if undecided else ""))
     return 0
 
 
@@ -10091,6 +10178,8 @@ def test_brief(argv: list) -> int:
           "Work only from the acceptance criteria and checklist below, never from the developer's code: one test per "
           "criterion and failure path, named after it (AC-3 -> test name contains ac3). Use the names the criteria give; "
           "where a name isn't given, write the test against the plainest public name and list it under 'Names assumed'.\n"
+          "For every rule that says all, only, never or until, include a case that fails if the code gets it half "
+          "right (e.g. two items where one is not enough).\n"
           "The tests may fail or not compile until the developer's code exists: that is expected. Don't run the full gate.\n"
           + (f"Work in the shared list: `just test-list add {feature} --slice {n} --as tester --section list|discussion "
              "\"...\"`; read the reviewers' comments there and answer them; when the list and the tests are settled, "

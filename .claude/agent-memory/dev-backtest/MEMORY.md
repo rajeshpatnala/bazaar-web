@@ -1,0 +1,1 @@
+- [Worktree command shape](feedback_worktree_commands.md) — git in loops/pipes is refused in worktrees; use cp backups for guard proofs; reviews live in main checkout
