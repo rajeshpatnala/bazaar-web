@@ -412,6 +412,22 @@ async fn boot(env: &Env) -> (SqliteStore, PipelineHandle, ReloadReport) {
     (store, pipe.spawn(), rep)
 }
 
+/// Books the ledger buy behind a held long of `qty` (since 2d replay refuses, and the account
+/// will not write, a sell the active session never bought).
+async fn bought(env: &Env, store: &SqliteStore, qty: u32) {
+    let a = PaperAccount::new(store.clone(), Fee, env.clock.clone(), d("100000"));
+    let b = FillBooking {
+        ref_id: 900,
+        symbol: "ABC".into(),
+        is_buy: true,
+        qty,
+        price: d("50"),
+        product: "mis".into(),
+        held_qty: 0,
+    };
+    a.apply_fill(&b).await.unwrap();
+}
+
 async fn state(s: &SqliteStore, id: u128) -> String {
     OrderRepo::get(s, id).await.unwrap().unwrap().state
 }
@@ -654,6 +670,7 @@ async fn kill_switch_reason_is_stored_and_the_gate_reads_it_from_the_store() {
     let env = Env::new();
     env.held.0.lock().unwrap().push(long(10));
     let (store, h, _) = boot(&env).await;
+    bought(&env, &store, 10).await;
     h.set_kill_switch(true, OWNER, "manual stop for test")
         .await
         .unwrap();
