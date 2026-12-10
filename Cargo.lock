@@ -539,6 +539,7 @@ dependencies = [
  "csv",
  "reqwest",
  "rust_decimal",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
