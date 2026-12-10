@@ -59,9 +59,40 @@ pub struct BarStats {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Window {
-    open: DateTime<Utc>,
-    end: DateTime<Utc>,
+pub(crate) struct Window {
+    pub(crate) open: DateTime<Utc>,
+    pub(crate) end: DateTime<Utc>,
+}
+
+/// Normal-session window of a date: first Normal minute to the end of the last one. `None` on a
+/// non-trading day or a day with no Normal minute.
+pub(crate) fn normal_window(
+    cal: &MarketCalendar,
+    seg: Segment,
+    kind: InstrumentKind,
+    date: NaiveDate,
+) -> Result<Option<Window>, CalendarError> {
+    if !cal.is_trading_day(date, seg)? {
+        return Ok(None);
+    }
+    let (mut open, mut end) = (None, None);
+    for m in 0..1440u32 {
+        let Some(time) = NaiveTime::from_hms_opt(m / 60, m % 60, 0) else {
+            continue;
+        };
+        let Some(t) = Kolkata
+            .from_local_datetime(&date.and_time(time))
+            .single()
+            .map(|t| t.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        if cal.session_at(t, seg, kind)? == Session::Normal {
+            open.get_or_insert(t);
+            end = t.checked_add_signed(Duration::minutes(1));
+        }
+    }
+    Ok(open.zip(end).map(|(open, end)| Window { open, end }))
 }
 
 #[derive(Debug)]
@@ -121,31 +152,6 @@ impl<'a> BarBuilder<'a> {
         self.stats
     }
 
-    /// Normal-session window of a date: first Normal minute to the end of the last one.
-    fn probe(&self, date: NaiveDate) -> Result<Option<Window>, CalendarError> {
-        if !self.cal.is_trading_day(date, self.seg)? {
-            return Ok(None);
-        }
-        let (mut open, mut end) = (None, None);
-        for m in 0..1440u32 {
-            let Some(time) = NaiveTime::from_hms_opt(m / 60, m % 60, 0) else {
-                continue;
-            };
-            let Some(t) = Kolkata
-                .from_local_datetime(&date.and_time(time))
-                .single()
-                .map(|t| t.with_timezone(&Utc))
-            else {
-                continue;
-            };
-            if self.cal.session_at(t, self.seg, self.kind)? == Session::Normal {
-                open.get_or_insert(t);
-                end = t.checked_add_signed(Duration::minutes(1));
-            }
-        }
-        Ok(open.zip(end).map(|(open, end)| Window { open, end }))
-    }
-
     /// Window of a date, probed once per date: input is strictly increasing (see `push`), so one
     /// cached date is enough and the 1440-minute probe runs at most once per distinct date.
     fn window_for(&mut self, date: NaiveDate) -> Result<Option<Window>, CalendarError> {
@@ -154,7 +160,7 @@ impl<'a> BarBuilder<'a> {
         {
             return w.clone();
         }
-        let w = self.probe(date);
+        let w = normal_window(self.cal, self.seg, self.kind, date);
         self.window = Some((date, w.clone()));
         w
     }
