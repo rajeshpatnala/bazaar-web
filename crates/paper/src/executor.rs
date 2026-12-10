@@ -1420,7 +1420,7 @@ mod tests {
             .collect()
     }
 
-    /// RISK-286-1: every replay fault has its own fixed snake_case label.
+    /// RISK-286-1: every replay fault has its own fixed `snake_case` label.
     #[test]
     fn replay_fault_labels_are_distinct_fixed_text() {
         use LineFault as L;
