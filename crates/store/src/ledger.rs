@@ -1,8 +1,6 @@
 //! Append-only paper ledger (`PaperLedgerRepo` shape as inherent methods, like the other store
 //! repos). `ledger_append_many` is one SQL transaction: all entries or none.
 
-use std::str::FromStr;
-
 use bazaar_core::ports::{
     AuditDraft, ChainFn, LEDGER_OPENING_KIND, LedgerEntry, LedgerFill, LedgerSince,
     PAPER_RESET_AUDIT_KIND, RepoError,
@@ -50,7 +48,37 @@ fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     if !fill.map_or(!is_trade(&e.kind), |f| fill_ok(&e.kind, f)) {
         return Err(RepoError::Other);
     }
+    // Cash direction: a charge or a buy debits, a sell credits; zero moves nothing. An opening
+    // balance is above zero.
+    let sign_ok = match e.kind.as_str() {
+        "charge" | "buy" => e.amount < Decimal::ZERO,
+        "sell" | "opening" => e.amount > Decimal::ZERO,
+        _ => true,
+    };
+    // Never write text the reader would call `Corrupt` (both write paths come through here).
+    if !sign_ok || exact_amount(&e.amount.to_string()).is_err() {
+        return Err(RepoError::Other);
+    }
     Ok(())
+}
+
+/// Stored amount text read exactly as `Decimal::to_string` writes it: `-?digits[.digits]`, at
+/// most 28 digits, round-tripping unchanged. Anything else is `Corrupt`, never rounded.
+fn exact_amount(text: &str) -> Result<Decimal, RepoError> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (int, frac) = match digits.split_once('.') {
+        Some((i, f)) if plain(i) && plain(f) => (i, f),
+        None if plain(digits) => (digits, ""),
+        _ => return Err(RepoError::Corrupt),
+    };
+    if int.trim_start_matches('0').len() + frac.len() > 28 {
+        return Err(RepoError::Corrupt);
+    }
+    Decimal::from_str_exact(text)
+        .ok()
+        .filter(|d| d.to_string() == text)
+        .ok_or(RepoError::Corrupt)
 }
 
 fn bind<'q>(
@@ -182,7 +210,7 @@ fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
     Ok(LedgerEntry {
         epoch: u32::try_from(epoch).map_err(|_| RepoError::Corrupt)?,
         kind,
-        amount: Decimal::from_str(&amount).map_err(|_| RepoError::Corrupt)?,
+        amount: exact_amount(&amount)?,
         ref_id: ref_id
             .map(|s| s.parse::<u128>().map_err(|_| RepoError::Corrupt))
             .transpose()?,
@@ -342,6 +370,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::audit::{test_chain, test_draft, test_reset_draft};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
 
     /// The one batch the store takes: `line` as a charge, then a buy of the same fill.
     pub(crate) fn pair(line: LedgerEntry) -> [LedgerEntry; 2] {
@@ -437,6 +466,40 @@ pub(crate) mod tests {
         let s = opened().await;
         let mut es = pair(entry(1, "charge", "-12.345", Some(u128::MAX)));
         es[1].amount = Decimal::from_str("-100000.00").unwrap();
+        s.ledger_append_many(&es).await.unwrap();
+        assert_eq!(s.ledger_current_epoch().await.unwrap()[1..], es);
+    }
+
+    /// Pre-PR major: an amount the reader would call `Corrupt` (over 28 digits) is never written,
+    /// on either write path; 28 digits write and read back.
+    #[tokio::test]
+    async fn amount_the_reader_refuses_is_never_written() {
+        let s = opened().await;
+        let max = "-9999999999999999999999999999";
+        for over in [
+            "-79228162514264337593543950335",
+            "-1.0000000000000000000000000000",
+        ] {
+            let es = pair(entry(1, "charge", over, Some(7)));
+            assert_eq!(
+                s.ledger_append_many(&es).await,
+                Err(RepoError::Other),
+                "{over}"
+            );
+            let draft = test_reset_draft(2);
+            let open = entry(2, "opening", &over[1..], None);
+            let got = s.ledger_new_epoch(&open, 1, &draft, test_chain).await;
+            assert_eq!(got, Err(RepoError::Other), "{over}");
+        }
+        // RISK-286-2: an opening of zero or below is refused by the store's own sign rule.
+        for bad in ["0", "-5"] {
+            let draft = test_reset_draft(2);
+            let open = entry(2, "opening", bad, None);
+            let got = s.ledger_new_epoch(&open, 1, &draft, test_chain).await;
+            assert_eq!(got, Err(RepoError::Other), "opening {bad}");
+        }
+        assert_eq!(line_count(&s).await, 1);
+        let es = pair(entry(1, "charge", max, Some(7)));
         s.ledger_append_many(&es).await.unwrap();
         assert_eq!(s.ledger_current_epoch().await.unwrap()[1..], es);
     }
