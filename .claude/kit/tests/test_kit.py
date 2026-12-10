@@ -7318,6 +7318,41 @@ class FewerReviewRoundsTests(Base):
         rc, out = self.pre_pr()
         self.assertEqual(rc, 0, out)
 
+    def test_deleting_the_record_does_not_count_as_writing_it(self):
+        self.r.write(self.RECORD, "# F1\n")
+        self.r.commit("docs: record")
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.git("switch", "-q", self.B)
+        self.r.git("rm", "-q", self.RECORD)
+        self.r.commit("docs: drop record")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the written record is missing", out)
+
+    def test_bug_fixes_and_the_off_switch_need_no_record_and_a_lettered_id_counts(self):
+        self.r.branch("feat/F9E-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F9E-x.md": "# F9E\n"})
+        kit = self.kitmod()
+        stats = [(1, 0, "src/lib.rs")]
+        self.assertTrue(kit.missing_record_update("fix", "F1", "1", "develop", stats))
+        self.assertFalse(kit.missing_record_update("fix", "B12", "1", "develop", stats), "a bug has its own record")
+        self.assertFalse(kit.missing_record_update("feat", "F9", "1", "feat/F9E-s1-x",
+                                                   stats + [(1, 0, "docs/features/F9E-x.md")]))
+        kit.team_setting = lambda name, default="": "no" if name == "require_feature_record" else default
+        self.assertFalse(kit.missing_record_update("fix", "F1", "1", "develop", stats))
+
+    def test_only_a_report_naming_its_commit_opens_the_buffer_and_live_slices_are_capped(self):
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        head = self.r.git("rev-parse", self.B)
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, 7)
+        self.r.write(".agents/reviews/F1/pr-7/code-review.md", "Verdict: REQUEST CHANGES\n")
+        self.r.write(f".agents/reviews/F1/pr-7/{kit.APPROVAL_FILE}", f"Commit: {head}\n")
+        self.assertFalse(kit.has_had_review("F1", self.B), "neither is a reviewer's report on a commit")
+        why = " ".join(kit.required_reviews("feat", [(340, 0, "src/lib.rs")], live="yes")[1])
+        self.assertIn("over the 300-line slice cap", why)
+
     def test_record_is_not_asked_of_kit_docs_test_or_dependency_changes(self):
         kit = self.kitmod()
 
