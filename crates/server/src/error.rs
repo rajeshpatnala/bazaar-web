@@ -338,9 +338,8 @@ impl From<JsonRejection> for ApiError {
     }
 }
 impl ApiError {
-    /// A body rejection naming one of `fields` (the request DTO's declared names, so no sent text
-    /// is echoed): a missing or wrong-type field is 422 with that field. Anything else maps as
-    /// `From<JsonRejection>` (an unknown key stays a 422 without a field).
+    /// A missing or wrong-type field of `fields` (declared names, never sent text) is a 422 naming
+    /// it; anything else maps by status.
     #[must_use]
     pub fn from_json_rejection(r: &JsonRejection, fields: &[&'static str]) -> Self {
         let named = match r {
@@ -706,32 +705,24 @@ mod tests {
         b: String,
     }
 
-    /// The body rejection names a field only when it is in the caller's list; an unknown key
-    /// (sent text) and a syntax error name nothing.
+    /// Only a listed field is named; an unknown key (even "b: ") or bad syntax names none.
     #[tokio::test]
     async fn body_rejection_names_only_a_listed_field() {
-        async fn fields(body: &'static str, list: &[&'static str]) -> (String, Vec<String>) {
-            let req = Request::post("/")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .unwrap();
+        let (ab, a): (&[&str], &[&str]) = (&["a", "b"], &["a"]);
+        for (body, list, want) in [
+            (r#"{"a":"x"}"#, ab, "validation_error b"),
+            (r#"{"a":"x","b":7}"#, ab, "validation_error b"),
+            (r#"{"a":null,"b":"y"}"#, ab, "validation_error a"),
+            (r#"{"a":"x"}"#, a, "validation_error "),
+            (r#"{"a":"x","b":"y","b: ":1}"#, ab, "validation_error "),
+            (r#"{"a":"#, ab, "bad_request "),
+        ] {
+            let req = Request::post("/").header(header::CONTENT_TYPE, "application/json");
+            let req = req.body(Body::from(body)).unwrap();
             let r = axum::Json::<Two>::from_request(req, &()).await.unwrap_err();
             let p = ApiError::from_json_rejection(&r, list).problem();
-            (p.code, p.errors.into_iter().map(|f| f.field).collect())
+            let named: Vec<_> = p.errors.into_iter().map(|f| f.field).collect();
+            assert_eq!(format!("{} {}", p.code, named.join(",")), want, "{body}");
         }
-        let both = &["a", "b"];
-        let v = |f: &[&str]| -> (String, Vec<String>) {
-            (
-                "validation_error".to_owned(),
-                f.iter().map(|s| (*s).to_owned()).collect(),
-            )
-        };
-        assert_eq!(fields(r#"{"a":"x"}"#, both).await, v(&["b"]));
-        assert_eq!(fields(r#"{"a":"x","b":7}"#, both).await, v(&["b"]));
-        assert_eq!(fields(r#"{"a":null,"b":"y"}"#, both).await, v(&["a"]));
-        assert_eq!(fields(r#"{"a":"x"}"#, &["a"]).await, v(&[]));
-        assert_eq!(fields(r#"{"a":"x","b":"y","b: ":1}"#, both).await, v(&[]));
-        let syntax = fields(r#"{"a":"#, both).await;
-        assert_eq!(syntax, ("bad_request".to_owned(), vec![]));
     }
 }

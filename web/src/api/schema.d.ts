@@ -131,11 +131,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Release with the typed phrase and the `engage_count` the dialog showed. A missing or
-         *     wrong-type count is 422 naming `engage_count`; a wrong, empty or short phrase is 403; then a
-         *     count that is no longer current is 409 `kill_switch_changed` (engaged again since). Phrase and
-         *     count are compared in the actor's one `release_if` step; any refusal writes nothing. A failed
-         *     audit write is 503 and the switch stays engaged.
+         * Release with the typed phrase and the `engage_count` the dialog showed: a bad body is 422, a
+         *     wrong phrase 403, then a stale count 409 (`release_if`); a refusal or a failed audit write
+         *     (503) leaves the switch engaged.
          */
         post: operations["release"];
         delete?: never;
@@ -291,10 +289,7 @@ export interface components {
         };
         /** @description Body of `POST /api/v1/killswitch/release`. */
         ReleaseRequestDto: {
-            /**
-             * @description The `engage_count` the release dialog showed when it opened (required; 500 bytes at most).
-             *     A different value means the switch was engaged again since: 409, nothing released.
-             */
+            /** @description The `engage_count` the release dialog showed (required); a stale one is 409. */
             engage_count: string;
             /** @description The typed confirmation phrase (500 bytes at most); never logged or echoed. */
             phrase: string;

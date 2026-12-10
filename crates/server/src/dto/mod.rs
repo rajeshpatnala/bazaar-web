@@ -204,8 +204,7 @@ pub struct EngageRequestDto {
 pub struct ReleaseRequestDto {
     /// The typed confirmation phrase (500 bytes at most); never logged or echoed.
     pub phrase: String,
-    /// The `engage_count` the release dialog showed when it opened (required; 500 bytes at most).
-    /// A different value means the switch was engaged again since: 409, nothing released.
+    /// The `engage_count` the release dialog showed (required); a stale one is 409.
     pub engage_count: String,
 }
 

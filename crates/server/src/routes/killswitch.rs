@@ -81,11 +81,9 @@ async fn engage(
     current(&s).await
 }
 
-/// Release with the typed phrase and the `engage_count` the dialog showed. A missing or
-/// wrong-type count is 422 naming `engage_count`; a wrong, empty or short phrase is 403; then a
-/// count that is no longer current is 409 `kill_switch_changed` (engaged again since). Phrase and
-/// count are compared in the actor's one `release_if` step; any refusal writes nothing. A failed
-/// audit write is 503 and the switch stays engaged.
+/// Release with the typed phrase and the `engage_count` the dialog showed: a bad body is 422, a
+/// wrong phrase 403, then a stale count 409 (`release_if`); a refusal or a failed audit write
+/// (503) leaves the switch engaged.
 #[utoipa::path(post, path = "/killswitch/release", tag = "killswitch",
     request_body = ReleaseRequestDto,
     responses(
