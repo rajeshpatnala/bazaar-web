@@ -162,7 +162,8 @@ pub fn parse_params<P: ParamSet>(id: &str, table: &toml::Table) -> Result<P, Par
     Ok(p)
 }
 
-/// The canonical text of a whole `[strategy.<id>]` table except `enabled` (AC-56b): ONE line of
+/// The canonical text of a whole `[strategy.<id>]` table except `enabled` (AC-87; the run record
+/// stores it per AC-56b): ONE line of
 /// inline TOML with keys sorted (`toml::Table` is a sorted map), e.g. `{ a = 1, b = { c = "x" } }`.
 /// Strings are basic strings with every control character escaped (`\n`, `\u001B`, ...), never
 /// the raw multi-line form `toml` would pick, so the text holds no control character and two
