@@ -102,6 +102,7 @@ mod tests {
             vec![buy.clone()],
             vec![buy.clone(), charge.clone()],
             vec![charge.clone(), charge.clone()],
+            vec![buy.clone(), buy.clone()],
             vec![charge.clone(), with(buy, |e| e.kind = "opening".into())],
             vec![charge.clone(), with(buy, |e| e.ref_id = Some(2))],
             [charge, buy].map(|l| with(l, |e| e.ref_id = None)).to_vec(),
