@@ -6706,13 +6706,22 @@ class LeanReviewTests(GuardBase):
 
     def test_tests_rs_without_a_test_marker_on_a_risky_path_still_hits_the_300_cap(self):
         kit = self.kitmod()
-        self.r.write("risk/tests.rs", "pub fn limit() -> i32 { 5 }\n")
-        self.r.write("risk/real/tests.rs", "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n")
-        self.assertEqual(kit.slice_cap(["risk/tests.rs"])[0], 300, "no #[test] marker: not a test")
-        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 500)
-        self.r.write("risk/tok/tests.rs", "#[tokio::test]\nasync fn a() {}\n")
-        self.assertEqual(kit.slice_cap(["risk/tok/tests.rs"])[0], 500)
-        self.assertEqual(kit.slice_cap(["risk/missing/tests.rs"])[0], 300, "unreadable: not a test")
+        self.r.branch("feat/F9-tr", {"risk/tests.rs": "pub fn limit() -> i32 { 5 }\n",
+                                      "risk/real/tests.rs": "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n",
+                                      "risk/tok/tests.rs": "#[tokio::test]\nasync fn a() {}\n"})
+        ref = "feat/F9-tr"  # read at the branch head: develop (the checked-out tree) has none of these files
+        self.assertEqual(kit.slice_cap(["risk/tests.rs"], ref=ref)[0], 300, "no #[test] marker: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/tok/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/missing/tests.rs"], ref=ref)[0], 300, "unreadable: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 300, "no ref: not a test")
+
+    def test_tests_rs_without_a_test_marker_counts_in_full_in_size_split(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-sz", {"a/tests.rs": "pub fn x() {}\n", "b/tests.rs": "#[test]\nfn t() {}\n"})
+        stats = [(100, 0, "a/tests.rs"), (100, 0, "b/tests.rs")]
+        self.assertEqual(kit.size_split(stats, "feat/F9-sz")[0], 150, "marker-less in full, real tests at half")
+        self.assertEqual(kit.size_split([(100, 0, "b/tests.rs")], "feat/F9-sz")[0], 50)
 
     # --- approve with minors (A2)
     def test_approve_with_minors_passes_and_can_be_switched_off(self):
