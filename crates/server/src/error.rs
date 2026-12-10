@@ -152,6 +152,14 @@ pub enum ApiError {
     StorageUnavailable,
     /// 500 a write failed after the decision was recorded; the order may have been sent.
     DecisionUnconfirmed,
+    /// 400 the reply does not match a login this app started; nothing was sent.
+    KiteCallbackRejected,
+    /// 502 the token exchange or save failed; one answer for every cause.
+    KiteLoginFailed,
+    /// 409 a token exchange is still running.
+    KiteLoginBusy,
+    /// 503 there are no Kite key files.
+    KiteNotConfigured,
     /// 500; the cause is logged once by the caller, never sent.
     Internal,
     /// 500 `internal`: the pipeline took the request but its reply was lost, so the result is
@@ -171,7 +179,10 @@ impl ApiError {
     #[must_use]
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::BadRequest => StatusCode::BAD_REQUEST,
+            Self::BadRequest | Self::KiteCallbackRejected => StatusCode::BAD_REQUEST,
+            Self::KiteLoginFailed => StatusCode::BAD_GATEWAY,
+            Self::KiteLoginBusy => StatusCode::CONFLICT,
+            Self::KiteNotConfigured => StatusCode::SERVICE_UNAVAILABLE,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::ReleasePhraseMismatch
@@ -231,6 +242,10 @@ impl ApiError {
             Self::PipelineClosed => "pipeline_closed",
             Self::StorageUnavailable => "storage_unavailable",
             Self::DecisionUnconfirmed => "decision_unconfirmed",
+            Self::KiteCallbackRejected => "kite_callback_rejected",
+            Self::KiteLoginFailed => "kite_login_failed",
+            Self::KiteLoginBusy => "kite_login_busy",
+            Self::KiteNotConfigured => "kite_not_configured",
             Self::Internal | Self::ResultUnknown(_) => "internal",
         }
     }
@@ -263,6 +278,10 @@ impl ApiError {
             Self::PipelineClosed => "Trading pipeline unavailable",
             Self::StorageUnavailable => "Storage unavailable",
             Self::DecisionUnconfirmed => "Decision result unconfirmed",
+            Self::KiteCallbackRejected => "Kite login reply rejected",
+            Self::KiteLoginFailed => "Kite login failed",
+            Self::KiteLoginBusy => "Kite login still running",
+            Self::KiteNotConfigured => "Kite not configured",
             Self::Internal => "Internal error",
             Self::ResultUnknown(_) => "Result unknown",
         }
@@ -305,6 +324,12 @@ impl ApiError {
                 "Your decision was recorded, but its result could not be saved. Do not approve again: check this order on the Orders screen."
             }
             Self::Internal => "Something went wrong on the server.",
+            Self::KiteCallbackRejected => {
+                "This reply does not belong to a waiting Kite login. Start the login again from Bazaar."
+            }
+            Self::KiteLoginFailed => "Kite login failed, try again.",
+            Self::KiteLoginBusy => "A Kite login is still running. Retry shortly.",
+            Self::KiteNotConfigured => "The Kite key files are not set up.",
             Self::ResultUnknown(Recheck::KillSwitch) => {
                 "The server lost the reply to this request, so the result is unknown. Check the kill switch state before you retry."
             }

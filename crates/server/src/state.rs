@@ -13,7 +13,7 @@ use axum::extract::FromRef;
 use bazaar_core::{clock::Clock, mode::ExecutionMode};
 use bazaar_execution::pipeline::PipelineHandle;
 
-use crate::{error::ApiError, security::Security};
+use crate::{error::ApiError, kite::KiteAuth, security::Security};
 
 /// What the kill-switch read port reports. An unreadable state is reported as engaged (fail closed).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +186,8 @@ pub struct AppState {
     pending: Option<Arc<dyn PendingRead>>,
     /// Replies of the decision route by `Idempotency-Key`.
     idempotency: IdempotencyCache,
+    /// The Kite login; `None` without key files (the Kite routes then say not configured).
+    kite: Option<Arc<dyn KiteAuth>>,
     /// Alarms for `GET /status`.
     pub alarms: AlarmBoard,
 }
@@ -220,6 +222,7 @@ impl AppState {
             kill_switch: None,
             pending: None,
             idempotency: IdempotencyCache::default(),
+            kite: None,
             alarms: AlarmBoard::new(),
         }
     }
@@ -228,6 +231,19 @@ impl AppState {
     #[must_use]
     pub fn idempotency(&self) -> &IdempotencyCache {
         &self.idempotency
+    }
+
+    /// Wire the Kite login.
+    #[must_use]
+    pub fn with_kite(mut self, kite: Arc<dyn KiteAuth>) -> Self {
+        self.kite = Some(kite);
+        self
+    }
+
+    /// The Kite login, when one is configured.
+    #[must_use]
+    pub fn kite(&self) -> Option<&Arc<dyn KiteAuth>> {
+        self.kite.as_ref()
     }
 
     /// Wire the running pipeline and the kill-switch read port.
