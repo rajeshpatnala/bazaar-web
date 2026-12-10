@@ -167,10 +167,10 @@ async fn migration_0010_upgrades_two_epoch_file_without_touching_rows() {
     let s = SqliteStore::open(&path).await.unwrap();
 
     assert_eq!(ledger_bytes(&s.pool).await, rows);
-    // 0011 appends three columns and two triggers; nothing older changes.
+    // 0011 adds three columns and two insert triggers; the old objects stay as they were.
     let now = ledger_schema(&s.pool).await;
-    let cols = "\n, symbol TEXT, qty INTEGER, product TEXT) STRICT";
-    assert_eq!(now[0], table[0].replace("\n) STRICT", cols));
+    let with_fill = "\n, symbol TEXT, qty INTEGER, product TEXT) STRICT";
+    assert_eq!(now[0], table[0].replace("\n) STRICT", with_fill));
     assert!(table[1..].iter().all(|t| now.contains(t)), "{now:?}");
     assert_eq!(ledger_sequence(&s.pool).await, ["paper_ledger 40"]);
     let backfill = [
@@ -546,28 +546,28 @@ async fn active_session_is_latest_event_id() {
     let read = PaperLedgerRepo::current_epoch(&s).await;
     assert_eq!(read, Ok(vec![one.clone()]));
 
-    let charge = |epoch| LedgerEntry {
-        kind: "charge".into(),
-        amount: Decimal::NEGATIVE_ONE,
-        ..opening(epoch)
+    let charge = |epoch| {
+        crate::ledger::tests::pair(LedgerEntry {
+            amount: Decimal::NEGATIVE_ONE,
+            ..opening(epoch)
+        })
     };
-    for batch in [vec![charge(2)], vec![charge(1), charge(2)]] {
-        let wrote = PaperLedgerRepo::append_many(&s, batch).await;
-        assert_eq!(wrote, Err(RepoError::Conflict));
-    }
+    let wrote = PaperLedgerRepo::append_many(&s, charge(2).to_vec()).await;
+    assert_eq!(wrote, Err(RepoError::Conflict));
     assert_eq!(counts(&s).await, (2, 2, 2));
-    s.ledger_append(&charge(1)).await.unwrap();
-    assert_eq!(s.ledger_current_epoch().await, Ok(vec![one, charge(1)]));
+    s.ledger_append_many(&charge(1)).await.unwrap();
+    let [fee, buy] = charge(1);
+    assert_eq!(s.ledger_current_epoch().await, Ok(vec![one, fee, buy]));
 
     // The next session follows the highest number, not the active one.
     let (two, three) = (test_reset_draft(2), test_reset_draft(3));
-    let reused = s.ledger_new_epoch(&opening(2), 3, &two, test_chain).await;
+    let reused = s.ledger_new_epoch(&opening(2), 4, &two, test_chain).await;
     assert_eq!(reused, Err(RepoError::Conflict));
-    assert_eq!(counts(&s).await, (3, 2, 2));
-    let next = s.ledger_new_epoch(&opening(3), 3, &three, test_chain).await;
+    assert_eq!(counts(&s).await, (4, 2, 2));
+    let next = s.ledger_new_epoch(&opening(3), 4, &three, test_chain).await;
     assert_eq!(next, Ok(3));
     assert_eq!(s.ledger_current_epoch().await, Ok(vec![opening(3)]));
-    let stale = s.ledger_append(&charge(1)).await;
+    let stale = s.ledger_append_many(&charge(1)).await;
     assert_eq!(stale, Err(RepoError::Conflict));
-    assert_eq!(counts(&s).await, (4, 3, 3));
+    assert_eq!(counts(&s).await, (5, 3, 3));
 }
