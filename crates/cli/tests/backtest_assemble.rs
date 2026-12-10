@@ -144,6 +144,13 @@ async fn ac14_candles_are_read_daily_and_adjusted_for_every_symbol() {
             .iter()
             .all(|c| c.adjusted && c.interval == Interval::Day)
     );
+    // The asked range is the IST days `from..=to`, both inclusive.
+    for c in calls.iter() {
+        let ist = |t: chrono::DateTime<chrono_tz::Tz>| t.with_timezone(&chrono_tz::Asia::Kolkata);
+        assert_eq!(ist(c.from).date_naive(), from(), "{c:?}");
+        assert_eq!(ist(c.to).date_naive(), to(), "{c:?}");
+        assert!(c.to.time() >= chrono::NaiveTime::from_hms_opt(15, 30, 0).unwrap());
+    }
 }
 
 #[tokio::test]
@@ -216,26 +223,19 @@ async fn ac43_no_snapshot_in_or_before_the_range_is_refused_not_widened() {
     }
 }
 
-/// Slice 15a1 does not widen: a day before the first snapshot is never answered with a later row.
+/// Slice 15a1 does not widen: a bar before the first snapshot refuses the run.
 /// Slice 15a2 (AC-18) replaces this test.
 #[tokio::test]
-async fn ac43_a_day_before_the_first_snapshot_is_never_answered_with_a_later_row() {
+async fn ac43_a_bar_before_the_first_snapshot_refuses_the_run() {
     let mut w = World::one();
     let days = w.days();
     w.rows("ABC", &[(days[3], "EQ", "0.05", 5)]);
-    let named = |e: &BacktestError| {
-        matches!(e, BacktestError::NoInstrumentSnapshot { symbol, on, .. }
-            if symbol == "ABC" && *on == days[0])
-    };
-    // Either the assembly refuses, or the history it hands out stays strict.
-    match w.assemble(&request(&["ABC"])).await {
-        Ok(a) => {
-            let e = a.history("ABC").unwrap().as_of(days[0]).unwrap_err();
-            assert!(named(&e), "{e:?}");
-        }
-        Err(AssembleError::Backtest(e)) => assert!(named(&e), "{e:?}"),
-        Err(e) => panic!("wrong refusal: {e:?}"),
-    }
+    let e = w.refused(&request(&["ABC"])).await;
+    assert!(
+        matches!(&e, AssembleError::Backtest(BacktestError::NoInstrumentSnapshot { symbol, on, .. })
+            if symbol == "ABC" && *on == days[0]),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
@@ -332,6 +332,16 @@ async fn ac43_a_broken_store_bar_is_refused() {
         "{e:?}"
     );
 
+    // Bars out of order.
+    let mut w = World::one();
+    w.candles.bars.get_mut("ABC").unwrap().swap(4, 5);
+    let e = w.refused(&request(&["ABC"])).await;
+    assert!(
+        matches!(&e, AssembleError::Source { origin: SourceKind::Candles, symbol, cause: RepoError::Corrupt }
+            if symbol == "ABC"),
+        "{e:?}"
+    );
+
     // An intraday bar handed back for a daily read.
     let mut w = World::one();
     w.candles.ignore_range = true;
@@ -375,10 +385,20 @@ async fn ac44_bad_universe_is_refused_before_any_source_call() {
         vec![""],
         vec!["AB\nC"],
         vec!["AB\u{1}"],
+        vec!["AB\rC"],
+        vec!["AB\0C"],
+        vec!["AB\u{1b}C"],
+        // A comma would read as two symbols in the joined universe label.
+        vec!["AB,C"],
         vec!["ABC", "ABC"],
+        // A bad second symbol: the good first one is not read either.
+        vec!["ABC", "XY\nZ"],
+        vec!["ABC", "XY\u{1b}Z"],
     ] {
         let w = World::one();
-        assert_field(&w.refused(&request(&bad)).await, "universe");
+        let e = w.refused(&request(&bad)).await;
+        assert!(!e.to_string().chars().any(char::is_control), "{e}");
+        assert_field(&e, "universe");
         untouched(&w);
     }
 }
