@@ -102,17 +102,15 @@ async fn release(
         .release_if(&body.engage_count, &sess.actor, &body.phrase)
         .await
         .map_err(|e| {
-            // Never log the phrase or either count.
-            match e {
-                PipelineError::Release(ReleaseError::WrongPhrase) => tracing::warn!(
+            if matches!(e, PipelineError::Release(ReleaseError::WrongPhrase)) {
+                // Never log the phrase itself.
+                tracing::warn!(
                     actor = %escape_control(&sess.actor),
                     "kill switch release refused: wrong phrase"
-                ),
-                PipelineError::CountChanged => tracing::warn!(
-                    actor = %escape_control(&sess.actor),
-                    "kill switch release refused: engaged again since the read"
-                ),
-                _ => {}
+                );
+            }
+            if matches!(e, PipelineError::CountChanged) {
+                tracing::warn!(actor = %escape_control(&sess.actor), "kill switch release refused: engaged again");
             }
             map_err(e)
         })?;
