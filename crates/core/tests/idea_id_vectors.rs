@@ -1,12 +1,12 @@
-//! LIVE slice 0, developer edges beyond the agreed list: `SELL` text and `as_of` at +05:30 with
+//! LIVE slice 0b, developer edges beyond the agreed list: `SELL` text and `as_of` at +05:30 with
 //! sub-seconds kept, pinned by literal vectors made with `printf '<bytes>' | shasum -a 256`
 //! (layout in `recommendation_snapshot.rs`), plus the text caps.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bazaar_core::recommendation::{
-    Field, MAX_NAME_LEN, MAX_WHY_LINES, RecommendationSnapshot, Regime, Side, SnapshotError,
-    SnapshotInput, UnknownReason,
+    Field, MAX_NAME_LEN, MAX_WHY_LEN, MAX_WHY_LINES, RecommendationSnapshot, Regime, Side,
+    SnapshotError, SnapshotInput, UnknownReason,
 };
 use chrono::{Duration, TimeZone};
 use chrono_tz::Asia::Kolkata;
@@ -77,4 +77,24 @@ fn snapshot_text_caps_name_the_field_ac4() {
         id(|i| i.why = vec!["w".into(); MAX_WHY_LINES + 1]),
         bad("why")
     );
+
+    // A why line has its own cap in bytes, not the shorter name cap.
+    assert_eq!(MAX_WHY_LEN, 500);
+    let full = "w".repeat(MAX_WHY_LEN);
+    let over = "w".repeat(MAX_WHY_LEN + 1);
+    // 250 two-byte characters are 500 bytes; one more byte is over, at only 251 characters.
+    let full_wide = "\u{e9}".repeat(MAX_WHY_LEN / 2);
+    let over_wide = format!("{full_wide}w");
+    for line in [&full, &full_wide] {
+        assert!(id(|i| i.why = vec![line.clone()]).is_ok());
+        assert!(id(|i| i.why = vec!["fine".into(), line.clone()]).is_ok());
+    }
+    for line in [&over, &over_wide] {
+        assert_eq!(id(|i| i.why = vec![line.clone()]), bad("why"), "first");
+        assert_eq!(
+            id(|i| i.why = vec!["fine".into(), line.clone()]),
+            bad("why"),
+            "later"
+        );
+    }
 }

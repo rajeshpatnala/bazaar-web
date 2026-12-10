@@ -1,6 +1,7 @@
 //! LIVE slice 0b, AC-03..AC-05: `RecommendationSnapshot` and the idea id. Written before the
 //! code: every name below is assumed (see the shared test list); adjust `base()` / `evidence()`
-//! in ONE place if a name moves. The proposal contract and the repo port are slice 0.
+//! in ONE place if a name moves. Ids come only from `new`: parsing an id from text (AC-08), the
+//! proposal contract and the repo port are slice 0.
 //!
 //! Idea id formula the vectors below pin (plan AC-05): lowercase hex SHA-256 of the raw tag
 //! `bazaar-idea-v1`, then strategy id, instrument token, symbol, side, entry, stop, target, qty,
@@ -16,8 +17,8 @@ use std::str::FromStr;
 use bazaar_core::backtest_run::{CostBasis, RunId};
 use bazaar_core::evidence::{RunEvidence, RunEvidenceInput, UniverseBasis};
 use bazaar_core::recommendation::{
-    Field, IDEA_ID_LEN, IdeaId, IdeaIdError, MAX_NAME_LEN, RecommendationSnapshot, Regime, Side,
-    SnapshotError, SnapshotInput, UnknownReason,
+    Field, IdeaId, MAX_NAME_LEN, RecommendationSnapshot, Regime, Side, SnapshotError,
+    SnapshotInput, UnknownReason,
 };
 use chrono::{DateTime, Duration, TimeZone};
 use chrono_tz::Asia::Kolkata;
@@ -388,76 +389,6 @@ fn snapshot_id_is_derived_never_supplied_ac5() {
     }
 }
 
-#[test]
-fn idea_id_parse_refuses_hostile_text_ac5() {
-    assert_eq!(
-        IdeaId::parse(BASE_ID).unwrap(),
-        snap(base()).idea_id().clone()
-    );
-
-    assert_eq!(IdeaId::parse(""), Err(IdeaIdError::Empty));
-    assert_eq!(IdeaId::parse(&BASE_ID[..63]), Err(IdeaIdError::TooShort));
-    assert_eq!(
-        IdeaId::parse(&format!("{BASE_ID}a")),
-        Err(IdeaIdError::TooLong)
-    );
-    assert_eq!(
-        IdeaId::parse(&"a".repeat(100_000)),
-        Err(IdeaIdError::TooLong)
-    );
-
-    // Right length, one bad part each, so the length rule cannot be what refuses.
-    for bad in [" ", "\n", "\t", "\u{0}", "/", "..", "g", "A", "%"] {
-        let text = format!("{}{bad}", &BASE_ID[..IDEA_ID_LEN - bad.len()]);
-        assert_eq!(text.len(), IDEA_ID_LEN);
-        assert_eq!(IdeaId::parse(&text), Err(IdeaIdError::NotHex), "{bad:?}");
-    }
-
-    let hostile = format!("ZZSENTINEL{}", &BASE_ID[10..]);
-    let err = IdeaId::parse(&hostile).unwrap_err();
-    let shown = format!("{err} {err:?}");
-    assert!(!shown.contains("ZZSENTINEL"), "error echoed the input");
-}
-
-/// Decoding an id (a stored row, later a request body) is not a way around `parse`.
-#[test]
-fn idea_id_decoding_goes_through_parse_ac5() {
-    let decode = |text: &str| serde_json::from_value::<IdeaId>(serde_json::json!(text));
-    assert_eq!(decode(BASE_ID).unwrap(), IdeaId::parse(BASE_ID).unwrap());
-
-    let upper = BASE_ID.to_uppercase();
-    let long = format!("{BASE_ID}a");
-    for bad in ["", &BASE_ID[..63], &upper, &long, "../etc/passwd"] {
-        let want = IdeaId::parse(bad).unwrap_err().to_string();
-        let err = decode(bad).expect_err(bad).to_string();
-        assert!(err.contains(&want), "{bad:?}: {err}");
-    }
-}
-
-/// "Exactly 64 lowercase hex and nothing else": a bad character anywhere is refused, and
-/// nothing is trimmed off first.
-#[test]
-fn idea_id_parse_accepts_exactly_64_lowercase_hex_and_nothing_else_ac5() {
-    for good in ["0".repeat(64), "f".repeat(64), "0123456789abcdef".repeat(4)] {
-        assert_eq!(IdeaId::parse(&good).unwrap().as_str(), good);
-    }
-    // The bad character first and in the middle, not only last.
-    for at in [0, 31] {
-        for bad in ["A", "F", "g", " ", "-"] {
-            let mut text = BASE_ID.to_owned();
-            text.replace_range(at..=at, bad);
-            assert_eq!(
-                IdeaId::parse(&text),
-                Err(IdeaIdError::NotHex),
-                "{bad:?} at {at}"
-            );
-        }
-    }
-    for padded in [format!("{BASE_ID}\n"), format!(" {BASE_ID}")] {
-        assert_eq!(IdeaId::parse(&padded), Err(IdeaIdError::TooLong));
-    }
-}
-
 /// Every part of the id is checked on rebuild, not only price, qty and stop.
 #[test]
 fn snapshot_from_stored_refuses_any_changed_id_part_ac5() {
@@ -502,6 +433,10 @@ fn snapshot_from_stored_runs_the_same_checks_as_new_ac5() {
             .expect("matching id");
         assert!(s.low_evidence());
     }
+    // The zero-threshold rule holds on rebuild too: 42 own trades are still thin.
+    let s = RecommendationSnapshot::from_stored(&id, with(|i| i.min_trades_evidence = 0))
+        .expect("matching id");
+    assert!(s.low_evidence(), "threshold 0, own n 42");
 }
 
 /// An Unknown part keeps its place in the id: an encoding that skips it would let a stop of
@@ -557,6 +492,30 @@ fn snapshot_low_evidence_follows_the_given_threshold_ac3() {
         }));
         assert_eq!(s.low_evidence(), low, "own {own}, min {min}");
     }
+}
+
+/// Only the own sample decides: a pooled run that FAILED (walk-forward not passed, profit
+/// factor below 1) does not set `low_evidence` when own n is at the threshold. The gate blocks
+/// on the pooled part.
+#[test]
+fn snapshot_low_evidence_ignores_a_failed_pooled_run_ac3() {
+    let failed = RunEvidence::new(RunEvidenceInput {
+        run_id: RunId::from(8),
+        pooled_trades: 400,
+        pooled_profit_factor: Some(dec("0.80")),
+        pooled_expectancy_r: Some(dec("-0.10")),
+        walk_forward_pass: false,
+        cost_basis: CostBasis::Approximate,
+        universe_size: 50,
+        traded_instruments: 45,
+        universe_basis: UniverseBasis::CurrentMembers,
+        own_trades: MIN_TRADES,
+        own_net_after_charges: dec("-812.40"),
+        own_expectancy_r: Some(dec("-0.12")),
+    })
+    .unwrap();
+    let s = snap(with(|i| i.evidence = Field::Known(failed)));
+    assert!(!s.low_evidence());
 }
 
 /// A zero threshold is a broken setting (config refuses it): it never marks any sample as
@@ -677,6 +636,68 @@ fn snapshot_strategy_id_over_the_name_cap_is_refused_ac4() {
     );
 }
 
+/// "Never zero" for a known value too: a known risk of 0 would show a max loss of Rs 0.00.
+/// `risk_inr`, zone and charges are not in the id, so `from_stored` has to check them itself.
+#[test]
+fn snapshot_refuses_zero_or_negative_known_money_ac4() {
+    let id = snap(base()).idea_id().clone();
+    let mut cases: Vec<(&'static str, String, SnapshotInput)> = Vec::new();
+    for bad in ["0", "0.00", "-0.01", "-451.35"] {
+        cases.push(("entry", bad.into(), with(|i| i.entry = known(bad))));
+        cases.push(("stop", bad.into(), with(|i| i.stop = known(bad))));
+        cases.push(("target", bad.into(), with(|i| i.target = known(bad))));
+        cases.push(("risk_inr", bad.into(), with(|i| i.risk_inr = known(bad))));
+    }
+    cases.push(("qty", "0".into(), with(|i| i.qty = Field::Known(0))));
+    for bad in ["-0.01", "-47.35"] {
+        cases.push(("charges", bad.into(), with(|i| i.charges = known(bad))));
+    }
+    for (low, high) in [
+        ("0", "2505"),
+        ("-0.05", "2505"),
+        ("2495", "0"),
+        ("2495", "-0.05"),
+        ("0", "0"),
+        ("-10", "-5"),
+        ("2505", "2495"),
+        ("2505.05", "2505.00"),
+    ] {
+        let zone = Field::Known((dec(low), dec(high)));
+        cases.push(("zone", format!("{low}..{high}"), with(|i| i.zone = zone)));
+    }
+
+    for (field, what, input) in cases {
+        let want = Err(SnapshotError::NonPositive { field });
+        assert_eq!(
+            RecommendationSnapshot::new(input.clone()),
+            want,
+            "new: {field} {what}"
+        );
+        assert_eq!(
+            RecommendationSnapshot::from_stored(&id, input),
+            want,
+            "from_stored: {field} {what}"
+        );
+        let shown = SnapshotError::NonPositive { field }.to_string();
+        assert!(shown.contains(field), "{shown} does not name {field}");
+    }
+}
+
+/// The edges of the same rule that are real values: one paisa of risk, one share, no charges,
+/// and a zone of a single price.
+#[test]
+fn snapshot_accepts_the_smallest_known_money_ac4() {
+    let s = snap(with(|i| i.risk_inr = known("0.01")));
+    assert_eq!(s.risk_inr().clone(), known("0.01"));
+    let s = snap(with(|i| i.qty = Field::Known(1)));
+    assert_eq!(s.qty().clone(), Field::Known(1));
+    let s = snap(with(|i| i.charges = known("0")));
+    assert_eq!(s.charges().clone(), known("0"));
+    let one_price = Field::Known((dec("2500.50"), dec("2500.50")));
+    let s = snap(with(|i| i.zone = one_price.clone()));
+    assert_eq!(s.zone().clone(), one_price);
+}
+
 // ---- AC-05: no way around the constructors ----------------------------------------------
 
 /// Compile-time: `f` is ambiguous, so this file stops compiling, if the snapshot or the id
@@ -726,6 +747,9 @@ fn snapshot_and_proposal_cannot_be_built_around_their_checks_ac5() {
         "::now(",
         ".now()",
         "&mut self",
+        // The id is reached only through `new` / `from_stored`, which check the text first.
+        "pub fn idea_id_of",
+        "pub(crate) fn idea_id_of",
     ] {
         assert!(!code.contains(bad), "production code mentions {bad}");
     }
