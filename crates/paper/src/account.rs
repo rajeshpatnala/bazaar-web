@@ -806,7 +806,10 @@ mod tests {
         // Bought first, so the ledger pool holds what the sell takes (replay refuses otherwise).
         let (a, repo) = acct(Some(d("20")), "2020");
         open(&a).await;
-        assert_eq!(a.apply_fill(&fill(true, 10, "100")).await.unwrap().cash, d("1000"));
+        assert_eq!(
+            a.apply_fill(&fill(true, 10, "100")).await.unwrap().cash,
+            d("1000")
+        );
         let mut s = fill(false, 10, "100");
         s.held_qty = 9;
         assert_eq!(a.apply_fill(&s).await, Err(AccountError::NoPosition));

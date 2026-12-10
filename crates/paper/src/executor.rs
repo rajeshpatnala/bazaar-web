@@ -1357,19 +1357,36 @@ mod tests {
     async fn state(r: &Rig) -> (Vec<LedgerEntry>, Decimal, Decimal, usize, usize, i64, i64) {
         let b = r.ex.account.balances().await.unwrap();
         let l = lock(&r.ledger.epochs)[0].clone();
-        let (cnc, mis) = (r.ex.position("ABC", Product::Cnc), r.ex.position("ABC", Product::Mis));
-        (l, b.cash, b.charges_paid, b.entries, r.ex.working_count(), cnc, mis)
+        let (cnc, mis) = (
+            r.ex.position("ABC", Product::Cnc),
+            r.ex.position("ABC", Product::Mis),
+        );
+        (
+            l,
+            b.cash,
+            b.charges_paid,
+            b.entries,
+            r.ex.working_count(),
+            cnc,
+            mis,
+        )
     }
 
     fn audited(r: &Rig, kind: &str) -> Vec<String> {
         let rows = lock(&r.audit.rows).clone();
-        rows.into_iter().filter(|x| x.draft.kind == kind).map(|x| x.draft.payload).collect()
+        rows.into_iter()
+            .filter(|x| x.draft.kind == kind)
+            .map(|x| x.draft.payload)
+            .collect()
     }
 
     #[tokio::test]
     async fn executor_maps_replay_bound_to_invalid_input_ac21() {
         let pool = AccountError::ReplayBound(LineFault::PoolTooLarge);
-        assert_eq!(map_account(pool), ExecError::InvalidInput("over a ledger replay bound"));
+        assert_eq!(
+            map_account(pool),
+            ExecError::InvalidInput("over a ledger replay bound")
+        );
         assert_eq!(reason_str(pool), "replay_bound");
         // At placement: check_funds refuses the buy; no order is accepted.
         let r = rig("100000").await;
@@ -1377,7 +1394,8 @@ mod tests {
         tick_at(&r, "100", 1000, 0).await;
         let before = state(&r).await;
         assert_eq!(
-            r.ex.accept(&intent(1, Side::Buy, 5, OrderKind::Market, Product::Cnc)).await,
+            r.ex.accept(&intent(1, Side::Buy, 5, OrderKind::Market, Product::Cnc))
+                .await,
             Err(ExecError::InvalidInput("over a ledger replay bound"))
         );
         assert_eq!(state(&r).await, before);
@@ -1391,11 +1409,21 @@ mod tests {
         let (lines, cash, charges, entries, _, cnc, mis) = state(&r).await;
         let o = tick_at(&r, "100", 1000, 1).await;
         assert_eq!((o.fills.len(), o.rejected.len()), (0, 1));
-        assert_eq!(o.rejected[0].1, ExecError::InvalidInput("over a ledger replay bound"));
-        assert_eq!(state(&r).await, (lines, cash, charges, entries, 0, cnc, mis));
+        assert_eq!(
+            o.rejected[0].1,
+            ExecError::InvalidInput("over a ledger replay bound")
+        );
+        assert_eq!(
+            state(&r).await,
+            (lines, cash, charges, entries, 0, cnc, mis)
+        );
         let dropped = audited(&r, "paper_order_dropped");
         assert_eq!(dropped.len(), 1);
-        assert!(dropped[0].contains("\"reason\":\"replay_bound\""), "{}", dropped[0]);
+        assert!(
+            dropped[0].contains("\"reason\":\"replay_bound\""),
+            "{}",
+            dropped[0]
+        );
     }
 
     /// RG-11 / D2: the session's lines do not replay (a trade line with no charge and no fill),
@@ -1418,7 +1446,11 @@ mod tests {
         assert_eq!(before.6, 10);
         let failed = audited(&r, "auto_square_off_failed");
         assert_eq!(failed.len(), 1);
-        assert!(failed[0].contains("\"reason\":\"ledger_error\""), "{}", failed[0]);
+        assert!(
+            failed[0].contains("\"reason\":\"ledger_error\""),
+            "{}",
+            failed[0]
+        );
     }
 
     /// RG-11 / TL (3): the book holds 10 but the ledger pool only 4, so replay refuses the
@@ -1429,7 +1461,9 @@ mod tests {
         open_mis_and_reach_square_off(&r).await;
         let held = |r: &Rig| {
             let g = lock(&r.ledger.epochs);
-            g[0].iter().filter_map(|e| e.fill.as_ref().map(|f| f.qty)).sum::<u32>()
+            g[0].iter()
+                .filter_map(|e| e.fill.as_ref().map(|f| f.qty))
+                .sum::<u32>()
         };
         assert_eq!(held(&r), 10);
         if let Some(f) = lock(&r.ledger.epochs)[0][2].fill.as_mut() {
@@ -1458,6 +1492,10 @@ mod tests {
         assert_eq!(before.6, 10);
         let failed = audited(&r, "auto_square_off_failed");
         assert_eq!(failed.len(), 1);
-        assert!(failed[0].contains("\"reason\":\"replay_bound\""), "{}", failed[0]);
+        assert!(
+            failed[0].contains("\"reason\":\"replay_bound\""),
+            "{}",
+            failed[0]
+        );
     }
 }
