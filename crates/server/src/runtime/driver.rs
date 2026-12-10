@@ -632,25 +632,31 @@ mod tests {
         assert!(t.await.unwrap_err().is_cancelled());
     }
 
-    async fn line(r: &Runtime, kind: &str, amount: i64, ts: String) {
+    /// One booked fill: its charge line, then its `kind` line.
+    async fn booked(r: &Runtime, kind: &str, charge: i64, amount: i64, ts: String) {
         let epoch = PaperLedgerRepo::current_epoch(&r.store).await.unwrap()[0].epoch;
-        PaperLedgerRepo::append(
-            &r.store,
-            LedgerEntry {
-                epoch,
-                kind: kind.into(),
-                amount: Decimal::from(amount),
-                ref_id: Some(1),
-                ts_ist_rfc3339: ts,
-                fill: (kind != "charge").then(|| bazaar_core::ports::LedgerFill {
-                    symbol: "INFY".into(),
-                    qty: 1,
-                    product: "cnc".into(),
-                }),
-            },
-        )
-        .await
-        .unwrap();
+        let charge = LedgerEntry {
+            epoch,
+            kind: "charge".into(),
+            amount: Decimal::from(charge),
+            ref_id: Some(1),
+            ts_ist_rfc3339: ts,
+            fill: None,
+        };
+        let (symbol, product) = ("INFY".into(), "cnc".into());
+        let trade = LedgerEntry {
+            kind: kind.into(),
+            amount: Decimal::from(amount),
+            fill: Some(bazaar_core::ports::LedgerFill {
+                symbol,
+                qty: 1,
+                product,
+            }),
+            ..charge.clone()
+        };
+        PaperLedgerRepo::append_many(&r.store, vec![charge, trade])
+            .await
+            .unwrap();
     }
 
     fn pnl(r: &Runtime, c: &Arc<FakeClock>, open: bool) -> LedgerPnl {
@@ -666,8 +672,8 @@ mod tests {
         assert_eq!(got.pnl, Decimal::ZERO);
         assert_eq!(got.equity_base, Decimal::from(250_000));
         // Yesterday's line moves the base, today's the P&L.
-        line(&r, "sell", 1000, "2026-11-18T15:00:00+05:30".into()).await;
-        line(&r, "charge", -30, c.now_ist().to_rfc3339()).await;
+        booked(&r, "sell", -10, 1010, "2026-11-18T15:00:00+05:30".into()).await;
+        booked(&r, "buy", -10, -20, c.now_ist().to_rfc3339()).await;
         let got = p.day_pnl().await.unwrap();
         assert_eq!(got.pnl, Decimal::from(-30));
         assert_eq!(got.equity_base, Decimal::from(251_000));
@@ -677,7 +683,7 @@ mod tests {
     async fn ledger_pnl_is_unavailable_on_an_unreadable_line() {
         let c = clock();
         let (r, _d) = rt(&c).await;
-        line(&r, "charge", -1, "2026-11-19T11:00:00+00:00".into()).await;
+        booked(&r, "buy", -1, -1, "2026-11-19T11:00:00+00:00".into()).await;
         assert_eq!(
             pnl(&r, &c, false).day_pnl().await,
             Err(SourceError::Unavailable)
@@ -695,7 +701,14 @@ mod tests {
             "open position"
         );
         // A prior-day loss that wipes the base out.
-        line(&r, "buy", -250_000, "2026-11-18T15:00:00+05:30".into()).await;
+        booked(
+            &r,
+            "buy",
+            -1000,
+            -249_000,
+            "2026-11-18T15:00:00+05:30".into(),
+        )
+        .await;
         assert_eq!(
             pnl(&r, &c, false).day_pnl().await,
             Err(SourceError::Unavailable),
