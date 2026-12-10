@@ -9661,7 +9661,8 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     """The slice isn't still built on another slice's unmerged commits. Read from history (AUD-E-19), not only from
     the local `kitAfter` note, which an unset, a rename or another clone loses: another work branch whose tip is in
     this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base.
-    Another branch of this branch's own work id and slice is an earlier draft of it, not another slice."""
+    Another branch of this branch's own work id and slice is an earlier draft of it, not another slice.
+    Split parts of one slice are stacked with --after or have their own open PR; only a same-slice branch with neither counts as a draft."""
     after = stacked_on(head)
     if after:
         return [("started-early slice caught up", False, f"started on {after}: once that merges, the developer runs `just catch-up`")]
@@ -9675,10 +9676,11 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
         short = name.split("/", 1)[1] if name.startswith("origin/") else name
         if short in (head, "HEAD") or short.lower().startswith(("test/", RECORDS_BRANCH)) or not classify(short)[0]:
             continue
-        o_wid, o_sid = _split_slice(short)
-        if sid and (o_wid.lower(), o_sid) == (wid.lower(), sid):
+        if not (sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref)):
             continue
-        if sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref):
+        o_wid, o_sid = _split_slice(short)
+        draft = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid) and not stacked_on(short) and branch_open_pr(short) is None
+        if not draft:
             under.append(short)
     merged = [x for x in kit_merged()[1] if x and sha_of(x) and x != h_sha and is_ancestor(x, h_sha) and not is_ancestor(x, b_ref)]
     if under or merged:

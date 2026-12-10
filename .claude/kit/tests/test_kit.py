@@ -5531,6 +5531,32 @@ class AuditGateTests(GuardBase):
         self.stack_branch("feat/F1-s27b2b-next", draft)  # control: the same draft under another slice is refused
         self.assertRegex(self.early_line("feat/F1-s27b2b-next"), r"FAIL .*still carries feat/F1-s27b2a-draft")
 
+    def test_merge_check_refuses_draft_started_on_another_slice_that_moved(self):  # SEC-296-1
+        first, draft, final = "feat/F1-s1-base", "feat/F1-s2-draft", "feat/F1-s2-final"
+        self.stack_branch(first, "develop")
+        self.stack_branch(draft, first)
+        self.r.git("config", f"branch.{draft}.kitAfter", first)
+        self.stack_branch(final, draft)
+        self.r.git("switch", "-q", first)  # review fixes: the first slice's tip is no longer under `final`
+        self.r.write("src/review_fix.rs", "pub fn f() {}\n")
+        self.r.commit("fix: review")
+        self.r.git("switch", "-q", "develop")
+        self.assertRegex(self.early_line(final), rf"FAIL .*still carries {draft}")
+
+    def test_merge_check_refuses_same_slice_branch_with_open_pr(self):  # CR-296-1, SEC-296-2
+        part1, part2 = "feat/F1-s3-part1", "feat/F1-s3-part2"
+        self.stack_branch(part1, "develop")
+        self.stack_branch(part2, part1)
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"KIT_ROOT": str(self.r.dir)}):
+            k = load_module("kit_open_pr", self.r.dir / ".claude" / "kit" / "kit.py")
+            with mock.patch.object(k, "branch_open_pr", return_value=None):
+                self.assertEqual(k.early_checks(part2), [])  # control: without a PR it is a draft
+            with mock.patch.object(k, "branch_open_pr", return_value=12):
+                ((_, ok, why),) = k.early_checks(part2)
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {part1}", why)
+
     def test_merge_check_still_refuses_another_slice_or_work_id(self):
         under = "feat/F1-s27b2a-under"
         self.stack_branch(under, "develop")
