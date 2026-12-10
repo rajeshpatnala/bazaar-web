@@ -71,6 +71,18 @@ fn over_size_enforced_by_bounded_read() {
     assert_eq!(endless.limit(), (1 << 20) - (MAX_BYTES + 1));
 }
 
+#[test]
+fn credentials_debug_shows_no_values() {
+    let (_tmp, dir) = secrets_dir();
+    for (file, value) in [(KEY_FILE, "KEYSENTINEL"), (SECRET_FILE, "SECSENTINEL")] {
+        fs::write(dir.join(file), value).unwrap();
+        chmod(&dir.join(file), 0o600);
+    }
+    let text = format!("{:?}", read_credentials(&dir).unwrap());
+    assert!(text.contains("api_key"), "{text}");
+    assert!(!text.contains("SENTINEL"), "{text}");
+}
+
 /// `link/` and `link/.` would make lstat follow the link.
 #[test]
 fn symlinked_dir_with_trailing_slash_or_dot_refused() {
