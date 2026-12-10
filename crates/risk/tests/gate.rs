@@ -1071,4 +1071,5 @@ fn unknown_kite_quote_blocks_gate_g15_ac83() {
     let e = rig.eval(&intent(Side::Buy, 10), &snap());
     assert_eq!(failed(&e), vec![RuleId::G15], "{:?}", e.verdict().results());
     assert!(!e.verdict().passed());
+    assert!(!e.verdict().overridable());
 }
