@@ -7,14 +7,12 @@
 //! early) plus loose upper bounds of at least 3x the expected time, and every body sits inside
 //! a 30 s `tokio::time::timeout`. Waits use the smallest values the loader allows. The exact
 //! limiter interval and the exact backoff doubling are proved on paused time at unit level
-//! (`limiter/tests/unit.rs`, `retry/tests/unit.rs`), never here. Tests that 3b's `tests.rs`
+//! (`limiter/tests/unit.rs`, `retry/tests/unit.rs`), never here. Tests that 3b's `retry_dev.rs`
 //! already holds (429 then give up, Retry-After over and within the cap, 403 not retried,
 //! every retry attempt waits for a slot, the retry log line) are not repeated; those below
 //! add the cases 3b does not reach.
 //!
-//! Assumed names (see the hand-back): `KiteError::Busy`, `KiteClient: Clone`, the config
-//! fields `max_retries`, `retry_base_ms`, `retry_max_ms`, `max_queued_requests`, and
-//! `crate::kite::retry::retry_decision(&Method, &KiteError) -> bool` (true = try again).
+//! Names come from 3b's types: `KiteClient`, `KiteError`, `KiteSection` and `retry_decision`.
 
 use std::future::Future;
 use std::io;
@@ -129,8 +127,8 @@ async fn let_callers_queue() {
 async fn ac31_paces_calls_to_config_rate() {
     within_30s(async {
         let server = serve(ResponseTemplate::new(200).set_body_string(OK_BODY)).await;
-        // Default bucket at 2 per second: six GETs cannot all finish before 2 s (a first slot
-        // at once, then one every 500 ms and a bit). Upper bound: well over 3x the ~2.5 s.
+        // Default bucket at 2 per second: six GETs cannot all finish before 2.5 s (a first slot
+        // at once, then five gaps of 500 ms and a bit). Upper bound: well over 3x that.
         let mut config = cfg(&server.uri());
         config.default_per_sec = 2;
         let client = client_of(&config);
@@ -140,7 +138,7 @@ async fn ac31_paces_calls_to_config_rate() {
         }
         let took = secs(start);
         assert!(
-            took >= 2.0,
+            took >= 2.5,
             "six GETs at 2/s finished in {took}s: not paced"
         );
         assert!(
@@ -715,13 +713,14 @@ async fn ac32_hostile_retry_after_values_never_panic_or_exceed_the_caps() {
         // Whole seconds only; anything else is not a usable wait. Whatever the client does with
         // each value, it stays inside max_retries + 1 requests and never waits longer than
         // retry_max_ms per retry.
-        // Exact requests per value: a usable wait above retry_max_ms (1000) gives up at once
-        // (1 request); "0" and every unusable value retry on the backoff (1 + max_retries = 3).
+        // Exact requests per value: a number above retry_max_ms (1000), however many digits,
+        // gives up at once (1 request); "0" waits retry_base_ms and a value that is not a
+        // number is ignored for the backoff (both 1 + max_retries = 3 requests).
         let values = [
             ("0", 3),
             ("-1", 3),
             ("Wed, 21 Oct 2026 07:28:00 GMT", 3),
-            ("99999999999999999999", 3),
+            ("99999999999999999999", 1),
             ("3600", 1),
             ("1.5", 3),
             ("", 3),
@@ -842,7 +841,7 @@ async fn ac35_transport_and_timeout_logs_and_errors_have_no_secret() {
         assert_clean(
             &format!("{error} {error:?}"),
             "Timeout error text",
-            &[mock_port.clone()],
+            std::slice::from_ref(&mock_port),
         );
         let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
         let lower = log.to_lowercase();
@@ -875,7 +874,7 @@ async fn ac35_busy_refusal_log_has_no_secret() {
         assert_clean(
             &format!("{error} {error:?}"),
             "Busy error text",
-            &[mock_port.clone()],
+            std::slice::from_ref(&mock_port),
         );
         first.await.unwrap().unwrap();
         waiting.await.unwrap().unwrap();
@@ -886,6 +885,279 @@ async fn ac35_busy_refusal_log_has_no_secret() {
             "the refusal must be logged with category and attempt number: {log:?}"
         );
         assert_clean(&log, "log", &[mock_port]);
+    })
+    .await;
+}
+
+// ---- AC-481: a retry refused by a full queue -----------------------------------------
+
+/// Keeps the default lane's one-place queue full. These waiters stop at the limiter, so they
+/// send nothing; a slot that passes is refilled within a few milliseconds.
+fn keep_queue_full(client: &KiteClient) -> tokio::task::JoinHandle<()> {
+    let limiter = Arc::clone(&client.limiter);
+    tokio::spawn(async move {
+        loop {
+            let limiter = Arc::clone(&limiter);
+            tokio::spawn(async move { limiter.acquire(Bucket::Default).await });
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+}
+
+/// One call a second, one queued waiter, and a backoff long enough to fill the queue in.
+fn one_place_cfg(base: &str) -> KiteSection {
+    KiteSection {
+        default_per_sec: 1,
+        max_queued_requests: 1,
+        max_retries: 3,
+        retry_base_ms: 300,
+        retry_max_ms: 1000,
+        ..cfg(base)
+    }
+}
+
+/// Starts a call, lets it send `sent` attempts, then fills the queue so the next retry is
+/// refused. Returns the call's error.
+async fn refuse_retry_after(server: &MockServer, config: &KiteSection, sent: usize) -> KiteError {
+    let client = client_of(config);
+    let call = {
+        let client = client.clone();
+        tokio::spawn(async move { failing_get(&client).await })
+    };
+    while received(server).await < sent {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let filler = keep_queue_full(&client);
+    let error = call.await.unwrap();
+    filler.abort();
+    error
+}
+
+fn leaky(status: u16) -> ResponseTemplate {
+    ResponseTemplate::new(status)
+        .insert_header("X-Leak", "HEADERLEAK")
+        .set_body_string(r#"{"error_type":"GeneralException","message":"BODYLEAK"}"#)
+}
+
+/// Exactly one refusal line, at warn, for `attempt` and the upstream error's `category`; and
+/// nothing secret anywhere in the log or the error.
+fn assert_refusal_logged(
+    capture: &Capture,
+    server: &MockServer,
+    error: &KiteError,
+    attempt: u32,
+    category: &str,
+) {
+    let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    let refusals: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("kite call refused"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "one refusal line: {log}");
+    let line = refusals[0];
+    assert!(line.contains("WARN"), "not at warn: {line}");
+    assert!(line.contains(&format!("attempt={attempt}")), "{line}");
+    assert!(
+        line.contains(&format!("category=\"{category}\"")),
+        "the category is the upstream error's, {category}: {line}"
+    );
+    let mock_port = server.uri().rsplit(':').next().unwrap().to_owned();
+    assert_clean(&log, "log", std::slice::from_ref(&mock_port));
+    assert_clean(
+        &format!("{error} {error:?}"),
+        "error text",
+        std::slice::from_ref(&mock_port),
+    );
+}
+
+#[tokio::test]
+async fn busy_on_retry_returns_last_upstream_error() {
+    within_30s(async {
+        // 429
+        let (capture, guard) = capture_logs();
+        let server = serve(leaky(429)).await;
+        let error = refuse_retry_after(&server, &one_place_cfg(&server.uri()), 1).await;
+        assert_eq!(error, KiteError::RateLimited);
+        assert_eq!(received(&server).await, 1, "the refused retry was sent");
+        assert_refusal_logged(&capture, &server, &error, 2, "rate_limited");
+        drop(guard);
+
+        // 503
+        let (capture, guard) = capture_logs();
+        let server = serve(leaky(503)).await;
+        let error = refuse_retry_after(&server, &one_place_cfg(&server.uri()), 1).await;
+        assert!(
+            matches!(error, KiteError::Upstream { status: 503, .. }),
+            "{error:?}"
+        );
+        assert_eq!(received(&server).await, 1, "the refused retry was sent");
+        assert_refusal_logged(&capture, &server, &error, 2, "upstream");
+        drop(guard);
+
+        // Request timeout: the mock holds the answer past a 1 s request timeout.
+        let (capture, guard) = capture_logs();
+        let server = serve(leaky(200).set_delay(Duration::from_secs(4))).await;
+        let mut config = one_place_cfg(&server.uri());
+        config.connect_timeout_secs = 1;
+        config.request_timeout_secs = 1;
+        let error = refuse_retry_after(&server, &config, 1).await;
+        assert_eq!(error, KiteError::Timeout);
+        assert_eq!(received(&server).await, 1, "the refused retry was sent");
+        assert_refusal_logged(&capture, &server, &error, 2, "timeout");
+        drop(guard);
+    })
+    .await;
+}
+
+/// AC-481: the LAST upstream error, not the first one.
+#[tokio::test]
+async fn busy_on_a_later_retry_returns_the_latest_error() {
+    let (capture, _guard) = capture_logs();
+    within_30s(async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(leaky(429))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(leaky(503))
+            .mount(&server)
+            .await;
+        let error = refuse_retry_after(&server, &one_place_cfg(&server.uri()), 2).await;
+        assert!(
+            matches!(error, KiteError::Upstream { status: 503, .. }),
+            "{error:?}"
+        );
+        assert_eq!(received(&server).await, 2);
+        assert_refusal_logged(&capture, &server, &error, 3, "upstream");
+    })
+    .await;
+}
+
+// ---- AC-482: Retry-After floor and overflow ------------------------------------------
+
+fn retry_after(status: u16, value: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).insert_header("Retry-After", value)
+}
+
+fn assert_status_error(error: &KiteError, status: u16, what: &str) {
+    match status {
+        429 => assert_eq!(*error, KiteError::RateLimited, "{what}"),
+        _ => assert!(
+            matches!(error, KiteError::Upstream { status: s, .. } if *s == status),
+            "{what}: {error:?}"
+        ),
+    }
+}
+
+#[tokio::test]
+async fn retry_after_zero_waits_at_least_base() {
+    within_30s(async {
+        for status in [429_u16, 503] {
+            let (capture, guard) = capture_logs();
+            let server = serve(retry_after(status, "0")).await;
+            let mut config = cfg(&server.uri());
+            config.max_retries = 2;
+            config.retry_base_ms = 300;
+            let start = Instant::now();
+            let error = get(&client_of(&config)).await.unwrap_err();
+            let took = secs(start);
+            assert_status_error(&error, status, "Retry-After 0");
+            assert_eq!(received(&server).await, 3, "status {status}");
+            assert!(took >= 0.6, "status {status}: retried after only {took}s");
+            assert!(took < 5.0, "status {status}: took {took}s");
+            // max(asked, base) both times: the base, never zero and not the doubled backoff.
+            let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(log.matches("wait_ms=300").count(), 2, "{log}");
+            drop(guard);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn numeric_retry_after_overflow_gives_up() {
+    within_30s(async {
+        let thousand_digits = "9".repeat(1000);
+        let values = [
+            "2",                    // a plain number above retry_max_ms
+            "4294967296",           // one past u32
+            "99999999999",          // above u32, fits u64
+            "18446744073709551615", // u64::MAX
+            "18446744073709551616", // one past u64
+            "99999999999999999999",
+            thousand_digits.as_str(),
+        ];
+        for status in [429_u16, 503] {
+            for value in values {
+                let what = format!("{status}, Retry-After {value:.24}");
+                let server = serve(retry_after(status, value)).await;
+                let mut config = cfg(&server.uri());
+                // A wrongly taken backoff would wait at least 1 s.
+                config.retry_base_ms = 1000;
+                config.retry_max_ms = 1000;
+                let start = Instant::now();
+                let error = get(&client_of(&config)).await.unwrap_err();
+                assert_status_error(&error, status, &what);
+                assert_eq!(received(&server).await, 1, "{what}: retried");
+                assert!(secs(start) < 0.9, "{what}: waited {}s", secs(start));
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn http_date_retry_after_uses_backoff() {
+    within_30s(async {
+        let values = [
+            "Wed, 21 Oct 2026 07:28:00 GMT",
+            "soon",
+            "",
+            "-1",
+            "-99999999999999999999",
+            "1.5",
+            "99999999999999999999x",
+        ];
+        for value in values {
+            let (capture, guard) = capture_logs();
+            let server = serve(retry_after(429, value)).await;
+            let mut config = cfg(&server.uri());
+            config.max_retries = 2;
+            config.retry_base_ms = 100;
+            let start = Instant::now();
+            let got = get(&client_of(&config)).await;
+            let took = secs(start);
+            assert_eq!(got, Err(KiteError::RateLimited), "{value:?}");
+            assert_eq!(received(&server).await, 3, "{value:?}: 1 + max_retries");
+            assert!(took >= 0.3, "{value:?}: no backoff, {took}s");
+            // Treated as absent: the doubling backoff, not the Retry-After floor.
+            let log = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(log.matches("wait_ms=100").count(), 1, "{value:?}: {log}");
+            assert_eq!(log.matches("wait_ms=200").count(), 1, "{value:?}: {log}");
+            drop(guard);
+        }
+    })
+    .await;
+}
+
+/// AC-482: a `Retry-After` never makes a final answer retryable.
+#[tokio::test]
+async fn ac482_retry_after_does_not_retry_a_rejected_token() {
+    within_30s(async {
+        let server = serve(
+            retry_after(403, "0")
+                .set_body_string(r#"{"status":"error","error_type":"TokenException"}"#),
+        )
+        .await;
+        let got = get(&client_of(&cfg(&server.uri()))).await;
+        assert_eq!(got, Err(KiteError::LoginRequired));
+        assert_eq!(
+            received(&server).await,
+            1,
+            "a rejected token was sent again"
+        );
     })
     .await;
 }
