@@ -25,7 +25,7 @@ use bazaar_paper::executor::SpecSource;
 use bazaar_paper::fill::{InstrumentSpec, SpecFreshness};
 use rust_decimal::Decimal;
 
-use crate::commands::{MASTER_STALE, instruments_state};
+use crate::commands::instruments_state;
 
 /// Most distinct watchlist symbols loaded; more is "load nothing" (and a warning).
 pub const MAX_SPECS: usize = MAX_SYMBOLS_PER_WATCHLIST;
@@ -64,10 +64,11 @@ impl InstrumentSnapshot {
     ) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         // AC-97: only a dated but stale master (an import refused or skipped) still loads its
-        // stored rows, marked stale so they serve exits only; any other category loads none.
+        // stored rows, marked stale so they serve exits only; any other category (or a renamed
+        // one) loads none.
         let freshness = match instruments_state(repo, config_dir, clock).await {
             Ok(()) => SpecFreshness::Fresh,
-            Err(MASTER_STALE) => {
+            Err("stale") => {
                 warnings.push(
                     "instrument master stale: stored specs serve reduce_only exits only, entries are refused"
                         .to_owned(),

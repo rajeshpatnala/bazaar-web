@@ -116,12 +116,9 @@ pub(crate) async fn instruments_state<R: InstrumentRepo>(
     {
         None => Err("empty"),
         Some(fetched) if fetched >= last_trading => Ok(()),
-        Some(_) => Err(MASTER_STALE),
+        Some(_) => Err("stale"),
     }
 }
-
-/// The one `instruments_state` category whose stored rows still serve exits (AC-97).
-pub(crate) const MASTER_STALE: &str = "stale";
 
 #[cfg(test)]
 mod tests {
