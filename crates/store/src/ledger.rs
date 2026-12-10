@@ -1,8 +1,6 @@
 //! Append-only paper ledger (`PaperLedgerRepo` shape as inherent methods, like the other store
 //! repos). `ledger_append_many` is one SQL transaction: all entries or none.
 
-use std::str::FromStr;
-
 use bazaar_core::ports::{
     AuditDraft, ChainFn, LEDGER_OPENING_KIND, LedgerEntry, LedgerFill, LedgerSince,
     PAPER_RESET_AUDIT_KIND, RepoError,
@@ -50,7 +48,35 @@ fn check(e: &LedgerEntry) -> Result<(), RepoError> {
     if !fill.map_or(!is_trade(&e.kind), |f| fill_ok(&e.kind, f)) {
         return Err(RepoError::Other);
     }
+    // Cash direction: a charge or a buy debits, a sell credits; zero moves nothing.
+    let sign_ok = match e.kind.as_str() {
+        "charge" | "buy" => e.amount < Decimal::ZERO,
+        "sell" => e.amount > Decimal::ZERO,
+        _ => true,
+    };
+    if !sign_ok {
+        return Err(RepoError::Other);
+    }
     Ok(())
+}
+
+/// Stored amount text read exactly as `Decimal::to_string` writes it: `-?digits[.digits]`, at
+/// most 28 digits, round-tripping unchanged. Anything else is `Corrupt`, never rounded.
+fn exact_amount(text: &str) -> Result<Decimal, RepoError> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (int, frac) = match digits.split_once('.') {
+        Some((i, f)) if plain(i) && plain(f) => (i, f),
+        None if plain(digits) => (digits, ""),
+        _ => return Err(RepoError::Corrupt),
+    };
+    if int.trim_start_matches('0').len() + frac.len() > 28 {
+        return Err(RepoError::Corrupt);
+    }
+    Decimal::from_str_exact(text)
+        .ok()
+        .filter(|d| d.to_string() == text)
+        .ok_or(RepoError::Corrupt)
 }
 
 fn bind<'q>(
@@ -182,7 +208,7 @@ fn decode(r: &SqliteRow) -> Result<LedgerEntry, RepoError> {
     Ok(LedgerEntry {
         epoch: u32::try_from(epoch).map_err(|_| RepoError::Corrupt)?,
         kind,
-        amount: Decimal::from_str(&amount).map_err(|_| RepoError::Corrupt)?,
+        amount: exact_amount(&amount)?,
         ref_id: ref_id
             .map(|s| s.parse::<u128>().map_err(|_| RepoError::Corrupt))
             .transpose()?,
@@ -342,6 +368,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::audit::{test_chain, test_draft, test_reset_draft};
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
 
     /// The one batch the store takes: `line` as a charge, then a buy of the same fill.
     pub(crate) fn pair(line: LedgerEntry) -> [LedgerEntry; 2] {
