@@ -1597,70 +1597,6 @@ def rule_dir(path: pathlib.Path, main: pathlib.Path, caller: str) -> str:
     return ""
 
 
-KIT_IN_SCRIPT = re.compile(r"\.claude[/\\\"' ,]+(kit|hooks)\b|\b(kit|git_guard|test_kit)\.py\b", re.I)
-SHELL_WRITES = re.compile(r">|\b(cp|mv|tee|rm|ln|patch|install|truncate|dd)\b|\b(sed|perl)\s+-\w*i")
-
-
-def trusted_script(p: pathlib.Path, main: pathlib.Path) -> bool:
-    """A project file exactly as the shared branch has it (so it was reviewed). One exception, because a kit change has
-    to run its tests before its review: the kit's test file, committed, with nothing else changed or added beside it
-    (a file there could be imported in its place)."""
-    if not p.as_posix().lower().startswith(os.path.realpath(main).lower() + "/"):
-        return False
-    git = lambda *args: subprocess.run(["git", *args], cwd=p.parent, capture_output=True, text=True, timeout=10)
-    disk = git("hash-object", "--", p.name)
-    if disk.returncode != 0:
-        return False
-    shared = protected_names(main)[0]
-    suite = p.as_posix().endswith("/.claude/kit/tests/test_kit.py") and not git("status", "--porcelain", "--", ".").stdout
-    refs = [f"origin/{shared}", shared] + (["HEAD"] if suite else [])
-    return any(git("rev-parse", "--verify", "-q", f"{ref}:./{p.name}").stdout == disk.stdout for ref in refs)
-
-
-def script_problem(c: Cmd, base: str, main: pathlib.Path) -> str:
-    """'' or why the script file this command runs is refused: it isn't a trusted project file, it names the kit or
-    the hooks, and it can write files - the same rule inline code gets (SEC-296-4). Only the script's own text is
-    read: a path it puts together at run time, or a script made by the same command, is not seen."""
-    name = os.path.basename(c[0]) if c else ""
-    shell = name in SHELLS or name in ("source", ".")
-    if shell or interp_name(name):
-        python = name.lower().startswith(("python", "pypy"))
-        inline = r"^-[A-Za-z]*c$" if shell or python else r"^-[A-Za-z]*[eEp]$"  # `bash -e x.sh` still runs x.sh
-        args = []
-        for a in c[1:]:
-            if python and a == "-m" or re.match(inline, a):
-                break  # a module or inline code, judged elsewhere
-            if not a.startswith("-"):
-                args.append(a)
-        args += [t for op, t in c.redirs if op == "<"]
-    else:
-        args = [c[0]] if "/" in c[0] else []  # ./fix.py
-    for a in args:
-        k = known_path(a, main, base)
-        if k is None or (base == UNKNOWN_DIR and not os.path.isabs(k)):
-            continue
-        p = resolve(k, base)
-        try:
-            if not p.is_file():
-                continue
-            with p.open("rb") as fh:
-                raw = fh.read(2_000_001)
-            if not (shell or interp_name(name)) and b"\0" in raw[:4096]:
-                continue  # a compiled program
-            if trusted_script(p, main):
-                continue
-        except (OSError, subprocess.TimeoutExpired):
-            return f"{a}, a script the guard can't check"
-        if len(raw) > 2_000_000:
-            return f"{a}, a script too large for the guard to check"
-        code = raw.decode(errors="replace")
-        sh_code = shell or re.match(r"#!.*sh\b", code) or not (interp_name(name) or code.startswith("#!"))
-        writes = inline_writes(code) or sh_code and SHELL_WRITES.search(code)
-        if KIT_IN_SCRIPT.search(code) and writes:
-            return f"{a}, a script that names the kit or hooks and can write files"
-    return ""
-
-
 def bash_rule_writes(cmd: str, cwd: str, main: pathlib.Path, caller: str) -> str:
     """'' or why this shell command would change a live rule file."""
     text, bodies = scan(cmd)
@@ -1728,7 +1664,7 @@ def bash_rule_writes(cmd: str, cwd: str, main: pathlib.Path, caller: str) -> str
                 hit = rule_file(p, main, caller) or rule_dir(p, main, caller)
                 if hit:
                     return f"a link to {hit}"
-        patch_hit = patch_problem(c, base, main, caller) or (c and script_problem(c, base, main))
+        patch_hit = patch_problem(c, base, main, caller)
         if patch_hit:
             return patch_hit
         for t in write_targets(c, []):

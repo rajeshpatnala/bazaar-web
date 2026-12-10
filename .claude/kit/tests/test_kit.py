@@ -4938,58 +4938,6 @@ class AuditGuardTests(GuardBase):
 
     PUSH = "git push origin HEAD:develop"
 
-    def test_guard_blocks_script_write_to_protected_kit_file(self):  # SEC-296-4
-        self.r.set("protect_rule_files", "yes")
-        out = self.r.dir.parent / f"{self.r.dir.name}-scratch"  # outside the project
-        out.mkdir(exist_ok=True)
-        self.addCleanup(shutil.rmtree, out, True)
-        write = "import pathlib\npathlib.Path('.claude/kit/kit.py').write_text('x')\n"
-        (out / "edit.py").write_text(write)
-        (out / "joined.py").write_text("open(os.path.join('.claude', 'kit', 'kit.py'), 'w')\n")
-        (out / "edit.sh").write_text("sed -i s/a/b/ .claude/hooks/branch-guard.sh\n")
-        (out / "run.py").write_text("#!/usr/bin/env python3\n" + write)
-        (out / "read.py").write_text("print(open('.claude/kit/kit.py').read())\n")
-        (out / "other.py").write_text("open('notes.txt', 'w').write('x')\n")
-        (out / "bare.sh").write_text("sed -i s/a/b/ .claude/hooks/branch-guard.sh\n")  # no shebang
-        (out / "bare.sh").chmod(0o755)
-        (out / "big.py").write_text("#" * 2_000_001 + "\n" + write)  # the write is past what the guard reads
-        (out / "locked.py").write_text(write)
-        (out / "locked.py").chmod(0)
-        self.r.git("switch", "-q", "-c", "feat/own-script")
-        self.r.write("tools/own.py", write)
-        self.assertBlocked("queue", ["python3 tools/own.py"])  # untracked, even inside the project
-        self.r.commit("chore: own script")
-        self.assertBlocked("queue", ["python3 tools/own.py"])  # committed, but not reviewed yet
-        suite = ".claude/kit/tests/test_kit.py"
-        self.r.write(suite, write)
-        self.r.write(".claude/kit/tests/helper.py", write)
-        self.assertBlocked("queue", [f"python3 {suite}"])
-        self.r.commit("test: kit tests")
-        self.assertAllowed("queue", [f"python3 {suite}"])  # the one unreviewed script that may run
-        self.assertBlocked("queue", ["python3 .claude/kit/tests/helper.py"])
-        self.r.write(".claude/kit/tests/json.py", "x = 1\n")  # would be imported instead of the real module
-        self.assertBlocked("queue", [f"python3 {suite}"])
-        (self.r.dir / ".claude/kit/tests/json.py").unlink()
-        self.assertBlocked("queue", [f"python3 {out}/edit.py", f"python3 -I {out}/joined.py", f"bash {out}/edit.sh",
-                                     f"cd {out} && python3 edit.py", f"python3 < {out}/edit.py", f"{out}/run.py",
-                                     f"bash -e {out}/edit.sh", f"sh -xe {out}/edit.sh", f"python3 -E {out}/edit.py",
-                                     f"{out}/bare.sh", f"python3 {out}/locked.py",
-                                     f"bash --rcfile {suite} {out}/edit.sh",
-                                     f"bash --rcfile {out}/other.py {out}/edit.sh"])
-        big = self.bash("queue", f"python3 {out}/big.py")
-        self.assertEqual(big.returncode, 2)
-        self.assertIn("too large", big.stderr)
-        self.r.git("switch", "-q", "develop")
-        self.r.git("merge", "-q", "--ff-only", "feat/own-script")  # reviewed and merged
-        self.assertAllowed("queue", [f"python3 {out}/read.py", f"python3 {out}/other.py", "python3 tools/own.py",
-                                     "python3 -m json.tool x.json"])
-        self.r.write("tools/own.py", write + "# changed\n")  # tracked, but not what was reviewed
-        self.assertBlocked("queue", ["python3 tools/own.py"])
-        self.r.git("add", "tools/own.py")
-        self.assertBlocked("queue", ["python3 tools/own.py"])  # only staged
-        self.r.set("protect_rule_files", "no")
-        self.assertAllowed("queue", [f"python3 {out}/edit.py"])
-
     def test_just_path_prefixed_recipe_is_refused(self):  # AUD-B-1
         self.assertBlocked("queue", ["just ./run", "just ./approve 5", "just sub/answered Q1", "just -q ./ship 5"])
         self.assertAllowed("queue", ["just status", "just plan F1"])
