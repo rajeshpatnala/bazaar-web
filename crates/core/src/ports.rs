@@ -512,10 +512,10 @@ pub enum TokenError {
 
 /// Where the broker access token lives between runs (see ADR 0002).
 ///
-/// `load` returns the token even if expired (the caller checks `is_valid_at` with the `Clock`).
+/// `load` returns a token only while it is unexpired by the implementation's `Clock`.
 /// Implementations write atomically with owner-only permissions and never log the value.
 pub trait TokenStore: Send + Sync {
-    /// The stored token, `None` if none was saved.
+    /// The stored token; `None` if none was saved or it has expired.
     fn load(
         &self,
     ) -> impl Future<Output = Result<Option<crate::secret::AccessToken>, TokenError>> + Send;

@@ -1,4 +1,4 @@
-//! Secret files (ADR 0002): the Kite API credentials.
+//! Secret files (ADR 0002): the Kite API credentials and the file token store.
 //!
 //! The caller passes the secrets directory. Nothing here logs or returns file contents, and every
 //! doubt is a refusal. Permission checks are Unix only; on other targets every call is refused.
@@ -10,6 +10,7 @@ use thiserror::Error;
 
 #[path = "token_store.rs"]
 mod token;
+pub use token::{FileTokenStore, TEMP_FILE};
 
 const KEY_FILE: &str = "kite_api_key";
 const SECRET_FILE: &str = "kite_api_secret";
