@@ -1132,7 +1132,7 @@ pub(crate) mod tests {
             wrote.unwrap();
             match read.unwrap() {
                 AllSessions::Lines { lines, .. } => assert_eq!(lines.len(), bound),
-                over => assert_eq!(over, AllSessions::OverBound { session: 1 }),
+                AllSessions::OverBound { session } => assert_eq!(session, 1),
             }
         }
     }

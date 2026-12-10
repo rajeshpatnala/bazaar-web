@@ -102,8 +102,9 @@ pub struct SquareOff {
     at: NaiveTime,
     done_on: Option<NaiveDate>,
     last_seen: Option<NaiveDate>,
-    /// An MIS position was open on the first call of a new IST date and none was flat since.
-    carried: bool,
+    /// `WorkingBook::mis_flats` when an MIS position was open at the first call of a new IST
+    /// date; cleared once the MIS book was flat (seen by a call or by a fill in between).
+    carried: Option<u64>,
 }
 
 impl SquareOff {
@@ -113,7 +114,7 @@ impl SquareOff {
             at: at.0,
             done_on: None,
             last_seen: None,
-            carried: false,
+            carried: None,
         }
     }
 
@@ -126,10 +127,12 @@ impl SquareOff {
         self.last_seen = Some(today);
         let due = now.time() >= self.at && self.done_on != Some(today);
         let open = !book.open_positions(Product::Mis).is_empty();
-        self.carried = open && (self.carried || new_day);
+        let flats = book.mis_flats();
+        let kept = self.carried.is_some_and(|n| n == flats);
+        self.carried = (open && (kept || new_day)).then_some(flats);
         if !due && !new_day {
             return SquareOffRun {
-                overdue: self.carried,
+                overdue: self.carried.is_some(),
                 ..SquareOffRun::default()
             };
         }
@@ -142,7 +145,7 @@ impl SquareOff {
                 .filter(|o| is_working_mis(o))
                 .map(|o| o.id)
                 .collect(),
-            overdue: self.carried,
+            overdue: self.carried.is_some(),
             ..SquareOffRun::default()
         };
         book.orders.retain(|o| !is_working_mis(o));
@@ -239,7 +242,8 @@ mod tests {
     }
 
     /// AC-54: an MIS position open at the first call of a new IST date is overdue on every run
-    /// (queued, due, partly filled, a later date) until flat; a lot of today or CNC never is.
+    /// (queued, due, partly filled, a later date) until flat, also flat between two calls; a
+    /// lot of today or CNC never is.
     #[test]
     fn carried_mis_stays_overdue_until_flat() {
         let mut b = WorkingBook::default();
@@ -298,6 +302,13 @@ mod tests {
         assert_eq!(so.on_clock(day(2, 8, 10), &mut b), SquareOffRun::default());
         let run = so.on_clock(day(2, 13, 30), &mut b);
         assert_eq!((run.queued.len(), run.overdue), (1, false), "opened today");
+        assert!(so.on_clock(day(3, 8, 0), &mut b).overdue, "carried again");
+        fill(&mut b, Side::Sell, 1, Product::Mis, true);
+        fill(&mut b, Side::Buy, 1, Product::Mis, true);
+        assert!(
+            !so.on_clock(day(3, 8, 5), &mut b).overdue,
+            "flat between calls"
+        );
     }
 
     #[test]
