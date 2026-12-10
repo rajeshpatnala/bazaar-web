@@ -4960,15 +4960,21 @@ class AuditGuardTests(GuardBase):
         self.assertBlocked("queue", ["python3 tools/own.py"])  # untracked, even inside the project
         self.r.commit("chore: own script")
         self.assertBlocked("queue", ["python3 tools/own.py"])  # committed, but not reviewed yet
-        self.r.write(".claude/kit/tests/test_own.py", write)
-        self.assertBlocked("queue", ["python3 .claude/kit/tests/test_own.py"])
-        self.r.commit("test: own kit test")
-        self.assertAllowed("queue", ["python3 .claude/kit/tests/test_own.py"])
+        suite = ".claude/kit/tests/test_kit.py"
+        self.r.write(suite, write)
+        self.r.write(".claude/kit/tests/helper.py", write)
+        self.assertBlocked("queue", [f"python3 {suite}"])
+        self.r.commit("test: kit tests")
+        self.assertAllowed("queue", [f"python3 {suite}"])  # the one unreviewed script that may run
+        self.assertBlocked("queue", ["python3 .claude/kit/tests/helper.py"])
+        self.r.write(".claude/kit/tests/json.py", "x = 1\n")  # would be imported instead of the real module
+        self.assertBlocked("queue", [f"python3 {suite}"])
+        (self.r.dir / ".claude/kit/tests/json.py").unlink()
         self.assertBlocked("queue", [f"python3 {out}/edit.py", f"python3 -I {out}/joined.py", f"bash {out}/edit.sh",
                                      f"cd {out} && python3 edit.py", f"python3 < {out}/edit.py", f"{out}/run.py",
                                      f"bash -e {out}/edit.sh", f"sh -xe {out}/edit.sh", f"python3 -E {out}/edit.py",
                                      f"{out}/bare.sh", f"python3 {out}/locked.py",
-                                     f"bash --rcfile .claude/kit/tests/test_own.py {out}/edit.sh",
+                                     f"bash --rcfile {suite} {out}/edit.sh",
                                      f"bash --rcfile {out}/other.py {out}/edit.sh"])
         big = self.bash("queue", f"python3 {out}/big.py")
         self.assertEqual(big.returncode, 2)
@@ -5347,6 +5353,7 @@ class AuditOwnerProofTests(GuardBase):
                              (opened + "1 but wait", "1"),  # not the whole typed text
                              (opened, "The user opened notes.md"),  # nothing typed at all
                              ("<ide_selection></ide_selection>yes<ide_selection></ide_selection>no", "yes"),
+                             ("<ide_selection>a</ide_selection>yes</ide_selection>", "yes</ide_selection>"),  # leftover tag
                              ("<other>x</other>1", "1"),  # only the editor's own blocks are skipped
                              ("1<ide_selection>x</ide_selection>", "1")):  # and only in front
             self.hook_say(typed)

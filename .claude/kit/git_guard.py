@@ -1602,8 +1602,9 @@ SHELL_WRITES = re.compile(r">|\b(cp|mv|tee|rm|ln|patch|install|truncate|dd)\b|\b
 
 
 def trusted_script(p: pathlib.Path, main: pathlib.Path) -> bool:
-    """A project file exactly as the shared branch has it (so it was reviewed). The kit's own tests also count once
-    committed on a work branch: a kit change has to run them before its review."""
+    """A project file exactly as the shared branch has it (so it was reviewed). One exception, because a kit change has
+    to run its tests before its review: the kit's test file, committed, with nothing else changed or added beside it
+    (a file there could be imported in its place)."""
     if not p.as_posix().lower().startswith(os.path.realpath(main).lower() + "/"):
         return False
     git = lambda *args: subprocess.run(["git", *args], cwd=p.parent, capture_output=True, text=True, timeout=10)
@@ -1611,7 +1612,8 @@ def trusted_script(p: pathlib.Path, main: pathlib.Path) -> bool:
     if disk.returncode != 0:
         return False
     shared = protected_names(main)[0]
-    refs = [f"origin/{shared}", shared] + (["HEAD"] if "/.claude/kit/tests/" in p.as_posix() else [])
+    suite = p.as_posix().endswith("/.claude/kit/tests/test_kit.py") and not git("status", "--porcelain", "--", ".").stdout
+    refs = [f"origin/{shared}", shared] + (["HEAD"] if suite else [])
     return any(git("rev-parse", "--verify", "-q", f"{ref}:./{p.name}").stdout == disk.stdout for ref in refs)
 
 
