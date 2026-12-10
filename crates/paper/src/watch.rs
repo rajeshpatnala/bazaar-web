@@ -15,9 +15,9 @@ use crate::executor::{ClockOutcome, TickOutcome};
 #[derive(Debug, Default)]
 pub struct SquareOffWatch {
     blocked: HashSet<IntentId>,
-    /// The last clock call could not queue a square-off for some symbol, or an MIS position
-    /// carried over from an earlier IST date is still open.
-    queue_failed: bool,
+    /// Clock alarm from the last clock call: a symbol that could not be queued, or an MIS
+    /// position carried over from an earlier IST date.
+    clock_alarm: bool,
 }
 
 impl SquareOffWatch {
@@ -33,13 +33,14 @@ impl SquareOffWatch {
 
     /// Apply one clock call's outcome (the run is repeated until nothing fails).
     pub fn on_clock(&mut self, out: &ClockOutcome) {
-        self.queue_failed = !out.square_off.failed.is_empty() || out.square_off.overdue;
+        self.clock_alarm = !out.square_off.failed.is_empty() || out.square_off.overdue;
     }
 
-    /// Number of square-offs still outstanding (blocked orders plus a failed queueing).
+    /// Number of square-offs still outstanding: blocked orders plus a clock alarm: a symbol that
+    /// could not be queued, or an MIS position carried over from an earlier IST date.
     #[must_use]
     pub fn outstanding(&self) -> usize {
-        self.blocked.len() + usize::from(self.queue_failed)
+        self.blocked.len() + usize::from(self.clock_alarm)
     }
 }
 

@@ -34,7 +34,8 @@ pub const ALARM_SQUARE_OFF: &str = "square_off_blocked";
 const ALARM_AUDIT_ANCHOR: &str = "audit_anchor_lag";
 const ANCHOR_TEXT: &str = "History checkpoint is out of date: the latest activity history is not \
 protected yet. The app retries; if this stays, check free disk space and data folder permissions.";
-const ALARM_TEXT: &str = "MIS square-off blocked; a position stays open until it fills";
+const ALARM_TEXT: &str = "MIS square-off not done: an intraday position is still open (blocked, \
+not queued yet, or carried from an earlier day) until it fills";
 /// While an alarm is up, the driver's own error log repeats every this many passes.
 const LOG_EVERY: u32 = 30;
 /// Bound on the last pass after cancel (RISK-142-6): a hung store cannot hang shutdown.
