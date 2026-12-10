@@ -1601,16 +1601,27 @@ KIT_IN_SCRIPT = re.compile(r"\.claude[/\\\"' ,]+(kit|hooks)\b|\b(kit|git_guard|t
 SHELL_WRITES = re.compile(r">|\b(cp|mv|tee|rm|ln|patch|install|truncate|dd)\b|\b(sed|perl)\s+-\w*i")
 
 
+def committed_unchanged(p: pathlib.Path, main: pathlib.Path) -> bool:
+    """A file inside the project that git has in HEAD exactly as it is on disk."""
+    if not p.as_posix().lower().startswith(os.path.realpath(main).lower() + "/"):
+        return False
+    git = lambda *args: subprocess.run(["git", *args], cwd=p.parent, capture_output=True, text=True, timeout=10)
+    head, disk = git("rev-parse", "--verify", "-q", f"HEAD:./{p.name}"), git("hash-object", "--", p.name)
+    return head.returncode == 0 and disk.returncode == 0 and head.stdout == disk.stdout
+
+
 def script_problem(c: Cmd, base: str, main: pathlib.Path) -> str:
-    """'' or why the script file this command runs is refused: it isn't one of the project's tracked files, it names
-    the kit or the hooks, and it can write files - the same rule inline code gets (SEC-296-4). Only the script's own
-    text is read: a path it puts together at run time, or a script made by the same command, is not seen."""
+    """'' or why the script file this command runs is refused: it isn't a committed, unchanged file of the project, it
+    names the kit or the hooks, and it can write files - the same rule inline code gets (SEC-296-4). Only the script's
+    own text is read: a path it puts together at run time, or a script made by the same command, is not seen."""
     name = os.path.basename(c[0]) if c else ""
     shell = name in SHELLS or name in ("source", ".")
     if shell or interp_name(name):
+        python = name.lower().startswith(("python", "pypy"))
+        inline = r"^-[A-Za-z]*c$" if shell or python else r"^-[A-Za-z]*[eEp]$"  # `bash -e x.sh` still runs x.sh
         args = []
         for a in c[1:]:
-            if a == "-m" or re.match(r"^-[A-Za-z]*[ce]$", a):
+            if python and a == "-m" or re.match(inline, a):
                 break  # a module or inline code, judged elsewhere
             if not a.startswith("-"):
                 args.append(a)
@@ -1623,17 +1634,19 @@ def script_problem(c: Cmd, base: str, main: pathlib.Path) -> str:
             continue
         p = resolve(k, base)
         try:
-            if not p.is_file() or p.stat().st_size > 2_000_000:
+            if not p.is_file():
                 continue
-            code = p.read_text(errors="replace")
-        except OSError:
-            return f"{a}, a script the guard can't read"
-        if not (shell or interp_name(name) or code.startswith("#!")):
-            return ""
-        if p.as_posix().lower().startswith(os.path.realpath(main).lower() + "/") and subprocess.run(
-                ["git", "ls-files", "--error-unmatch", p.name], cwd=p.parent, capture_output=True,
-                timeout=10).returncode == 0:
-            return ""  # the project's own script: reviewed with the diff
+            with p.open("rb") as fh:
+                raw = fh.read(2_000_001)
+            if not (shell or interp_name(name) or raw.startswith(b"#!")):
+                return ""  # a compiled program
+            if len(raw) > 2_000_000 and not committed_unchanged(p, main):
+                return f"{a}, a script too large for the guard to check"
+            if committed_unchanged(p, main):
+                return ""  # the project's own script: reviewed with the diff
+        except (OSError, subprocess.TimeoutExpired):
+            return f"{a}, a script the guard can't check"
+        code = raw.decode(errors="replace")
         writes = inline_writes(code) or (shell or re.match(r"#!.*sh\b", code)) and SHELL_WRITES.search(code)
         return f"{a}, a script that names the kit or hooks and can write files" if \
             KIT_IN_SCRIPT.search(code) and writes else ""

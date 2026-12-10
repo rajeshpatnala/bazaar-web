@@ -4953,10 +4953,19 @@ class AuditGuardTests(GuardBase):
         self.r.write("tools/own.py", write)
         self.assertBlocked("queue", [f"python3 tools/own.py"])  # untracked, even inside the project
         self.r.commit("chore: own script")
+        (out / "big.py").write_text(write + "#" * 2_000_001)
+        (out / "locked.py").write_text(write)
+        (out / "locked.py").chmod(0)
         self.assertBlocked("queue", [f"python3 {out}/edit.py", f"python3 -I {out}/joined.py", f"bash {out}/edit.sh",
-                                     f"cd {out} && python3 edit.py", f"python3 < {out}/edit.py", f"{out}/run.py"])
+                                     f"cd {out} && python3 edit.py", f"python3 < {out}/edit.py", f"{out}/run.py",
+                                     f"bash -e {out}/edit.sh", f"sh -xe {out}/edit.sh", f"python3 -E {out}/edit.py",
+                                     f"python3 {out}/big.py", f"python3 {out}/locked.py"])
         self.assertAllowed("queue", [f"python3 {out}/read.py", f"python3 {out}/other.py", "python3 tools/own.py",
                                      "python3 -m json.tool x.json"])
+        self.r.write("tools/own.py", write + "# changed\n")  # tracked, but not what was committed
+        self.assertBlocked("queue", ["python3 tools/own.py"])
+        self.r.git("add", "tools/own.py")
+        self.assertBlocked("queue", ["python3 tools/own.py"])  # only staged
         self.r.set("protect_rule_files", "no")
         self.assertAllowed("queue", [f"python3 {out}/edit.py"])
 
@@ -5714,6 +5723,12 @@ class AuditGateTests(GuardBase):
                 ((_, ok, why),) = k.early_checks(final)
                 self.assertFalse(ok)
                 self.assertIn(r1, why)
+        self.stack_branch("fix/kit-twin", "develop")  # the same name under another type is not a revision
+        self.r.git("switch", "-q", "-c", "feat/kit-twin", "fix/kit-twin")
+        self.r.write("src/twin2.rs", "pub fn t() {}\n")
+        self.r.commit("feat: twin")
+        self.r.git("switch", "-q", "develop")
+        self.assert_refused_without_pr_lookup(k, "feat/kit-twin", "fix/kit-twin")
         self.r.git("config", f"branch.{r1}.kitAfter", "feat/F1-other")
         with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
             ((_, ok, why),) = k.early_checks(final)
@@ -5723,7 +5738,7 @@ class AuditGateTests(GuardBase):
         k = self.in_process_kit()
         for under, top in (("feat/F1-notes", "feat/F1-s3-uses-notes"),  # the branch underneath has none
                            ("feat/F1-s4-base", "feat/F1-wrap"),  # the branch being merged has none
-                           ("feat/F1-first", "feat/F1-second")):  # neither has one: only `sid and` refuses
+                           ("feat/F1-first", "feat/F1-second")):  # neither has one: the names differ
             with self.subTest(top):
                 self.stack_branch(under, "develop")
                 self.stack_branch(top, under)
