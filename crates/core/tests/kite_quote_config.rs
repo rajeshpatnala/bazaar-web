@@ -23,7 +23,7 @@ fn with_line(line: &str) -> String {
 fn ac81_shipped_quote_rate_loads_and_is_listed_unverified() {
     let config = parse_str::<DataConfig>(SHIPPED).unwrap();
     assert!(config.unverified.iter().any(|k| k == "kite.quote_per_sec"));
-    assert!(!config.source.trim().is_empty());
+    assert_ne!(config.source.trim(), "");
     assert!(config.verified_on.is_some());
     let kite = config.kite().unwrap();
     assert!(kite.quote_per_sec >= 1 && kite.quote_per_sec <= kite.default_per_sec);

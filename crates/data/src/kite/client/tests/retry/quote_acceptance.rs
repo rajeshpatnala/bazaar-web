@@ -255,7 +255,7 @@ async fn full_quote_lane_does_not_block_bulk_calls_ac82() {
 
 #[tokio::test]
 async fn quote_wait_past_request_timeout_is_unknown_and_never_sent_ac82() {
-    within_30s(async {
+    Box::pin(within_30s(async {
         let server = serve_quote(full()).await;
         let config = KiteSection {
             quote_per_sec: 1,
@@ -280,7 +280,7 @@ async fn quote_wait_past_request_timeout_is_unknown_and_never_sent_ac82() {
         assert!(took < Duration::from_millis(2500), "{took:?}");
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(hits(&server).await <= 2, "a given-up read was sent later");
-    })
+    }))
     .await;
 }
 
@@ -557,7 +557,7 @@ async fn quote_no_symbols_sends_nothing_ac85() {
     within_30s(async {
         let server = serve_quote(full()).await;
         let got = quotes_of(&quote_cfg(&server.uri())).quotes(&[]).await;
-        assert!(got.is_empty());
+        assert_eq!(got.len(), 0);
         assert_eq!(hits(&server).await, 0);
     })
     .await;
