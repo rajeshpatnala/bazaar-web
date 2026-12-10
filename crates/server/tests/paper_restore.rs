@@ -422,6 +422,8 @@ fn restore_seed_is_startup_only_and_not_additive_ac11_ac24() {
     );
     let runtime = production(include_str!("../src/runtime.rs"));
     let build = &runtime[runtime.find("async fn build<").expect("build()")..];
+    // Its body only: the `#[cfg(test)]` on the test module below it is not a skip flag.
+    let build = &build[..build.find("\n}\n").expect("end of build()")];
     assert!(
         build.contains("seed_positions("),
         "the seed call is not in build()"
@@ -629,7 +631,7 @@ fn const_assertions(source: &str) -> Vec<&str> {
         .map(|(start, _)| {
             let mut depth = 0_i32;
             let end = source[start..]
-                .find(|c| {
+                .find(|c: char| {
                     match c {
                         '(' | '{' | '[' => depth += 1,
                         ')' | '}' | ']' => depth -= 1,
