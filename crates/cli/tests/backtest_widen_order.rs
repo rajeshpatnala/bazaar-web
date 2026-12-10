@@ -50,7 +50,11 @@ async fn widening_uses_the_earliest_row_whatever_the_repo_order() {
     // (rows, the earliest date, its lot): inside the range, and both after `to`.
     let cases = [
         ([(days[3], 5), (days[8], 7)], days[3], 5),
-        ([(date(2026, 12, 28), 3), (date(2027, 1, 4), 50)], date(2026, 12, 28), 3),
+        (
+            [(date(2026, 12, 28), 3), (date(2027, 1, 4), 50)],
+            date(2026, 12, 28),
+            3,
+        ),
     ];
     for (rows, earliest, want) in cases {
         let mut w = World::one();
