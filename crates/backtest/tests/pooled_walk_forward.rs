@@ -19,7 +19,8 @@ use bazaar_backtest::types::{
     Product, Trade,
 };
 use bazaar_backtest::walkforward::pooled::{
-    PooledMember, PooledResult, pooled_walk_forward, pooled_walk_forward_gated,
+    MissingBars, PooledInstrument, PooledWalkForwardResult, walk_forward_pooled,
+    walk_forward_pooled_gated,
 };
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, split, walk_forward};
 use bazaar_core::candle::{Candle, Interval};
@@ -101,13 +102,20 @@ fn date_of(c: &Candle) -> NaiveDate {
     c.close_time().with_timezone(&Kolkata).date_naive()
 }
 
-fn member<'a>(token: u32, symbol: &'a str, bars: &'a [Candle]) -> PooledMember<'a> {
-    PooledMember {
-        instrument_token: token,
-        symbol,
+fn member(token: u32, bars: &[Candle]) -> PooledInstrument<'_> {
+    PooledInstrument {
+        token,
         sector: "IT",
         bars,
     }
+}
+
+/// The expected missing list from `(fold, token)` pairs, in that order.
+fn missing(pairs: &[(usize, u32)]) -> Vec<MissingBars> {
+    pairs
+        .iter()
+        .map(|&(fold, token)| MissingBars { token, fold })
+        .collect()
 }
 
 fn fill(token: u32, side: LegSide, kind: FillKind, at: DateTime<Tz>) -> Fill {
@@ -206,7 +214,7 @@ fn params<'a>(ch: &'a ChargesConfig, sets: &'a [ParamSet]) -> WfParams<'a> {
 
 /// Run the pooled walk-forward with `n_sets` parameter sets over `members`.
 fn run_pooled(
-    members: &[PooledMember<'_>],
+    members: &[PooledInstrument<'_>],
     n_sets: usize,
     run: &mut dyn FnMut(
         usize,
@@ -215,9 +223,9 @@ fn run_pooled(
         &WindowBars<'_>,
         Option<EvidenceInputs>,
     ) -> Result<RunOutput, BacktestError>,
-) -> Result<PooledResult, BacktestError> {
+) -> Result<PooledWalkForwardResult, BacktestError> {
     let (ch, ps) = (charges(), sets(n_sets));
-    pooled_walk_forward(&cfg(), members, &params(&ch, &ps), run)
+    walk_forward_pooled(&cfg(), members, &params(&ch, &ps), run)
 }
 
 /// Index of the fold whose OOS window ends on the slice's last bar.
@@ -238,11 +246,7 @@ fn pooled_ac23_shares_one_fold_calendar_pools_oos_and_counts_distinct_sets() {
         .filter(|c| date_of(c) >= day(2024, 7, 1))
         .collect();
     let third = bars("99.5");
-    let members = [
-        member(1, "LATE", &late),
-        member(2, "AAA", &full),
-        member(3, "BBB", &third),
-    ];
+    let members = [member(1, &late), member(2, &full), member(3, &third)];
     // Four declared sets, three distinct.
     let mut declared = sets(3);
     declared.push(declared[1].clone());
@@ -271,7 +275,7 @@ fn pooled_ac23_shares_one_fold_calendar_pools_oos_and_counts_distinct_sets() {
         ))
     };
     let (ch, cfg) = (charges(), cfg());
-    let r = pooled_walk_forward(&cfg, &members, &params(&ch, &declared), &mut run).unwrap();
+    let r = walk_forward_pooled(&cfg, &members, &params(&ch, &declared), &mut run).unwrap();
 
     let expected: BTreeSet<_> = is_windows()
         .iter()
@@ -279,48 +283,44 @@ fn pooled_ac23_shares_one_fold_calendar_pools_oos_and_counts_distinct_sets() {
         .chain(oos_windows().iter().map(|w| (true, w.0, w.1)))
         .collect();
     assert_eq!(full_calls.into_inner(), expected, "one shared calendar");
-    assert_eq!(r.walk_forward.folds.len(), 5);
+    assert_eq!(r.folds.len(), 5);
     // Distinct sets (3), not the declared 4 and not times the 3 instruments.
-    assert_eq!(r.walk_forward.trials, cfg.trials.total_trials(3));
-    assert_eq!(r.walk_forward.param_sets, sets(3));
+    assert_eq!(r.trials, cfg.trials.total_trials(3));
+    assert_eq!(r.param_sets, sets(3));
     // One choice per fold, used by every instrument's OOS run.
     for (fold, _, cand) in oos_calls.into_inner() {
-        assert_eq!(cand, r.walk_forward.folds[fold].chosen);
+        assert_eq!(cand, r.folds[fold].chosen);
         assert_eq!(cand, 1);
     }
     // Every OOS trade of every instrument is pooled.
     let handed_out = handed_out.into_inner();
     assert!(handed_out >= 20, "AAA and BBB alone make 20");
-    assert_eq!(r.walk_forward.pooled.trades, handed_out);
-    assert_eq!(r.walk_forward.oos_trades.len(), handed_out as usize);
+    assert_eq!(r.pooled.trades, handed_out);
+    assert_eq!(r.oos_trades.len(), handed_out as usize);
 }
 
 #[test]
 fn pooled_ac23_trial_penalty_is_for_distinct_sets_not_times_instruments() {
     let (a, b, c) = (bars("100"), bars("100.5"), bars("99.5"));
-    let members = [
-        member(1, "AAA", &a),
-        member(2, "BBB", &b),
-        member(3, "CCC", &c),
-    ];
+    let members = [member(1, &a), member(2, &b), member(3, &c)];
     // Profit factor 1.35: clears the one-trial bar (1.3), not the bar for 3 trials (1.4).
     let mut run = |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
         let at = s.last().unwrap().close_time().with_timezone(&Kolkata);
-        let token = members[m].instrument_token;
+        let token = members[m].token;
         Ok(out(vec![
             trade(token, at, "135", "1.35"),
             trade(token, at, "-100", "-1.0"),
         ]))
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
-    assert!(r.walk_forward.folds.iter().all(|f| !f.skipped_in_is));
-    assert_eq!(r.walk_forward.trials, cfg().trials.total_trials(1));
+    assert!(r.folds.iter().all(|f| !f.skipped_in_is));
+    assert_eq!(r.trials, cfg().trials.total_trials(1));
 }
 
 #[test]
 fn pooled_is_choice_uses_r_not_rupees() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let oos_candidates: RefCell<Vec<usize>> = RefCell::new(Vec::new());
     let mut run = |m: usize, w: Window, c: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
         if w == Window::OutOfSample {
@@ -348,7 +348,7 @@ fn pooled_is_choice_uses_r_not_rupees() {
         Ok(out(trades))
     };
     let r = run_pooled(&members, 3, &mut run).unwrap();
-    assert!(r.walk_forward.folds.iter().all(|f| f.chosen == 1));
+    assert!(r.folds.iter().all(|f| f.chosen == 1));
     assert!(oos_candidates.into_inner().iter().all(|&c| c == 1));
 }
 
@@ -357,11 +357,11 @@ fn pooled_ac23_is_choice_sums_r_across_instruments() {
     let (a, b) = (bars("100"), bars("100.5"));
     // AAA alone prefers set 0 (3 R vs 2 R); the pool prefers set 1 (4 R vs 3.5 R).
     for flipped in [false, true] {
-        let mut members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+        let mut members = [member(1, &a), member(2, &b)];
         if flipped {
             members.reverse();
         }
-        let tokens = [members[0].instrument_token, members[1].instrument_token];
+        let tokens = [members[0].token, members[1].token];
         let mut run =
             |m: usize, _: Window, c: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
                 let token = tokens[m];
@@ -374,12 +374,9 @@ fn pooled_ac23_is_choice_sums_r_across_instruments() {
                 Ok(winner_loser(token, s, net, r))
             };
         let r = run_pooled(&members, 2, &mut run).unwrap();
-        assert!(
-            r.walk_forward.folds.iter().all(|f| f.chosen == 1),
-            "flipped={flipped}"
-        );
+        assert!(r.folds.iter().all(|f| f.chosen == 1), "flipped={flipped}");
         // The IS metrics shown for the fold are the pooled ones: 2 trades from each instrument.
-        assert!(r.walk_forward.folds.iter().all(|f| f.is.trades == 4));
+        assert!(r.folds.iter().all(|f| f.is.trades == 4));
     }
 }
 
@@ -387,10 +384,10 @@ fn pooled_ac23_is_choice_sums_r_across_instruments() {
 /// (a list of `(net, r)` trades) for both instruments.
 fn choices(per_set: &[&[(&str, &str)]]) -> Vec<(usize, bool)> {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let mut run = |m: usize, _: Window, c: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
         let at = s.last().unwrap().close_time().with_timezone(&Kolkata);
-        let token = members[m].instrument_token;
+        let token = members[m].token;
         Ok(out(per_set[c]
             .iter()
             .map(|(net, r)| trade(token, at, net, r))
@@ -398,7 +395,6 @@ fn choices(per_set: &[&[(&str, &str)]]) -> Vec<(usize, bool)> {
     };
     run_pooled(&members, per_set.len(), &mut run)
         .unwrap()
-        .walk_forward
         .folds
         .iter()
         .map(|f| (f.chosen, f.skipped_in_is))
@@ -445,11 +441,7 @@ fn pooled_ac24_missing_bars_are_listed_and_never_padded() {
         .into_iter()
         .filter(|c| !(date_of(c).year() == 2024 && date_of(c).month() == 11))
         .collect();
-    let members = [
-        member(1, "LATE", &late),
-        member(2, "FULL", &full),
-        member(3, "HOLE", &holed),
-    ];
+    let members = [member(1, &late), member(2, &full), member(3, &holed)];
     let mut run = |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
         let own = members[m].bars;
         let given = s.with_history();
@@ -458,33 +450,28 @@ fn pooled_ac24_missing_bars_are_listed_and_never_padded() {
         assert!(
             own.windows(given.len()).any(|w| w == given),
             "{} was given bars it does not have",
-            members[m].symbol
+            members[m].token
         );
-        Ok(winner_loser(members[m].instrument_token, s, "50", "0.5"))
+        Ok(winner_loser(members[m].token, s, "50", "0.5"))
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
-    assert_eq!(r.walk_forward.folds.len(), 5);
+    assert_eq!(r.folds.len(), 5);
+    // LATE (token 1) in folds 0-2, HOLE (token 3) in folds 3 and 4.
     assert_eq!(
         r.missing,
-        vec![
-            vec!["LATE".to_owned()],
-            vec!["LATE".to_owned()],
-            vec!["LATE".to_owned()],
-            vec!["HOLE".to_owned()],
-            vec!["HOLE".to_owned()],
-        ]
+        missing(&[(0, 1), (1, 1), (2, 1), (3, 3), (4, 3)])
     );
 }
 
 #[test]
 fn pooled_ac24_nothing_is_listed_missing_when_every_member_has_every_bar() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let mut run = |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        Ok(winner_loser(members[m].instrument_token, s, "50", "0.5"))
+        Ok(winner_loser(members[m].token, s, "50", "0.5"))
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
-    assert_eq!(r.missing, vec![Vec::<String>::new(); 5]);
+    assert_eq!(r.missing, Vec::new());
 }
 
 #[test]
@@ -497,28 +484,25 @@ fn pooled_ac24_a_fold_window_no_member_has_counts_as_zero_and_lists_everyone() {
             .collect()
     };
     let (a, b) = (cut("100"), cut("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let mut run = |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
         assert!(!s.is_empty(), "no run for a window without bars");
-        Ok(winner_loser(members[m].instrument_token, s, "50", "0.5"))
+        Ok(winner_loser(members[m].token, s, "50", "0.5"))
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
-    assert_eq!(r.walk_forward.folds.len(), 5, "the fold is not dropped");
+    assert_eq!(r.folds.len(), 5, "the fold is not dropped");
+    assert_eq!(r.folds[3].oos.as_ref().map_or(0, |m| m.trades), 0);
+    let in_fold_3: Vec<&MissingBars> = r.missing.iter().filter(|x| x.fold == 3).collect();
     assert_eq!(
-        r.walk_forward.folds[3].oos.as_ref().map_or(0, |m| m.trades),
-        0
+        in_fold_3,
+        missing(&[(3, 1), (3, 2)]).iter().collect::<Vec<_>>()
     );
-    assert_eq!(r.missing[3], vec!["AAA".to_owned(), "BBB".to_owned()]);
 }
 
 #[test]
 fn pooled_run_fails_whole_on_instrument_error() {
     let (a, b, c) = (bars("100"), bars("100.5"), bars("99.5"));
-    let members = [
-        member(1, "AAA", &a),
-        member(2, "BBB", &b),
-        member(3, "CCC", &c),
-    ];
+    let members = [member(1, &a), member(2, &b), member(3, &c)];
     // Fold index 2, once in its in-sample run and once in its out-of-sample run.
     for (window, last) in [
         (Window::InSample, is_windows()[2].1),
@@ -529,18 +513,17 @@ fn pooled_run_fails_whole_on_instrument_error() {
                 if m == 2 && w == window && date_of(s.last().unwrap()) == last {
                     return Err(BacktestError::Invalid("engine boom".into()));
                 }
-                Ok(winner_loser(members[m].instrument_token, s, "50", "0.5"))
+                Ok(winner_loser(members[m].token, s, "50", "0.5"))
             };
         let err = run_pooled(&members, 1, &mut run).expect_err("no partial pooled result");
-        assert!(err.to_string().contains("CCC"), "{err}");
         match err {
-            BacktestError::PooledInstrument {
-                symbol,
+            BacktestError::PooledRun {
+                token,
                 fold,
+                window: failed,
                 source,
             } => {
-                assert_eq!(symbol, "CCC", "{window:?}");
-                assert_eq!(fold, 2, "{window:?}");
+                assert_eq!((token, fold, failed), (3, 2, window));
                 assert_eq!(*source, BacktestError::Invalid("engine boom".into()));
             }
             other => panic!("wrong error: {other:?}"),
@@ -584,13 +567,20 @@ fn pooled_one_instrument_matches_single() {
             evidence.borrow_mut().push((w, ev));
             Ok(result_for(w, cand, s))
         };
-    let members = [member(1, "AAA", &b)];
-    let pooled = pooled_walk_forward(&c, &members, &params(&ch, &ps), &mut pooled_run).unwrap();
+    let members = [member(1, &b)];
+    let pooled = walk_forward_pooled(&c, &members, &params(&ch, &ps), &mut pooled_run).unwrap();
 
     // The fixture really exercises a skipped fold and an empty OOS fold.
     assert!(single.folds[1].skipped_in_is);
     assert_eq!(single.folds[2].oos.as_ref().map(|m| m.trades), Some(0));
-    assert_eq!(pooled.walk_forward, single);
+    assert_eq!(pooled.folds, single.folds);
+    assert_eq!(pooled.oos_trades, single.oos_trades);
+    assert_eq!(pooled.pooled, single.pooled);
+    assert_eq!(pooled.assessment, single.assessment);
+    assert_eq!(pooled.vote, single.vote);
+    assert_eq!(pooled.trials, single.trials);
+    assert_eq!(pooled.param_sets, single.param_sets);
+    assert_eq!(pooled.missing, Vec::new());
     // IS runs get no gate evidence; OOS runs always do.
     assert!(
         evidence
@@ -603,14 +593,10 @@ fn pooled_one_instrument_matches_single() {
 #[test]
 fn pooled_totals_equal_instrument_sums() {
     let (a, b, c) = (bars("100"), bars("100.5"), bars("99.5"));
-    let members = [
-        member(1, "AAA", &a),
-        member(2, "BBB", &b),
-        member(3, "CCC", &c),
-    ];
+    let members = [member(1, &a), member(2, &b), member(3, &c)];
     let expected: RefCell<[(u32, Decimal); 5]> = RefCell::new([(0, Decimal::ZERO); 5]);
     let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        let token = members[m].instrument_token;
+        let token = members[m].token;
         if w == Window::InSample {
             // Fold 1 clears no in-sample bar, so it has no OOS run.
             if date_of(s.last().unwrap()) == is_windows()[1].1 {
@@ -641,12 +627,8 @@ fn pooled_totals_equal_instrument_sums() {
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
     let expected = expected.into_inner();
-    assert_eq!(
-        r.walk_forward.folds.len(),
-        5,
-        "empty and skipped folds are not dropped"
-    );
-    for (i, fold) in r.walk_forward.folds.iter().enumerate() {
+    assert_eq!(r.folds.len(), 5, "empty and skipped folds are not dropped");
+    for (i, fold) in r.folds.iter().enumerate() {
         let got = fold
             .oos
             .as_ref()
@@ -658,9 +640,9 @@ fn pooled_totals_equal_instrument_sums() {
     assert_eq!(expected[1], (0, Decimal::ZERO));
     assert_eq!(expected[2], (0, Decimal::ZERO));
     assert_eq!(expected[0].0, 6);
-    assert_eq!(r.walk_forward.pooled.trades, 18);
+    assert_eq!(r.pooled.trades, 18);
     assert_eq!(
-        r.walk_forward.pooled.net_pnl,
+        r.pooled.net_pnl,
         expected.iter().map(|e| e.1).sum::<Decimal>()
     );
 }
@@ -670,7 +652,7 @@ fn pooled_is_choice_ignores_oos_bars() {
     let (base_a, base_b) = (bars("100"), bars("100.5"));
     // Set 1 wins only if it can see a close above 150.
     let folds_with = |a: &[Candle], b: &[Candle]| -> Vec<(usize, Metrics)> {
-        let members = [member(1, "AAA", a), member(2, "BBB", b)];
+        let members = [member(1, a), member(2, b)];
         let mut run =
             |m: usize, _: Window, cand: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
                 let seen = s.with_history().iter().any(|x| x.close() > d("150"));
@@ -679,11 +661,10 @@ fn pooled_is_choice_ignores_oos_bars() {
                     (_, true) => ("305", "3.05"),
                     (_, false) => ("55", "0.55"),
                 };
-                Ok(winner_loser(members[m].instrument_token, s, net, r))
+                Ok(winner_loser(members[m].token, s, net, r))
             };
         run_pooled(&members, 2, &mut run)
             .unwrap()
-            .walk_forward
             .folds
             .iter()
             .map(|f| (f.chosen, f.is.clone()))
@@ -728,11 +709,7 @@ fn pooled_ac50_uneven_histories_never_see_past_their_window() {
         .into_iter()
         .filter(|x| !(date_of(x).year() == 2024 && date_of(x).month() == 3))
         .collect();
-    let members = [
-        member(1, "LATE", &late),
-        member(2, "FULL", &full),
-        member(3, "HOLE", &holed),
-    ];
+    let members = [member(1, &late), member(2, &full), member(3, &holed)];
     // The shared calendar is the full one; folds are cut by date, never by bar index.
     let folds = split(&full, &c).unwrap();
     assert!(folds.len() >= 3);
@@ -756,17 +733,17 @@ fn pooled_ac50_uneven_histories_never_see_past_their_window() {
                 want == given
             })
             .copied()
-            .unwrap_or_else(|| panic!("{}: not a fold window", members[m].symbol));
+            .unwrap_or_else(|| panic!("{}: not a fold window", members[m].token));
         // Warm-up is this member's own bars, all before the window.
         let history = &s.with_history()[..s.warmup()];
         let before: Vec<Candle> = own.iter().filter(|x| date_of(x) < from).cloned().collect();
         assert!(history.len() <= 20);
         assert_eq!(history, &before[before.len() - history.len()..]);
-        Ok(winner_loser(members[m].instrument_token, s, "50", "0.5"))
+        Ok(winner_loser(members[m].token, s, "50", "0.5"))
     };
     let (ch, ps) = (charges(), sets(1));
-    let r = pooled_walk_forward(&c, &members, &params(&ch, &ps), &mut run).unwrap();
-    assert_eq!(r.walk_forward.folds.len(), folds.len());
+    let r = walk_forward_pooled(&c, &members, &params(&ch, &ps), &mut run).unwrap();
+    assert_eq!(r.folds.len(), folds.len());
 }
 
 #[test]
@@ -774,16 +751,16 @@ fn per_instrument_table_sums_to_pooled() {
     let (a, b, c) = (bars("100"), bars("100.5"), bars("99.5"));
     // Given out of token order; NOBARS has no bar at all.
     let members = [
-        member(22, "BBB", &b),
-        member(33, "IDLE", &c),
-        member(11, "AAA", &a),
-        member(44, "NOBARS", &[]),
+        member(22, &b),
+        member(33, &c),
+        member(11, &a),
+        member(44, &[]),
     ];
     // (trades, net after charges, sum R) the closure handed out in OOS, per member.
     let expected: RefCell<[(u32, Decimal, Decimal); 4]> =
         RefCell::new([(0, Decimal::ZERO, Decimal::ZERO); 4]);
     let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        let token = members[m].instrument_token;
+        let token = members[m].token;
         let at = s.last().unwrap().close_time().with_timezone(&Kolkata);
         if w == Window::InSample {
             return Ok(winner_loser(token, s, "50", "0.5"));
@@ -811,35 +788,34 @@ fn per_instrument_table_sums_to_pooled() {
     // Known vector over 5 folds.
     assert_eq!(expected[2], (10, d("187.75"), d("1.5075")));
     assert_eq!(expected[0], (5, d("-61.75"), d("-0.6175")));
-    assert_eq!(r.instruments.len(), 4, "one row per member");
-    let order: Vec<u32> = r.instruments.iter().map(|x| x.instrument_token).collect();
+    assert_eq!(r.per_instrument.len(), 4, "one row per member");
+    let order: Vec<u32> = r.per_instrument.iter().map(|x| x.token).collect();
     assert_eq!(order, vec![11, 22, 33, 44]);
-    assert!(r.missing.iter().all(|f| f == &["NOBARS".to_owned()]));
+    // Token 44 has no bar at all: listed in every fold.
+    assert_eq!(
+        r.missing,
+        missing(&[(0, 44), (1, 44), (2, 44), (3, 44), (4, 44)])
+    );
     // The trades without an R multiple count as trades, not as R trades.
-    assert_eq!(r.walk_forward.pooled.trades, 15);
-    assert_eq!(r.walk_forward.pooled.r_trades, 10);
+    assert_eq!(r.pooled.trades, 15);
+    assert_eq!(r.pooled.r_trades, 10);
     for (m, want) in members.iter().zip(expected) {
         let row = r
-            .instruments
+            .per_instrument
             .iter()
-            .find(|row| row.instrument_token == m.instrument_token)
+            .find(|row| row.token == m.token)
             .expect("a row per member, zeros when no trades");
-        assert_eq!(row.symbol, m.symbol);
-        assert_eq!((row.trades, row.net_pnl, row.sum_r), want, "{}", m.symbol);
+        assert_eq!((row.trades, row.net_pnl, row.sum_r), want, "{}", m.token);
     }
-    let rows = &r.instruments;
-    assert_eq!(
-        rows.iter().map(|x| x.trades).sum::<u32>(),
-        r.walk_forward.pooled.trades
-    );
+    let rows = &r.per_instrument;
+    assert_eq!(rows.iter().map(|x| x.trades).sum::<u32>(), r.pooled.trades);
     assert_eq!(
         rows.iter().map(|x| x.net_pnl).sum::<Decimal>(),
-        r.walk_forward.pooled.net_pnl
+        r.pooled.net_pnl
     );
     assert_eq!(
         rows.iter().map(|x| x.sum_r).sum::<Decimal>(),
-        r.walk_forward
-            .oos_trades
+        r.oos_trades
             .iter()
             .filter_map(|t| t.r_multiple)
             .sum::<Decimal>()
@@ -849,19 +825,19 @@ fn per_instrument_table_sums_to_pooled() {
 #[test]
 fn pooled_ac66_rows_are_all_zero_when_no_fold_runs_out_of_sample() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     // Only losers in-sample, so no set clears the bar and nothing runs OOS.
     let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
         assert_eq!(w, Window::InSample);
         let at = s.last().unwrap().close_time().with_timezone(&Kolkata);
-        let token = members[m].instrument_token;
+        let token = members[m].token;
         Ok(out(vec![trade(token, at, "-10", "-0.1")]))
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
-    assert!(r.walk_forward.folds.iter().all(|f| f.skipped_in_is));
-    assert_eq!(r.walk_forward.folds.len(), 5);
-    assert_eq!(r.instruments.len(), 2);
-    for row in &r.instruments {
+    assert!(r.folds.iter().all(|f| f.skipped_in_is));
+    assert_eq!(r.folds.len(), 5);
+    assert_eq!(r.per_instrument.len(), 2);
+    for row in &r.per_instrument {
         assert_eq!(
             (row.trades, row.net_pnl, row.sum_r),
             (0, Decimal::ZERO, Decimal::ZERO)
@@ -873,9 +849,9 @@ fn pooled_ac66_rows_are_all_zero_when_no_fold_runs_out_of_sample() {
 #[test]
 fn distinct_entry_dates_counted_in_ist() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        let token = members[m].instrument_token;
+        let token = members[m].token;
         if w == Window::InSample {
             return Ok(winner_loser(token, s, "50", "0.5"));
         }
@@ -906,7 +882,7 @@ fn distinct_entry_dates_counted_in_ist() {
         }))
     };
     let r = run_pooled(&members, 1, &mut run).unwrap();
-    assert_eq!(r.walk_forward.pooled.trades, 4);
+    assert_eq!(r.pooled.trades, 4);
     // 7 May (both stocks, three trades) and 8 May. IS entry dates are not counted.
     assert_eq!(r.distinct_entry_dates, 2);
 }
@@ -922,10 +898,10 @@ fn pooled_ac66_result_does_not_depend_on_member_order() {
         .into_iter()
         .filter(|c| !(date_of(c).year() == 2024 && date_of(c).month() == 11))
         .collect();
-    let result = |members: &[PooledMember<'_>]| {
+    let result = |members: &[PooledInstrument<'_>]| {
         let mut run =
             |m: usize, _: Window, c: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-                let token = members[m].instrument_token;
+                let token = members[m].token;
                 let last = date_of(s.last().unwrap());
                 // Exit hour falls as the token rises, so token order is not exit order.
                 let at = ist(last, 15 - token, 0);
@@ -937,18 +913,13 @@ fn pooled_ac66_result_does_not_depend_on_member_order() {
             };
         run_pooled(members, 2, &mut run).unwrap()
     };
-    let mut members = [
-        member(1, "HOLE", &holed),
-        member(2, "FULL", &full),
-        member(3, "LATE", &late),
-    ];
+    let mut members = [member(1, &holed), member(2, &full), member(3, &late)];
     let forward = result(&members);
     members.reverse();
     let reversed = result(&members);
     assert_eq!(forward, reversed);
     // Pooled trades are in exit-time order, then token.
     let keys: Vec<_> = forward
-        .walk_forward
         .oos_trades
         .iter()
         .map(|t| (t.exit.bar_time, t.exit.leg.instrument_token))
@@ -964,39 +935,42 @@ fn pooled_ac23_refuses_a_bad_member_list_before_any_run() {
     unsorted.swap(10, 11);
     let mut repeated = bars("99.5");
     repeated.insert(10, repeated[10].clone());
-    let cases: [(Vec<PooledMember<'_>>, usize, &str); 5] = [
-        (Vec::new(), 1, "at least one instrument"),
+    let unsorted_error =
+        || BacktestError::Invalid("bars must be strictly increasing in time".into());
+    let cases: [(Vec<PooledInstrument<'_>>, usize, BacktestError); 5] = [
+        (Vec::new(), 1, BacktestError::PooledEmpty),
         (
-            // Same token under another symbol text: it would double the OOS trade count.
-            vec![member(1, "AAA", &a), member(1, "AAA-BE", &b)],
+            // The same token twice would double the OOS trade count.
+            vec![member(1, &a), member(1, &b)],
             1,
-            "duplicate instrument token 1",
-        ),
-        (vec![member(1, "AAA", &a)], 0, "at least one parameter set"),
-        (
-            vec![member(1, "AAA", &a), member(2, "BBB", &unsorted)],
-            1,
-            "BBB: bars must be strictly increasing in time",
+            BacktestError::PooledDuplicateInstrument { token: 1 },
         ),
         (
-            vec![member(1, "AAA", &a), member(2, "BBB", &repeated)],
+            vec![member(1, &a)],
+            0,
+            BacktestError::Invalid("at least one parameter set".into()),
+        ),
+        (
+            vec![member(1, &a), member(2, &unsorted)],
             1,
-            "BBB: bars must be strictly increasing in time",
+            unsorted_error(),
+        ),
+        (
+            vec![member(1, &a), member(2, &repeated)],
+            1,
+            unsorted_error(),
         ),
     ];
-    for (members, n_sets, reason) in cases {
+    for (members, n_sets, refusal) in cases {
         let mut run = |_: usize,
                        _: Window,
                        _: usize,
                        _: &WindowBars<'_>,
                        _: Option<EvidenceInputs>|
          -> Result<RunOutput, BacktestError> {
-            panic!("{reason}: nothing may run")
+            panic!("{refusal:?}: nothing may run")
         };
-        assert_eq!(
-            run_pooled(&members, n_sets, &mut run),
-            Err(BacktestError::Invalid(reason.into()))
-        );
+        assert_eq!(run_pooled(&members, n_sets, &mut run), Err(refusal));
     }
 }
 
@@ -1031,7 +1005,7 @@ fn costed(cost: &CostModel<'_>, mut o: RunOutput) -> RunOutput {
 #[test]
 fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let mut members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let mut members = [member(1, &a), member(2, &b)];
     members[1].sector = "ENERGY";
     let (ch, ps) = (charges(), sets(1));
     let p = approx_params(&ch, &ps);
@@ -1048,11 +1022,11 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
         };
         Ok(costed(
             &p.cost,
-            winner_loser(members[m].instrument_token, s, net.0, net.1),
+            winner_loser(members[m].token, s, net.0, net.1),
         ))
     };
-    let (r, _) = pooled_walk_forward_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
-    assert!(r.walk_forward.folds[1].skipped_in_is);
+    let (r, _) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
+    assert!(r.folds[1].skipped_in_is);
     let seen = seen.into_inner();
     // 5 IS runs and 4 OOS runs per member: the skipped fold runs OOS for nobody.
     assert_eq!(seen.iter().filter(|x| x.0 == Window::InSample).count(), 10);
@@ -1067,7 +1041,7 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
             continue;
         }
         let fold = oos_windows().iter().position(|x| x.1 == last).unwrap();
-        let is = &r.walk_forward.folds[fold].is;
+        let is = &r.folds[fold].is;
         // The pooled in-sample figures of the chosen set: 2 trades from each member.
         assert_eq!(is.r_trades, 4);
         assert_eq!(ev.oos_trades, Tri::Known(4));
@@ -1079,7 +1053,7 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
 #[test]
 fn pooled_ac48_gated_runner_refuses_another_cost_models_charges_naming_the_member() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let (ch, ps) = (charges(), sets(1));
     let p = approx_params(&ch, &ps);
     for (window, last) in [
@@ -1087,25 +1061,23 @@ fn pooled_ac48_gated_runner_refuses_another_cost_models_charges_naming_the_membe
         (Window::OutOfSample, oos_windows()[2].1),
     ] {
         let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
-            let mut o = costed(
-                &p.cost,
-                winner_loser(members[m].instrument_token, s, "50", "0.5"),
-            );
+            let mut o = costed(&p.cost, winner_loser(members[m].token, s, "50", "0.5"));
             if m == 1 && w == window && date_of(s.last().unwrap()) == last {
                 o.trades[0].exit.charges.stt += d("1");
             }
             Ok(o)
         };
-        let err = pooled_walk_forward_gated(&cfg(), &members, &p, &quiet, &mut run)
+        let err = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run)
             .map(|_| ())
             .expect_err("tampered charges");
         match err {
-            BacktestError::PooledInstrument {
-                symbol,
+            BacktestError::PooledRun {
+                token,
                 fold,
+                window: failed,
                 source,
             } => {
-                assert_eq!((symbol.as_str(), fold), ("BBB", 2), "{window:?}");
+                assert_eq!((token, fold, failed), (2, 2, window));
                 assert!(
                     source
                         .to_string()
@@ -1145,7 +1117,7 @@ fn dated_charges() -> ChargesConfig {
 #[test]
 fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
     let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, "AAA", &a), member(2, "BBB", &b)];
+    let members = [member(1, &a), member(2, &b)];
     let (ch, ps) = (dated_charges(), sets(1));
     let p = approx_params(&ch, &ps);
     // AAA only ever charges buy legs; only BBB's in-sample runs charge sell legs.
@@ -1164,7 +1136,7 @@ fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
         };
         Ok(costed(&p.cost, out(trades)))
     };
-    let (_, used) = pooled_walk_forward_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
+    let (_, used) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
     let legs = [LegSide::Buy, LegSide::Sell]
         .map(|side| fill(1, side, FillKind::Entry, ist(day(2024, 5, 7), 15, 30)).leg);
     assert_eq!(used, ChargesEvidence::from_legs(&p.cost, &legs).unwrap());
