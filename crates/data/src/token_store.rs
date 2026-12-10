@@ -12,7 +12,7 @@
 use super::{Rule, sys};
 
 /// Temp file of an atomic save; the name is fixed.
-pub const TEMP_FILE: &str = "kite_token.tmp";
+const TEMP_FILE: &str = "kite_token.tmp";
 const TOKEN_FILE: &str = "kite_token";
 
 /// A failed save: the first rule, and a second one when the temp file could not be removed.
