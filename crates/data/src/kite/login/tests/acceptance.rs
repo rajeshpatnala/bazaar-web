@@ -30,7 +30,6 @@ use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
 use reqwest::Url;
 use tokio::sync::Notify;
-
 mod guards;
 
 use crate::kite::client::{KiteClient, Scheme};

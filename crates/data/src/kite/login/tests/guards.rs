@@ -29,9 +29,13 @@ async fn a_busy_callback_still_uses_up_the_state() {
     let rig = rig().await;
     let state = rig.start();
     let step = rig.login.step.try_lock().unwrap(); // as `restore` or `logout` would
-    let busy = rig.complete(REQUEST_TOKEN, &state).await;
-    assert_eq!(busy, Some(LoginError::Busy));
+    assert_eq!(
+        rig.complete(REQUEST_TOKEN, &state).await,
+        Some(LoginError::Busy)
+    );
     drop(step);
-    let again = rig.complete(REQUEST_TOKEN, &state).await;
-    assert_eq!(again, Some(LoginError::NotStarted));
+    assert_eq!(
+        rig.complete(REQUEST_TOKEN, &state).await,
+        Some(LoginError::NotStarted)
+    );
 }
