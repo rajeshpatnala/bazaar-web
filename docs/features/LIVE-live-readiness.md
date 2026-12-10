@@ -11,6 +11,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
+  and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Replacing the
+  stored list with a newer file is the second half (not merged yet). Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
@@ -22,5 +25,6 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Accepted by the owner (Q237).
 
 ## History
+- 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
