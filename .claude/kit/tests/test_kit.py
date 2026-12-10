@@ -4431,7 +4431,7 @@ class Fixes20261201Tests(GuardBase):
         for name, ac in (("F10-execution-pipeline", "feature-wide criterion"), ("F10-slice10", "slice-ten criterion")):
             self.r.write(f".agents/plans/{name}.md", f"# plan\n\n## Acceptance criteria\n- AC-1: {ac}\n")
         b = "feat/F10-slice10-s2b2-active-session"
-        self.r.branch(b, {"src/session.rs": "pub fn s() {}\n"})
+        self.r.branch(b, {"src/session.rs": "pub fn s() {}\n", "docs/features/F10-x.md": "# F10\n"})
         rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
         self.assertEqual(rc, 0, out)
         self.assertIn("slice-ten criterion", out)
@@ -4441,7 +4441,8 @@ class Fixes20261201Tests(GuardBase):
         self.r.git("switch", "-q", "develop")
         for name, text in plans.items():
             self.r.write(f".agents/plans/{name}.md", text)
-        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n", "docs/features/F10-x.md": "# F10\n"})
+        fid = b.split("/")[1].split("-")[0]
+        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n", f"docs/features/{fid}-x.md": f"# {fid}\n"})
         return b
 
     def test_pre_pr_ignores_worktree_plan_over_main(self):  # SEC-232-1

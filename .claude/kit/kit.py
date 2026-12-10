@@ -7720,8 +7720,9 @@ FIX_RULES = """Fix-round rules:
 
 
 def fix_rules() -> str:
-    return FIX_RULES + (f"\n10. In a fix round a money/live change may grow {risky_fix_buffer()} lines past its first-push "
-                        "cap. Never delete explanatory comments to fit; use that buffer.")
+    # before the last rule: `pre-pr` stays the final thing the developer reads
+    return FIX_RULES.replace("\n9. ", f"\n9. In a fix round a money/live change may grow {risky_fix_buffer()} lines past "
+                             "its first-push cap. Never delete explanatory comments to fit; use that buffer.\n10. ")
 
 
 VERIFY_BY_RX = re.compile(r"verify[- ]by\s*:?\s*(.+?)(?:$|(?<=\.)\s)", re.I)
