@@ -83,8 +83,8 @@ async fn unknown_derivative_and_non_equity_symbols_have_no_spec() {
 /// AC-97: the stale-master cases.
 mod stale;
 
-/// RISK-320: held symbols, typed warnings and the freshness date.
-mod held;
+/// RISK-320-2/3: typed warnings and the freshness date.
+mod warnings;
 
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {

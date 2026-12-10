@@ -444,8 +444,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    // RISK-320-1: no held symbols yet, because open lots still stop startup (`ensure_no_open_lots`).
-    let (specs, warnings) = InstrumentSnapshot::load_held(store, config_dir, &*clock, &[]).await;
+    let (specs, warnings) = InstrumentSnapshot::load_typed(store, config_dir, &*clock).await;
     for w in &warnings {
         // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
         let f = w.log_fields();
