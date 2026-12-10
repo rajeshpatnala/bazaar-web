@@ -65,7 +65,11 @@ fn evidence(own: u32) -> RunEvidence {
         traded_instruments: 45,
         universe_basis: UniverseBasis::CurrentMembers,
         own_trades: own,
-        own_net_after_charges: dec("812.40"),
+        own_net_after_charges: if own > 0 {
+            dec("812.40")
+        } else {
+            Decimal::ZERO
+        },
         own_expectancy_r: (own > 0).then(|| dec("0.12")),
     })
     .unwrap()
