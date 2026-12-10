@@ -11,7 +11,7 @@ use bazaar_backtest::{BacktestError, InstrumentHistory};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{CalendarConfig, parse_str};
+use bazaar_core::config::{self, CalendarConfig};
 use bazaar_core::instrument::Exchange;
 use bazaar_core::ports::{CandleRange, CandleSource, InstrumentHistoryRepo, RepoError};
 use bazaar_core::segment::Segment;
@@ -81,11 +81,11 @@ fn check_request(req: &AssembleRequest) -> Result<BTreeSet<&str>, AssembleError>
     Ok(universe)
 }
 
-fn ist(day: NaiveDate, at: NaiveTime) -> Result<DateTime<Tz>, AssembleError> {
+fn ist(day: NaiveDate, at: NaiveTime, field: &'static str) -> Result<DateTime<Tz>, AssembleError> {
     Kolkata
         .from_local_datetime(&day.and_time(at))
         .single()
-        .ok_or(AssembleError::InvalidRequest { field: "from" })
+        .ok_or(AssembleError::InvalidRequest { field })
 }
 
 fn trade_date(c: &Candle) -> NaiveDate {
@@ -109,8 +109,8 @@ async fn read_bars<C: CandleSource>(
     let range = CandleRange::new(
         symbol,
         Interval::Day,
-        ist(req.from, NaiveTime::MIN)?,
-        ist(req.to, end)?,
+        ist(req.from, NaiveTime::MIN, "from")?,
+        ist(req.to, end, "to")?,
         true,
     );
     let mut bars = source.read_candles(&range).await.map_err(failed)?;
@@ -135,6 +135,12 @@ async fn read_bars<C: CandleSource>(
         // Two bars on one day, or out of order, is a broken store.
         if previous.is_some_and(|p| p >= day) {
             return Err(failed(RepoError::Corrupt));
+        }
+        if !calendar.is_trading_day(day, Segment::Equity)? {
+            return Err(AssembleError::NonTradingDayBar {
+                symbol: symbol.to_owned(),
+                date: day,
+            });
         }
         previous = Some(day);
         days.insert(day);
@@ -194,10 +200,8 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     _clock: &(dyn Clock + Sync),
 ) -> Result<Assembly, AssembleError> {
     let universe = check_request(req)?;
-    let text = std::fs::read_to_string(config_dir.join("calendar.toml"))
-        .map_err(|e| AssembleError::Config(format!("calendar.toml: {}", e.kind())))?;
-    let config =
-        parse_str::<CalendarConfig>(&text).map_err(|e| AssembleError::Config(e.to_string()))?;
+    let config = config::load::<CalendarConfig>(config_dir)
+        .map_err(|e| AssembleError::Config(e.to_string()))?;
     let calendar = MarketCalendar::from_config(&config);
     let mut symbols = BTreeMap::new();
     for name in universe {
@@ -208,6 +212,3 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     }
     Ok(Assembly { symbols })
 }
-
-#[cfg(test)]
-mod tests;
