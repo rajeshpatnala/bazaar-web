@@ -5,9 +5,11 @@
 //! `exchange` is stored as its canonical code; `name` is stored verbatim and matched with
 //! `UPPER(TRIM(name))` in queries. Each import replaces the master in one transaction. One
 //! dated before the latest is refused (`InvalidArgument("fetched_on")`), so older data never
-//! overwrites newer rows.
+//! overwrites newer rows. So is a same-day re-import that would erase a symbol's only snapshot
+//! (`InvalidArgument("rows_dropped_today")`).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -20,7 +22,8 @@ use rust_decimal::Decimal;
 use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::query::Query;
 use sqlx::sqlite::{
-    Sqlite, SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow,
+    Sqlite, SqliteArguments, SqliteConnectOptions, SqliteConnection, SqliteJournalMode,
+    SqlitePoolOptions, SqliteRow,
 };
 use sqlx::{Row, SqlStr, SqlitePool};
 
@@ -365,6 +368,60 @@ fn refused_field(e: &DomainError) -> &'static str {
     }
 }
 
+/// Whether replacing `day`'s snapshot with `rows` would erase the only snapshot of a symbol,
+/// and with it the exit-only spec of a held position.
+async fn drops_only_snapshot(
+    conn: &mut SqliteConnection,
+    rows: &[Instrument],
+    day: &str,
+) -> Result<bool, RepoError> {
+    let kept: HashSet<(String, String)> = rows
+        .iter()
+        .map(|r| (r.exchange.as_str().to_owned(), norm(&r.tradingsymbol)))
+        .collect();
+    let stored = sqlx::query(
+        "SELECT exchange, tradingsymbol FROM instrument_snapshots WHERE fetched_on = ?",
+    )
+    .bind(day)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| map_err(&e))?;
+    for row in &stored {
+        let key: (String, String) = (
+            row.try_get("exchange").map_err(|e| map_err(&e))?,
+            row.try_get("tradingsymbol").map_err(|e| map_err(&e))?,
+        );
+        if kept.contains(&key) {
+            continue;
+        }
+        // Listing the earlier dates lets the lookup use the primary key.
+        let earlier = sqlx::query(
+            "SELECT 1 FROM instrument_snapshots WHERE fetched_on IN \
+             (SELECT fetched_on FROM instrument_imports WHERE fetched_on < ?1) \
+             AND exchange = ?2 AND tradingsymbol = ?3 LIMIT 1",
+        )
+        .bind(day)
+        .bind(key.0)
+        .bind(key.1)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_err(&e))?;
+        if earlier.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn master_rows(conn: &mut SqliteConnection) -> Result<u64, RepoError> {
+    let n: i64 = sqlx::query("SELECT COUNT(*) AS n FROM instruments")
+        .fetch_one(conn)
+        .await
+        .and_then(|r| r.try_get("n"))
+        .map_err(|e| map_err(&e))?;
+    u64::try_from(n).map_err(|_| RepoError::Corrupt)
+}
+
 impl InstrumentRepo for SqliteStore {
     async fn upsert_instruments(
         &self,
@@ -390,6 +447,10 @@ impl InstrumentRepo for SqliteStore {
         if latest.as_deref().is_some_and(|l| l > day.as_str()) {
             return Err(RepoError::InvalidArgument("fetched_on")); // never overwrite newer rows
         }
+        if drops_only_snapshot(&mut tx, rows, &day).await? {
+            return Err(RepoError::InvalidArgument("rows_dropped_today"));
+        }
+        let master_before = master_rows(&mut tx).await?;
         // `rows` is a whole master: symbols it lacks leave it, and leave a snapshot already
         // taken today. Earlier dated snapshots stay.
         sqlx::query("DELETE FROM instruments")
@@ -413,6 +474,7 @@ impl InstrumentRepo for SqliteStore {
                 .map_err(|e| map_err(&e))?;
             written += 1;
         }
+        let master_after = master_rows(&mut tx).await?;
         // The import log records the snapshot's size, so a re-import of the same day is stable.
         sqlx::query(
             "INSERT INTO instrument_imports (fetched_on, row_count) \
@@ -424,7 +486,11 @@ impl InstrumentRepo for SqliteStore {
         .await
         .map_err(|e| map_err(&e))?;
         tx.commit().await.map_err(|e| map_err(&e))?;
-        Ok(UpsertSummary { written })
+        Ok(UpsertSummary {
+            written,
+            master_before,
+            master_after,
+        })
     }
 
     async fn get(
@@ -608,7 +674,14 @@ mod tests {
         let a = s.get(&Exchange::Nse, "RELIANCE").await.expect("g");
         let second = s.upsert_instruments(&rows, day).await.expect("2");
         let b = s.get(&Exchange::Nse, "RELIANCE").await.expect("g");
-        assert_eq!(first, second);
+        assert_eq!((first.master_before, first.master_after), (0, 2));
+        assert_eq!(
+            second,
+            UpsertSummary {
+                master_before: 2,
+                ..first
+            }
+        );
         assert_eq!(first.written, 2);
         assert_eq!(a, b);
         assert_eq!(a.as_ref(), rows.first());
@@ -697,7 +770,7 @@ mod tests {
         let mut t = r.clone();
         t.tradingsymbol = "T".to_owned();
         t.tick_size = dec("0.30000000000000000001");
-        s.upsert_instruments(&[t.clone()], d(2026, 1, 5))
+        s.upsert_instruments(&[r.clone(), t.clone()], d(2026, 1, 5))
             .await
             .expect("up");
         assert_eq!(s.get(&Exchange::Nfo, "T").await.expect("g"), Some(t));

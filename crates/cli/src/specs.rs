@@ -220,13 +220,13 @@ impl InstrumentSnapshot {
                 missed.push(sym);
             }
         }
-        warn_no_spec(&mut warnings, &missed, bad.len());
+        warn_no_spec(&mut warnings, &missed, bad.len(), SpecWarning::HeldNoSpec);
         (snap, warnings)
     }
 
     /// AC-511: with the positions unknown, any watchlist symbol may be held, so one gone from the
     /// master (`absent`) gets the exit-only spec a held symbol would. One left without a spec, or
-    /// whose master row could not be read, is named in [`SpecWarning::HeldNoSpec`].
+    /// whose master row could not be read, is named in [`SpecWarning::WatchedNoSpec`].
     async fn load_dropped<R: InstrumentRepo + InstrumentHistoryRepo>(
         &mut self,
         repo: &R,
@@ -255,7 +255,7 @@ impl InstrumentSnapshot {
                 missed.push(sym);
             }
         }
-        warn_no_spec(warnings, &missed, bad.len());
+        warn_no_spec(warnings, &missed, bad.len(), SpecWarning::WatchedNoSpec);
     }
 }
 
@@ -272,14 +272,19 @@ fn read_failed(warnings: &[SpecWarning]) -> Vec<String> {
 
 /// Names the symbols left without a spec; `bad` more have names that are never shown.
 /// SEC-327-1: every other name is logged, at most [`HELD_NAMES_PER_LINE`] per line.
-fn warn_no_spec(warnings: &mut Vec<SpecWarning>, missed: &[String], bad: usize) {
+fn warn_no_spec(
+    warnings: &mut Vec<SpecWarning>,
+    missed: &[String],
+    bad: usize,
+    warning: fn(Vec<String>, usize) -> SpecWarning,
+) {
     if missed.is_empty() && bad == 0 {
         return;
     }
     let mut lines = missed.chunks(HELD_NAMES_PER_LINE);
     let first = lines.next().unwrap_or_default().to_vec();
-    warnings.push(SpecWarning::HeldNoSpec(first, bad));
-    warnings.extend(lines.map(|c| SpecWarning::HeldNoSpec(c.to_vec(), 0)));
+    warnings.push(warning(first, bad));
+    warnings.extend(lines.map(|c| warning(c.to_vec(), 0)));
 }
 
 /// The ledger's symbol rule: 1 to 64 bytes of `A-Z`, `0-9`, `_`, `-`, `&` (no comma, so the
@@ -291,7 +296,8 @@ fn held_name_ok(s: &str) -> bool {
 }
 
 /// One held symbol's spec (see [`InstrumentSnapshot::load_held`]); `None` on a read error, no
-/// snapshot or a row `map_row` rejects.
+/// snapshot or a row `map_row` rejects. Unless the latest snapshot is the current master's,
+/// lot and tick come from that snapshot and the kind (cash F&O or not) from today's master.
 async fn held_spec<R: InstrumentRepo + InstrumentHistoryRepo>(
     repo: &R,
     snap: &InstrumentSnapshot,
@@ -333,6 +339,9 @@ pub enum SpecWarning {
     /// AC-119: held symbols without a spec, so their exits are refused: the names that pass the
     /// ledger symbol rule, and how many others.
     HeldNoSpec(Vec<String>, usize),
+    /// AC-511: as [`Self::HeldNoSpec`], for watchlist symbols when the positions are unknown, so
+    /// none of them is known to be held.
+    WatchedNoSpec(Vec<String>, usize),
 }
 
 /// What startup logs for one warning: fixed texts, a count and symbol names. Never store error
@@ -374,7 +383,7 @@ impl SpecWarning {
             ),
             Self::NoUsableSpec(_) => (
                 "no_usable_spec",
-                "symbols without a usable NSE equity spec are refused",
+                "symbols without a usable NSE equity spec are refused for entry",
             ),
             Self::HeldPositionsUnreadable => (
                 "held_positions_unreadable",
@@ -384,11 +393,17 @@ impl SpecWarning {
                 "held_no_spec",
                 "held symbols without a spec: their exits are refused",
             ),
+            Self::WatchedNoSpec(..) => (
+                "watched_no_spec",
+                "watchlist symbols without a spec: refused for entry, and for exit if held",
+            ),
         };
         let (reason, count, symbols) = match self {
             Self::MasterUnavailable(cat) => (*cat, 0, String::new()),
             Self::StoreReadFailed(s) => ("", s.len(), s.join(",")),
-            Self::HeldNoSpec(s, others) => ("", s.len() + others, s.join(",")),
+            Self::HeldNoSpec(s, others) | Self::WatchedNoSpec(s, others) => {
+                ("", s.len() + others, s.join(","))
+            }
             Self::NoUsableSpec(n) => ("", *n, String::new()),
             _ => ("", 0, String::new()),
         };
@@ -426,7 +441,7 @@ impl fmt::Display for SpecWarning {
             ),
             Self::NoUsableSpec(n) => write!(
                 f,
-                "{n} watchlist symbol(s) have no usable NSE equity spec and will be refused"
+                "{n} watchlist symbol(s) have no usable NSE equity spec and will be refused for entry"
             ),
             Self::HeldPositionsUnreadable => {
                 f.write_str(
@@ -436,6 +451,12 @@ impl fmt::Display for SpecWarning {
             Self::HeldNoSpec(s, others) => write!(
                 f,
                 "{} held symbol(s) have no spec, so their exits will be refused ({}; {others} unnamed)",
+                s.len() + others,
+                s.join(", ")
+            ),
+            Self::WatchedNoSpec(s, others) => write!(
+                f,
+                "{} watchlist symbol(s) have no spec: refused for entry, and for exit if held ({}; {others} unnamed)",
                 s.len() + others,
                 s.join(", ")
             ),

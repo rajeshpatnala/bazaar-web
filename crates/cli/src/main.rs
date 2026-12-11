@@ -59,10 +59,14 @@ async fn main() -> ExitCode {
                         "imported {} rows ({} accepted, {} index rows skipped)",
                         s.written, s.accepted, s.index_rows
                     );
+                    println!(
+                        "master rows: before {}, after {}",
+                        s.master_before, s.master_after
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("import failed: {e}");
+                    eprintln!("{}", import_failure_text(e));
                     ExitCode::FAILURE
                 }
             }
@@ -163,6 +167,26 @@ fn accept_success_lines(o: &AdoptOutcome) -> [String; 5] {
 
 /// Only a refusal raised before any write may say "Not changed": an unavailable or other store
 /// error can arrive after the checkpoint was written (late write, or the read for the report).
+/// "Nothing was changed" is said only for refusals made before any write is committed.
+fn import_failure_text(e: CommandError) -> String {
+    use CommandError::{
+        DataDir, InvalidRow, NoValidRows, Parse, RowsDroppedToday, Store, TooLarge, Unreadable,
+    };
+    match e {
+        Store("invalid_argument") => "import failed: the store refused the file (is a later-dated \
+                                      import already stored?); nothing was changed."
+            .to_owned(),
+        DataDir
+        | Unreadable
+        | TooLarge
+        | Parse
+        | NoValidRows
+        | InvalidRow { .. }
+        | RowsDroppedToday => format!("import failed: {e}; nothing was changed."),
+        _ => format!("import failed: {e}"),
+    }
+}
+
 fn accept_failure_text(e: CommandError) -> String {
     match e {
         CommandError::Store("conflict") => format!(

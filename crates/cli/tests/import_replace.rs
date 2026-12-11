@@ -51,8 +51,8 @@ fn run_import(data: &Path, file: &Path) -> Output {
 /// What a refused run printed on stderr, without the final newline and full stop.
 fn refusal(data: &Path, file: &Path) -> String {
     let out = run_import(data, file);
-    assert!(!out.status.success(), "{file:?} was accepted");
-    assert!(out.stdout.is_empty(), "{file:?}");
+    assert!(!out.status.success(), "{} was accepted", file.display());
+    assert!(out.stdout.is_empty(), "{}", file.display());
     let text = String::from_utf8(out.stderr).unwrap();
     text.trim_end().trim_end_matches('.').to_owned()
 }
