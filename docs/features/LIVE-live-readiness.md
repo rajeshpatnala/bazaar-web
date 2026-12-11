@@ -7,7 +7,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 ## What was built
 - Slice 0c, shared text checks: `core::text_guard` (`is_hidden`, `name_ok`, `text_ok`, `MAX_NAME_LEN`) refuses blank,
   over-long, control and hidden characters, and non-ASCII names; `core::field` holds `Field<T>` and `UnknownReason`.
-  Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). Nothing calls them yet (slice 0b).
+  Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). They are used by `core::recommendation` (slice 0b).
 - Slice 6, Kite login (BZ-406a2): `data::kite::KiteLogin` in `crates/data/src/kite/login.rs` builds the login link
   and exchanges the reply for the daily access token through the `TokenStore` port.
 - Slice 7, Kite login routes (BZ-406b): `GET /api/v1/kite/login-url` and `/status` (session) and the exempt
@@ -17,6 +17,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 0b, stored trade idea: `core::recommendation::RecommendationSnapshot` holds one scan idea. A figure that
+  cannot be known is `Field::Unknown` with a reason, never zero, and a known price, risk or qty at or below zero is
+  refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
+  stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
+  `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
   and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Replacing the
   stored list with a newer file is the second half (not merged yet). Details: `F3-kite-data.md`.
@@ -83,5 +88,6 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - 2026-12-11: Kite login routes (slice 7).
 - 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
 - 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
+- 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
