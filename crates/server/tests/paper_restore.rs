@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::SourceError;
+use bazaar_core::ports::{RepoError, SourceError};
 use bazaar_execution::breaker::PnlSource;
 use bazaar_execution::executor::ExecError;
 use bazaar_execution::types::Product;
@@ -454,7 +454,7 @@ fn calls_of(name: &str) -> Vec<(String, usize)> {
                 if file != "tests" {
                     walk(&path, name, out);
                 }
-            } else if file.ends_with(".rs") && file != "tests.rs" {
+            } else if path.extension().is_some_and(|e| e == "rs") && file != "tests.rs" {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let code: String = production(&source)
                     .lines()
@@ -624,6 +624,23 @@ async fn startup_refuses_unreplayable_ledger_ac24_unreadable_rows() {
         }
         assert_eq!(env.rows().await, before, "{case}: a refused start wrote");
     }
+}
+
+/// AC-50 (developer, pre-PR major): a row only the all-sessions read sees (in a session that is
+/// not the active one) that the store cannot decode is `StartError::Store(Corrupt)`, never a
+/// restore refusal; rows untouched.
+#[tokio::test]
+async fn startup_refuses_undecodable_row_outside_active_session_as_store_error_ac50() {
+    let env = Env::new().await;
+    env.forge_line(1, "charge", "-1e2", MON).await;
+    env.forge_line(2, "opening", "100000", TUE).await;
+    env.open_session_event(2).await;
+    let before = env.rows().await;
+    let Err(e) = env.boot().await else {
+        panic!("startup was not refused")
+    };
+    assert!(matches!(e, StartError::Store(RepoError::Corrupt)), "{e:?}");
+    assert_eq!(env.rows().await, before, "a refused start wrote");
 }
 
 /// A refusal names the rule and the line number, never the stored text.
