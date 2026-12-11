@@ -270,7 +270,10 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     if archive.is_empty() {
         return Err(bad("no entries"));
     }
-    if archive.len() != 1 || central_records(zip) != Some(1) {
+    if archive.len() != 1 {
+        return Err(BhavcopyError::TooManyEntries { max: 1 });
+    }
+    if central_records(zip)? != 1 {
         return Err(BhavcopyError::TooManyEntries { max: 1 });
     }
     let entry = archive
@@ -310,15 +313,38 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     Ok(out)
 }
 
-/// Central-directory records of a zip: the end-of-archive total, or `None` when it disagrees with
-/// the number of `PK\x01\x02` headers between the directory start and the end record.
-fn central_records(zip: &[u8]) -> Option<usize> {
-    let eocd = zip.windows(4).rposition(|w| w == b"PK\x05\x06")?;
-    let total = u16::from_le_bytes(zip.get(eocd + 10..eocd + 12)?.try_into().ok()?);
-    let start = u32::from_le_bytes(zip.get(eocd + 16..eocd + 20)?.try_into().ok()?);
-    let dir = zip.get(usize::try_from(start).ok()?..eocd)?;
+/// Central-directory records of a zip: the end-of-archive total. The end record must be the very
+/// last 22 bytes (no comment, no trailing bytes) and the directory must end exactly where it
+/// starts; otherwise a second record could hide behind a fake end marker.
+fn central_records(zip: &[u8]) -> Result<usize, BhavcopyError> {
+    let bad = |reason| BhavcopyError::BadZip { reason };
+    let eocd = zip
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .ok_or(bad("no end record"))?;
+    let field = |from: usize, len: usize| zip.get(eocd + from..eocd + from + len);
+    let u16_at = |from| field(from, 2).and_then(|b| Some(u16::from_le_bytes(b.try_into().ok()?)));
+    let u32_at = |from| field(from, 4).and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?)));
+    let (Some(total), Some(size), Some(start), Some(comment)) =
+        (u16_at(10), u32_at(12), u32_at(16), u16_at(20))
+    else {
+        return Err(bad("the end record is cut short"));
+    };
+    if comment != 0 || eocd + 22 != zip.len() {
+        return Err(bad("an archive comment or trailing bytes"));
+    }
+    let start = usize::try_from(start).map_err(|_| bad("bad directory offset"))?;
+    let size = usize::try_from(size).map_err(|_| bad("bad directory size"))?;
+    if start.checked_add(size) != Some(eocd) {
+        return Err(bad("the directory does not end at the end record"));
+    }
+    let dir = zip.get(start..eocd).ok_or(bad("bad directory offset"))?;
     let headers = dir.windows(4).filter(|w| *w == b"PK\x01\x02").count();
-    (headers == usize::from(total)).then_some(headers)
+    if headers == usize::from(total) {
+        Ok(headers)
+    } else {
+        Err(bad("the entry count disagrees with the directory"))
+    }
 }
 
 fn plain_name(name: &str) -> bool {
