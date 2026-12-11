@@ -1904,6 +1904,8 @@ mod tests {
 
     /// AC-119: an exit-only spec serves only a reduce_only sell.
     mod exit_only;
+    /// AC-65: restored carry without a spec; a carried symbol's working MIS orders.
+    mod seed;
     /// AC-97: a stale spec serves only a `reduce_only` sell.
     mod stale;
 }
