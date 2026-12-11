@@ -26,7 +26,7 @@ use bazaar_core::ports::{
 };
 use bazaar_core::secret::Secret;
 use bazaar_core::segment::{InstrumentKind, Segment};
-use bazaar_data::kite::{KiteClient, KiteLogin, LoginError};
+use bazaar_data::kite::{KiteClient, KiteLogin};
 use bazaar_data::secrets::{FileTokenStore, read_credentials};
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
@@ -133,14 +133,13 @@ pub async fn kite_login(
         .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
         .ok()?;
     let store = FileTokenStore::new(secrets_dir.to_path_buf(), clock.clone());
-    let login = KiteClient::new(config)
-        .map_err(LoginError::from)
-        .and_then(|client| {
-            // `Secret` is not `Clone` and `Credentials` only lends its values.
-            let own = |value: &Secret| Secret::new(value.expose().to_owned());
-            let (key, secret) = (own(keys.api_key()), own(keys.api_secret()));
-            KiteLogin::new(client, config, key, secret, store, clock)
-        })
+    let client = KiteClient::new(config)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    // `Secret` is not `Clone` and `Credentials` only lends its values.
+    let own = |value: &Secret| Secret::new(value.expose().to_owned());
+    let (key, secret) = (own(keys.api_key()), own(keys.api_secret()));
+    let login = KiteLogin::new(client, config, key, secret, store, clock)
         .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
         .ok()?;
     // A failed restore leaves it logged out, and the owner can log in again.
