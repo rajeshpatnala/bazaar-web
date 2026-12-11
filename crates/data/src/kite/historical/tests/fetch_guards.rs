@@ -91,6 +91,19 @@ async fn fetch_at(
     cap: u64,
     readable: bool,
 ) -> (CandleFetchError, usize) {
+    let (result, server) = run(now, &request(interval), row, cap, readable).await;
+    let calls = server.received_requests().await.unwrap().len();
+    (result.unwrap_err(), calls)
+}
+
+/// One fetch against a mock that answers every call with `row`; daily calls span 3 days.
+async fn run(
+    now: DateTime<Tz>,
+    asked: &CandleRequest,
+    row: &str,
+    cap: u64,
+    readable: bool,
+) -> (Result<CandleReport, CandleFetchError>, MockServer) {
     let server = MockServer::start().await;
     let body = format!(r#"{{"status":"success","data":{{"candles":[{row}]}}}}"#);
     Mock::given(wiremock::matchers::any())
@@ -102,8 +115,9 @@ async fn fetch_at(
     config.allowed_hosts = vec!["127.0.0.1".to_owned()];
     config.max_retries = 0;
     config.max_response_bytes = cap;
+    config.span_days.day = 3;
     let secret = Secret::new("x".to_owned());
-    let error = fetch_candles(
+    let result = fetch_candles(
         &KiteClient::build(&config, Scheme::LoopbackHttp).unwrap(),
         &config,
         KiteCredentials {
@@ -113,11 +127,41 @@ async fn fetch_at(
         &calendar(),
         &At(now),
         &Store { readable },
-        &request(interval),
+        asked,
     )
-    .await
-    .unwrap_err();
-    (error, server.received_requests().await.unwrap().len())
+    .await;
+    (result, server)
+}
+
+/// A span of 3 days means 3 dates in a call, both ends included: never 4.
+#[tokio::test]
+async fn candle_each_call_covers_no_more_dates_than_the_span() {
+    let mut asked = request(Interval::Day);
+    asked.to = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
+    let later = bar_time("2026-09-01T00:00:00+0530").unwrap();
+    let (result, server) = run(later, &asked, "", 1000, true).await;
+    result.unwrap();
+    let windows: Vec<Vec<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r.url
+                .query_pairs()
+                .map(|(_, v)| v[..10].to_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            ["2026-08-03", "2026-08-05"],
+            ["2026-08-06", "2026-08-08"],
+            ["2026-08-09", "2026-08-11"],
+            ["2026-08-12", "2026-08-12"],
+        ]
+    );
 }
 
 #[tokio::test]
