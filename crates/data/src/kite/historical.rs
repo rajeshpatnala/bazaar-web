@@ -1,8 +1,9 @@
 //! Historical candles (F3): which bars should exist, and what Kite's reply must look like.
 //!
-//! Kite stamps a bar with its start; the store keys it by close time: start plus the interval, cut
-//! at the end of the normal session (a daily bar closes at that end). The calendar says which bars
-//! should exist, and a row that is not one of them refuses the whole reply. A day with a special
+//! Kite stamps a bar with its start; the store keys it by close time. An intraday bar closes at
+//! start plus the interval, cut at the end of the normal session. A daily bar closes at the
+//! calendar's close of the day, after any closing auction. The calendar says which bars should
+//! exist, and a row that is not one of them refuses the whole reply. A day with a special
 //! session (muhurat and the like, not a mock) is an error until special hours are turned into bars.
 //! Nothing here fetches or stores: the loop that does has not been added yet.
 
@@ -89,7 +90,7 @@ fn has_special_session(
     Ok(false)
 }
 
-/// Every bar of the normal sessions from `request.from` to `last_day`. A trading day with no
+/// Every daily or normal-session bar from `request.from` to `last_day`. A trading day with no
 /// normal session is an error, never a day with nothing to miss. So is a day with a special
 /// session: the regular hours could stamp its bar closed before that session had begun.
 #[cfg_attr(
@@ -120,9 +121,10 @@ fn slots(
         let open = window.open.with_timezone(&Kolkata);
         let end = window.end.with_timezone(&Kolkata);
         match request.interval.minutes() {
-            // Kite stamps a daily bar 00:00.
+            // Kite stamps a daily bar 00:00. Its closing price exists only after any auction.
             None => {
-                slots.insert(midnight(date)?, end);
+                let close = calendar.close_time(date, segment, kind)?;
+                slots.insert(midnight(date)?, close.with_timezone(&Kolkata));
             }
             Some(minutes) => {
                 let step = TimeDelta::minutes(minutes.into());
