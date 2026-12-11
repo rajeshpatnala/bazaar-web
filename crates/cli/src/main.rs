@@ -56,13 +56,17 @@ async fn main() -> ExitCode {
             {
                 Ok(s) => {
                     println!(
-                        "imported {} rows ({} accepted, {} rejected)",
-                        s.written, s.accepted, s.rejected
+                        "imported {} rows ({} accepted, {} index rows skipped)",
+                        s.written, s.accepted, s.index_rows
+                    );
+                    println!(
+                        "master rows: before {}, after {}",
+                        s.master_before, s.master_after
                     );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("import failed: {e}");
+                    eprintln!("{}", import_failure_text(e));
                     ExitCode::FAILURE
                 }
             }
@@ -159,6 +163,26 @@ fn accept_success_lines(o: &AdoptOutcome) -> [String; 5] {
         format!("Last entry time: {at}"),
         "Check the new entry number and time against your own records.".to_owned(),
     ]
+}
+
+/// "Nothing was changed" is said only for refusals made before any write is committed.
+fn import_failure_text(e: CommandError) -> String {
+    use CommandError::{
+        DataDir, InvalidRow, NoValidRows, Parse, RowsDroppedToday, Store, TooLarge, Unreadable,
+    };
+    match e {
+        Store("invalid_argument") => "import failed: the store refused the file (is a later-dated \
+                                      import already stored?); nothing was changed."
+            .to_owned(),
+        DataDir
+        | Unreadable
+        | TooLarge
+        | Parse
+        | NoValidRows
+        | InvalidRow { .. }
+        | RowsDroppedToday => format!("import failed: {e}; nothing was changed."),
+        _ => format!("import failed: {e}"),
+    }
 }
 
 /// Only a refusal raised before any write may say "Not changed": an unavailable or other store
