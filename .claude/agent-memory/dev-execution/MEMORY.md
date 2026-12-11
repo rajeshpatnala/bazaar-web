@@ -1,5 +1,5 @@
 - [pre-pr character cap](project_pre_pr_char_cap.md) — diff with 12 context lines must be <= 60000 chars, besides the 400 counted lines
 - [Fix round in a worktree](project_fix_round_in_worktree.md) — fix-list may falsely say "nothing to fix": stop and report to the manager; push only your assigned PR branch
-- [gen:api needs just openapi](project_gen_api_needs_openapi.md) - web/openapi.json is untracked; use `just openapi` in worktrees
-- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first; wrong plan, extra other-slice ACs, or agreed tests over the cap: stop and report
+- [pre-pr on detached HEAD](project_pre_pr_detached_head.md) - counts tester files, refuses on size; estimate by hand, manager re-runs from branch
+- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first on sliced-plan branches; never run or copy records if criteria are wrong
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
