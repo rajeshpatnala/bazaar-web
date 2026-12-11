@@ -245,6 +245,14 @@ impl WorkingBook {
         }
     }
 
+    /// Startup restore only: the held shares per symbol and product become the positions,
+    /// replacing (never adding to) what the book held.
+    pub(crate) fn set_positions(&mut self, held: &[(String, Product, u32)]) {
+        self.positions = (held.iter())
+            .map(|(s, p, q)| ((s.clone(), p.as_str()), i64::from(*q)))
+            .collect();
+    }
+
     /// Remove an order without filling it.
     pub fn drop_order(&mut self, id: IntentId) {
         self.orders.retain(|o| o.id != id);
@@ -491,6 +499,20 @@ pub(crate) mod tests {
             orders: vec![o],
             ..WorkingBook::default()
         }
+    }
+
+    /// AC-64: positions are replaced, never added to; one not in the new set is dropped.
+    #[test]
+    fn set_positions_replaces_never_adds() {
+        let mut b = WorkingBook::default();
+        b.set_positions(&[
+            ("ABC".into(), Product::Cnc, 3),
+            ("DEF".into(), Product::Mis, 4),
+        ]);
+        assert_eq!(b.position("DEF", Product::Mis), 4);
+        b.set_positions(&[("ABC".into(), Product::Cnc, 10)]);
+        assert_eq!(b.position("ABC", Product::Cnc), 10);
+        assert_eq!(b.position("DEF", Product::Mis), 0);
     }
 
     #[test]
