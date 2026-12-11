@@ -52,16 +52,45 @@ impl CandleSink for Store {
     }
 }
 
-struct Later;
+struct At(DateTime<Tz>);
 
-impl Clock for Later {
+impl Clock for At {
     fn now_ist(&self) -> DateTime<Tz> {
-        bar_time("2026-09-01T00:00:00+0530").unwrap()
+        self.0
     }
 }
 
-/// Fetch one daily bar (3 August 2026) from a mock that answers `row`; also the calls it saw.
+fn request(interval: Interval) -> CandleRequest {
+    let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+    CandleRequest {
+        instrument_token: 1,
+        symbol: "TESTSYM".to_owned(),
+        interval,
+        segment: Segment::Equity,
+        kind: InstrumentKind::CashNonFno,
+        from: day,
+        to: day,
+    }
+}
+
+fn calendar() -> MarketCalendar {
+    MarketCalendar::from_config(&parse_str::<CalendarConfig>(CALENDAR).unwrap())
+}
+
+/// Fetch one daily bar (3 August 2026), well after it closed, from a mock that answers `row`.
 async fn fetch(row: &str, cap: u64, readable: bool) -> (CandleFetchError, usize) {
+    let later = bar_time("2026-09-01T00:00:00+0530").unwrap();
+    fetch_at(later, Interval::Day, row, cap, readable).await
+}
+
+/// Fetch 3 August 2026 at `now` from a mock that answers `row`; also the calls it saw.
+async fn fetch_at(
+    now: DateTime<Tz>,
+    interval: Interval,
+    row: &str,
+    cap: u64,
+    readable: bool,
+) -> (CandleFetchError, usize) {
     let server = MockServer::start().await;
     let body = format!(r#"{{"status":"success","data":{{"candles":[{row}]}}}}"#);
     Mock::given(wiremock::matchers::any())
@@ -74,7 +103,6 @@ async fn fetch(row: &str, cap: u64, readable: bool) -> (CandleFetchError, usize)
     config.max_retries = 0;
     config.max_response_bytes = cap;
     let secret = Secret::new("x".to_owned());
-    let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
     let error = fetch_candles(
         &KiteClient::build(&config, Scheme::LoopbackHttp).unwrap(),
         &config,
@@ -82,18 +110,10 @@ async fn fetch(row: &str, cap: u64, readable: bool) -> (CandleFetchError, usize)
             api_key: &secret,
             access_token: &secret,
         },
-        &MarketCalendar::from_config(&parse_str::<CalendarConfig>(CALENDAR).unwrap()),
-        &Later,
+        &calendar(),
+        &At(now),
         &Store { readable },
-        &CandleRequest {
-            instrument_token: 1,
-            symbol: "TESTSYM".to_owned(),
-            interval: Interval::Day,
-            segment: Segment::Equity,
-            kind: InstrumentKind::CashNonFno,
-            from: day,
-            to: day,
-        },
+        &request(interval),
     )
     .await
     .unwrap_err();
@@ -145,6 +165,33 @@ async fn candle_errors_carry_no_reply_text() {
 #[tokio::test]
 async fn candle_row_not_yet_open_refuses_the_chunk() {
     let (error, _) = fetch(&ROW.replace("2026-08-03", "2026-09-02"), 1000, true).await;
+    assert!(
+        matches!(
+            error,
+            CandleFetchError::Chunk {
+                cause: ChunkCause::BadResponse(_),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// The first hourly bar of today has just closed and the third has not opened. The third is on a
+/// requested day, but it was not asked for. The store refuses writes, so accepting the row would
+/// show as `Store`.
+#[tokio::test]
+async fn candle_row_later_today_not_yet_open_is_never_stored() {
+    let asked = request(Interval::Min60);
+    let slots = slots(&calendar(), &asked, asked.to).unwrap();
+    let mut bars = slots.into_iter();
+    let (_, first_close) = bars.next().unwrap();
+    let (third_open, _) = bars.nth(1).unwrap();
+    let row = ROW.replace(
+        "2026-08-03T00:00:00+0530",
+        &third_open.format("%Y-%m-%dT%H:%M:%S%z").to_string(),
+    );
+    let (error, _) = fetch_at(first_close, Interval::Min60, &row, 1000, true).await;
     assert!(
         matches!(
             error,
