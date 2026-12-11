@@ -1,0 +1,602 @@
+//! AC-119 (slice 9a1h, RISK-320-1): at start, specs load for every held paper symbol as well as
+//! the watchlist. A held symbol off every watchlist, or gone from the current master, serves
+//! exits only. Temp SQLite files and a fixture calendar; nothing real is read.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use bazaar_cli::compose::open_store;
+use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot, MAX_HELD, MAX_SPECS, SpecWarning};
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::{
+    InstrumentHistoryRepo, InstrumentRepo, InstrumentSnapshot as DatedRow, RepoError, UpsertSummary,
+};
+use bazaar_core::testutil::{FakeClock, fixture_path};
+use bazaar_paper::executor::SpecSource;
+use bazaar_paper::fill::{InstrumentSpec, SpecFreshness};
+use bazaar_store::SqliteStore;
+use chrono::{NaiveDate, TimeZone};
+use chrono_tz::Asia::Kolkata;
+use rust_decimal::Decimal;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection};
+
+fn day(d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, d).unwrap()
+}
+
+fn clock_at(d: u32, hour: u32, minute: u32) -> FakeClock {
+    FakeClock::at(
+        Kolkata
+            .with_ymd_and_hms(2026, 1, d, hour, minute, 0)
+            .unwrap(),
+    )
+}
+
+fn dec(s: &str) -> Decimal {
+    s.parse().unwrap()
+}
+
+/// An NSE equity row.
+fn eq(symbol: &str, lot: u32, tick: &str) -> Instrument {
+    let token = symbol
+        .bytes()
+        .fold(1, |a, b| a * 31 % 1_000_003 + u32::from(b));
+    Instrument {
+        instrument_token: token.into(),
+        exchange_token: token.into(),
+        tradingsymbol: symbol.into(),
+        name: symbol.into(),
+        exchange: Exchange::Nse,
+        instrument_type: InstrumentType::Equity,
+        segment: "NSE".into(),
+        expiry: None,
+        strike: None,
+        tick_size: dec(tick),
+        lot_size: lot,
+    }
+}
+
+fn read(held: &[&str]) -> HeldSymbols {
+    HeldSymbols::Read(held.iter().map(|s| (*s).to_owned()).collect())
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    store: SqliteStore,
+}
+
+impl Env {
+    /// A temp config dir (fixture calendar, one watchlist) and a temp store holding `imports`,
+    /// oldest first.
+    async fn new(watch: &[&str], imports: &[(u32, Vec<Instrument>)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            fixture_path("config/calendar.toml"),
+            dir.path().join("calendar.toml"),
+        )
+        .unwrap();
+        let store = open_store(&dir.path().join("t.db")).await.unwrap();
+        for (d, rows) in imports {
+            store.upsert_instruments(rows, day(*d)).await.unwrap();
+        }
+        let env = Self { dir, store };
+        env.watchlists(&[watch]);
+        env
+    }
+
+    fn watchlists(&self, lists: &[&[&str]]) {
+        let mut text =
+            "schema_version = 1\nverified_on = \"2026-01-05\"\nsource = \"test\"\n".to_owned();
+        for (i, list) in lists.iter().enumerate() {
+            let symbols: Vec<_> = list.iter().map(|s| format!("\"{s}\"")).collect();
+            text += &format!(
+                "[[watchlist]]\nname = \"w{i}\"\nsymbols = [{}]\n",
+                symbols.join(",")
+            );
+        }
+        std::fs::write(self.dir.path().join("watchlists.toml"), text).unwrap();
+    }
+
+    /// 10:00 IST on January `today`.
+    async fn load(&self, today: u32, held: &[&str]) -> (InstrumentSnapshot, Vec<SpecWarning>) {
+        self.load_with(today, read(held)).await
+    }
+
+    async fn load_with(
+        &self,
+        today: u32,
+        held: HeldSymbols,
+    ) -> (InstrumentSnapshot, Vec<SpecWarning>) {
+        InstrumentSnapshot::load_held(&self.store, self.dir.path(), &clock_at(today, 10, 0), held)
+            .await
+    }
+
+    /// Damages stored rows: `UPDATE instrument_snapshots SET <set>` for DROPPED on day 5.
+    async fn damage_dropped(&self, set: &'static str) {
+        let mut c = SqliteConnectOptions::new()
+            .filename(self.dir.path().join("t.db"))
+            .connect()
+            .await
+            .unwrap();
+        let done = sqlx::query(set).execute(&mut c).await.unwrap();
+        assert!(done.rows_affected() > 0, "setup: {set} changed nothing");
+        c.close().await.unwrap();
+    }
+}
+
+fn figures(s: &InstrumentSpec) -> (u32, Decimal, SpecFreshness) {
+    (s.lot_size, s.tick_size, s.freshness)
+}
+
+fn freshness(snap: &InstrumentSnapshot, symbol: &str) -> Option<SpecFreshness> {
+    snap.spec(symbol).map(|s| s.freshness)
+}
+
+/// The symbols of every `HeldNoSpec` warning, sorted.
+fn named(w: &[SpecWarning]) -> Vec<String> {
+    let mut names = Vec::new();
+    for w in w
+        .iter()
+        .filter(|w| matches!(w, SpecWarning::HeldNoSpec(..)))
+    {
+        let symbols = w.log_fields().symbols.to_string();
+        names.extend(
+            symbols
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+        );
+    }
+    names.sort();
+    names
+}
+
+/// Today's master (day 6) with a watched symbol and one on no watchlist.
+fn today_master() -> Vec<(u32, Vec<Instrument>)> {
+    vec![(6, vec![eq("WATCHED", 1, "0.05"), eq("OFFLIST", 5, "0.10")])]
+}
+
+/// DROPPED was in the master on day 2 (lot 1) and day 5 (lot 2, tick 0.10); day 6 lacks it.
+/// The import only upserts, so `get` still returns its old row.
+fn dropped_master() -> Vec<(u32, Vec<Instrument>)> {
+    vec![
+        (2, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 1, "0.05")]),
+        (5, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 2, "0.10")]),
+        (6, vec![eq("WATCHED", 1, "0.05"), eq("OFFLIST", 5, "0.10")]),
+    ]
+}
+
+/// AC-119: a held symbol on no watchlist gets the spec its master row gives, marked exit-only
+/// although the master is fresh, today and on the next date; the watched one stays normal. A
+/// symbol not held and not watched has no spec.
+#[tokio::test]
+async fn held_symbol_off_watchlist_loads_exit_only() {
+    let env = Env::new(&["WATCHED"], &today_master()).await;
+
+    let (snap, w) = env.load(6, &[]).await;
+    assert_eq!(snap.spec("OFFLIST"), None, "control: not held, not watched");
+    assert_eq!(snap.len(), 1);
+    assert!(w.is_empty(), "{w:?}");
+
+    let (snap, w) = env.load(6, &["OFFLIST"]).await;
+    let watched = snap.spec("WATCHED").unwrap();
+    assert_eq!(figures(&watched), (1, dec("0.05"), SpecFreshness::Fresh));
+    let held = InstrumentSpec {
+        lot_size: 5,
+        tick_size: dec("0.10"),
+        freshness: SpecFreshness::ExitOnly,
+        ..watched
+    };
+    assert_eq!(snap.spec("OFFLIST"), Some(held.clone()));
+    for on in [day(6), day(7)] {
+        assert_eq!(snap.spec_on("OFFLIST", on), Some(held.clone()), "{on}");
+    }
+    assert_eq!(snap.len(), 2);
+    assert!(w.is_empty(), "{w:?}");
+}
+
+/// AC-119: `ExitOnly` wins over `Stale` and never widens, for a symbol off the watchlist and for
+/// a dropped one.
+#[tokio::test]
+async fn ac119_exit_only_stays_exit_only_on_a_later_date_and_a_stale_master() {
+    let env = Env::new(&["WATCHED"], &dropped_master()).await;
+    let (snap, _) = env.load(20, &["OFFLIST", "DROPPED"]).await;
+    for symbol in ["OFFLIST", "DROPPED"] {
+        for on in [day(20), day(21)] {
+            assert_eq!(
+                snap.spec_on(symbol, on).map(|s| s.freshness),
+                Some(SpecFreshness::ExitOnly),
+                "{symbol} {on}"
+            );
+        }
+    }
+    assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Stale));
+}
+
+/// AC-119, every held symbol: two off the watchlist both load, not only the first.
+#[tokio::test]
+async fn ac119_every_held_symbol_gets_a_spec() {
+    let rows = vec![
+        eq("WATCHED", 1, "0.05"),
+        eq("OFFLIST", 5, "0.10"),
+        eq("OFFTWO", 2, "0.05"),
+    ];
+    let env = Env::new(&["WATCHED"], &[(6, rows)]).await;
+    let (snap, _) = env.load(6, &["OFFLIST", "OFFTWO"]).await;
+    for s in ["OFFLIST", "OFFTWO"] {
+        assert_eq!(freshness(&snap, s), Some(SpecFreshness::ExitOnly), "{s}");
+    }
+    assert_eq!(snap.len(), 3);
+}
+
+/// AC-119: the symbol left the master. Its spec comes from the LATEST snapshot that has it
+/// (lot 2, tick 0.10 of day 5, not day 2's), exit-only.
+#[tokio::test]
+async fn held_symbol_dropped_from_master_loads_exit_only_from_last_snapshot() {
+    let env = Env::new(&["WATCHED"], &dropped_master()).await;
+    let (snap, w) = env.load(6, &["DROPPED"]).await;
+    let spec = snap.spec("DROPPED").expect("loaded from the snapshot");
+    assert_eq!(figures(&spec), (2, dec("0.10"), SpecFreshness::ExitOnly));
+    assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Fresh));
+    assert_eq!(snap.len(), 2);
+    assert!(named(&w).is_empty(), "{w:?}");
+}
+
+/// AC-119: the lookup date is the IST date. At 00:30 IST on day 7 (still day 6 in UTC) the
+/// day-6 snapshot is the latest one that has the symbol.
+#[tokio::test]
+async fn ac119_snapshot_date_is_the_ist_date() {
+    let env = Env::new(
+        &["WATCHED"],
+        &[
+            (5, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 1, "0.05")]),
+            (6, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 2, "0.10")]),
+            (7, vec![eq("WATCHED", 1, "0.05")]),
+        ],
+    )
+    .await;
+    let (snap, _) = InstrumentSnapshot::load_held(
+        &env.store,
+        env.dir.path(),
+        &clock_at(7, 0, 30),
+        read(&["DROPPED"]),
+    )
+    .await;
+    assert_eq!(
+        snap.spec("DROPPED").as_ref().map(figures),
+        Some((2, dec("0.10"), SpecFreshness::ExitOnly))
+    );
+}
+
+/// AC-119: dropped wins over watchlisted. One spec, exit-only.
+#[tokio::test]
+async fn ac119_held_watchlist_symbol_dropped_from_master_is_exit_only() {
+    let env = Env::new(&["WATCHED", "DROPPED"], &dropped_master()).await;
+    let (snap, _) = env.load(6, &["DROPPED"]).await;
+    let spec = snap.spec("DROPPED").expect("loaded from the snapshot");
+    assert_eq!(figures(&spec), (2, dec("0.10"), SpecFreshness::ExitOnly));
+    assert_eq!(snap.len(), 2);
+}
+
+/// AC-119: a symbol in no snapshot gets no spec and `HeldNoSpec` names exactly it (never the
+/// ones that loaded).
+#[tokio::test]
+async fn ac119_held_symbol_in_no_snapshot_has_no_spec_and_is_named() {
+    let env = Env::new(&["WATCHED"], &today_master()).await;
+
+    let (snap, w) = env.load(6, &["GHOST", "OFFLIST"]).await;
+    assert_eq!(snap.spec("GHOST"), None);
+    assert_eq!(named(&w), ["GHOST"], "{w:?}");
+    assert!(snap.spec("OFFLIST").is_some());
+    assert!(snap.spec("WATCHED").is_some());
+    assert_eq!(snap.len(), 2);
+
+    let (_, w) = env.load(6, &["PHANTOM", "OFFLIST", "GHOST"]).await;
+    assert_eq!(named(&w), ["GHOST", "PHANTOM"], "{w:?}");
+}
+
+/// AC-119: the latest snapshot decides and passes the same `map_row` checks. Lot 0, tick 0, a
+/// non-equity type, an expiry or a strike: no spec, named, and the older good row is not used.
+#[tokio::test]
+async fn ac119_dropped_symbol_whose_last_snapshot_fails_map_row_is_named() {
+    for damage in [
+        "UPDATE instrument_snapshots SET lot_size = 0 \
+         WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+        "UPDATE instrument_snapshots SET tick_size = '0' \
+         WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+        "UPDATE instrument_snapshots SET instrument_type = 'FUT' \
+         WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+        "UPDATE instrument_snapshots SET expiry = '2026-01-29' \
+         WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+        "UPDATE instrument_snapshots SET strike = '100' \
+         WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+    ] {
+        let env = Env::new(&["WATCHED"], &dropped_master()).await;
+        env.damage_dropped(damage).await;
+        let (snap, w) = env.load(6, &["DROPPED", "OFFLIST"]).await;
+        assert_eq!(snap.spec("DROPPED"), None, "{damage}");
+        assert_eq!(named(&w), ["DROPPED"], "{damage}: {w:?}");
+        assert_eq!(freshness(&snap, "OFFLIST"), Some(SpecFreshness::ExitOnly));
+        assert!(snap.spec("WATCHED").is_some(), "{damage}");
+    }
+}
+
+/// AC-119: a held symbol whose CURRENT master row fails `map_row` gets no spec and is named; an
+/// older good snapshot is not used instead.
+#[tokio::test]
+async fn ac119_held_symbol_whose_current_row_fails_map_row_is_named() {
+    let mut future = eq("OFFLIST", 5, "0.10");
+    future.instrument_type = InstrumentType::Future;
+    future.expiry = Some(day(29));
+    let env = Env::new(
+        &["WATCHED"],
+        &[
+            (5, vec![eq("WATCHED", 1, "0.05"), eq("OFFLIST", 5, "0.10")]),
+            (6, vec![eq("WATCHED", 1, "0.05"), future]),
+        ],
+    )
+    .await;
+    let (snap, w) = env.load(6, &["OFFLIST"]).await;
+    assert_eq!(snap.spec("OFFLIST"), None);
+    assert_eq!(named(&w), ["OFFLIST"], "{w:?}");
+    assert!(snap.spec("WATCHED").is_some());
+}
+
+/// AC-119: an unreadable snapshot row names its symbol, leaks no stored text and stops nothing
+/// else.
+#[tokio::test]
+async fn ac119_unreadable_snapshot_names_the_symbol_and_the_rest_still_load() {
+    let env = Env::new(&["WATCHED"], &dropped_master()).await;
+    env.damage_dropped(
+        "UPDATE instrument_snapshots SET tick_size = 'junk' \
+         WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+    )
+    .await;
+    let (snap, w) = env.load(6, &["DROPPED", "OFFLIST"]).await;
+    assert_eq!(snap.spec("DROPPED"), None);
+    assert_eq!(named(&w), ["DROPPED"], "{w:?}");
+    assert!(w.iter().all(|w| !w.to_string().contains("junk")), "{w:?}");
+    assert!(snap.spec("OFFLIST").is_some());
+    assert!(snap.spec("WATCHED").is_some());
+}
+
+/// The real store, except that reading `get` or the history of one symbol fails.
+struct Flaky<'a> {
+    inner: &'a SqliteStore,
+    get_fails: &'static str,
+    history_fails: &'static str,
+}
+
+impl InstrumentRepo for Flaky<'_> {
+    async fn upsert_instruments(
+        &self,
+        rows: &[Instrument],
+        on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.inner.upsert_instruments(rows, on).await
+    }
+    async fn get(&self, e: &Exchange, s: &str) -> Result<Option<Instrument>, RepoError> {
+        if s == self.get_fails {
+            return Err(RepoError::Other);
+        }
+        self.inner.get(e, s).await
+    }
+    async fn next_expiry(
+        &self,
+        e: &Exchange,
+        u: &str,
+        k: &InstrumentType,
+        on: NaiveDate,
+    ) -> Result<Option<NaiveDate>, RepoError> {
+        self.inner.next_expiry(e, u, k, on).await
+    }
+    async fn is_cash_fno(&self, s: &str) -> Result<bool, RepoError> {
+        self.inner.is_cash_fno(s).await
+    }
+    async fn last_fetched_on(&self) -> Result<Option<NaiveDate>, RepoError> {
+        self.inner.last_fetched_on().await
+    }
+    async fn ping(&self) -> Result<(), RepoError> {
+        self.inner.ping().await
+    }
+}
+
+impl InstrumentHistoryRepo for Flaky<'_> {
+    async fn snapshots_between(
+        &self,
+        e: &Exchange,
+        s: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<DatedRow>, RepoError> {
+        if s == self.history_fails {
+            return Err(RepoError::Other);
+        }
+        self.inner.snapshots_between(e, s, from, to).await
+    }
+}
+
+/// AC-119: a store read error for one held symbol never leaves it with a normal spec (here it
+/// is dropped but still on a watchlist, with its old row readable through `get`); it is named,
+/// and the other held symbol loads.
+#[tokio::test]
+async fn ac119_held_symbol_read_error_is_named_and_never_a_normal_spec() {
+    let env = Env::new(&["WATCHED", "DROPPED"], &dropped_master()).await;
+    for (get_fails, history_fails) in [("DROPPED", "DROPPED"), ("", "DROPPED")] {
+        let repo = Flaky {
+            inner: &env.store,
+            get_fails,
+            history_fails,
+        };
+        let (snap, w) = InstrumentSnapshot::load_held(
+            &repo,
+            env.dir.path(),
+            &clock_at(6, 10, 0),
+            read(&["DROPPED", "OFFLIST"]),
+        )
+        .await;
+        assert_eq!(snap.spec("DROPPED"), None, "get fails: {get_fails:?}");
+        assert!(named(&w).contains(&"DROPPED".to_owned()), "{w:?}");
+        assert_eq!(freshness(&snap, "OFFLIST"), Some(SpecFreshness::ExitOnly));
+        assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Fresh));
+    }
+}
+
+/// AC-119: positions that cannot be read are said so at start, and the watchlist specs still
+/// load normally. An empty list of positions is not that case and warns nothing.
+#[tokio::test]
+async fn held_symbols_unreadable_named_at_start() {
+    let env = Env::new(&["WATCHED"], &today_master()).await;
+
+    let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+    assert_eq!(
+        snap.spec("WATCHED").as_ref().map(figures),
+        Some((1, dec("0.05"), SpecFreshness::Fresh))
+    );
+    assert_eq!(snap.len(), 1);
+    assert_eq!(w, [SpecWarning::HeldPositionsUnreadable]);
+
+    let (snap, w) = env.load(6, &[]).await;
+    assert_eq!(snap.len(), 1);
+    assert!(w.is_empty(), "{w:?}");
+}
+
+/// AC-119: held and watched is one normal spec, even on two watchlists and held twice (two
+/// products). On a stale master it is stale, as any watched symbol.
+#[tokio::test]
+async fn ac119_held_symbol_on_a_watchlist_gets_one_normal_spec() {
+    let env = Env::new(&["WATCHED"], &today_master()).await;
+    env.watchlists(&[&["WATCHED"], &["WATCHED"]]);
+    let (snap, w) = env.load(6, &["WATCHED", "WATCHED"]).await;
+    assert_eq!(
+        snap.spec("WATCHED").as_ref().map(figures),
+        Some((1, dec("0.05"), SpecFreshness::Fresh))
+    );
+    assert_eq!(snap.len(), 1);
+    assert!(w.is_empty(), "{w:?}");
+
+    let (snap, _) = env.load(20, &["WATCHED"]).await;
+    assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Stale));
+    assert_eq!(snap.len(), 1);
+}
+
+/// AC-119: an unreadable watchlist file never takes a held symbol's exit away.
+#[tokio::test]
+async fn ac119_held_symbols_load_exit_only_when_watchlists_are_unreadable() {
+    let env = Env::new(&["WATCHED"], &dropped_master()).await;
+    std::fs::remove_file(env.dir.path().join("watchlists.toml")).unwrap();
+    let (snap, w) = env.load(6, &["OFFLIST", "DROPPED"]).await;
+    for s in ["OFFLIST", "DROPPED"] {
+        assert_eq!(freshness(&snap, s), Some(SpecFreshness::ExitOnly), "{s}");
+    }
+    assert_eq!(snap.spec("WATCHED"), None);
+    assert!(w.contains(&SpecWarning::WatchlistsUnreadable), "{w:?}");
+}
+
+fn watch_of(n: usize) -> Vec<String> {
+    let mut watch = vec!["WATCHED".to_owned()];
+    watch.extend((1..n).map(|i| format!("S{i}")));
+    watch
+}
+
+/// AC-119: more than `MAX_SPECS` watchlist symbols: the warning stays and held symbols still
+/// load exit-only.
+#[tokio::test]
+async fn ac119_held_symbols_load_exit_only_when_watchlists_are_over_the_cap() {
+    let watch = watch_of(MAX_SPECS + 1);
+    let watch: Vec<&str> = watch.iter().map(String::as_str).collect();
+    let env = Env::new(&watch, &dropped_master()).await;
+    let (snap, w) = env.load(6, &["OFFLIST", "DROPPED"]).await;
+    assert!(w.contains(&SpecWarning::TooManyWatchlistSymbols), "{w:?}");
+    for s in ["OFFLIST", "DROPPED"] {
+        assert_eq!(freshness(&snap, s), Some(SpecFreshness::ExitOnly), "{s}");
+    }
+    assert_eq!(snap.spec("WATCHED"), None);
+}
+
+/// AC-119: the watchlist cap never drops a held symbol: exactly `MAX_SPECS` watched plus one
+/// held off the list load both.
+#[tokio::test]
+async fn ac119_held_symbol_does_not_count_against_the_watchlist_cap() {
+    let watch = watch_of(MAX_SPECS);
+    let watch: Vec<&str> = watch.iter().map(String::as_str).collect();
+    let env = Env::new(&watch, &today_master()).await;
+    let (snap, w) = env.load(6, &["OFFLIST"]).await;
+    assert!(!w.contains(&SpecWarning::TooManyWatchlistSymbols), "{w:?}");
+    assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Fresh));
+    assert_eq!(freshness(&snap, "OFFLIST"), Some(SpecFreshness::ExitOnly));
+}
+
+/// AC-119: past `MAX_HELD` the first `MAX_HELD` in symbol order load and the rest are named,
+/// never all dropped. The list is handed over in reverse order.
+#[tokio::test]
+async fn ac119_held_symbols_past_the_bound_are_named_and_the_first_load() {
+    let symbols: Vec<String> = (0..MAX_HELD + 2).map(|i| format!("H{i:06}")).collect();
+    let mut rows: Vec<Instrument> = symbols.iter().map(|s| eq(s, 1, "0.05")).collect();
+    rows.push(eq("WATCHED", 1, "0.05"));
+    let env = Env::new(&["WATCHED"], &[(6, rows)]).await;
+    let held = HeldSymbols::Read(symbols.iter().rev().cloned().collect());
+    let (snap, w) = env.load_with(6, held).await;
+    let (first, rest) = symbols.split_at(MAX_HELD);
+    for s in first {
+        assert_eq!(freshness(&snap, s), Some(SpecFreshness::ExitOnly), "{s}");
+    }
+    for s in rest {
+        assert_eq!(snap.spec(s), None, "{s}");
+    }
+    assert_eq!(named(&w), rest, "{w:?}");
+    assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Fresh));
+}
+
+/// AC-119: a never-fetched master, or no calendar, still gives no specs at all (no snapshot
+/// fallback), and every held symbol is named.
+#[tokio::test]
+async fn ac119_unavailable_master_gives_no_specs_and_names_every_held_symbol() {
+    let never_fetched = Env::new(&["WATCHED"], &[]).await;
+    let no_calendar = Env::new(&["WATCHED"], &dropped_master()).await;
+    std::fs::remove_file(no_calendar.dir.path().join("calendar.toml")).unwrap();
+
+    for env in [never_fetched, no_calendar] {
+        let (snap, w) = env.load(6, &["OFFLIST", "DROPPED"]).await;
+        assert!(snap.is_empty());
+        assert!(
+            w.iter()
+                .any(|w| matches!(w, SpecWarning::MasterUnavailable(..))),
+            "{w:?}"
+        );
+        assert_eq!(named(&w), ["DROPPED", "OFFLIST"], "{w:?}");
+    }
+}
+
+/// AC-119 (C5, L4): held names are stored text. One outside the ledger symbol charset or length
+/// gets no spec and is counted, never echoed; a valid name beside it is still named.
+#[tokio::test]
+async fn ac119_held_symbol_names_in_warnings_are_checked_before_they_are_shown() {
+    let env = Env::new(&["WATCHED"], &today_master()).await;
+    let long = "Q".repeat(500);
+    let bad = [
+        "BAD\nFORGEDLINE",
+        "BAD\u{1b}[31mRED",
+        "BAD,SPLITNAME",
+        long.as_str(),
+    ];
+
+    let (snap, w) = env.load(6, &bad).await;
+    assert_eq!(snap.len(), 1);
+    let warning = w
+        .iter()
+        .find(|w| matches!(w, SpecWarning::HeldNoSpec(..)))
+        .expect("counted, not silent");
+    assert_eq!(warning.log_fields().count, bad.len());
+
+    let mut held = bad.to_vec();
+    held.push("M&M-X");
+    let (_, w) = env.load(6, &held).await;
+    assert_eq!(named(&w), ["M&M-X"], "{w:?}");
+    for w in &w {
+        let f = w.log_fields();
+        let shown = format!("{w} {} {} {}", f.message, f.reason, f.symbols);
+        for raw in ["BAD", "FORGEDLINE", "SPLITNAME", "QQQQ", "\u{1b}", "\n"] {
+            assert!(!shown.contains(raw), "{raw:?} echoed: {shown:?}");
+        }
+    }
+}
