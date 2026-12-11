@@ -346,7 +346,7 @@ const READ_FAILED: &str = "instrument store read failed: these symbols are refus
 /// needs the owner's decision).
 #[tokio::test]
 async fn exit_of_held_symbol_when_stored_row_refused_on_read() {
-    // A start with the lot on the books: the warnings come out before the open-lot refusal.
+    // A start with the lot on the books (AC-11, slice 3a): it restores the 10 held, without a spec.
     let e = env(&["TESTEQ"]).await;
     let rt = open_buying(&e).await;
     buy_and_fill(&e, &rt).await;
@@ -365,10 +365,9 @@ async fn exit_of_held_symbol_when_stored_row_refused_on_read() {
     )
     .await;
     drop(guard);
-    assert!(
-        matches!(&restarted, Err(StartError::Paper(m)) if m.contains("open paper lots")),
-        "a server with an open lot does not restart yet"
-    );
+    let restarted = restarted.expect("a restart restores the open lot");
+    assert_eq!(restarted.paper.position("TESTEQ", Product::Cnc), 10);
+    drop(restarted);
     logs.assert_names_testeq(READ_FAILED);
     logs.assert_names_testeq("held symbols without a spec: their exits are refused");
 

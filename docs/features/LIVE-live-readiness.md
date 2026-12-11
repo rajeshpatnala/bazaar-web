@@ -10,9 +10,12 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). They are used by `core::recommendation` (slice 0b).
 - Slice 6, Kite login (BZ-406a2): `data::kite::KiteLogin` in `crates/data/src/kite/login.rs` builds the login link
   and exchanges the reply for the daily access token through the `TokenStore` port.
+- Slice 7b, Kite login at server start (BZ-406c, AC-76, AC-77): with both key files readable in `secrets/` the
+  server sets up the login and restores a still-valid token before it listens; otherwise it starts anyway, the
+  Kite routes answer "not configured" and the log names the file and rule only. Restart after saving keys.
+  Details: `F3-kite-data.md`.
 - Slice 7, Kite login routes (BZ-406b): `GET /api/v1/kite/login-url` and `/status` (session) and the exempt
-  `/api/v1/kite/callback`. The server does not wire a real login at startup yet (`AppState::with_kite` has no
-  production caller), so the running app answers "not configured". Details: `F3-kite-data.md`.
+  `/api/v1/kite/callback`. Wired at startup by slice 7b. Details: `F3-kite-data.md`.
   Config keys: `[kite] login_url`, `allowed_hosts`, `token_expiry_hour_ist`, `token_expiry_minute_ist`.
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
@@ -89,6 +92,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
 - 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
 - 2026-12-11: Kite login routes (slice 7).
+- 2026-12-11: slice 7b (AC-76, AC-77): the server sets up the Kite login at start.
 - 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
 - 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
 - 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
