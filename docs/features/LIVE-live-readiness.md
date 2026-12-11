@@ -24,7 +24,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details: `F10-execution-pipeline.md`.
 - Slice 9a1h, held stocks after a restart (AC-119, RISK-320-1): every stock held in paper gets a spec at start,
   even off every watchlist or dropped from the stock list, taken from its latest stored row and marked exit-only;
-  paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read load none and say so.
+  paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read leave every watchlist spec exit-only, with a start-up warning.
   Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.

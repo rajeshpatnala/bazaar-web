@@ -307,7 +307,7 @@ impl SpecWarning {
             ),
             Self::HeldPositionsUnreadable => (
                 "held_positions_unreadable",
-                "open paper positions could not be read: held symbols not loaded",
+                "open paper positions could not be read: entries are refused, loaded specs serve exits only",
             ),
             Self::HeldNoSpec(..) => (
                 "held_no_spec",
@@ -358,7 +358,9 @@ impl fmt::Display for SpecWarning {
                 "{n} watchlist symbol(s) have no usable NSE equity spec and will be refused"
             ),
             Self::HeldPositionsUnreadable => {
-                f.write_str("open paper positions could not be read: held symbols not loaded")
+                f.write_str(
+                    "open paper positions could not be read: entries are refused, loaded specs serve exits only",
+                )
             }
             Self::HeldNoSpec(s, others) => write!(
                 f,
