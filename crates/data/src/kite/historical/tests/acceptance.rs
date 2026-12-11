@@ -51,6 +51,8 @@ const ACCESS: &str = "ACCESSsentinel0042";
 
 // ---------------------------------------------------------------- calendar, clock
 
+mod slice10b;
+
 const SHORT_DAY: &str = include_str!("../../../../../../fixtures/config/calendar.toml");
 const REAL_HOURS: &str = include_str!("../../../../../../fixtures/config_real_hours/calendar.toml");
 
@@ -367,6 +369,9 @@ fn section(base: &str) -> KiteSection {
     s.span_days.day = 7;
     s.span_days.min15 = 3;
     s.span_days.min60 = 30;
+    // AC-504: small and different, so mixing the two up shows.
+    s.bar_settle_secs.intraday = 5;
+    s.bar_settle_secs.daily = 600;
     s
 }
 
@@ -747,8 +752,8 @@ async fn candle_resume_no_duplicates_drops_unclosed() {
     }
     let calls_before = rig.requests().await.len();
 
-    // Exactly at the close the bar counts as closed.
-    rig.set_now(ist(today, 14, 0, 0));
+    // AC-504 replaces "close == now is stored": closed means close + settle <= now.
+    rig.set_now(ist(today, 14, 10, 0));
     let second = rig.fetch(&daily(from, today)).await.unwrap();
     assert_eq!(rig.store.closes(), daily_closes(SHORT, from, today));
     assert_eq!(second.gaps, Vec::new());
@@ -777,10 +782,10 @@ async fn candle_resume_drops_unclosed_intraday_short_last_bar_ac102() {
 
     // (now, number of bars closed by then)
     for (now, closed) in [
-        (ist(date, 12, 14, 59), 2),
-        (ist(date, 12, 15, 0), 3),
-        (ist(date, 15, 29, 59), 6),
-        (ist(date, 15, 30, 0), 7),
+        (ist(date, 12, 15, 4), 2),
+        (ist(date, 12, 15, 5), 3),
+        (ist(date, 15, 30, 4), 6),
+        (ist(date, 15, 30, 5), 7),
     ] {
         let rig = rig_at(REAL, now).await;
         let report = rig.fetch(&req).await.unwrap();
