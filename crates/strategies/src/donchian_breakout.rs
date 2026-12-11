@@ -45,7 +45,7 @@ use crate::common::{
 use crate::context::StrategyContext;
 use crate::exit::{ExitAction, ExitError, OpenPosition};
 use crate::factory::{BuildInput, StrategyFactory, meta_from};
-use crate::params::{ParamError, ParamSet, parse_params};
+use crate::params::{ParamError, ParamSet, check_param, parse_params};
 use crate::signal::{ExitPlan, Signal, risk_per_share};
 use crate::strategy::{Strategy, StrategyMeta};
 
@@ -61,7 +61,7 @@ const SESSION_KIND: InstrumentKind = InstrumentKind::CashNonFno;
 const REFERENCE_TARGET_R: Decimal = Decimal::TWO;
 
 /// `[strategy.donchian_breakout.params]`. Defaults are the spec's; ranges are checked at load.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DonchianParams {
     pub entry_zone_atr_frac: f64,
@@ -185,6 +185,10 @@ pub struct DonchianFactory;
 impl StrategyFactory for DonchianFactory {
     fn id(&self) -> &'static str {
         ID
+    }
+
+    fn check_param(&self, key: &str, value: toml::Value) -> Result<(), ParamError> {
+        check_param::<DonchianParams>(ID, key, value)
     }
 
     fn build(&self, input: &BuildInput<'_>) -> Result<Box<dyn Strategy>, ParamError> {

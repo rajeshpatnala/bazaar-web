@@ -162,6 +162,29 @@ pub fn parse_params<P: ParamSet>(id: &str, table: &toml::Table) -> Result<P, Par
     Ok(p)
 }
 
+/// Check one value of key `key` against `P`'s own ranges, every other key at its spec default
+/// (the strategy lab's grid check: the ranges live once, in `validate`).
+///
+/// # Errors
+/// `Parse` for a key `P` does not have or a wrong type, `Invalid` for an out-of-range value.
+pub fn check_param<P: ParamSet + serde::Serialize>(
+    id: &str,
+    key: &str,
+    value: toml::Value,
+) -> Result<(), ParamError> {
+    let parse = |reason: String| ParamError::Parse {
+        id: id.to_owned(),
+        reason,
+    };
+    let mut table =
+        toml::Table::try_from(P::default()).map_err(|e| parse(format!("defaults: {e}")))?;
+    let slot = table
+        .get_mut(key)
+        .ok_or_else(|| parse(format!("{key}: unknown key")))?;
+    *slot = value;
+    parse_params::<P>(id, &table).map(|_| ())
+}
+
 /// The canonical text of a whole `[strategy.<id>]` table except `enabled` (AC-87; the run record
 /// stores it per AC-56b): ONE line of
 /// inline TOML with keys sorted (`toml::Table` is a sorted map), e.g. `{ a = 1, b = { c = "x" } }`.

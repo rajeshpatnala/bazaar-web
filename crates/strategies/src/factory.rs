@@ -24,6 +24,18 @@ pub trait StrategyFactory {
     /// # Errors
     /// `ParamError` for an unknown param key or an out-of-range value.
     fn build(&self, input: &BuildInput<'_>) -> Result<Box<dyn Strategy>, ParamError>;
+
+    /// Check one param value against this strategy's ranges (the strategy lab's grid). A factory
+    /// that does not say otherwise refuses every key: unknown fails closed.
+    ///
+    /// # Errors
+    /// `ParamError` for an unknown key, a wrong type or an out-of-range value.
+    fn check_param(&self, key: &str, _value: toml::Value) -> Result<(), ParamError> {
+        Err(ParamError::Parse {
+            id: self.id().to_owned(),
+            reason: format!("{key}: this strategy takes no grid values"),
+        })
+    }
 }
 
 /// Build every enabled strategy that has a factory. A `[strategy.x]` table with no factory is an

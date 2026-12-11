@@ -45,7 +45,7 @@ use crate::common::{
 use crate::context::StrategyContext;
 use crate::exit::{ExitAction, ExitError, OpenPosition};
 use crate::factory::{BuildInput, StrategyFactory, meta_from};
-use crate::params::{ParamError, ParamSet, parse_params};
+use crate::params::{ParamError, ParamSet, check_param, parse_params};
 use crate::signal::{ExitPlan, Signal};
 use crate::strategy::{Strategy, StrategyMeta};
 
@@ -55,7 +55,7 @@ pub const ID: &str = "trend_pullback";
 pub const VERSION: u32 = 1;
 
 /// `[strategy.trend_pullback.params]`. Defaults are the spec's (UNVERIFIED).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
     /// Entry zone width above the signal close, in ATR.
@@ -530,6 +530,10 @@ pub struct TrendPullbackFactory;
 impl StrategyFactory for TrendPullbackFactory {
     fn id(&self) -> &'static str {
         ID
+    }
+
+    fn check_param(&self, key: &str, value: toml::Value) -> Result<(), ParamError> {
+        check_param::<Params>(ID, key, value)
     }
 
     fn build(&self, input: &BuildInput<'_>) -> Result<Box<dyn Strategy>, ParamError> {

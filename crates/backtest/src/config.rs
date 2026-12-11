@@ -13,6 +13,9 @@ use serde::Deserialize;
 
 use crate::types::{HistoryPolicy, SlippageClass};
 
+mod lab;
+pub use lab::{LabConfig, LabGrid};
+
 /// File name inside the config directory.
 pub const FILE: &str = "backtest.toml";
 /// The only `schema_version` understood.
@@ -202,6 +205,7 @@ pub struct BacktestConfig {
     pub walk_forward: WalkForward,
     pub evidence: Evidence,
     pub trials: Trials,
+    pub lab: LabConfig,
 }
 
 /// Policy values (docs/strategy/F9-backtest-policy.md). A config value looser than its floor
@@ -310,7 +314,8 @@ impl BacktestConfig {
         self.validate_fills()?;
         self.validate_walk_forward()?;
         self.validate_evidence()?;
-        self.validate_trials()
+        self.validate_trials()?;
+        self.lab.validate()
     }
 
     fn validate_fills(&self) -> Result<(), BacktestConfigError> {

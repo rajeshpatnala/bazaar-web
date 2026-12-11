@@ -80,3 +80,29 @@ tier1_pf_add = "0.1"
 tier2_max_trials = 50        # above tier1_max..=tier2_max: + tier2_pf_add, label capped at Provisional
 tier2_pf_add = "0.2"
 tier3_pf_add = "0.3"         # above tier2_max: label capped at Provisional
+
+# Strategy lab (research only: never evidence, never an order). Values are strings, kept exact.
+[lab]
+source = "owner plan strategy-lab D2: 3 x 3 = 9 sets per strategy (market-strategist recommendation)"
+verified_on = "2026-12-12"
+max_sets_per_strategy = 9
+
+# D6 grids: two keys per strategy; every other key stays at strategies.toml. Ranges are the
+# strategy's own (checked at load).
+[lab.grid.donchian_breakout]
+source = "owner plan strategy-lab D6 (market-strategist 2026-12-12)"
+verified_on = "2026-12-12"
+entry_n = ["15", "20", "25"]
+stop_atr_mult = ["2.0", "2.5", "3.0"]
+
+[lab.grid.trend_pullback]
+source = "owner plan strategy-lab D6 (market-strategist 2026-12-12)"
+verified_on = "2026-12-12"
+ema_pullback = ["15", "20", "30"]
+target_r = ["1.5", "2.0", "2.5"]
+
+[lab.grid.bollinger_reversion]
+source = "owner plan strategy-lab D6 (market-strategist 2026-12-12)"
+verified_on = "2026-12-12"
+bb_k = ["1.8", "2.0", "2.2"]
+max_hold_bars = ["5", "8", "12"]
