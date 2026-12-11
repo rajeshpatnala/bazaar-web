@@ -22,6 +22,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 9a1, exits on a stale master (AC-97): a stale stock list still loads the stored specs marked stale; paper
   then accepts only a `reduce_only` sell of what is held and refuses entries naming the stale master.
   Details: `F10-execution-pipeline.md`.
+- Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
+  (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
@@ -31,6 +33,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
   Accepted by the owner (Q237).
+- `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`.
+- Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run.
+- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
