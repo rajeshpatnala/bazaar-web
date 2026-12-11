@@ -22,13 +22,37 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
   bind) and on each write. A failed lookup, or no store wired, is 503 `storage_unavailable` and nothing is decided.
   Details: `F10-execution-pipeline.md`.
+- Slice 9a1, exits on a stale master (AC-97): a stale stock list still loads the stored specs marked stale; paper
+  then accepts only a `reduce_only` sell of what is held and refuses entries naming the stale master.
+  Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
+- Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
+  (`crates/data/src/kite/historical.rs`). Special-session days are refused until slice 10b. Nothing calls it yet.
+  Details: `F3-kite-data.md`.
+- Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
+  through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
+  price or exchange time, an old or missing last trade, or a failed read, is unknown;
+  a missing or non-positive circuit limit is `None`. Nothing calls it yet (the gate wiring is slice 18:
+  `err_quote_reaches_gate_as_unknown_and_names_g15`). Config key: `[kite] quote_per_sec` (unverified until O13).
+  Details and design: `F3-kite-data.md`.
+- Slice 8b, broker margins (BZ-410 part b): `data::kite::KiteMargins` in `crates/data/src/kite/margins.rs` asks
+  Kite what margin one order needs (`POST /margins/orders`, a calculation; no order is placed). A failed, late or
+  incomplete answer, or a total of 0 or below, is unknown with a typed reason, never 0 or an earlier figure.
+  Nothing calls it yet; carrying the reason to the gate is slice 21 (`margin_unknown_reason_reaches_the_gate`).
+  Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
+  - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
+  - RISK-323-1: a reduce-only exit approves while the margin source answers Unknown (it is never asked); the approval
+    re-run asks again with the order's own quantity.
+  - SEC-323-1: each read takes the current login's token, so a read after logout sends nothing.
+- SEC-319-1: the `QuoteSource` that reads the token from the login, and a test that a read after logout sends nothing:
+  `defer: slice 18a (quote_source_reads_current_login_token, quote_read_after_logout_sends_nothing)`
 - RISK-307-1: `complete` runs in a spawned task so a client disconnect cannot cancel it: defer: slice 7
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
