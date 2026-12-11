@@ -182,6 +182,64 @@ fn fake_end_record_in_comment_is_refused() {
 }
 
 #[test]
+fn bhavcopy_unzip_refuses_nonempty_comment_and_trailing_bytes() {
+    // Rule: the end marker counts only if eocd + 22 + comment_len == zip.len(), and a non-empty
+    // comment is refused. Both cases are refused as BadZip (not accepted, not another variant).
+    let good = kit::zipped(CSV);
+    assert!(unzip(&good).is_ok(), "control");
+
+    // (a) a plain, non-empty archive comment: length field says 5 and 5 bytes follow.
+    let mut commented = good.clone();
+    let at = commented.len() - 2;
+    commented[at..].copy_from_slice(&5u16.to_le_bytes());
+    commented.extend_from_slice(b"hello");
+    let got = unzip(&commented);
+    assert!(
+        matches!(got, Err(BhavcopyError::BadZip { .. })),
+        "comment: {got:?}"
+    );
+
+    // (b) extra bytes after the end record, comment length still 0.
+    let mut trailing = good.clone();
+    trailing.extend_from_slice(b"junk");
+    let got = unzip(&trailing);
+    assert!(
+        matches!(got, Err(BhavcopyError::BadZip { .. })),
+        "trailing: {got:?}"
+    );
+}
+
+#[test]
+fn bhavcopy_unzip_refuses_duplicate_hidden_behind_comment_end_record() {
+    // The real attack: two entries with the SAME name; the real end record's comment holds a fake
+    // end record (total 1) whose directory offset points at the SECOND directory record. A
+    // backwards scan believes the fake and sees one entry with the right name. Must be refused.
+    let real = kit::zip(&[
+        Member::stored(ENTRY, CSV.as_bytes()),
+        Member::stored(ENTRY, b"other,content\n"),
+    ]);
+    let eocd_at = real.len() - 22;
+    assert_eq!(&real[eocd_at..eocd_at + 4], &[0x50, 0x4b, 0x05, 0x06]);
+    let rec = u32::try_from(46 + ENTRY.len()).unwrap();
+    let cd_off = u32::from_le_bytes(real[eocd_at + 16..eocd_at + 20].try_into().unwrap());
+    let mut fake = real[eocd_at..].to_vec();
+    fake[8..10].copy_from_slice(&1u16.to_le_bytes());
+    fake[10..12].copy_from_slice(&1u16.to_le_bytes());
+    fake[12..16].copy_from_slice(&rec.to_le_bytes());
+    fake[16..20].copy_from_slice(&(cd_off + rec).to_le_bytes());
+    let mut crafted = real.clone();
+    let at = crafted.len() - 2;
+    crafted[at..].copy_from_slice(&22u16.to_le_bytes());
+    crafted.extend_from_slice(&fake);
+    // Refused by the non-empty-comment rule (BadZip), not accepted via the fake record.
+    let got = unzip(&crafted);
+    assert!(
+        matches!(got, Err(BhavcopyError::BadZip { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn bhavcopy_unzip_refuses_bad_archives_ac112() {
     let good = kit::zipped(CSV);
     assert!(unzip(&good).is_ok(), "control");
