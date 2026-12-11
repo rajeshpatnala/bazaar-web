@@ -16,7 +16,9 @@ mod kit;
 
 use std::str::FromStr;
 
-use bazaar_data::bhavcopy::{BhavcopyError, MAX_FIELD_LEN, MAX_ROWS, parse_bhavcopy};
+use bazaar_data::bhavcopy::{
+    BhavcopyError, MAX_BYTES, MAX_FIELD_LEN, MAX_PRICE_DIGITS, MAX_ROWS, parse_bhavcopy,
+};
 use chrono::NaiveDate;
 use kit::{CSV, day, file_date};
 use rust_decimal::Decimal;
@@ -104,7 +106,7 @@ fn bhavcopy_refuses_unknown_column_and_date_mismatch_ac113() {
 }
 
 #[test]
-fn bhavcopy_refuses_unknown_column_and_date_mismatch_missing_column_ac113() {
+fn bhavcopy_refuses_missing_column_ac113() {
     for name in [
         "TradDt",
         "ISIN",
@@ -181,9 +183,9 @@ fn bhavcopy_refuses_any_unreadable_row_never_skips_it_ac113() {
 
 #[test]
 fn bhavcopy_refuses_high_below_low_ac113() {
-    // Which price column is blamed is not pinned; the line is.
+    // High below low on line 3 (BETA: low 2480.55): the rule blames the HghPric column.
     let e = refusal(&kit::with_cell(3, "HghPric", "2000.00"));
-    assert!(matches!(&e, BhavcopyError::BadRow { line: 3, .. }), "{e:?}");
+    assert_bad_row(&e, 3, "HghPric");
 }
 
 #[test]
@@ -228,7 +230,7 @@ fn bhavcopy_refuses_non_utf8_row_ac113() {
 fn bhavcopy_refuses_file_with_no_rows_ac113() {
     let header = format!("{}\n", CSV.lines().next().unwrap());
     let e = refusal(&header);
-    assert!(matches!(e, BhavcopyError::NoRows { .. }), "{e:?}");
+    assert!(matches!(e, BhavcopyError::NoRows), "{e:?}");
 }
 
 #[test]
@@ -248,7 +250,7 @@ fn bhavcopy_row_and_text_bounds_rows_ac513() {
         MAX_ROWS
     );
     let e = refusal(&kit::with_rows(MAX_ROWS + 1));
-    assert!(matches!(e, BhavcopyError::TooManyRows { .. }), "{e:?}");
+    assert!(matches!(e, BhavcopyError::TooManyRows), "{e:?}");
 }
 
 #[test]
@@ -558,7 +560,7 @@ fn bhavcopy_refuses_blank_rows_and_blank_files_ac113() {
     for empty in ["", "\u{feff}", "\n\n"] {
         let e = refusal(empty);
         assert!(
-            matches!(e, BhavcopyError::NoRows { .. }),
+            matches!(e, BhavcopyError::NoRows),
             "{empty:?}: {e:?}"
         );
     }
@@ -579,9 +581,6 @@ fn bhavcopy_refuses_duplicate_key_with_different_prices() {
             "{again}: {e:?}"
         );
     }
-    // Zero bytes.
-    let e = refusal("");
-    assert!(matches!(e, BhavcopyError::NoRows { .. }), "{e:?}");
 }
 
 #[test]
@@ -613,6 +612,11 @@ fn bhavcopy_refuses_any_number_not_written_plainly_ac113() {
         ("TtlTradgVol", "12345 "),
         // u64::MAX + 1
         ("TtlTradgVol", "18446744073709551616"),
+        ("ClsPric", "+104.25"),
+        ("ClsPric", ".5"),
+        ("ClsPric", "104."),
+        ("TtlTradgVol", "+123"),
+        ("TradDt", "2026-3-5"),
         ("TradDt", "2026-02-30"),
         ("TradDt", "20260305"),
         ("TradDt", "2026-03-05T00:00:00"),
@@ -620,7 +624,48 @@ fn bhavcopy_refuses_any_number_not_written_plainly_ac113() {
         let e = refusal(&kit::with_cell(2, column, value));
         assert_bad_row(&e, 2, column);
     }
+    // Over-long price: only the digit-count rule refuses it (a tiny low breaks no range).
+    let long = format!("0.{}1", "0".repeat(MAX_PRICE_DIGITS));
+    let e = refusal(&kit::with_cell(2, "LwPric", &long));
+    assert_bad_row(&e, 2, "LwPric");
     let csv = kit::with_cell(2, "TtlTradgVol", "18446744073709551615");
     let rows = parse_bhavcopy(csv.as_bytes(), file_date()).unwrap();
     assert_eq!(rows[0].volume, u64::MAX);
+}
+
+#[test]
+fn bhavcopy_refuses_file_over_byte_cap_ac513() {
+    assert!(MAX_BYTES >= CSV.len() && MAX_BYTES <= 512 * 1024 * 1024);
+    assert!((8..=28).contains(&MAX_PRICE_DIGITS));
+    // Refused before the CSV reader runs: read as a header this would be an unknown column
+    // echoing the file, so only a size check can give this error.
+    let over = vec![b'Z'; MAX_BYTES + 1];
+    let e = parse_bhavcopy(&over, file_date()).expect_err("over the byte cap");
+    assert!(matches!(e, BhavcopyError::TooLarge), "{e:?}");
+    assert_no_long_z_run(&e);
+    assert_ascii(&e);
+    // Exactly at the cap is not "too large": the reader runs and refuses the content instead.
+    let at = vec![b'Z'; MAX_BYTES];
+    let e = parse_bhavcopy(&at, file_date()).expect_err("garbage");
+    assert!(!matches!(e, BhavcopyError::TooLarge), "{e:?}");
+}
+
+#[test]
+fn bhavcopy_refuses_row_not_nse_cash_market_ac113() {
+    for (column, value) in [("Src", "BSE"), ("Src", "nse"), ("Sgmt", "FO"), ("Sgmt", "cm")] {
+        let e = refusal(&kit::with_cell(3, column, value));
+        assert_bad_row(&e, 3, column);
+    }
+    // One foreign row among good ones is enough: nothing is skipped.
+    let e = refusal(&kit::with_cell(4, "Src", "BSE"));
+    assert_bad_row(&e, 4, "Src");
+}
+
+#[test]
+fn bhavcopy_refuses_empty_line_between_rows_ac113() {
+    let mut lines: Vec<&str> = CSV.lines().collect();
+    lines.insert(2, "");
+    let csv = format!("{}\n", lines.join("\n"));
+    let e = refusal(&csv);
+    assert_bad_row(&e, 3, "row");
 }
