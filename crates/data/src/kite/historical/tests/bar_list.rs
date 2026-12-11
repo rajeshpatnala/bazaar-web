@@ -207,7 +207,7 @@ fn candle_daily_bar_closes_at_calendar_close_time_incl_auction() {
     assert_eq!(expected(SHORT, &ask).unwrap(), want);
 
     // Every trading day of the fixture year, for every kind that has hours: the daily bar closes
-    // when the calendar says the day closes. 7 November (muhurat) is refused, see below.
+    // when the calendar says the day closes. 7 November (muhurat) is covered in `special_sessions`.
     let calendar = calendar(SHORT);
     for (segment, kind) in [
         (Segment::Equity, InstrumentKind::CashNonFno),
@@ -293,23 +293,10 @@ fn candle_trading_day_without_session_hours_is_an_error() {
     }
 }
 
-/// 7 November is a Saturday whose only session is the listed 18:00-19:00 muhurat. Until special
-/// sessions are supported (slice 10b) it is an error: never a 10:00-14:00 bar that "closes" before
-/// the session has begun, and never skipped.
+/// A mock session is not a special trading day: its weekend stays empty, with no error. (Listed
+/// special sessions that trade are covered by `special_session_bar_accepted_when_in_calendar`.)
 #[test]
-fn candle_listed_special_session_day_fails_closed_ac121() {
-    for interval in [Interval::Day, Interval::Min60] {
-        assert_eq!(
-            expected(SHORT, &request(interval, "2026-11-06", "2026-11-09")),
-            Err(CalendarError::NoSession {
-                date: "2026-11-07".parse().unwrap(),
-                segment: Segment::Equity,
-                kind: InstrumentKind::CashNonFno,
-            }),
-            "{interval:?}"
-        );
-    }
-    // A mock session is not a special trading day: its weekend stays empty, with no error.
+fn candle_mock_session_weekend_has_no_bar_ac121() {
     let mock = expected(SHORT, &request(Interval::Day, "2026-05-02", "2026-05-03")).unwrap();
     assert_eq!(mock, Slots::new());
 }
