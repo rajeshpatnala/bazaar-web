@@ -1,4 +1,4 @@
-//! Bar builder: 1-minute candles into 3/5/10/15/30/60-minute and daily bars, session aware.
+//! Bar builder: 1-minute candles into 3/5/10/15/30/60-minute bars, session aware.
 //!
 //! Buckets align to the normal-session open read from the [`MarketCalendar`] (never a literal).
 //! A bar is emitted only when its last minute has arrived, so nothing looks ahead. Malformed,
@@ -9,6 +9,10 @@
 //! minutes count as `out_of_session`. A bucket still forming when the input ends is neither
 //! emitted nor counted (a trailing partial bucket is indistinguishable from one still arriving).
 //! A bucket that mixes adjusted and unadjusted minutes is dropped and counted.
+//!
+//! No daily bar is built from minutes: the official close is the exchange's closing price (for
+//! example an auction price or an average of late trades), not the last trade, which is all that
+//! minute bars carry. Daily bars come from the downloaded daily data.
 
 use bazaar_core::calendar::{CalendarError, MarketCalendar, Session};
 use bazaar_core::candle::{Candle, Interval};
@@ -30,6 +34,11 @@ pub enum BarError {
     /// Too many input bars for one call.
     #[error("input of {0} bars exceeds the limit of {MAX_INPUT_BARS}")]
     TooManyBars(usize),
+    /// A daily bar was asked for. It is never built from minutes.
+    #[error(
+        "no daily bar from minute bars: the official close is the exchange's closing price, not the last trade"
+    )]
+    DailyFromMinutes,
 }
 
 /// Counters for everything skipped or dropped. Nothing is repaired.
@@ -114,6 +123,8 @@ pub struct BarBuilder<'a> {
     seg: Segment,
     kind: InstrumentKind,
     target: Interval,
+    /// Length of one `target` bar.
+    minutes: i64,
     stats: BarStats,
     cur: Option<Bucket>,
     last_seen: Option<DateTime<Utc>>,
@@ -124,7 +135,7 @@ impl<'a> BarBuilder<'a> {
     /// New builder.
     ///
     /// # Errors
-    /// `BadTarget` when `target` is `Min1`.
+    /// `BadTarget` when `target` is `Min1`; `DailyFromMinutes` when it is `Day`.
     pub fn new(
         cal: &'a MarketCalendar,
         seg: Segment,
@@ -134,11 +145,15 @@ impl<'a> BarBuilder<'a> {
         if target == Interval::Min1 {
             return Err(BarError::BadTarget);
         }
+        let Some(minutes) = target.minutes() else {
+            return Err(BarError::DailyFromMinutes);
+        };
         Ok(Self {
             cal,
             seg,
             kind,
             target,
+            minutes: i64::from(minutes),
             stats: BarStats::default(),
             cur: None,
             last_seen: None,
@@ -199,19 +214,11 @@ impl<'a> BarBuilder<'a> {
             self.stats.out_of_session += 1;
             return None;
         };
-        let (id, b_start, b_end) = match self.target.minutes() {
-            Some(n) => {
-                let n = i64::from(n);
-                let idx = (start - w.open).num_minutes() / n;
-                let b_start = w.open + Duration::minutes(idx * n);
-                (
-                    (date, idx),
-                    b_start,
-                    (b_start + Duration::minutes(n)).min(w.end),
-                )
-            }
-            None => ((date, 0), w.open, w.end),
-        };
+        let n = self.minutes;
+        let idx = (start - w.open).num_minutes() / n;
+        let id = (date, idx);
+        let b_start = w.open + Duration::minutes(idx * n);
+        let b_end = (b_start + Duration::minutes(n)).min(w.end);
         if self.cur.as_ref().is_some_and(|b| b.id != id) {
             self.drop_bucket();
         }
@@ -260,7 +267,7 @@ impl<'a> BarBuilder<'a> {
 /// Aggregate a time-ordered slice of 1-minute candles in one call.
 ///
 /// # Errors
-/// `BadTarget` for `Min1`; `TooManyBars` above [`MAX_INPUT_BARS`].
+/// `BadTarget` for `Min1`; `DailyFromMinutes` for `Day`; `TooManyBars` above [`MAX_INPUT_BARS`].
 pub fn aggregate(
     cal: &MarketCalendar,
     seg: Segment,
