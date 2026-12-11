@@ -129,7 +129,7 @@ async fn pooled_totals_overflowing_build_no_record() {
 /// block until a writer appears, so the assembly runs on its own thread with a deadline.
 #[test]
 fn config_fifo_is_refused_not_hung() {
-    for file in ["charges.toml", "backtest.toml"] {
+    for file in ["risk.toml", "charges.toml", "backtest.toml"] {
         let w = World::one();
         let path = w.config.path().join(file);
         std::fs::remove_file(&path).unwrap();

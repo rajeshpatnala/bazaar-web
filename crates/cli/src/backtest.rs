@@ -177,11 +177,12 @@ fn read_hashed(dir: &Path, file: &'static str) -> Result<(String, String), Assem
     Ok((text, sha))
 }
 
-/// The limits a run sizes with: `risk.toml` as written, no baseline.
+/// The limits a run sizes with: `risk.toml` as written, no baseline. Read through the capped
+/// config read, so a FIFO in its place is refused, not waited on (SEC-338-1).
 fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
     let file = "risk.toml";
     let text =
-        std::fs::read_to_string(config_dir.join(file)).map_err(|e| config_error(file, e.kind()))?;
+        config::read_text(config_dir, file).map_err(|e| AssembleError::Config(e.to_string()))?;
     let gate = GateConfig::from_toml_str(&text).map_err(|e| config_error(file, e))?;
     Ok(gate.effective(&Baseline::none()))
 }
