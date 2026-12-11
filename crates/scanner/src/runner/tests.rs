@@ -646,6 +646,32 @@ fn a_friday_bar_scanned_on_monday_is_current_but_scanned_on_tuesday_is_stale() {
     ));
 }
 
+/// RISK-333-2: Saturday 14 November opens only for 11:00-12:00, so it completes at 12:00.
+#[test]
+fn scanner_latest_session_on_special_only_day() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let mut cfg = config::load::<CalendarConfig>(&dir).unwrap();
+    cfg.special_session
+        .push(bazaar_core::config::SpecialSessionRow {
+            date: ist(14, 0, 0).date_naive(),
+            segments: vec![Segment::Equity],
+            kind: bazaar_core::config::SpecialKind::Other,
+            start: chrono::NaiveTime::from_hms_opt(11, 0, 0),
+            end: chrono::NaiveTime::from_hms_opt(12, 0, 0),
+            live_data: true,
+            source: "synthetic".into(),
+            verified_on: None,
+        });
+    let cal = MarketCalendar::from_config(&cfg);
+    for (now, latest) in [
+        (ist(14, 11, 59), "2026-11-13"),
+        (ist(14, 12, 0), "2026-11-14"),
+    ] {
+        let got = latest_completed_session(&cal, now).unwrap();
+        assert_eq!(got.to_string(), latest, "{now}");
+    }
+}
+
 #[test]
 fn a_holiday_gap_is_not_stale_and_the_next_close_makes_it_stale() {
     // 2026-11-10 (Tuesday) is a holiday in config/calendar.toml: on Wednesday morning the

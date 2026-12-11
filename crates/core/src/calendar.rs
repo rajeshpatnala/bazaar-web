@@ -136,8 +136,7 @@ impl MarketCalendar {
     }
 
     fn is_regular_day(&self, d: NaiveDate, seg: Segment) -> bool {
-        let weekend = matches!(d.weekday(), Weekday::Sat | Weekday::Sun);
-        !weekend && !self.holidays.contains(&(d, seg))
+        !is_weekend(d) && !self.holidays.contains(&(d, seg))
     }
 
     /// The window of a special session that is all the trading on `d` (a weekend or holiday).
@@ -296,6 +295,10 @@ impl MarketCalendar {
         }
         Ok(d)
     }
+}
+
+pub(crate) fn is_weekend(d: NaiveDate) -> bool {
+    matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 fn instant(d: NaiveDate, time: NaiveTime) -> Result<DateTime<Utc>, CalendarError> {

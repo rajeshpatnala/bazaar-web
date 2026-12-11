@@ -152,8 +152,8 @@ fn special_only_day_close_time_is_the_special_end() {
 #[test]
 fn regular_day_with_special_session_unchanged() {
     let cal = calendar(&[
-        ("2026-01-06", EQUITY, "other", "11:00", "12:00"),
-        ("2026-04-02", EQUITY, "other", "11:00", "12:00"),
+        ("2026-01-06", EQUITY, "other", "08:00", "09:00"),
+        ("2026-04-02", EQUITY, "other", "08:00", "09:00"),
         ("2026-01-07", EQUITY, "other", "18:00", "19:00"),
     ]);
     for date in ["2026-01-06", "2026-04-02"] {
@@ -162,12 +162,12 @@ fn regular_day_with_special_session_unchanged() {
             date,
             (Equity, CashNonFno),
             &[
+                ("08:00", special("other")),
+                ("08:59", special("other")),
+                ("09:00", Session::Closed),
                 ("09:39", Session::Closed),
                 ("09:45", Session::PreOpen),
                 ("10:30", Session::Normal),
-                ("11:00", special("other")),
-                ("11:59", special("other")),
-                ("12:00", Session::Normal),
                 ("14:00", Session::Closed),
             ],
         );
@@ -176,8 +176,8 @@ fn regular_day_with_special_session_unchanged() {
             date,
             (Equity, CashFno),
             &[
+                ("08:30", special("other")),
                 ("10:30", Session::Normal),
-                ("11:30", special("other")),
                 ("14:10", Session::ClosingAuction),
                 ("14:20", Session::Closed),
             ],
@@ -215,27 +215,27 @@ fn regular_day_with_special_session_unchanged() {
 #[test]
 fn special_only_day_is_decided_per_segment_ac510() {
     let segments = r#"["equity", "currency"]"#;
-    let cal = calendar(&[("2026-06-15", segments, "other", "11:00", "12:00")]);
+    let cal = calendar(&[("2026-06-15", segments, "other", "17:00", "18:00")]);
     assert_only_open_in(
         &cal,
         "2026-06-15",
         (Equity, CashNonFno),
         "other",
-        ("11:00", "12:00"),
+        ("17:00", "18:00"),
     );
-    assert_close(&cal, "2026-06-15", (Equity, CashNonFno), "12:00");
+    assert_close(&cal, "2026-06-15", (Equity, CashNonFno), "18:00");
     assert_phases(
         &cal,
         "2026-06-15",
         (Currency, CashNonFno),
         &[
             ("09:30", Session::Normal),
-            ("11:30", special("other")),
             ("13:00", Session::Normal),
             ("16:00", Session::Closed),
+            ("17:30", special("other")),
         ],
     );
-    assert_close(&cal, "2026-06-15", (Currency, CashNonFno), "16:00");
+    assert_close(&cal, "2026-06-15", (Currency, CashNonFno), "18:00");
 }
 
 /// SEC-T4: a segment the weekend session does not list stays shut.

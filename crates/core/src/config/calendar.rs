@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde::de::{Deserializer, Error as _, IntoDeserializer};
 
 use super::{ConfigError, ConfigFile, impl_header};
+use crate::calendar::is_weekend;
 use crate::segment::{InstrumentKind, Segment};
 
 /// Which instrument kinds a session window covers. `all` is a loader wildcard, not an
@@ -208,6 +209,38 @@ impl CalendarConfig {
         Ok(())
     }
 
+    /// A special window (mock too) must not cover regular hours of its own day: `session_at`
+    /// would report it in place of the regular phase.
+    fn validate_special_hours(&self) -> Result<(), ConfigError> {
+        for (i, s) in self.special_session.iter().enumerate() {
+            let Some((start, end)) = s.start.zip(s.end) else {
+                continue;
+            };
+            let overlaps = s.segments.iter().any(|seg| {
+                let holiday = self.holiday.iter().any(|h| {
+                    h.kind == HolidayKind::Trading && h.date == s.date && h.segments.contains(seg)
+                });
+                !is_weekend(s.date)
+                    && !holiday
+                    && self.session.iter().any(|r| {
+                        r.segment == *seg
+                            && r.phase != Phase::PostClose
+                            && r.effective_from <= s.date
+                            && r.effective_to.is_none_or(|t| s.date <= t)
+                            && start < r.end
+                            && r.start < end
+                    })
+            });
+            if overlaps {
+                return Err(bad(
+                    format!("special_session[{i}].start"),
+                    &format!("overlaps the regular hours (session of {})", s.date),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_days(&self) -> Result<(), ConfigError> {
         let mut seen = HashSet::new();
         for (i, h) in self.holiday.iter().enumerate() {
@@ -298,7 +331,8 @@ impl ConfigFile for CalendarConfig {
 
     fn validate(&self) -> Result<(), ConfigError> {
         self.validate_sessions()?;
-        self.validate_days()
+        self.validate_days()?;
+        self.validate_special_hours()
     }
 }
 
@@ -473,6 +507,41 @@ mod tests {
             err_of(&s("muhurat", true, "18:00", "19:00").replace("2026-11-07", "2028-11-07"))
                 .contains("covered_years")
         );
+    }
+
+    /// SEC-333-1: regular hours here are 10:00-11:00; 5 January 2026 is a Monday.
+    #[test]
+    fn special_session_overlapping_regular_hours_refused_at_load() {
+        let regular = session("all", "normal", "10:00", "11:00", "");
+        let special = |date: &str, kind: &str, start: &str, end: &str| {
+            format!(
+                "{regular}[[special_session]]\ndate = \"{date}\"\nsegments = [\"equity\"]\n\
+                 kind = \"{kind}\"\nstart = \"{start}\"\nend = \"{end}\"\nlive_data = {}\n\
+                 source = \"s\"\nverified_on = \"2026-01-01\"\n",
+                kind != "mock"
+            )
+        };
+        for kind in ["other", "mock"] {
+            for (start, end) in [("10:30", "10:45"), ("09:00", "10:01"), ("10:59", "12:00")] {
+                let error = err_of(&special("2026-01-05", kind, start, end));
+                assert!(error.contains("special_session[0].start"), "{error}");
+                assert!(error.contains("overlaps the regular hours"), "{error}");
+                assert!(error.contains("2026-01-05"), "{error}");
+            }
+        }
+        let loads = |body: String| parse_str::<CalendarConfig>(&format!("{HEAD}{body}")).is_ok();
+        // Touching either end is not an overlap.
+        assert!(loads(special("2026-01-05", "other", "09:00", "10:00")));
+        assert!(loads(special("2026-01-05", "other", "11:00", "12:00")));
+        // No regular hours to overlap: a Saturday, and a weekday trading holiday.
+        assert!(loads(special("2026-01-10", "other", "10:00", "11:00")));
+        let holiday = "[[holiday]]\ndate = \"2026-01-05\"\nsegments = [\"equity\"]\n\
+                       kind = \"trading\"\nname = \"n\"\n";
+        let body = special("2026-01-05", "other", "10:00", "11:00");
+        assert!(loads(format!("{body}{holiday}")));
+        // A clearing holiday closes nothing.
+        let clearing = holiday.replace("trading", "clearing");
+        assert!(!loads(format!("{body}{clearing}")));
     }
 
     #[test]
