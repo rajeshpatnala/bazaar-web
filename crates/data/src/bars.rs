@@ -1,4 +1,4 @@
-//! Bar builder: 1-minute candles into 3/5/10/15/30/60-minute and daily bars, session aware.
+//! Bar builder: 1-minute candles into 3/5/10/15/30/60-minute bars, session aware.
 //!
 //! Buckets align to the normal-session open read from the [`MarketCalendar`] (never a literal).
 //! A bar is emitted only when its last minute has arrived, so nothing looks ahead. Malformed,
@@ -10,11 +10,9 @@
 //! emitted nor counted (a trailing partial bucket is indistinguishable from one still arriving).
 //! A bucket that mixes adjusted and unadjusted minutes is dropped and counted.
 //!
-//! A daily bar closes at the calendar's close time for the day, like the downloaded daily bar. It
-//! covers Normal-session minutes only, so with a later special session it is returned before that
-//! close time.
-//! On a day with a closing auction no daily bar is built: the official close is the auction price,
-//! which minute bars do not carry.
+//! No daily bar is built from minutes: the official close is the exchange's closing price (for
+//! example an auction price or an average of late trades), not the last trade, which is all that
+//! minute bars carry. Daily bars come from the downloaded daily data.
 
 use bazaar_core::calendar::{CalendarError, MarketCalendar, Session};
 use bazaar_core::candle::{Candle, Interval};
@@ -36,9 +34,11 @@ pub enum BarError {
     /// Too many input bars for one call.
     #[error("input of {0} bars exceeds the limit of {MAX_INPUT_BARS}")]
     TooManyBars(usize),
-    /// A daily bar was asked for on a day with a closing auction.
-    #[error("no daily bar from minutes on {0}: the official close is the closing auction price")]
-    ClosingAuctionDay(NaiveDate),
+    /// A daily bar was asked for. It is never built from minutes.
+    #[error(
+        "no daily bar from minute bars: the official close is the exchange's closing price, not the last trade"
+    )]
+    DailyFromMinutes,
 }
 
 /// Counters for everything skipped or dropped. Nothing is repaired.
@@ -71,8 +71,6 @@ pub struct BarStats {
 pub(crate) struct Window {
     pub(crate) open: DateTime<Utc>,
     pub(crate) end: DateTime<Utc>,
-    /// The day also has a closing auction.
-    pub(crate) auction: bool,
 }
 
 /// Normal-session window of a date: first Normal minute to the end of the last one. `None` on a
@@ -86,7 +84,7 @@ pub(crate) fn normal_window(
     if !cal.is_trading_day(date, seg)? {
         return Ok(None);
     }
-    let (mut open, mut end, mut auction) = (None, None, false);
+    let (mut open, mut end) = (None, None);
     for m in 0..1440u32 {
         let Some(time) = NaiveTime::from_hms_opt(m / 60, m % 60, 0) else {
             continue;
@@ -98,18 +96,12 @@ pub(crate) fn normal_window(
         else {
             continue;
         };
-        match cal.session_at(t, seg, kind)? {
-            Session::Normal => {
-                open.get_or_insert(t);
-                end = t.checked_add_signed(Duration::minutes(1));
-            }
-            Session::ClosingAuction => auction = true,
-            _ => {}
+        if cal.session_at(t, seg, kind)? == Session::Normal {
+            open.get_or_insert(t);
+            end = t.checked_add_signed(Duration::minutes(1));
         }
     }
-    Ok(open
-        .zip(end)
-        .map(|(open, end)| Window { open, end, auction }))
+    Ok(open.zip(end).map(|(open, end)| Window { open, end }))
 }
 
 #[derive(Debug)]
@@ -131,6 +123,8 @@ pub struct BarBuilder<'a> {
     seg: Segment,
     kind: InstrumentKind,
     target: Interval,
+    /// Length of one `target` bar.
+    minutes: i64,
     stats: BarStats,
     cur: Option<Bucket>,
     last_seen: Option<DateTime<Utc>>,
@@ -141,7 +135,7 @@ impl<'a> BarBuilder<'a> {
     /// New builder.
     ///
     /// # Errors
-    /// `BadTarget` when `target` is `Min1`.
+    /// `BadTarget` when `target` is `Min1`; `DailyFromMinutes` when it is `Day`.
     pub fn new(
         cal: &'a MarketCalendar,
         seg: Segment,
@@ -151,11 +145,15 @@ impl<'a> BarBuilder<'a> {
         if target == Interval::Min1 {
             return Err(BarError::BadTarget);
         }
+        let Some(minutes) = target.minutes() else {
+            return Err(BarError::DailyFromMinutes);
+        };
         Ok(Self {
             cal,
             seg,
             kind,
             target,
+            minutes: i64::from(minutes),
             stats: BarStats::default(),
             cur: None,
             last_seen: None,
@@ -190,51 +188,37 @@ impl<'a> BarBuilder<'a> {
     }
 
     /// Feed one 1-minute candle; returns a bar only when its bucket just completed.
-    ///
-    /// # Errors
-    /// `ClosingAuctionDay` when the target is `Day` and the minute's date has a closing auction.
-    pub fn push(&mut self, c: &Candle) -> Result<Option<Candle>, BarError> {
+    pub fn push(&mut self, c: &Candle) -> Option<Candle> {
         let close = c.close_time().with_timezone(&Utc);
         if c.interval() != Interval::Min1 || close.second() != 0 || close.nanosecond() != 0 {
             self.stats.malformed += 1;
-            return Ok(None);
+            return None;
         }
         if self.last_seen.is_some_and(|l| close <= l) {
             self.stats.out_of_order += 1;
-            return Ok(None);
+            return None;
         }
         // Every well-formed minute moves the order mark, accepted or not, so rejected input cannot
         // make the window probe repeat.
         self.last_seen = Some(close);
         let Some(start) = close.checked_sub_signed(Duration::minutes(1)) else {
             self.stats.malformed += 1;
-            return Ok(None);
+            return None;
         };
         let date = start.with_timezone(&Kolkata).date_naive();
         let Ok(w) = self.window_for(date) else {
             self.stats.calendar_errors += 1;
-            return Ok(None);
+            return None;
         };
-        if self.target == Interval::Day && w.is_some_and(|w| w.auction) {
-            return Err(BarError::ClosingAuctionDay(date));
-        }
         let Some(w) = w.filter(|w| w.open <= start && close <= w.end) else {
             self.stats.out_of_session += 1;
-            return Ok(None);
+            return None;
         };
-        let (id, b_start, b_end) = match self.target.minutes() {
-            Some(n) => {
-                let n = i64::from(n);
-                let idx = (start - w.open).num_minutes() / n;
-                let b_start = w.open + Duration::minutes(idx * n);
-                (
-                    (date, idx),
-                    b_start,
-                    (b_start + Duration::minutes(n)).min(w.end),
-                )
-            }
-            None => ((date, 0), w.open, w.end),
-        };
+        let n = self.minutes;
+        let idx = (start - w.open).num_minutes() / n;
+        let id = (date, idx);
+        let b_start = w.open + Duration::minutes(idx * n);
+        let b_end = (b_start + Duration::minutes(n)).min(w.end);
         if self.cur.as_ref().is_some_and(|b| b.id != id) {
             self.drop_bucket();
         }
@@ -258,36 +242,24 @@ impl<'a> BarBuilder<'a> {
         b.volume = b.volume.and_then(|v| v.checked_add(c.volume()));
         b.count += 1;
         if b.count < b.expected || close != b.end {
-            return Ok(None);
+            return None;
         }
-        let Some(b) = self.cur.take() else {
-            return Ok(None);
-        };
+        let b = self.cur.take()?;
         if b.mixed {
             self.stats.mixed_adjusted_buckets += 1;
-            return Ok(None);
+            return None;
         }
         let Some(volume) = b.volume else {
             self.stats.overflow_buckets += 1;
-            return Ok(None);
+            return None;
         };
-        let end = if self.target == Interval::Day {
-            // The error arm is defensive: a date with a window is a trading day with a session.
-            let Ok(close) = self.cal.close_time(b.id.0, self.seg, self.kind) else {
-                self.stats.calendar_errors += 1;
-                return Ok(None);
-            };
-            close
-        } else {
-            b.end
-        };
-        let end = end.with_timezone(&Kolkata);
+        let end = b.end.with_timezone(&Kolkata);
         if let Ok(bar) = Candle::new(end, self.target, b.ohlc, volume, b.adjusted) {
             self.stats.emitted += 1;
-            Ok(Some(bar))
+            Some(bar)
         } else {
             self.stats.malformed += 1;
-            Ok(None)
+            None
         }
     }
 }
@@ -295,8 +267,7 @@ impl<'a> BarBuilder<'a> {
 /// Aggregate a time-ordered slice of 1-minute candles in one call.
 ///
 /// # Errors
-/// `BadTarget` for `Min1`; `TooManyBars` above [`MAX_INPUT_BARS`]; `ClosingAuctionDay` for a
-/// `Day` target when any input date has a closing auction (no bars are returned).
+/// `BadTarget` for `Min1`; `DailyFromMinutes` for `Day`; `TooManyBars` above [`MAX_INPUT_BARS`].
 pub fn aggregate(
     cal: &MarketCalendar,
     seg: Segment,
@@ -308,10 +279,7 @@ pub fn aggregate(
         return Err(BarError::TooManyBars(candles.len()));
     }
     let mut b = BarBuilder::new(cal, seg, kind, target)?;
-    let out = candles
-        .iter()
-        .filter_map(|c| b.push(c).transpose())
-        .collect::<Result<_, _>>()?;
+    let out = candles.iter().filter_map(|c| b.push(c)).collect();
     Ok((out, b.stats()))
 }
 
