@@ -11,8 +11,9 @@ use super::BhavcopyError;
 pub const MAX_ROWS: usize = 50_000;
 /// Most bytes one file may hold (a real day is a few MB); checked before the reader runs.
 pub const MAX_BYTES: usize = 64 << 20;
-/// Most digits in one price (dot not counted).
-pub const MAX_PRICE_DIGITS: usize = 18;
+/// Most digits in one price (dot not counted). 9 keeps price times any u64 quantity
+/// under Decimal max (about 7.9e28), so a later multiply cannot panic.
+pub const MAX_PRICE_DIGITS: usize = 9;
 /// Most bytes one field may hold.
 pub const MAX_FIELD_LEN: usize = 256;
 
