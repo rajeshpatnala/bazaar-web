@@ -4,8 +4,8 @@ Status: fixed
 Feature: LIVE
 Severity: medium
 Reported: 2026-12-11 by dev-data (PR 322 developer, outside its diff); triaged by tech lead: fix now, own fix PR before slice 10a
-PR: 
-Regression test: bar_builder_refuses_daily_bar_on_a_closing_auction_day
+PR: #324
+Regression test: bar_builder_refuses_daily_bar_on_a_closing_auction_day, bar_builder_daily_close_equals_calendar_close_time
 
 ## What happens
 `BarBuilder` in `crates/data/src/bars.rs` (and `aggregate`) closes a daily bar at the end of the normal session (`normal_window(..).end`). For an F&O stock with a closing auction, the daily bar says it closed before the auction ended, and it is keyed differently from the daily bar downloaded from Kite (same look-ahead as QUAN-322-1). No production code calls it yet; only `crates/data/tests/bars.rs`.
