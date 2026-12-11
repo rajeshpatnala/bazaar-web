@@ -45,6 +45,22 @@ async fn special_session_half_hours_and_holiday_ac506() {
     assert_eq!(report.gaps, Vec::new());
 }
 
+/// A special session that ends before the regular 14:00 close stamps the daily bar with its own end.
+#[tokio::test]
+async fn special_session_daily_bar_closes_at_early_special_end_ac506() {
+    let saturday = day(11, 7);
+    assert_eq!(SHORT_DAY.matches(MUHURAT_HOURS).count(), 1);
+    let toml = SHORT_DAY.replacen(MUHURAT_HOURS, "start = \"11:00\"\nend = \"12:00\"\n", 1);
+    let hours = Hours {
+        toml: Box::leak(toml.into_boxed_str()),
+        ..SHORT
+    };
+    let rig = rig_at(hours, ist(day(11, 20), 12, 0, 0)).await;
+    let report = rig.fetch(&daily(saturday, saturday)).await.unwrap();
+    assert_eq!(rig.store.closes(), vec![ist(saturday, 12, 0, 0)]);
+    assert_eq!(report.gaps, Vec::new());
+}
+
 /// On a day that also has regular trading, how the two combine is unknown.
 #[tokio::test]
 async fn special_session_beside_regular_trading_refuses_ac506() {

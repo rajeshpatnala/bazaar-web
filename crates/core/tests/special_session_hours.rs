@@ -39,3 +39,20 @@ fn special_session_without_hours_is_never_open_ac506() {
     );
     assert_eq!(calendar.special_window(date, segment, kind), Err(refused));
 }
+
+/// An unannounced special session does not close the regular trading of a weekday.
+#[test]
+fn special_session_without_hours_leaves_a_weekday_open_ac506() {
+    let moved = FIXTURE
+        .replacen("start = \"18:00\"\nend = \"19:00\"\n", "", 1)
+        .replacen("date = \"2026-11-07\"", "date = \"2026-11-06\"", 1);
+    let calendar = MarketCalendar::from_config(&parse_str::<CalendarConfig>(&moved).unwrap());
+    let at = Kolkata
+        .with_ymd_and_hms(2026, 11, 6, 11, 0, 0)
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        calendar.session_at(at, Segment::Equity, InstrumentKind::CashNonFno),
+        Ok(Session::Normal)
+    );
+}
