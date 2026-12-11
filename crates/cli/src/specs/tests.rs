@@ -80,14 +80,14 @@ async fn unknown_derivative_and_non_equity_symbols_have_no_spec() {
     );
 }
 
-#[tokio::test]
-async fn stale_master_gives_an_empty_snapshot_with_the_check_connections_category() {
-    let (_d, cfg, store) = setup(&["TESTEQ"]).await;
-    // The same rule as `check-connections`: a week later the master is stale.
-    let (snap, warnings) = InstrumentSnapshot::load(&store, cfg.path(), &clock(20)).await;
-    assert!(snap.is_empty());
-    assert_eq!(warnings, ["instrument specs unavailable: master stale"]);
-}
+/// AC-97: the stale-master cases.
+mod stale;
+
+/// RISK-320-2/3: typed warnings and the freshness date.
+mod warnings;
+
+/// RISK-320-1: held symbols off the watchlists.
+mod held;
 
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
@@ -145,6 +145,10 @@ async fn over_the_bound_loads_nothing_never_a_partial_set() {
     assert!(snap.is_empty());
     assert_eq!(w.len(), 1);
     assert!(w[0].contains("more than"), "{w:?}");
+    // AC-97: nor on a stale master.
+    let (snap, w) = InstrumentSnapshot::load(&store, cfg.path(), &clock(20)).await;
+    assert!(snap.is_empty());
+    assert!(w.iter().any(|w| w.contains("more than")), "{w:?}");
 }
 
 fn row() -> Instrument {
@@ -166,29 +170,32 @@ fn row() -> Instrument {
 #[test]
 fn map_row_refuses_zero_tick_zero_lot_and_non_nse_or_derivative_rows() {
     let k = InstrumentKind::CashNonFno;
-    assert!(map_row(&row(), "X", k).is_some());
+    // AC-97: the stale mark revives none of these rows.
+    let f = SpecFreshness::Stale;
+    assert!(map_row(&row(), "X", k, f).is_some());
     let mut r = row();
     r.tick_size = Decimal::ZERO;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.lot_size = 0;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.exchange = Exchange::Bse;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.instrument_type = InstrumentType::Future;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.expiry = chrono::NaiveDate::from_ymd_opt(2026, 1, 29);
-    assert_eq!(map_row(&r, "X", k), None);
-    assert_eq!(map_row(&row(), "Y", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
+    assert_eq!(map_row(&row(), "Y", k, f), None);
 }
 
 #[test]
 fn cash_fno_kind_is_carried_from_the_master_not_defaulted() {
-    let s = map_row(&row(), "X", InstrumentKind::CashFno).unwrap();
+    let s = map_row(&row(), "X", InstrumentKind::CashFno, SpecFreshness::Fresh).unwrap();
     assert_eq!(s.kind, InstrumentKind::CashFno);
+    assert_eq!(s.freshness, SpecFreshness::Fresh);
 }
 
 type RepoErr = bazaar_core::ports::RepoError;
@@ -227,6 +234,18 @@ impl InstrumentRepo for FlakyGet<'_> {
     }
     async fn ping(&self) -> Result<(), RepoErr> {
         self.0.ping().await
+    }
+}
+
+impl InstrumentHistoryRepo for FlakyGet<'_> {
+    async fn snapshots_between(
+        &self,
+        ex: &Exchange,
+        s: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        self.0.snapshots_between(ex, s, from, to).await
     }
 }
 

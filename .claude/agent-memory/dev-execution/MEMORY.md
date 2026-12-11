@@ -3,4 +3,5 @@
 - [gen:api needs just openapi](project_gen_api_needs_openapi.md) - web/openapi.json is untracked; use `just openapi` in worktrees
 - [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first on sliced-plan branches; never run or copy records if criteria are wrong
 - [Stub-compiled tester tests](project_stub_compiled_tests.md) - run agreed tests on real code at once; a helper panic is a test bug: ask, block, never edit
+- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first; wrong plan, extra other-slice ACs, or agreed tests over the cap: stop and report
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
