@@ -722,7 +722,6 @@ async fn candle_resume_no_duplicates_drops_unclosed() {
     let (from, today) = (day(8, 3), day(8, 18));
     // One second before the fictional 14:00 close: today's bar is sent but still forming.
     let rig = rig_at(SHORT, ist(today, 13, 59, 59)).await;
-    // QUAN-322-2: the third chunk also carries a row stamped inside today's forming bar.
     rig.fault(2, Fault::Row(row(today.and_hms_opt(13, 0, 0).unwrap())));
     let first = rig.fetch(&daily(from, today)).await.unwrap();
     assert_eq!(
