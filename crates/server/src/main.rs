@@ -1,12 +1,26 @@
 //! `bazaar-server` binary: `serve` (loopback only) and `openapi`.
 
-use std::{future::IntoFuture as _, io::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    future::IntoFuture as _,
+    io::Write as _,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use bazaar_cli::commands::DB_FILE;
-use bazaar_core::{calendar::MarketCalendar, clock::SystemClock, config::Config, ports::RepoError};
+use bazaar_core::{
+    calendar::MarketCalendar,
+    clock::{Clock, SystemClock},
+    config::{Config, DataConfig},
+    ports::RepoError,
+};
+use bazaar_data::secrets::SECRETS_DIR;
 use bazaar_server::{
-    app, runtime,
+    app,
+    kite::KiteAuth,
+    runtime,
     security::{Security, ensure_loopback, loopback_addr},
     state::AppState,
 };
@@ -196,6 +210,8 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     .await
     .map_err(startup_error)?;
     tracing::info!(report = ?rt.report, "pipeline reloaded");
+    // Restored before the bind, so the first request already sees the login.
+    let kite = configured_kite_login(&config.data, Path::new(SECRETS_DIR), clock.clone()).await;
     let state = AppState::new(
         security.clone(),
         clock,
@@ -205,6 +221,10 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     .with_pipeline(rt.handle.clone(), rt.kill_switch.clone())
     .with_pending(rt.pending.clone())
     .with_decision_replays(rt.store.clone(), rt.replay_retention_secs);
+    let state = match kite {
+        Some(kite) => state.with_kite(kite),
+        None => state,
+    };
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
@@ -254,6 +274,19 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     .await;
     served??;
     Ok(())
+}
+
+/// The Kite login when `[kite]` and the key files allow one; a missing table never fails a start.
+async fn configured_kite_login(
+    data: &DataConfig,
+    secrets_dir: &Path,
+    clock: Arc<dyn Clock>,
+) -> Option<Arc<dyn KiteAuth>> {
+    let section = data
+        .kite()
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    runtime::kite_login(secrets_dir, section, clock).await
 }
 
 #[tokio::main]
@@ -330,6 +363,41 @@ mod tests {
             .chain()
             .count();
         assert_eq!(chain, 2, "context and cause, no hint");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unusable_kite_table_means_not_configured() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let chmod = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        chmod(dir.path(), 0o700);
+        for name in ["kite_api_key", "kite_api_secret"] {
+            std::fs::write(dir.path().join(name), "made-up").unwrap();
+            chmod(&dir.path().join(name), 0o600);
+        }
+        let good: DataConfig =
+            bazaar_core::config::parse_str(include_str!("../../../config/data.toml")).unwrap();
+        let wired = async |data: &DataConfig| {
+            configured_kite_login(data, dir.path(), Arc::new(SystemClock))
+                .await
+                .is_some()
+        };
+        assert!(wired(&good).await, "control");
+
+        let mut no_table = good.clone();
+        no_table.kite = None;
+        assert!(!wired(&no_table).await, "no [kite] table");
+
+        // Refused by `KiteClient::new`, then by `KiteLogin::new`.
+        let mut no_timeout = good.clone();
+        no_timeout.kite.as_mut().unwrap().request_timeout_secs = 0;
+        assert!(!wired(&no_timeout).await, "client refused");
+        let mut bad_page = good.clone();
+        bad_page.kite.as_mut().unwrap().login_url = "https://example.com/login".to_owned();
+        assert!(!wired(&bad_page).await, "login refused");
     }
 
     #[test]
