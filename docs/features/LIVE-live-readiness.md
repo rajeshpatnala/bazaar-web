@@ -7,7 +7,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 ## What was built
 - Slice 0c, shared text checks: `core::text_guard` (`is_hidden`, `name_ok`, `text_ok`, `MAX_NAME_LEN`) refuses blank,
   over-long, control and hidden characters, and non-ASCII names; `core::field` holds `Field<T>` and `UnknownReason`.
-  Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). Nothing calls them yet (slice 0b).
+  Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). They are used by `core::recommendation` (slice 0b).
 - Slice 6, Kite login (BZ-406a2): `data::kite::KiteLogin` in `crates/data/src/kite/login.rs` builds the login link
   and exchanges the reply for the daily access token through the `TokenStore` port. No route calls it yet (slice 7).
   Config keys: `[kite] login_url`, `allowed_hosts`, `token_expiry_hour_ist`, `token_expiry_minute_ist`.

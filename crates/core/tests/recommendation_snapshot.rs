@@ -628,6 +628,31 @@ fn snapshot_refuses_every_kind_of_control_character_ac4() {
     }
 }
 
+/// RISK-310-3: `new` refuses a name that only looks right (hidden character, bidi mark,
+/// non-ASCII letter) and a hidden character in a why line.
+#[test]
+fn snapshot_refuses_lookalike_names_and_hidden_text_ac4() {
+    for bad in ["YESBANK\u{200B}", "YESBANK\u{200F}", "RELIANC\u{C9}"] {
+        for (field, input) in [
+            ("strategy_id", with(|i| i.strategy_id = bad.into())),
+            ("symbol", with(|i| i.symbol = bad.into())),
+        ] {
+            assert_eq!(
+                RecommendationSnapshot::new(input),
+                Err(SnapshotError::BadText { field }),
+                "{field} {bad:?}"
+            );
+        }
+    }
+    for bad in ["Break\u{200B}out", "Breakout\u{200F}"] {
+        assert_eq!(
+            RecommendationSnapshot::new(with(|i| i.why = vec!["fine".into(), bad.into()])),
+            Err(SnapshotError::BadText { field: "why" }),
+            "{bad:?}"
+        );
+    }
+}
+
 /// The name cap holds for the strategy id as well as the symbol, at one over.
 #[test]
 fn snapshot_strategy_id_over_the_name_cap_is_refused_ac4() {
