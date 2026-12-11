@@ -278,9 +278,8 @@ fn bhavcopy_writes_nothing_on_failure_module_has_no_write_path_ac114() {
     let files = sources();
     assert!(!files.is_empty(), "test bug: no sources found");
     for file in files {
-        let all = fs::read_to_string(&file).unwrap();
-        // Inline unit tests may write files; production code may not.
-        let text = all.split("#[cfg(test)]\nmod tests").next().unwrap();
+        // The whole file: tests are never inline in this module, so nothing is exempt.
+        let text = fs::read_to_string(&file).unwrap();
         for banned in [
             "std::fs",
             "tokio::fs",
@@ -298,4 +297,76 @@ fn bhavcopy_writes_nothing_on_failure_module_has_no_write_path_ac114() {
             assert!(!text.contains(banned), "{}: {banned}", file.display());
         }
     }
+}
+
+#[test]
+fn bhavcopy_module_reaches_no_broker_or_order_path_ac115() {
+    let files = sources();
+    assert!(!files.is_empty(), "test bug: no sources found");
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        for banned in [
+            "crate::kite",
+            "super::kite",
+            "crate::secrets",
+            "super::secrets",
+            "crate::token_store",
+            "super::token_store",
+            "access_token",
+            "api_key",
+            "OrderIntent",
+            "Executor",
+        ] {
+            assert!(!text.contains(banned), "{}: {banned}", file.display());
+        }
+    }
+    let manifest =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let deps = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .expect("test bug: no [dependencies]")
+        .split("\n[")
+        .next()
+        .unwrap();
+    for banned in [
+        "bazaar-broker",
+        "bazaar-execution",
+        "bazaar-paper",
+        "bazaar-risk",
+        "bazaar-server",
+    ] {
+        assert!(!deps.contains(banned), "[dependencies] names {banned}");
+    }
+}
+
+/// Lines above `at` that are attributes or doc comments, nearest first.
+fn attrs_above(lines: &[&str], at: usize) -> Vec<String> {
+    lines[..at]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .take_while(|l| l.starts_with("#[") || l.starts_with("///") || l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn bhavcopy_url_from_template_only_loopback_door_is_test_only_ac111() {
+    let mod_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bhavcopy/mod.rs");
+    let text = fs::read_to_string(mod_rs).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("fn for_loopback_test"))
+        .expect("for_loopback_test must exist for the download tests");
+    let on_fn = attrs_above(&lines, at).iter().any(|l| l == "#[cfg(test)]");
+    let impl_at = lines[..at].iter().rposition(|l| l.starts_with("impl"));
+    let on_impl =
+        impl_at.is_some_and(|i| attrs_above(&lines, i).iter().any(|l| l == "#[cfg(test)]"));
+    assert!(
+        on_fn || on_impl,
+        "for_loopback_test must sit under #[cfg(test)] (fn or its impl block)"
+    );
+    assert_eq!(text.matches("fn for_loopback_test").count(), 1, "one loopback constructor");
 }

@@ -172,6 +172,10 @@ fn bhavcopy_entry_name_never_a_path_ac112() {
         format!("../{ENTRY}"),
         format!("/tmp/{ENTRY}"),
         format!("dir/{ENTRY}"),
+        format!("dir\\{ENTRY}"),
+        format!("..\\{ENTRY}"),
+        format!("{ENTRY}\0.txt"),
+        format!("\0{ENTRY}"),
         "other.csv".to_owned(),
         "run.sh".to_owned(),
     ] {
