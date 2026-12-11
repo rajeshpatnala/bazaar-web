@@ -174,9 +174,21 @@ impl InstrumentSnapshot {
         } else {
             repo.last_fetched_on().await.ok().flatten()
         };
+        for b in &bad {
+            snap.specs.remove(b);
+        }
+        // A held symbol whose master row could not be read gets no spec (AC-119), not a fallback.
+        let read_failed: Vec<String> = (warnings.iter())
+            .filter_map(|w| match w {
+                SpecWarning::StoreReadFailed(s) => Some(s.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         let mut missed = Vec::new();
         for (i, sym) in ok.into_iter().enumerate() {
             let spec = match master_on {
+                Some(_) if read_failed.contains(&sym) => None,
                 Some(on) if i < MAX_HELD => held_spec(repo, &snap, &sym, on, today).await,
                 _ => None,
             };

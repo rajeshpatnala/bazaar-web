@@ -237,6 +237,18 @@ impl InstrumentRepo for FlakyGet<'_> {
     }
 }
 
+impl InstrumentHistoryRepo for FlakyGet<'_> {
+    async fn snapshots_between(
+        &self,
+        ex: &Exchange,
+        s: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        self.0.snapshots_between(ex, s, from, to).await
+    }
+}
+
 #[tokio::test]
 async fn a_store_read_error_refuses_that_symbol_and_the_warning_names_the_store() {
     let (_d, cfg, store) = setup(&["TESTEQ", "BROKEN"]).await;

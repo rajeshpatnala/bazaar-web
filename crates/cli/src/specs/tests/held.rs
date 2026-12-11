@@ -23,6 +23,19 @@ async fn held_symbols_load_when_watchlists_unreadable() {
     );
 }
 
+/// AC-119: a held watchlist symbol whose master row could not be read gets no spec (no
+/// snapshot fallback) and is named; a held name failing the ledger rule keeps no spec either.
+#[tokio::test]
+async fn held_symbol_with_a_master_read_error_or_a_bad_name_gets_no_spec() {
+    let (_d, cfg, store) = setup(&["TESTEQ"]).await;
+    let repo = FlakyGet(&store, "TESTEQ");
+    let h = held(&["TESTEQ", "BAD\nNAME"]);
+    let (snap, w) = InstrumentSnapshot::load_held(&repo, cfg.path(), &clock(6), h).await;
+    assert_eq!((snap.spec("TESTEQ"), snap.spec("BAD\nNAME")), (None, None));
+    let named = SpecWarning::HeldNoSpec(vec!["TESTEQ".to_owned()], 1);
+    assert!(w.contains(&named), "{w:?}");
+}
+
 #[tokio::test]
 async fn held_symbols_load_beyond_max_specs() {
     let (_d, cfg, store) = setup(&[]).await;

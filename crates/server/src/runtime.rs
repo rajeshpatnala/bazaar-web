@@ -972,6 +972,30 @@ mod tests {
         }
     }
 
+    /// AC-119: a readable ledger that `restore` refuses (a sell of shares never bought) gives
+    /// `Unreadable`, never an empty list.
+    #[tokio::test]
+    async fn held_symbols_of_a_ledger_restore_refuses_are_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.db");
+        let c = clock();
+        drop(
+            start(&db, RISK, &cfg(), c.clone(), calendar())
+                .await
+                .unwrap(),
+        );
+        let store = bazaar_cli::compose::open_store(&db).await.unwrap();
+        let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
+        // The account refuses this line, so it is written past it.
+        let url = format!("sqlite://{}", db.display());
+        let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let sql = "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist, symbol, qty, product) \
+                   VALUES (?, 'sell', '500', ?, 'INFY', 5, 'cnc')";
+        let query = sqlx::query(sql).bind(epoch).bind(c.now_ist().to_rfc3339());
+        query.execute(&raw).await.unwrap();
+        assert_eq!(held_symbols(&store).await, HeldSymbols::Unreadable);
+    }
+
     /// RISK-142-7: charge lines alone are fine; an unknown line kind is refused.
     #[tokio::test]
     async fn reopen_accepts_charge_lines_and_refuses_an_unknown_kind() {
