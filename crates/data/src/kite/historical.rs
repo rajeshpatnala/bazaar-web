@@ -137,7 +137,8 @@ fn slots(
     Ok(slots)
 }
 
-/// All rows or none. Each row must answer one of the `asked` bars, and only once.
+/// All rows or none. Each row must answer one of the `asked` bars, and only once. Candles come
+/// back in the order sent, which is not checked.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "its caller, the fetch loop, is the next change")
@@ -200,3 +201,7 @@ const fn wire_name(interval: Interval) -> &'static str {
 #[cfg(test)]
 #[path = "historical/tests/bar_list.rs"]
 mod bar_list;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+#[path = "historical/tests/mock_day.rs"]
+mod mock_day;
