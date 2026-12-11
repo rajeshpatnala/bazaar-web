@@ -1,7 +1,7 @@
 //! LIVE slice 7b, AC-76 and AC-77: server start wires the Kite login from a secrets directory.
 
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 mod kite_start_rig;
@@ -15,8 +15,8 @@ use serde_json::json;
 
 use common::{TestApp, body_json};
 use kite_start_rig::{
-    CALLBACK, Dir, KEY, LOGIN_URL, SECRET, STATUS, TOKEN, TOKEN_FILE, app, bad_cases, chmod, clock,
-    config, ist, start,
+    CALLBACK, Dir, KEY, LOGIN_URL, Prepare, SECRET, STATUS, TOKEN, TOKEN_FILE, app, bad_cases,
+    chmod, clock, config, ist, start,
 };
 
 async fn status_body(app: &TestApp, cookie: &str) -> serde_json::Value {
@@ -89,7 +89,7 @@ mod ac76 {
     /// The keys are good, so a bad stored token only means "log in again".
     #[tokio::test]
     async fn server_start_with_a_bad_stored_token_is_configured_and_logged_out() {
-        let cases: [(&str, fn(&Dir)); 4] = [
+        let cases: [(&str, Prepare); 4] = [
             ("not json", |d| d.write(TOKEN_FILE, TOKEN)),
             ("blank", |d| d.write(TOKEN_FILE, "")),
             ("too open", |d| {

@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use common::body_bytes;
 use kite_start_rig::{
-    CALLBACK, Dir, KEY, KEY_FILE, LOGIN_URL, SECRET, SECRET_FILE, STATUS, TOKEN, TOKEN_FILE, app,
-    bad_cases, chmod, clock, ist, start,
+    CALLBACK, Dir, KEY, KEY_FILE, LOGIN_URL, Prepare, SECRET, SECRET_FILE, STATUS, TOKEN,
+    TOKEN_FILE, app, bad_cases, chmod, clock, ist, start,
 };
 use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
@@ -83,12 +83,10 @@ async fn server_start_bad_key_file_logs_no_value() {
         let kite = start(&dir.path, &clock).await;
         let out = buf.take();
         assert!(kite.is_none(), "{case}");
-        assert_names(&out, bad.file, bad.rule, case);
+        assert_names(&out, Some(bad.file), bad.rule, case);
         // Only the file at fault is blamed.
-        if let Some(file) = bad.file
-            && case != "both missing"
-        {
-            let other = if file == KEY_FILE {
+        if case != "both missing" {
+            let other = if bad.file == KEY_FILE {
                 SECRET_FILE
             } else {
                 KEY_FILE
@@ -120,7 +118,7 @@ async fn server_start_bad_key_file_logs_no_value() {
     assert_no_value(&out, "oversized secret");
 
     // Good keys: nothing about them is logged, and a refused token is named without its value.
-    let tokens: [(&str, Option<&str>, fn(&Dir)); 5] = [
+    let tokens: [(&str, Option<&str>, Prepare); 5] = [
         ("good token", None, |d| d.token(ist(6, 6, 0))),
         ("expired token", None, |d| d.token(ist(5, 6, 0))),
         ("token not json", Some("badjson"), |d| {

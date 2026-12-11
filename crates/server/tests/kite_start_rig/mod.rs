@@ -132,8 +132,8 @@ impl Dir {
                 bytes
             };
             out.push(format!(
-                "{:?} {mode:o} ino={} mtime={}.{} {bytes:?}",
-                path.file_name().unwrap(),
+                "{} {mode:o} ino={} mtime={}.{} {bytes:?}",
+                path.file_name().unwrap().display(),
                 m.ino(),
                 m.mtime(),
                 m.mtime_nsec()
@@ -154,22 +154,20 @@ impl Drop for Dir {
     }
 }
 
+/// Breaks something in a good directory.
+pub type Prepare = fn(&Dir);
+
 /// One way the key files or their directory can be unusable.
 pub struct Bad {
     pub name: &'static str,
     pub broken: fn(&Dir),
-    /// The file the log must name; `None` when the directory itself is at fault.
-    pub file: Option<&'static str>,
+    /// The file the log must name; a fault of the directory is reported under the key file.
+    pub file: &'static str,
     /// The rule the log must name, lower case without `_` (`file_mode` and `FileMode` match).
     pub rule: &'static str,
 }
 
-fn bad(
-    name: &'static str,
-    file: Option<&'static str>,
-    rule: &'static str,
-    broken: fn(&Dir),
-) -> Bad {
+fn bad(name: &'static str, file: &'static str, rule: &'static str, broken: fn(&Dir)) -> Bad {
     Bad {
         name,
         broken,
@@ -179,8 +177,8 @@ fn bad(
 }
 
 pub fn bad_cases() -> Vec<Bad> {
-    const K: Option<&str> = Some(KEY_FILE);
-    const S: Option<&str> = Some(SECRET_FILE);
+    const K: &str = KEY_FILE;
+    const S: &str = SECRET_FILE;
     vec![
         bad("key missing", K, "missing", |d| d.remove(KEY_FILE)),
         bad("secret missing", S, "missing", |d| d.remove(SECRET_FILE)),
@@ -190,7 +188,7 @@ pub fn bad_cases() -> Vec<Bad> {
         }),
         bad("key empty", K, "blank", |d| d.write(KEY_FILE, "")),
         bad("key only spaces", K, "blank", |d| {
-            d.write(KEY_FILE, "   \n")
+            d.write(KEY_FILE, "   \n");
         }),
         bad("secret empty", S, "blank", |d| d.write(SECRET_FILE, "")),
         bad("secret only a newline", S, "blank", |d| {
@@ -219,16 +217,16 @@ pub fn bad_cases() -> Vec<Bad> {
             fs::rename(d.path.join(KEY_FILE), &real).unwrap();
             symlink(real, d.path.join(KEY_FILE)).unwrap();
         }),
-        bad("directory missing", None, "missing", |d| {
+        bad("directory missing", K, "missing", |d| {
             fs::remove_dir_all(&d.path).unwrap();
         }),
-        bad("directory group readable", None, "dirmode", |d| {
+        bad("directory group readable", K, "dirmode", |d| {
             chmod(&d.path, 0o750);
         }),
-        bad("directory world readable", None, "dirmode", |d| {
+        bad("directory world readable", K, "dirmode", |d| {
             chmod(&d.path, 0o705);
         }),
-        bad("directory unreadable", None, "unreadable", |d| {
+        bad("directory unreadable", K, "unreadable", |d| {
             chmod(&d.path, 0o000);
         }),
     ]
