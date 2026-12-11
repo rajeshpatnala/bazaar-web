@@ -330,21 +330,22 @@ fn central_records(zip: &[u8]) -> Result<usize, BhavcopyError> {
     else {
         return Err(bad("the end record is cut short"));
     };
+    let start = usize::try_from(start).map_err(|_| bad("bad directory offset"))?;
+    let size = usize::try_from(size).map_err(|_| bad("bad directory size"))?;
+    // Count first: a directory holding more records than the end record admits is the
+    // entry-count refusal, however the end record was dressed up.
+    let dir = zip.get(start..eocd).ok_or(bad("bad directory offset"))?;
+    let headers = dir.windows(4).filter(|w| *w == b"PK\x01\x02").count();
+    if headers != usize::from(total) {
+        return Err(BhavcopyError::TooManyEntries { max: 1 });
+    }
     if comment != 0 || eocd + 22 != zip.len() {
         return Err(bad("an archive comment or trailing bytes"));
     }
-    let start = usize::try_from(start).map_err(|_| bad("bad directory offset"))?;
-    let size = usize::try_from(size).map_err(|_| bad("bad directory size"))?;
     if start.checked_add(size) != Some(eocd) {
         return Err(bad("the directory does not end at the end record"));
     }
-    let dir = zip.get(start..eocd).ok_or(bad("bad directory offset"))?;
-    let headers = dir.windows(4).filter(|w| *w == b"PK\x01\x02").count();
-    if headers == usize::from(total) {
-        Ok(headers)
-    } else {
-        Err(bad("the entry count disagrees with the directory"))
-    }
+    Ok(headers)
 }
 
 fn plain_name(name: &str) -> bool {
