@@ -22,6 +22,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
   stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
   `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
+- Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
+  and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Replacing the
+  stored list with a newer file is the second half (not merged yet). Details: `F3-kite-data.md`.
 - Slice 5, `set-secret`: the owner types the Kite API key or secret at a hidden prompt and it is saved to a private
   file under `secrets/`. `.env.example` and the justfile comments no longer mention the Keychain (CR-290-1).
   New dependency `rpassword` (`cli` only, Q241). Details and design: `F3-kite-data.md`.
@@ -81,6 +84,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
+- 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
 - 2026-12-11: Kite login routes (slice 7).
 - 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
 - 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
