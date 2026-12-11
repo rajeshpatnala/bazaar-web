@@ -137,7 +137,8 @@ impl BhavcopyClient {
         })
     }
 
-    /// Every row of `date`'s file, or an error and no rows.
+    /// Every row of `date`'s file, or an error and no rows. An error never falls back to an
+    /// earlier day's file: the caller sees the failure for exactly the day it asked for.
     pub async fn download(&self, date: NaiveDate) -> Result<Vec<BhavRow>, BhavcopyError> {
         let url = build_url(&self.config, date, self.loopback)?;
         let entry = entry_name(&url);

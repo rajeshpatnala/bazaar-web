@@ -265,10 +265,13 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     let bad = |reason| BhavcopyError::BadZip { reason };
     let mut archive =
         zip::ZipArchive::new(Cursor::new(zip)).map_err(|_| bad("not a readable zip"))?;
-    match archive.len() {
-        0 => return Err(bad("no entries")),
-        1 => {}
-        _ => return Err(BhavcopyError::TooManyEntries { max: 1 }),
+    // The library folds duplicate names into one entry, so count the raw central-directory
+    // records too: exactly one, and the two counts must agree.
+    if archive.is_empty() {
+        return Err(bad("no entries"));
+    }
+    if archive.len() != 1 || central_records(zip) != Some(1) {
+        return Err(BhavcopyError::TooManyEntries { max: 1 });
     }
     let entry = archive
         .by_index(0)
@@ -291,7 +294,8 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
         .read_to_end(&mut out)
         .map_err(|e| {
             // The zip library stops at the size the entry declares; more real bytes than that
-            // is a forged or bomb entry (a bad checksum has another message).
+            // is a forged or bomb entry (a bad checksum has another message). This text match
+            // relies on the zip =9.9.0 pin: re-run the bomb tests on any bump.
             if e.to_string().contains("larger than its declared") {
                 BhavcopyError::UncompressedTooLarge {
                     max: MAX_UNZIPPED_BYTES,
@@ -304,6 +308,17 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
         return Err(too_large);
     }
     Ok(out)
+}
+
+/// Central-directory records of a zip: the end-of-archive total, or `None` when it disagrees with
+/// the number of `PK\x01\x02` headers between the directory start and the end record.
+fn central_records(zip: &[u8]) -> Option<usize> {
+    let eocd = zip.windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    let total = u16::from_le_bytes(zip.get(eocd + 10..eocd + 12)?.try_into().ok()?);
+    let start = u32::from_le_bytes(zip.get(eocd + 16..eocd + 20)?.try_into().ok()?);
+    let dir = zip.get(usize::try_from(start).ok()?..eocd)?;
+    let headers = dir.windows(4).filter(|w| *w == b"PK\x01\x02").count();
+    (headers == usize::from(total)).then_some(headers)
 }
 
 fn plain_name(name: &str) -> bool {
