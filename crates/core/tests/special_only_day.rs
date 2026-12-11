@@ -215,27 +215,27 @@ fn regular_day_with_special_session_unchanged() {
 #[test]
 fn special_only_day_is_decided_per_segment_ac510() {
     let segments = r#"["equity", "currency"]"#;
-    let cal = calendar(&[("2026-06-15", segments, "other", "17:00", "18:00")]);
+    let cal = calendar(&[("2026-06-15", segments, "other", "07:00", "08:00")]);
     assert_only_open_in(
         &cal,
         "2026-06-15",
         (Equity, CashNonFno),
         "other",
-        ("17:00", "18:00"),
+        ("07:00", "08:00"),
     );
-    assert_close(&cal, "2026-06-15", (Equity, CashNonFno), "18:00");
+    assert_close(&cal, "2026-06-15", (Equity, CashNonFno), "08:00");
     assert_phases(
         &cal,
         "2026-06-15",
         (Currency, CashNonFno),
         &[
+            ("07:30", special("other")),
             ("09:30", Session::Normal),
             ("13:00", Session::Normal),
             ("16:00", Session::Closed),
-            ("17:30", special("other")),
         ],
     );
-    assert_close(&cal, "2026-06-15", (Currency, CashNonFno), "18:00");
+    assert_close(&cal, "2026-06-15", (Currency, CashNonFno), "16:00");
 }
 
 /// SEC-T4: a segment the weekend session does not list stays shut.
