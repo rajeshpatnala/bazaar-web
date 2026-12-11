@@ -38,7 +38,8 @@ pub use context::{ContextError, PortfolioView, StrategyContext};
 pub use exit::{ExitAction, ExitError, OpenPosition};
 pub use factory::{BuildInput, StrategyFactory, build_enabled, meta_from};
 pub use params::{
-    ParamError, ParamSet, RegimeFitConfig, StrategyConfig, params_hash, parse_params,
+    ParamError, ParamSet, RegimeFitConfig, StrategyConfig, canonical_params_text, params_hash,
+    parse_params,
 };
 pub use signal::{ExitPlan, Signal, SignalError, risk_per_share};
 pub use strategy::{Strategy, StrategyMeta};
