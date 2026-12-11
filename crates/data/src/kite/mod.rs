@@ -7,6 +7,7 @@ mod client;
 mod error;
 mod limiter;
 mod login;
+mod quote;
 mod retry;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, dead_code, unused_imports)]
@@ -16,3 +17,4 @@ mod test_server;
 pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
 pub use login::{KiteLogin, LoginError, LoginStatus, MAX_REQUEST_TOKEN_LEN};
+pub use quote::KiteQuotes;
