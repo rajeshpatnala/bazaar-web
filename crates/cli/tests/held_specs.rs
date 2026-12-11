@@ -161,8 +161,8 @@ fn today_master() -> Vec<(u32, Vec<Instrument>)> {
     vec![(6, vec![eq("WATCHED", 1, "0.05"), eq("OFFLIST", 5, "0.10")])]
 }
 
-/// DROPPED was in the master on day 2 (lot 1) and day 5 (lot 2, tick 0.10); day 6 lacks it.
-/// The import only upserts, so `get` still returns its old row.
+/// DROPPED was in the master on day 2 (lot 1) and day 5 (lot 2, tick 0.10); day 6 lacks it, so
+/// `get` no longer has it.
 fn dropped_master() -> Vec<(u32, Vec<Instrument>)> {
     vec![
         (2, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 1, "0.05")]),
@@ -692,4 +692,187 @@ async fn ac119_bad_held_name_on_a_watchlist_gets_no_spec() {
     let (snap, w) = env.load(6, &[&long]).await;
     assert_eq!(snap.spec(&long), None);
     assert!(w.contains(&SpecWarning::HeldNoSpec(vec![], 1)), "{w:?}");
+}
+
+/// `load_held` with unreadable positions through `Flaky`, at 10:00 IST on day 6.
+async fn unreadable_flaky(
+    env: &Env,
+    get_fails: &'static str,
+    history_fails: &'static str,
+) -> (InstrumentSnapshot, Vec<SpecWarning>) {
+    let repo = Flaky {
+        inner: &env.store,
+        get_fails,
+        history_fails,
+    };
+    let clock = clock_at(6, 10, 0);
+    InstrumentSnapshot::load_held(&repo, env.dir.path(), &clock, HeldSymbols::Unreadable).await
+}
+
+/// WATCHED is still exit-only and the unreadable positions are still said.
+fn assert_unreadable(snap: &InstrumentSnapshot, w: &[SpecWarning]) {
+    assert_eq!(freshness(snap, "WATCHED"), Some(SpecFreshness::ExitOnly));
+    assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
+}
+
+/// AC-511: a dropped watched symbol whose latest snapshot is unusable or unreadable gets no spec
+/// (never the good day-2 row) and is named, as is one that was never in the master.
+#[tokio::test]
+async fn unreadable_held_dropped_symbol_without_a_usable_snapshot_is_named() {
+    for (damage, history_fails) in [
+        (
+            Some(
+                "UPDATE instrument_snapshots SET lot_size = 0 \
+                 WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+            ),
+            "",
+        ),
+        (
+            Some(
+                "UPDATE instrument_snapshots SET tick_size = '0' \
+                 WHERE tradingsymbol = 'DROPPED' AND fetched_on = '2026-01-05'",
+            ),
+            "",
+        ),
+        (None, "DROPPED"),
+    ] {
+        let env = Env::new(&["WATCHED", "DROPPED", "NEVER"], &dropped_master()).await;
+        if let Some(sql) = damage {
+            env.damage_dropped(sql).await;
+        }
+        let (snap, w) = unreadable_flaky(&env, "", history_fails).await;
+        assert_eq!(snap.spec("DROPPED"), None, "{damage:?}");
+        assert_eq!(snap.spec("NEVER"), None);
+        assert_eq!(named(&w), ["DROPPED", "NEVER"], "{damage:?}: {w:?}");
+        assert_eq!(snap.len(), 1);
+        assert_unreadable(&snap, &w);
+    }
+}
+
+/// Days 2 and 5 hold GOOD and BADNEW beside WATCHED (day 5 adds OFFLIST); day 6 holds WATCHED
+/// only.
+fn three_dropped() -> Vec<(u32, Vec<Instrument>)> {
+    let watched = || eq("WATCHED", 1, "0.05");
+    let old = vec![watched(), eq("GOOD", 1, "0.05"), eq("BADNEW", 1, "0.05")];
+    let latest = vec![
+        watched(),
+        eq("GOOD", 3, "0.20"),
+        eq("BADNEW", 2, "0.10"),
+        eq("OFFLIST", 5, "0.10"),
+    ];
+    vec![(2, old), (5, latest), (6, vec![watched()])]
+}
+
+/// AC-511: every dropped watched symbol with a good snapshot loads with its own figures, not only
+/// the first; a dropped symbol on no watchlist gets nothing.
+#[tokio::test]
+async fn ac511_unreadable_loads_every_dropped_watched_symbol_and_no_other() {
+    let env = Env::new(&["WATCHED", "GOOD", "BADNEW"], &three_dropped()).await;
+    let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+    for (symbol, lot, tick) in [("GOOD", 3, "0.20"), ("BADNEW", 2, "0.10")] {
+        let want = Some((lot, dec(tick), SpecFreshness::ExitOnly));
+        assert_eq!(snap.spec(symbol).as_ref().map(figures), want, "{symbol}");
+    }
+    assert_eq!(snap.spec("OFFLIST"), None);
+    assert_eq!(snap.len(), 3);
+    assert!(named(&w).is_empty(), "{w:?}");
+    assert_unreadable(&snap, &w);
+}
+
+/// AC-511: no usable latest row (damaged, or never listed) is no spec, never the older row; so is
+/// a failed history read. Each is named and the good ones still load.
+#[tokio::test]
+async fn ac511_unreadable_dropped_symbol_without_a_usable_latest_row_gets_no_spec() {
+    let env = Env::new(&["WATCHED", "GOOD", "BADNEW", "NEVER"], &three_dropped()).await;
+    env.damage_dropped(
+        "UPDATE instrument_snapshots SET lot_size = 0 \
+         WHERE tradingsymbol = 'BADNEW' AND fetched_on = '2026-01-05'",
+    )
+    .await;
+
+    let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+    assert_eq!(
+        snap.spec("GOOD").as_ref().map(figures),
+        Some((3, dec("0.20"), SpecFreshness::ExitOnly))
+    );
+    assert_eq!(snap.len(), 2);
+    assert_eq!(named(&w), ["BADNEW", "NEVER"], "{w:?}");
+    assert_unreadable(&snap, &w);
+
+    let (snap, w) = unreadable_flaky(&env, "", "GOOD").await;
+    assert_eq!(snap.spec("GOOD"), None);
+    assert_eq!(named(&w), ["BADNEW", "GOOD", "NEVER"], "{w:?}");
+    assert_unreadable(&snap, &w);
+}
+
+/// AC-511: a failed master read is not "missing from the master": no spec from the snapshot,
+/// although the history is readable, and the symbol is named.
+#[tokio::test]
+async fn ac511_unreadable_master_row_read_error_gets_no_snapshot_spec() {
+    let env = Env::new(&["WATCHED", "DROPPED"], &dropped_master()).await;
+    let (snap, w) = unreadable_flaky(&env, "DROPPED", "").await;
+    assert_eq!(snap.spec("DROPPED"), None);
+    assert_eq!(named(&w), ["DROPPED"], "{w:?}");
+    let failed = SpecWarning::StoreReadFailed(vec!["DROPPED".to_owned()]);
+    assert!(w.contains(&failed), "{w:?}");
+    assert_unreadable(&snap, &w);
+}
+
+/// AC-511 (SEC-327-1): the missing names come at most `HELD_NAMES_PER_LINE` per warning, and a
+/// watchlist name failing the ledger rule is counted, never shown.
+#[tokio::test]
+async fn ac511_unreadable_missing_names_are_checked_and_bounded() {
+    let missing: Vec<String> = (0..=HELD_NAMES_PER_LINE)
+        .map(|i| format!("N{i:03}"))
+        .collect();
+    let mut watch: Vec<&str> = missing.iter().map(String::as_str).collect();
+    watch.extend(["WATCHED", "BAD,SPLITNAME"]);
+    let env = Env::new(&watch, &today_master()).await;
+
+    let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+    assert_eq!(snap.len(), 1);
+    assert_eq!(named(&w), missing, "{w:?}");
+    let lines: Vec<(usize, usize)> = (w.iter())
+        .filter_map(|w| match w {
+            SpecWarning::HeldNoSpec(names, others) => Some((names.len(), *others)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, [(HELD_NAMES_PER_LINE, 1), (1, 0)]);
+    for w in &w {
+        let f = w.log_fields();
+        let shown = format!("{w} {} {} {}", f.message, f.reason, f.symbols);
+        assert!(!shown.contains("SPLITNAME"), "echoed: {shown:?}");
+    }
+    assert_unreadable(&snap, &w);
+}
+
+/// AC-511: nothing comes from the snapshots when the master is unavailable (never fetched, or no
+/// calendar) or the watchlists are over `MAX_SPECS`.
+#[tokio::test]
+async fn ac511_unreadable_with_unavailable_master_loads_nothing() {
+    let never_fetched = Env::new(&["WATCHED", "DROPPED"], &[]).await;
+    let no_calendar = Env::new(&["WATCHED", "DROPPED"], &dropped_master()).await;
+    std::fs::remove_file(no_calendar.dir.path().join("calendar.toml")).unwrap();
+    for env in [never_fetched, no_calendar] {
+        let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+        assert!(snap.is_empty());
+        assert!(
+            w.iter()
+                .any(|w| matches!(w, SpecWarning::MasterUnavailable(..))),
+            "{w:?}"
+        );
+        assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
+    }
+
+    let env = Env::new(&[], &dropped_master()).await;
+    let mut watch = watch_of(MAX_SPECS);
+    watch.push("DROPPED".to_owned());
+    let watch: Vec<&str> = watch.iter().map(String::as_str).collect();
+    let (a, b) = watch.split_at(watch.len() / 2);
+    env.watchlists(&[a, b]);
+    let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+    assert!(snap.is_empty());
+    assert!(w.contains(&SpecWarning::TooManyWatchlistSymbols), "{w:?}");
+    assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
 }

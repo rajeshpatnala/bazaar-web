@@ -23,8 +23,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
   `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
-  and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Replacing the
-  stored list with a newer file is the second half (not merged yet). Details: `F3-kite-data.md`.
+  and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Details: `F3-kite-data.md`.
+- Slice 9a2, newer stock list (BZ-408 part a2): an import now replaces the stored list in one step; a symbol the
+  new file lacks leaves it and stays in earlier dated copies. An empty file or an older date changes nothing, and
+  `import-instruments` prints how many index rows it skipped. Details: `F3-kite-data.md`.
 - Slice 5, `set-secret`: the owner types the Kite API key or secret at a hidden prompt and it is saved to a private
   file under `secrets/`. `.env.example` and the justfile comments no longer mention the Keychain (CR-290-1).
   New dependency `rpassword` (`cli` only, Q241). Details and design: `F3-kite-data.md`.
@@ -84,6 +86,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
+- 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
 - 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
 - 2026-12-11: Kite login routes (slice 7).
 - 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.

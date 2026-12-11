@@ -56,8 +56,8 @@ async fn main() -> ExitCode {
             {
                 Ok(s) => {
                     println!(
-                        "imported {} rows ({} accepted, {} rejected)",
-                        s.written, s.accepted, s.rejected
+                        "imported {} rows ({} accepted, {} index rows skipped)",
+                        s.written, s.accepted, s.index_rows
                     );
                     ExitCode::SUCCESS
                 }
