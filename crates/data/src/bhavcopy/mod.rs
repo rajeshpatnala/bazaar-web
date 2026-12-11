@@ -39,4 +39,5 @@ pub enum BhavcopyError {
 
 #[cfg(test)]
 #[path = "tests/parse.rs"]
+#[expect(clippy::cmp_owned, reason = "style only, in the agreed test file")]
 mod parse_tests;
