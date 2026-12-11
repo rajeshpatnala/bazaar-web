@@ -39,6 +39,14 @@ use rust_decimal::Decimal;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
+
+/// The retention the binary would use: the fixture's hard ceiling.
+fn replay_retention() -> u32 {
+    bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK)
+        .unwrap()
+        .hard_limits
+        .max_approval_ttl_secs
+}
 const PHRASE: &str = "RELEASE KILL SWITCH";
 
 struct QuietKill;
@@ -122,6 +130,7 @@ async fn rig() -> Rig {
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
+    let replays = store.clone();
     let pending = Arc::new(StorePending {
         store,
         clock,
@@ -130,6 +139,7 @@ async fn rig() -> Rig {
     let app = TestApp::with_state(false, |s| {
         s.with_pipeline(handle, Arc::new(QuietKill))
             .with_pending(pending)
+            .with_decision_replays(replays, replay_retention())
     });
     let cookie = app.login().await;
     let me = body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
@@ -234,7 +244,9 @@ fn routes() -> [(String, String); 3] {
         ),
         (
             "/api/v1/killswitch/release".to_owned(),
-            format!(r#"{{"phrase":"{PHRASE}"}}"#),
+            // Not the current count: the guards refuse before the body is read. The control
+            // test below sends the current one.
+            format!(r#"{{"phrase":"{PHRASE}","engage_count":"x"}}"#),
         ),
     ]
 }
@@ -394,8 +406,10 @@ async fn control_the_decision_route_reaches_its_handler() {
 async fn control_the_release_route_reaches_its_handler() {
     let r = rig().await;
     let before = r.engaged_snapshot().await;
-    let [_, _, release] = routes();
-    let res = r.send_right(release).await;
+    let [_, _, (path, _)] = routes();
+    let state = body_json(r.app.get("/api/v1/killswitch", Some(&r.cookie)).await).await;
+    let body = serde_json::json!({ "phrase": PHRASE, "engage_count": state["engage_count"] });
+    let res = r.send_right((path, body.to_string())).await;
     assert_eq!(res.status(), 200);
     // `QuietKill` answers the read, so the stored release event is the proof, not the body.
     let after = r.snapshot().await;

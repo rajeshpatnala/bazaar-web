@@ -31,6 +31,51 @@ pub struct FieldError {
     pub message: String,
 }
 
+/// How the first decision on an approval ended, named on a 409 `already_decided`. A closed list:
+/// the first reply's text is never carried, and an unresolved or unknown first result is
+/// `decision_unconfirmed`, never a "nothing sent" kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstOutcome {
+    /// Declined.
+    Declined,
+    /// Expired; nothing sent.
+    Expired,
+    /// Sent and recorded.
+    Placed,
+    /// Sent, but the fill could not be recorded.
+    PlacedUnrecorded,
+    /// The re-gate refused it.
+    Blocked,
+    /// The quote moved past the drift limit.
+    QuoteDrifted,
+    /// Kill switch, breaker or rate limit refused the send.
+    GuardBlocked,
+    /// The executor refused or failed.
+    ExecFailed,
+    /// The first decision's result was not saved or is not known.
+    DecisionUnconfirmed,
+}
+
+impl From<&Outcome> for FirstOutcome {
+    fn from(o: &Outcome) -> Self {
+        match o {
+            Outcome::Declined => Self::Declined,
+            Outcome::Expired => Self::Expired,
+            Outcome::Placed(_) => Self::Placed,
+            Outcome::PlacedUnrecorded(_) => Self::PlacedUnrecorded,
+            Outcome::GateBlocked(_) => Self::Blocked,
+            Outcome::QuoteDrifted { .. } => Self::QuoteDrifted,
+            Outcome::GuardBlocked(_) => Self::GuardBlocked,
+            Outcome::ExecFailed(_) => Self::ExecFailed,
+            Outcome::Queued
+            | Outcome::Error(_)
+            | Outcome::Unconfirmed(_)
+            | Outcome::AlreadyDecided(_) => Self::DecisionUnconfirmed,
+        }
+    }
+}
+
 /// RFC 9457 problem details with the stable machine key `code`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Problem {
@@ -47,6 +92,9 @@ pub struct Problem {
     pub code: String,
     /// Validation errors (422 only; empty otherwise).
     pub errors: Vec<FieldError>,
+    /// 409 `already_decided` only: how the first decision ended. Absent on every other problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_outcome: Option<FirstOutcome>,
 }
 
 /// Closed set of API errors.
@@ -87,11 +135,13 @@ pub enum ApiError {
     /// 503 the trading pipeline was running and has stopped (differs from never wired).
     PipelineStopped,
     /// 409 a second decision on an already decided approval.
-    AlreadyDecided,
+    AlreadyDecided(FirstOutcome),
     /// 409 the kill switch is engaged; nothing was sent.
     KillSwitchEngaged,
     /// 409 the daily-loss breaker is tripped; nothing was sent.
     BreakerTripped,
+    /// 409 engaged again since the release dialog read it.
+    KillSwitchChanged,
     /// 422 not enough funds; nothing was sent.
     InsufficientFunds,
     /// 503 margin could not be read (never estimated); nothing was sent.
@@ -102,8 +152,26 @@ pub enum ApiError {
     StorageUnavailable,
     /// 500 a write failed after the decision was recorded; the order may have been sent.
     DecisionUnconfirmed,
+    /// 400 the reply does not match a login this app started; nothing was sent.
+    KiteCallbackRejected,
+    /// 502 the token exchange or save failed; one answer for every cause.
+    KiteLoginFailed,
+    /// 409 a token exchange is still running.
+    KiteLoginBusy,
+    /// 503 there are no Kite key files.
+    KiteNotConfigured,
     /// 500; the cause is logged once by the caller, never sent.
     Internal,
+    /// 500 `internal`: the pipeline took the request but its reply was lost, so the result is
+    /// unknown; the detail names what to check before a retry.
+    ResultUnknown(Recheck),
+}
+
+/// What to check after a lost reply (`ApiError::ResultUnknown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recheck {
+    /// The kill switch state.
+    KillSwitch,
 }
 
 impl ApiError {
@@ -111,7 +179,8 @@ impl ApiError {
     #[must_use]
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::BadRequest => StatusCode::BAD_REQUEST,
+            Self::BadRequest | Self::KiteCallbackRejected => StatusCode::BAD_REQUEST,
+            Self::KiteLoginFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::ReleasePhraseMismatch
@@ -126,15 +195,19 @@ impl ApiError {
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Validation(_) | Self::InsufficientFunds => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::AlreadyDecided | Self::KillSwitchEngaged | Self::BreakerTripped => {
+            Self::AlreadyDecided(_) | Self::KillSwitchEngaged | Self::BreakerTripped => {
                 StatusCode::CONFLICT
             }
-            Self::PipelineClosed
+            Self::KillSwitchChanged | Self::KiteLoginBusy => StatusCode::CONFLICT,
+            Self::KiteNotConfigured
+            | Self::PipelineClosed
             | Self::PipelineStopped
             | Self::KillSwitchNotSaved
             | Self::StorageUnavailable
             | Self::MarginUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            Self::DecisionUnconfirmed | Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::DecisionUnconfirmed | Self::Internal | Self::ResultUnknown(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         }
     }
 
@@ -159,15 +232,20 @@ impl ApiError {
             Self::ReleasePhraseMismatch => "release_phrase_mismatch",
             Self::PipelineStopped => "pipeline_stopped",
             Self::KillSwitchNotSaved => "kill_switch_not_saved",
-            Self::AlreadyDecided => "already_decided",
+            Self::AlreadyDecided(_) => "already_decided",
             Self::KillSwitchEngaged => "kill_switch_engaged",
+            Self::KillSwitchChanged => "kill_switch_changed",
             Self::BreakerTripped => "breaker_tripped",
             Self::InsufficientFunds => "insufficient_funds",
             Self::MarginUnavailable => "margin_unavailable",
             Self::PipelineClosed => "pipeline_closed",
             Self::StorageUnavailable => "storage_unavailable",
             Self::DecisionUnconfirmed => "decision_unconfirmed",
-            Self::Internal => "internal",
+            Self::KiteCallbackRejected => "kite_callback_rejected",
+            Self::KiteLoginFailed => "kite_login_failed",
+            Self::KiteLoginBusy => "kite_login_busy",
+            Self::KiteNotConfigured => "kite_not_configured",
+            Self::Internal | Self::ResultUnknown(_) => "internal",
         }
     }
 
@@ -190,15 +268,21 @@ impl ApiError {
             Self::ReleasePhraseMismatch => "Release phrase does not match",
             Self::PipelineStopped => "Trading pipeline stopped",
             Self::KillSwitchNotSaved => "Kill switch not saved",
-            Self::AlreadyDecided => "Already decided",
+            Self::AlreadyDecided(_) => "Already decided",
             Self::KillSwitchEngaged => "Kill switch engaged",
+            Self::KillSwitchChanged => "Kill switch changed",
             Self::BreakerTripped => "Daily-loss breaker tripped",
             Self::InsufficientFunds => "Insufficient funds",
             Self::MarginUnavailable => "Margin unavailable",
             Self::PipelineClosed => "Trading pipeline unavailable",
             Self::StorageUnavailable => "Storage unavailable",
             Self::DecisionUnconfirmed => "Decision result unconfirmed",
+            Self::KiteCallbackRejected => "Kite login reply rejected",
+            Self::KiteLoginFailed => "Kite login failed",
+            Self::KiteLoginBusy => "Kite login still running",
+            Self::KiteNotConfigured => "Kite not configured",
             Self::Internal => "Internal error",
+            Self::ResultUnknown(_) => "Result unknown",
         }
     }
 
@@ -225,8 +309,11 @@ impl ApiError {
             Self::KillSwitchNotSaved => {
                 "The kill switch is latched in this process but could not be saved; orders are refused until restart. Retry engaging."
             }
-            Self::AlreadyDecided => "This approval was already decided; nothing was sent again.",
+            Self::AlreadyDecided(_) => "This approval was already decided; nothing was sent again.",
             Self::KillSwitchEngaged => "The kill switch is engaged. Nothing was sent.",
+            Self::KillSwitchChanged => {
+                "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged."
+            }
             Self::BreakerTripped => "The daily-loss breaker has tripped. Nothing was sent.",
             Self::InsufficientFunds => "Not enough funds for this order. Nothing was sent.",
             Self::MarginUnavailable => "Margin could not be read. Nothing was sent.",
@@ -236,6 +323,15 @@ impl ApiError {
                 "Your decision was recorded, but its result could not be saved. Do not approve again: check this order on the Orders screen."
             }
             Self::Internal => "Something went wrong on the server.",
+            Self::KiteCallbackRejected => {
+                "This reply does not belong to a waiting Kite login. Start the login again from Bazaar."
+            }
+            Self::KiteLoginFailed => "Kite login failed, try again.",
+            Self::KiteLoginBusy => "A Kite login is still running. Retry shortly.",
+            Self::KiteNotConfigured => "The Kite key files are not set up.",
+            Self::ResultUnknown(Recheck::KillSwitch) => {
+                "The server lost the reply to this request, so the result is unknown. Check the kill switch state before you retry."
+            }
         }
     }
 
@@ -251,6 +347,10 @@ impl ApiError {
             errors: match self {
                 Self::Validation(e) => e.clone(),
                 _ => Vec::new(),
+            },
+            first_outcome: match self {
+                Self::AlreadyDecided(first) => Some(*first),
+                _ => None,
             },
         }
     }
@@ -293,10 +393,14 @@ impl From<PipelineError> for ApiError {
                 field: "text".to_owned(),
                 message: "Too long (500 bytes at most).".to_owned(),
             }]),
-            PipelineError::Closed => Self::PipelineClosed,
+            // The decide route answers ReplyLost itself (500); everywhere else it reads as stopped.
+            PipelineError::Closed | PipelineError::ReplyLost => Self::PipelineClosed,
             PipelineError::Exec(ExecError::Storage)
             | PipelineError::Release(ReleaseError::Storage) => Self::StorageUnavailable,
             PipelineError::Release(ReleaseError::WrongPhrase) => Self::ReleasePhraseMismatch,
+            PipelineError::CountChanged | PipelineError::Release(ReleaseError::CountChanged) => {
+                Self::KillSwitchChanged
+            }
             PipelineError::Exec(ExecError::InvalidInput(_)) => Self::Validation(vec![FieldError {
                 field: "order".to_owned(),
                 message: "The order failed a lot, tick, freeze or quantity rule.".to_owned(),
@@ -315,7 +419,9 @@ impl From<PipelineError> for ApiError {
 /// A decision on a finished intent is a 409; any other outcome passes through unchanged.
 pub fn reject_repeat(o: Outcome) -> Result<Outcome, ApiError> {
     match o {
-        Outcome::AlreadyDecided(_) => Err(ApiError::AlreadyDecided),
+        Outcome::AlreadyDecided(first) => {
+            Err(ApiError::AlreadyDecided(FirstOutcome::from(&*first)))
+        }
         other => Ok(other),
     }
 }
@@ -325,6 +431,35 @@ impl From<JsonRejection> for ApiError {
         Self::from_status(r.status())
     }
 }
+impl ApiError {
+    /// 422 naming a missing or wrong-type field of `fields` (never sent text); else by status.
+    #[must_use]
+    pub fn from_json_rejection(r: &JsonRejection, fields: &[&'static str]) -> Self {
+        let named = match r {
+            JsonRejection::JsonDataError(_) => {
+                let text = r.body_text();
+                // An unknown key shows as a path too: "phrase: " could pose as a field.
+                let unknown = text.contains("unknown field");
+                let text = if unknown { "" } else { text.as_str() };
+                text.split_once("target type: ").and_then(|(_, rest)| {
+                    fields.iter().copied().find(|f| {
+                        rest.starts_with(&format!("missing field `{f}`"))
+                            || rest.starts_with(&format!("{f}: "))
+                    })
+                })
+            }
+            _ => None,
+        };
+        match named {
+            Some(field) => Self::Validation(vec![FieldError {
+                field: field.to_owned(),
+                message: "Required, as a string.".to_owned(),
+            }]),
+            None => Self::from_status(r.status()),
+        }
+    }
+}
+
 impl From<QueryRejection> for ApiError {
     fn from(r: QueryRejection) -> Self {
         Self::from_status(r.status())
@@ -652,6 +787,36 @@ mod tests {
             (e.status(), e.code()),
             (StatusCode::CONFLICT, "already_decided")
         );
+        assert_eq!(e, ApiError::AlreadyDecided(FirstOutcome::Declined));
         assert_eq!(reject_repeat(Outcome::Declined).unwrap(), Outcome::Declined);
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Two {
+        a: String,
+        b: String,
+    }
+
+    /// Only a listed field is named; an unknown key (even "b: ") or bad syntax names none.
+    #[tokio::test]
+    async fn body_rejection_names_only_a_listed_field() {
+        let (ab, a): (&[&str], &[&str]) = (&["a", "b"], &["a"]);
+        for (body, list, want) in [
+            (r#"{"a":"x"}"#, ab, "validation_error b"),
+            (r#"{"a":"x","b":7}"#, ab, "validation_error b"),
+            (r#"{"a":null,"b":"y"}"#, ab, "validation_error a"),
+            (r#"{"a":"x"}"#, a, "validation_error "),
+            (r#"{"a":"x","b":"y","b: ":1}"#, ab, "validation_error "),
+            (r#"{"a":"#, ab, "bad_request "),
+        ] {
+            let req = Request::post("/").header(header::CONTENT_TYPE, "application/json");
+            let req = req.body(Body::from(body)).unwrap();
+            let r = axum::Json::<Two>::from_request(req, &()).await.unwrap_err();
+            let p = ApiError::from_json_rejection(&r, list).problem();
+            let named: Vec<_> = p.errors.into_iter().map(|f| f.field).collect();
+            assert_eq!(format!("{} {}", p.code, named.join(",")), want, "{body}");
+        }
     }
 }

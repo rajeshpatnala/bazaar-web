@@ -37,6 +37,9 @@ pub enum RepoError {
     /// tick <= 0, lot 0). The row is never skipped.
     #[error("stored instrument snapshot dated {0} is unreadable")]
     CorruptSnapshot(NaiveDate),
+    /// An argument was refused before any query; the field is named, never the value.
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
 }
 
 impl RepoError {
@@ -52,6 +55,7 @@ impl RepoError {
             Self::Other => "other",
             Self::InvalidRange => "invalid_range",
             Self::CorruptSnapshot(_) => "corrupt_snapshot",
+            Self::InvalidArgument(_) => "invalid_argument",
         }
     }
 }
@@ -61,15 +65,24 @@ impl RepoError {
 pub struct UpsertSummary {
     /// Rows written (inserted or replaced with the same key).
     pub written: u64,
+    /// Rows in the master before this import.
+    pub master_before: u64,
+    /// Rows in the master after it.
+    pub master_after: u64,
 }
 
 /// The instrument master: write once per fetch, query by data only.
 ///
 /// Rows are keyed by `(exchange, tradingsymbol)`; importing the same rows twice leaves the
-/// store identical. Each import records `fetched_on` and keeps a dated snapshot.
+/// store identical. Each import replaces the master, records `fetched_on` and keeps a dated
+/// snapshot.
 pub trait InstrumentRepo: Send + Sync {
-    /// Idempotent upsert of `rows` fetched on `fetched_on` (IST date). One transaction per
-    /// call: the caller bounds `rows` (the parser caps a master at its `max_rows`).
+    /// Replace the master with `rows`, a whole file fetched on `fetched_on` (IST date): a
+    /// symbol not in `rows` leaves the master and stays in earlier dated snapshots. Empty
+    /// `rows`, a row failing [`Instrument::validate`], a date older than the latest import, or
+    /// a same-day re-import dropping a symbol whose latest earlier snapshot is not an NSE equity
+    /// row with today's lot and tick (`rows_dropped_today`) is `InvalidArgument`, no change.
+    /// One transaction per call: the caller bounds `rows` (the parser caps it at `max_rows`).
     fn upsert_instruments(
         &self,
         rows: &[Instrument],
@@ -343,9 +356,11 @@ pub struct LedgerSince {
 pub trait PaperLedgerRepo: Send + Sync {
     /// Append one entry; same rules as [`Self::append_many`].
     fn append(&self, entry: LedgerEntry) -> impl Future<Output = Result<(), RepoError>> + Send;
-    /// Append all `entries` in order, all-or-nothing: on error none of them is stored. Entries
-    /// must target the active session, else `RepoError::Conflict`; an empty ledger has none, so
-    /// every entry is a `Conflict` there. A [`LEDGER_OPENING_KIND`] entry is `RepoError::Other`.
+    /// Append all `entries` in order, all-or-nothing: on error none of them is stored. The
+    /// stored ledger takes only one fill (a `charge` line then its `buy` or `sell`, one
+    /// `ref_id` and session); any other batch, a [`LEDGER_OPENING_KIND`] line included, is
+    /// `RepoError::Other`, decided first. Such a fill must target the active session, else
+    /// `RepoError::Conflict` (an empty ledger has none).
     fn append_many(
         &self,
         entries: Vec<LedgerEntry>,
@@ -506,15 +521,17 @@ pub enum TokenError {
 
 /// Where the broker access token lives between runs (see ADR 0002).
 ///
-/// `load` returns the token even if expired (the caller checks `is_valid_at` with the `Clock`).
+/// `load` returns a token only while it is unexpired by the implementation's `Clock`.
 /// Implementations write atomically with owner-only permissions and never log the value.
 pub trait TokenStore: Send + Sync {
-    /// The stored token, `None` if none was saved.
+    /// The stored token; `None` if none was saved or it has expired.
     fn load(
         &self,
     ) -> impl Future<Output = Result<Option<crate::secret::AccessToken>, TokenError>> + Send;
 
-    /// Replace the stored token. All-or-nothing: on error the previous token is intact.
+    /// Replace the stored token. On error before the rename the previous token is intact; if the
+    /// final directory sync fails, the new token may be in place but not durable, and the error is
+    /// still returned.
     fn save(
         &self,
         token: &crate::secret::AccessToken,
@@ -601,6 +618,7 @@ mod tests {
             fetched_on: NaiveDate,
         ) -> Result<UpsertSummary, RepoError> {
             let mut store = self.rows.lock().map_err(|_| RepoError::Other)?;
+            let master_before = store.len() as u64;
             for r in rows {
                 store.retain(|s| !(s.exchange == r.exchange && s.tradingsymbol == r.tradingsymbol));
                 store.push(r.clone());
@@ -608,6 +626,8 @@ mod tests {
             *self.fetched.lock().map_err(|_| RepoError::Other)? = Some(fetched_on);
             Ok(UpsertSummary {
                 written: rows.len() as u64,
+                master_before,
+                master_after: store.len() as u64,
             })
         }
         async fn get(&self, e: &Exchange, s: &str) -> Result<Option<Instrument>, RepoError> {

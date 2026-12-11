@@ -133,6 +133,7 @@ then there is no fixed cap on developers - the budget is the governor.
 | reuse_idle_minutes | 5 |
 | read_max_lines | 400 |
 | risky_slice_max_lines | 300 |
+| risky_slice_fix_buffer_lines | 75 |
 | approve_with_minors | pass |
 | light_rounds_count | no |
 | lead_approves_low_risk | yes |

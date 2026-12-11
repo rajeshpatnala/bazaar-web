@@ -4,6 +4,7 @@
 //!
 //! F2 adds the two offline subcommands `import-instruments` and `check-connections`.
 
+pub mod backtest;
 pub mod commands;
 pub mod compose;
 pub mod costs;
@@ -42,6 +43,14 @@ pub enum Command {
         /// Path of the CSV file.
         #[arg(long)]
         file: PathBuf,
+    },
+    /// HUMAN-ONLY: type a broker credential at a hidden prompt and save it to a private file.
+    SetSecret {
+        /// `kite_api_key` or `kite_api_secret`.
+        name: String,
+        /// Directory holding the secret files.
+        #[arg(long, default_value = "secrets")]
+        secrets_dir: PathBuf,
     },
     /// The history checkpoint that protects the activity history (ADR 0003).
     #[command(name = "history-checkpoint", subcommand)]

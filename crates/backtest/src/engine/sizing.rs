@@ -3,7 +3,7 @@
 use bazaar_core::instrument::Instrument;
 use bazaar_core::money::{Price, Qty};
 use bazaar_core::segment::Segment;
-use bazaar_risk::sizing::{Sized, SizingInput, size_with_cost};
+use bazaar_risk::sizing::{Sized, SizingError, SizingInput, size_with_cost};
 use bazaar_risk::types::{Side, Tri};
 use bazaar_strategies::Signal;
 use chrono::NaiveDate;
@@ -77,8 +77,8 @@ pub(crate) fn round_trip_cost(
 
 /// Size a signal with `risk::size_with_cost`, priced by [`round_trip_cost`], with the lot and
 /// tick of `inst`, the decision bar's row (`date` is the fill day, for charge rates). Cost-model errors
-/// (`NoRateSet`, `Overflow`) propagate; only a real sizing refusal (budget or cap below one lot)
-/// is `None`.
+/// (`NoRateSet`, `Overflow`) propagate; a sizing refusal (budget or cap below one lot) is the
+/// inner `Err` with its reason.
 pub(super) fn size_entry(
     spec: &RunSpec<'_>,
     inst: &Instrument,
@@ -86,7 +86,7 @@ pub(super) fn size_entry(
     equity: Decimal,
     token: u32,
     date: NaiveDate,
-) -> Result<Option<Sized>, BacktestError> {
+) -> Result<Result<Sized, SizingError>, BacktestError> {
     let fp = &fill_params(spec, inst.tick_size);
     let entry = snap(inst.tick_size, signal.entry_high)?;
     let stop = snap(inst.tick_size, signal.stop)?;
@@ -104,5 +104,5 @@ pub(super) fn size_entry(
         buffer: Tri::Unknown,
         overridden: false,
     };
-    Ok(size_with_cost(spec.limits, &input, &cost).ok())
+    Ok(size_with_cost(spec.limits, &input, &cost))
 }

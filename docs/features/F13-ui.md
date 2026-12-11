@@ -68,7 +68,17 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - RISK-239-4 (LIVE slices 37a/38a, when positions get demo data): make the demo overview's `open_positions` 1 and `day_pnl` -420.00 consistent with the demo positions (the route answers 501 `not_in_demo` today).
 - LIVE slice 43 (before slice 33): RISK-196-1 and RISK-196-4, server engage count; a stale release gets 409 and Confirm is disabled when the count moved.
 - DONE (LIVE slice 44, part a): reason input on Engage (500-byte cap), RISK-196-3 resend tests, RISK-196-5 unsaved-engage wording.
-- SEC-208-1 (Rust, separate slice): remove the reason value from the engage log line in `crates/server/src/routes/killswitch.rs`; the stored history already holds it.
+- SEC-262-3, RISK-262-3, CR-262-1: defer: slice 43b (stale_release_code_is_kill_switch_changed), owner Q134 for SEC/RISK
+- RISK-262-1: defer: slice 43b (count_free_release_is_unreachable), owner Q134
+- RISK-262-2: defer: slice 43b (confirm_disabled_when_count_changes, plus tripped-day exit case), owner Q134
+- RISK-287-1: `defer: backlog owner Q211 accepted; slice 41b (count_free_release_is_unreachable)`
+- RISK-287-2: `defer: backlog owner Q211 accepted; slice 41b (tripped_day_exit_makes_open_release_stale)`
+- RISK-287-3: `defer: backlog owner Q211 accepted; slice 49 (demo_load_id_is_random)`
+- RISK-287-4: `defer: backlog owner Q211 accepted; slice 41b (kill-switch handbook release body)`
+- RISK-287-5: `defer: backlog owner Q211 accepted; slice 41b (ac433_stale_release_code_is_kill_switch_changed)`
+- RISK-287-6: `defer: backlog owner Q211 accepted, keep field text; slice 41b (ac433_over_long_count_is_422)`
+- DONE (LIVE slice 43c): RISK-287-7, CR-287-6, a lost kill switch reply is 500 "result unknown", never "Nothing was done".
+- DONE (LIVE slice 43a): SEC-208-1, the engage log line no longer carries the reason value; it logs the actor, already_engaged and reason_len.
 - PR 205 nits (target: the next `web/` slice that touches the alarms banner or token tests): CR-205-1 (the `muted` on `red-bg` contrast case tests a pair no style uses); CR-205-2 (confirm `AlarmDto` and `GET /api/v1/alarms` are in the generated types; covered by the CI typecheck); CR-205-3 (the alarm error boundary has no reset, so "Alarms unknown" stays until reload).
 - DONE (LIVE slice 44, part b1): RISK-205-5 (a re-mounted banner could paint an old empty list as no alarms for one frame); `useTooOld` is now old on the first frame.
 - T2: sleep and wake of a real computer with the kill switch on screen (UNKNOWN until the next read).
@@ -102,3 +112,7 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - 2026-11-26: LIVE plan slice 34 part 3 (alarms banner).
 - 2026-11-28: LIVE plan slice 44 part a (optional engage reason).
 - 2026-11-28: LIVE plan slice 44 part b1 (stale kill switch reading and unreachable alert).
+- 2026-12-07: LIVE plan slice 43a (server kill-switch engage count, SEC-208-1 log line).
+- 2026-12-10: LIVE plan slice 43c (lost kill switch reply is an unknown result; release-body helper and 409 key ahead of 43b, for the review size cap).
+- 2026-12-10: LIVE plan slice 43b (release checks the engage count). Done: RISK-231-3, RISK-231-5 (never on the Deferred list). Its Deferred lines (slice 43, 43b) close in a docs follow-up: the review size cap.
+- 2026-12-11: LIVE plan slice 51 (browser-check fixes TS-s50-1..4): kill switch warnings have reserved space, dialogs open at the top, Engage now sits near the top of its dialog, and the Home figures stack at 400 px and below. The browser re-check at 320x568 and 720x800 is T2.

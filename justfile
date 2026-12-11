@@ -299,7 +299,7 @@ fmt:
     cargo fmt --all
     pnpm -C web format
 
-# HUMAN-ONLY: build the UI and run the server on 127.0.0.1:8787 against your data/ and Keychain; opens the browser with a one-time login link
+# HUMAN-ONLY: build the UI and run the server on 127.0.0.1:8787 against your data/ and the secret files under secrets/; opens the browser with a one-time login link
 run:
     pnpm -C web build
     cargo run --release -p bazaar-server
@@ -350,7 +350,7 @@ openapi:
     python3 .claude/kit/kit.py slot -- cargo run -q -p bazaar-server -- openapi > web/openapi.json
     pnpm -C web gen:api
 
-# HUMAN-ONLY: store a secret in the macOS Keychain (prompts without echo), e.g. just set-secret kite_api_secret
+# HUMAN-ONLY: save kite_api_key or kite_api_secret to a 0600 file under secrets/ (prompts without echo), e.g. just set-secret kite_api_secret
 set-secret name:
     cargo run -q -p bazaar-cli -- set-secret "$1"
 

@@ -3,7 +3,7 @@
 //! A blocked MIS square-off leaves a position open. The watch is fed every [`TickOutcome`] and
 //! [`ClockOutcome`] and says whether any square-off is still outstanding: an order stays blocked
 //! until a fill that COMPLETES it is booked (a partial fill leaves the position open, so it does
-//! not clear it). `ClockOutcome` carries no fills, so clock passes never clear a blocked order.
+//! not clear it), or until a clock pass replaces it (`SquareOffRun::replaced`).
 
 use std::collections::HashSet;
 
@@ -15,8 +15,9 @@ use crate::executor::{ClockOutcome, TickOutcome};
 #[derive(Debug, Default)]
 pub struct SquareOffWatch {
     blocked: HashSet<IntentId>,
-    /// The last clock call could not queue a square-off for some symbol.
-    queue_failed: bool,
+    /// Clock alarm from the last clock call: a symbol that could not be queued, or an MIS
+    /// position carried over from an earlier IST date.
+    clock_alarm: bool,
 }
 
 impl SquareOffWatch {
@@ -32,12 +33,34 @@ impl SquareOffWatch {
 
     /// Apply one clock call's outcome (the run is repeated until nothing fails).
     pub fn on_clock(&mut self, out: &ClockOutcome) {
-        self.queue_failed = !out.square_off.failed.is_empty();
+        // RISK-305-4: a replaced square-off left the book; a failed re-queue sets clock_alarm.
+        for id in &out.square_off.replaced {
+            self.blocked.remove(id);
+        }
+        self.clock_alarm = !out.square_off.failed.is_empty() || out.square_off.overdue;
     }
 
-    /// Number of square-offs still outstanding (blocked orders plus a failed queueing).
+    /// Number of square-offs still outstanding: blocked orders plus a clock alarm: a symbol that
+    /// could not be queued, or an MIS position carried over from an earlier IST date.
     #[must_use]
     pub fn outstanding(&self) -> usize {
-        self.blocked.len() + usize::from(self.queue_failed)
+        self.blocked.len() + usize::from(self.clock_alarm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AC-54: an overdue carried MIS position keeps the alarm up until a run says it is flat.
+    #[test]
+    fn overdue_keeps_square_off_watch_outstanding() {
+        let mut w = SquareOffWatch::default();
+        let mut out = ClockOutcome::default();
+        out.square_off.overdue = true;
+        w.on_clock(&out);
+        assert_eq!(w.outstanding(), 1);
+        w.on_clock(&ClockOutcome::default());
+        assert_eq!(w.outstanding(), 0);
     }
 }

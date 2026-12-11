@@ -25,7 +25,7 @@ use crate::breaker::PnlSource;
 use crate::executor::{ApprovedOrder, ExecError, Executor};
 use crate::fills::FillHandler;
 use crate::guarded::GuardedExecutor;
-use crate::killswitch::ReleaseError;
+use crate::killswitch::{EngageCounter, ReleaseError};
 use crate::state::{ExecEvent, OrderState};
 use crate::types::{IntentId, OrderIntent};
 
@@ -70,6 +70,15 @@ pub trait Guarded: Executor {
         typed: &str,
         actor: &str,
     ) -> impl Future<Output = Result<(), ReleaseError>> + Send;
+    /// Release only when `engage_count` still matches (phrase checked first).
+    fn release_if(
+        &self,
+        engage_count: &str,
+        typed: &str,
+        actor: &str,
+    ) -> impl Future<Output = Result<(), ReleaseError>> + Send;
+    /// The kill switch's engage counter, shared with the handle (read only there).
+    fn engage_counter(&self) -> Arc<EngageCounter>;
     /// The kill switch's in-process latch, shared with the handle (read only there). Contract:
     /// this MUST be the very flag the guard checks, never a fresh `AtomicBool`, or the GET
     /// would show "off" while orders are refused.
@@ -88,6 +97,20 @@ impl<E: Executor, R: KillSwitchRepo, P: PnlSource, A: AuditRepo> Guarded
     async fn release(&self, typed: &str, actor: &str) -> Result<(), ReleaseError> {
         self.guard().kill().release(typed, actor).await
     }
+    async fn release_if(
+        &self,
+        engage_count: &str,
+        typed: &str,
+        actor: &str,
+    ) -> Result<(), ReleaseError> {
+        self.guard()
+            .kill()
+            .release_if(engage_count, typed, actor)
+            .await
+    }
+    fn engage_counter(&self) -> Arc<EngageCounter> {
+        self.guard().kill().engage_counter()
+    }
     fn latch_flag(&self) -> Arc<AtomicBool> {
         self.guard().kill().latch_flag()
     }
@@ -100,10 +123,16 @@ pub enum PipelineError {
     TooLong,
     #[error("pipeline stopped")]
     Closed,
+    /// The command was queued or taken, then the task died with no reply: the effect is unknown.
+    #[error("pipeline stopped after it took the request; the result is unknown")]
+    ReplyLost,
     #[error(transparent)]
     Exec(#[from] ExecError),
     #[error(transparent)]
     Release(#[from] ReleaseError),
+    /// `release_if`: an engage landed since `engage_count` was read; nothing released.
+    #[error("kill switch changed since it was read")]
+    CountChanged,
 }
 
 type Reply<T> = oneshot::Sender<T>;
@@ -117,6 +146,13 @@ enum Cmd {
         text: String,
         reply: Reply<Result<(), PipelineError>>,
     },
+    /// Compare `engage_count` and release in this one actor message.
+    ReleaseIf {
+        engage_count: String,
+        actor: String,
+        phrase: String,
+        reply: Reply<Result<(), PipelineError>>,
+    },
     ExpireStale(Reply<usize>),
 }
 
@@ -125,9 +161,41 @@ enum Cmd {
 pub struct PipelineHandle {
     tx: mpsc::Sender<Cmd>,
     latch: Arc<AtomicBool>,
+    count: Arc<EngageCounter>,
 }
 
 impl PipelineHandle {
+    /// The opaque `engage_count` (boot id + count), read straight from the shared counter.
+    #[must_use]
+    pub fn engage_count(&self) -> String {
+        self.count.value()
+    }
+
+    /// Release only if `engage_count` is still current; compared inside the actor message, so no
+    /// engage can land between compare and release. Phrase first, then count.
+    ///
+    /// # Errors
+    /// `TooLong`, `Closed`, `Release(WrongPhrase | Storage)` or `CountChanged`.
+    pub async fn release_if(
+        &self,
+        engage_count: &str,
+        actor: &str,
+        phrase: &str,
+    ) -> Result<(), PipelineError> {
+        if actor.len() > MAX_TEXT || phrase.len() > MAX_TEXT || engage_count.len() > MAX_TEXT {
+            return Err(PipelineError::TooLong);
+        }
+        let (engage_count, actor, phrase) =
+            (engage_count.to_owned(), actor.to_owned(), phrase.to_owned());
+        self.call(|reply| Cmd::ReleaseIf {
+            engage_count,
+            actor,
+            phrase,
+            reply,
+        })
+        .await?
+    }
+
     /// True while the kill switch's in-process latch is set (engaged, or an engage whose save
     /// failed). Read straight from the shared flag, so it never queues behind a slow command and
     /// still answers after the pipeline stopped (the last value stays; never "off" by default).
@@ -143,7 +211,8 @@ impl PipelineHandle {
             .send(make(r))
             .await
             .map_err(|_| PipelineError::Closed)?;
-        rx.await.map_err(|_| PipelineError::Closed)
+        // Queued, then no reply: effect unknown (ReplyLost; the actor may or may not have acted), unlike Closed.
+        rx.await.map_err(|_| PipelineError::ReplyLost)
     }
 
     /// Gate an intent and queue it for approval.
@@ -305,6 +374,7 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
     {
         let (tx, mut rx) = mpsc::channel(64);
         let latch = self.exec.latch_flag();
+        let count = self.exec.engage_counter();
         tokio::spawn(async move {
             let mut me = self;
             while let Some(cmd) = rx.recv().await {
@@ -330,11 +400,23 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                         };
                         drop(reply.send(res));
                     }
+                    Cmd::ReleaseIf {
+                        engage_count,
+                        actor,
+                        phrase,
+                        reply,
+                    } => {
+                        let res = match me.exec.release_if(&engage_count, &phrase, &actor).await {
+                            Err(ReleaseError::CountChanged) => Err(PipelineError::CountChanged),
+                            other => other.map_err(PipelineError::from),
+                        };
+                        drop(reply.send(res));
+                    }
                     Cmd::ExpireStale(r) => drop(r.send(me.expire_stale().await)),
                 }
             }
         });
-        PipelineHandle { tx, latch }
+        PipelineHandle { tx, latch, count }
     }
 
     async fn run_gate(&self, intent: &OrderIntent, quote: Option<QuoteSnapshot>) -> GateOutcome {
@@ -1054,6 +1136,7 @@ pub(crate) mod fakes {
         pub gate: Arc<FakeGate>,
         pub clock: Arc<Tick>,
         pub orders: Arc<MemOrders>,
+        pub repo: Arc<MemRepo>,
     }
 
     pub(crate) fn start() -> DateTime<Tz> {
@@ -1078,7 +1161,16 @@ pub(crate) mod fakes {
         rig_with(per_min, pnl, MemApprovals::default()).await
     }
 
-    pub(crate) async fn rig_with(per_min: u32, pnl: i64, mut approvals: MemApprovals) -> Rig {
+    pub(crate) async fn rig_with(per_min: u32, pnl: i64, approvals: MemApprovals) -> Rig {
+        rig_full(per_min, pnl, approvals, false).await
+    }
+
+    pub(crate) async fn rig_full(
+        per_min: u32,
+        pnl: i64,
+        mut approvals: MemApprovals,
+        breaker_engages: bool,
+    ) -> Rig {
         let repo = Arc::new(MemRepo::default());
         let clock = Arc::new(Tick(Mutex::new(start())));
         let kill = KillSwitch::new(
@@ -1093,7 +1185,7 @@ pub(crate) mod fakes {
             kill,
             breaker,
             RateLimiter::new(100, per_min, 100).unwrap(),
-            false,
+            breaker_engages,
         );
         let rec = RecordingExecutor::default();
         let exec = GuardedExecutor::new(rec.clone(), guard, clock.clone());
@@ -1128,6 +1220,7 @@ pub(crate) mod fakes {
             gate,
             clock,
             orders,
+            repo,
         }
     }
 }
@@ -1586,6 +1679,210 @@ mod tests {
             .await
             .unwrap();
         assert!(!h.kill_switch_latched());
+    }
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+        fn make_writer(&'a self) -> LogBuf {
+            self.clone()
+        }
+    }
+
+    fn count_of(v: &str) -> u64 {
+        v.rsplit('.').next().unwrap().parse().unwrap()
+    }
+
+    /// AC-431, AC-435: a tripped-day engage through `SafetyGuard` (pipeline submit) and through
+    /// `GuardedExecutor::place` each add exactly one; a value read before is `CountChanged`; the
+    /// latch stays set; the log never carries the breaker reason.
+    #[tokio::test]
+    async fn breaker_engage_through_safety_guard_counts() {
+        let buf = LogBuf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let r = rig_full(10, -2500, MemApprovals::default(), true).await;
+        let counter = r.pipe.exec.engage_counter();
+        let v0 = counter.value();
+        // GuardedExecutor::place on a tripped day engages.
+        let raw = ApprovedOrder::new(intent(5, false));
+        assert_eq!(r.pipe.exec.place(&raw).await, Err(ExecError::KillSwitch));
+        let v1 = counter.value();
+        assert_eq!(count_of(&v1), count_of(&v0) + 1);
+        // Release (does not count), then the pipeline's own peek on approve engages again.
+        let h = r.pipe.spawn();
+        h.release_if(&v1, "u", "RELEASE KILL SWITCH").await.unwrap();
+        assert_eq!(h.engage_count(), v1);
+        assert_eq!(h.submit(intent(6, false)).await.unwrap(), Outcome::Queued);
+        let out = h.decide(IntentId(6), Approve, "u").await.unwrap();
+        assert_eq!(out, Outcome::GuardBlocked(ExecError::KillSwitch));
+        let v2 = h.engage_count();
+        assert_eq!(count_of(&v2), count_of(&v1) + 1);
+        for stale in [&v0, &v1] {
+            assert_eq!(
+                h.release_if(stale, "u", "RELEASE KILL SWITCH").await,
+                Err(PipelineError::CountChanged)
+            );
+            assert!(h.kill_switch_latched());
+        }
+        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            !log.contains("daily loss limit"),
+            "breaker reason logged: {log}"
+        );
+    }
+
+    /// AC-431: after a failed engage write and after a `CountChanged` refusal following a repeat
+    /// engage, entries stay refused by the kill switch and a `reduce_only` exit is admitted.
+    #[tokio::test]
+    async fn kill_latched_refuses_entry_admits_reduce_only_exit() {
+        let mut r = rig(10, 0).await;
+        queued(&mut r, 1, false).await;
+        queued(&mut r, 2, true).await;
+        queued(&mut r, 3, false).await;
+        let repo = r.repo.clone();
+        let h = r.pipe.spawn();
+        let seen = h.engage_count();
+        // (i) engage whose write fails: latched anyway, still counted.
+        repo.fail_write
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(h.set_kill_switch(true, "u", "x").await.is_err());
+        repo.fail_write
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_ne!(seen, h.engage_count());
+        assert_eq!(
+            h.release_if(&seen, "u", "RELEASE KILL SWITCH").await,
+            Err(PipelineError::CountChanged)
+        );
+        // (ii) a repeat engage, then another stale release.
+        h.set_kill_switch(true, "u", "y").await.unwrap();
+        assert_eq!(
+            h.release_if(&seen, "u", "RELEASE KILL SWITCH").await,
+            Err(PipelineError::CountChanged)
+        );
+        assert_eq!(
+            h.decide(IntentId(1), Approve, "u").await.unwrap(),
+            Outcome::GuardBlocked(ExecError::KillSwitch)
+        );
+        assert!(matches!(
+            h.decide(IntentId(2), Approve, "u").await.unwrap(),
+            Outcome::Placed(_)
+        ));
+        // (iii) a breaker engage: a read before it no longer releases.
+        let before = h.engage_count();
+        h.set_kill_switch(true, "breaker", "daily loss limit")
+            .await
+            .unwrap();
+        assert_eq!(
+            h.release_if(&before, "u", "RELEASE KILL SWITCH").await,
+            Err(PipelineError::CountChanged)
+        );
+        assert_eq!(
+            h.decide(IntentId(3), Approve, "u").await.unwrap(),
+            Outcome::GuardBlocked(ExecError::KillSwitch)
+        );
+    }
+
+    /// AC-431: compare and release are one actor message. The actor is held in a slow release;
+    /// an engage queued behind it must still win (engaged, latched, new count).
+    #[tokio::test]
+    async fn release_if_is_one_actor_message() {
+        let r = rig(10, 0).await;
+        let repo = r.repo.clone();
+        let h = r.pipe.spawn();
+        h.set_kill_switch(true, "u", "x").await.unwrap();
+        let v = h.engage_count();
+        repo.delay_ms
+            .store(150, std::sync::atomic::Ordering::SeqCst);
+        let h1 = h.clone();
+        let rel = tokio::spawn(async move { h1.release_if(&v, "u", "RELEASE KILL SWITCH").await });
+        tokio::time::sleep(Duration::from_millis(30)).await; // actor is inside the release
+        let h2 = h.clone();
+        let eng = tokio::spawn(async move { h2.set_kill_switch(true, "u", "z").await });
+        rel.await.unwrap().unwrap();
+        eng.await.unwrap().unwrap();
+        assert!(h.kill_switch_latched());
+        assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// AC-431: the compare runs in the actor message that releases. On this single-threaded
+    /// runtime `join!` queues both commands, in the order written, before the actor runs either.
+    #[tokio::test]
+    async fn release_if_compares_inside_the_actor_message() {
+        const PHRASE: &str = "RELEASE KILL SWITCH";
+        let r = rig(10, 0).await;
+        let repo = r.repo.clone();
+        let h = r.pipe.spawn();
+        h.set_kill_switch(true, "u", "x").await.unwrap();
+        // Engage queued first: a compare made before sending would still match.
+        let v = h.engage_count();
+        let (eng, rel) = tokio::join!(
+            h.set_kill_switch(true, "u", "y"),
+            h.release_if(&v, "u", PHRASE),
+        );
+        eng.unwrap();
+        assert_eq!(rel, Err(PipelineError::CountChanged));
+        // Release queued first: a compare and a release sent as two messages would let the
+        // engage in between and then wipe it.
+        let v = h.engage_count();
+        let (rel, eng) = tokio::join!(
+            h.release_if(&v, "u", PHRASE),
+            h.set_kill_switch(true, "u", "z"),
+        );
+        rel.unwrap();
+        eng.unwrap();
+        assert!(h.kill_switch_latched());
+        assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// AC-431: each `release_if` argument over `MAX_TEXT` bytes is `TooLong` and releases
+    /// nothing; at the cap it reaches the next check.
+    #[tokio::test]
+    async fn release_if_caps_every_argument() {
+        const PHRASE: &str = "RELEASE KILL SWITCH";
+        let r = rig(10, 0).await;
+        let repo = r.repo.clone();
+        let h = r.pipe.spawn();
+        h.set_kill_switch(true, "u", "x").await.unwrap();
+        let v = h.engage_count();
+        let rows = repo.rows.lock().unwrap().len();
+        let (at, over) = ("x".repeat(MAX_TEXT), "x".repeat(MAX_TEXT + 1));
+        for (count, actor, phrase) in [
+            (v.as_str(), over.as_str(), PHRASE),
+            (v.as_str(), "u", over.as_str()),
+            (over.as_str(), "u", PHRASE),
+        ] {
+            assert_eq!(
+                h.release_if(count, actor, phrase).await,
+                Err(PipelineError::TooLong)
+            );
+        }
+        assert_eq!(
+            h.release_if(&v, "u", &at).await,
+            Err(PipelineError::Release(ReleaseError::WrongPhrase))
+        );
+        assert_eq!(
+            h.release_if(&at, "u", PHRASE).await,
+            Err(PipelineError::CountChanged)
+        );
+        assert!(h.kill_switch_latched());
+        assert!(repo.engaged.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(repo.rows.lock().unwrap().len(), rows);
+        h.release_if(&v, &at, PHRASE).await.unwrap();
     }
 
     #[tokio::test]

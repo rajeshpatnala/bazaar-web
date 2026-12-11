@@ -5,8 +5,10 @@ import { PHRASE } from "./demo";
 
 export { loadDemo } from "./demo";
 
-export const OFF = { engaged: false, readable: true, latched: false, reason: null };
-export const on = (reason: string) => ({ engaged: true, readable: true, latched: true, reason });
+// `engage_count` is opaque (AC-434), so any text matches here; `demo_release_checks_count` tests its value.
+const count = expect.any(String) as unknown as string;
+export const OFF = { engaged: false, readable: true, latched: false, reason: null, engage_count: count };
+export const on = (reason: string) => ({ engaged: true, readable: true, latched: true, reason, engage_count: count });
 
 export async function send(method: "GET" | "POST", path: string, raw?: string) {
   const res = await fetch(new URL(`/api/v1/killswitch${path}`, location.origin), {
@@ -23,7 +25,9 @@ export async function send(method: "GET" | "POST", path: string, raw?: string) {
 }
 export const state = async () => (await send("GET", "")).body;
 export const engage = (reason: string) => send("POST", "/engage", JSON.stringify({ reason }));
-export const release = (phrase: string) => send("POST", "/release", JSON.stringify({ phrase }));
+/** The body the UI sends: the phrase and the `engage_count` of the latest read, unless one is given. */
+export const release = async (phrase: string, engage_count?: string) =>
+  send("POST", "/release", JSON.stringify({ phrase, engage_count: engage_count ?? (await state()).engage_count }));
 
 export type Reply = Awaited<ReturnType<typeof send>>;
 export function expectProblem(r: Reply, status: number, code: string, label = "") {

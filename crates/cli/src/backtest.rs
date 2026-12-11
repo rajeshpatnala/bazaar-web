@@ -1,0 +1,420 @@
+//! Run assembler, input side (F9E slices 15a1 and 15a2, BZ-105a): [`assemble`] reads one
+//! backtest's adjusted daily candles (one on every trading day) and its instrument snapshots.
+//! Every snapshot row returned must be the requested symbol on the requested exchange, and every
+//! row the run reads must be cash equity (segment equal to the exchange code, verbatim).
+//! Dates before the first snapshot use the earliest one (owner's P3 = Q139): the assembler
+//! re-dates that row to the run's start and the run's instrument basis is `Approximate`;
+//! `InstrumentHistory::as_of` stays strict. Any failure fails the whole run; nothing is written.
+//! [`Assembly::run`] runs the engine on one symbol with the limits of `risk.toml` (G16 included)
+//! and today's charge rates (`LatestForAll`, labelled approximate; owner's O2 = B).
+
+mod error;
+mod params;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use bazaar_backtest::engine::{EntryPolicy, RegimeProvider, RunOutput, RunSpec};
+use bazaar_backtest::{
+    BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
+};
+use bazaar_core::backtest_run::InstrumentBasis;
+use bazaar_core::calendar::MarketCalendar;
+use bazaar_core::candle::{Candle, Interval};
+use bazaar_core::clock::Clock;
+use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig};
+use bazaar_core::instrument::{Exchange, InstrumentType};
+use bazaar_core::ports::{
+    CandleRange, CandleSource, InstrumentHistoryRepo, InstrumentSnapshot, RepoError,
+};
+use bazaar_core::segment::Segment;
+use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
+use bazaar_strategies::Strategy;
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone};
+use chrono_tz::{Asia::Kolkata, Tz};
+use rust_decimal::Decimal;
+
+pub use error::{AssembleError, ParamRule, SourceKind};
+pub use params::{params_sha256, params_text};
+
+/// End of the read that looks for the earliest snapshot after the range. A four-digit year, so
+/// its text form still compares as a date in the store (`NaiveDate::MAX` would not).
+const LAST_SNAPSHOT_DAY: (i32, u32, u32) = (9999, 12, 31);
+
+/// The inputs of a run. It deliberately holds nothing a verdict later rests on.
+#[derive(Debug, Clone)]
+pub struct AssembleRequest {
+    /// NSE or BSE.
+    pub exchange: Exchange,
+    /// Trading symbols, each once.
+    pub universe: Vec<String>,
+    /// Must be daily.
+    pub interval: Interval,
+    /// First day of the run (IST), inclusive.
+    pub from: NaiveDate,
+    /// Last day of the run (IST), inclusive.
+    pub to: NaiveDate,
+}
+
+/// Checked inputs, ready to run. Built only by [`assemble`].
+#[derive(Debug)]
+pub struct Assembly {
+    /// Bars dated after `to` never reach here ([`read_bars`]), so no run sees them (AC-16).
+    symbols: BTreeMap<String, Inputs>,
+    calendar: MarketCalendar,
+    config: BacktestConfig,
+    charges: ChargesConfig,
+    exchange: ChargeExchange,
+    /// From `risk.toml`, no baseline: the G16 per-order cap holds in every run (AC-17).
+    limits: EffectiveLimits,
+}
+
+#[derive(Debug)]
+struct Inputs {
+    bars: Vec<Candle>,
+    history: InstrumentHistory,
+    /// The stored date of the earliest row, when it was re-dated to the run's start.
+    widened_from: Option<NaiveDate>,
+}
+
+impl Assembly {
+    /// The bars the run sees for `symbol`.
+    #[must_use]
+    pub fn bars(&self, symbol: &str) -> Option<&[Candle]> {
+        self.symbols.get(symbol).map(|s| s.bars.as_slice())
+    }
+
+    /// The dated lot and tick the run uses for `symbol`.
+    #[must_use]
+    pub fn history(&self, symbol: &str) -> Option<&InstrumentHistory> {
+        self.symbols.get(symbol).map(|s| &s.history)
+    }
+
+    /// `Approximate` when any symbol's history was widened, else `AsOf`: paper only (P3),
+    /// enforced by slice 17a3 (AC-83). Set only here, from what [`assemble`] did.
+    #[must_use]
+    pub fn instrument_basis(&self) -> InstrumentBasis {
+        if self.symbols.values().any(|s| s.widened_from.is_some()) {
+            InstrumentBasis::Approximate
+        } else {
+            InstrumentBasis::AsOf
+        }
+    }
+
+    /// The real stored date of the snapshot that stands in for the dates before it, or `None`
+    /// when `symbol` was not widened (or is not in the run).
+    #[must_use]
+    pub fn widened_from(&self, symbol: &str) -> Option<NaiveDate> {
+        self.symbols.get(symbol).and_then(|s| s.widened_from)
+    }
+
+    /// One plain engine run of `symbol` over the assembled range: its bars and dated history,
+    /// `risk.toml` limits and today's charge rates for every date. This is the plain, ungated run:
+    /// its output is always recorded as `NotAssessed`, never as evidence (that is `walk_forward_gated`).
+    ///
+    /// # Errors
+    /// `InvalidRequest { field: "symbol" }` for a symbol that was not assembled, or
+    /// `{ field: "capital" }` for a capital of zero or less (nothing runs); the engine's own
+    /// errors unchanged as `Backtest`.
+    pub fn run(
+        &self,
+        symbol: &str,
+        product: Product,
+        capital: Decimal,
+        strategy: &mut dyn Strategy,
+        regimes: &dyn RegimeProvider,
+        policy: &mut dyn EntryPolicy,
+    ) -> Result<RunOutput, AssembleError> {
+        let inputs = self
+            .symbols
+            .get(symbol)
+            .ok_or(AssembleError::InvalidRequest { field: "symbol" })?;
+        if capital <= Decimal::ZERO {
+            return Err(AssembleError::InvalidRequest { field: "capital" });
+        }
+        let spec = RunSpec {
+            bars: &inputs.bars,
+            history: &inputs.history,
+            calendar: &self.calendar,
+            config: &self.config,
+            cost: CostModel::new(&self.charges, HistoryPolicy::LatestForAll, self.exchange),
+            limits: &self.limits,
+            product,
+            capital,
+            slippage_multiplier: Decimal::ONE,
+            warmup: 0,
+        };
+        Ok(bazaar_backtest::engine::run(
+            &spec, strategy, regimes, policy,
+        )?)
+    }
+}
+
+fn config_error(file: &str, e: impl std::fmt::Display) -> AssembleError {
+    AssembleError::Config(format!("{file}: {e}"))
+}
+
+/// The limits a run sizes with: `risk.toml` as written, no baseline.
+fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
+    let file = "risk.toml";
+    let text =
+        std::fs::read_to_string(config_dir.join(file)).map_err(|e| config_error(file, e.kind()))?;
+    let gate = GateConfig::from_toml_str(&text).map_err(|e| config_error(file, e))?;
+    Ok(gate.effective(&Baseline::none()))
+}
+
+fn check_request(req: &AssembleRequest) -> Result<BTreeSet<&str>, AssembleError> {
+    let invalid = |field| AssembleError::InvalidRequest { field };
+    if req.interval != Interval::Day {
+        return Err(AssembleError::UnsupportedInterval(req.interval));
+    }
+    if req.from > req.to {
+        return Err(invalid("from"));
+    }
+    // Cash-equity exchanges only.
+    if !matches!(req.exchange, Exchange::Nse | Exchange::Bse) {
+        return Err(invalid("exchange"));
+    }
+    let mut universe = BTreeSet::new();
+    for s in &req.universe {
+        // A comma would make the joined universe label ambiguous.
+        let bad = s.trim().is_empty() || s.chars().any(|c| c.is_control() || c == ',');
+        if bad || !universe.insert(s.as_str()) {
+            return Err(invalid("universe"));
+        }
+    }
+    if universe.is_empty() {
+        return Err(invalid("universe"));
+    }
+    Ok(universe)
+}
+
+fn ist(day: NaiveDate, at: NaiveTime, field: &'static str) -> Result<DateTime<Tz>, AssembleError> {
+    Kolkata
+        .from_local_datetime(&day.and_time(at))
+        .single()
+        .ok_or(AssembleError::InvalidRequest { field })
+}
+
+fn trade_date(c: &Candle) -> NaiveDate {
+    c.close_time().with_timezone(&Kolkata).date_naive()
+}
+
+/// Adjusted daily bars of `symbol`, one on every trading day of the range and none outside it.
+async fn read_bars<C: CandleSource>(
+    req: &AssembleRequest,
+    symbol: &str,
+    calendar: &MarketCalendar,
+    source: &C,
+) -> Result<Vec<Candle>, AssembleError> {
+    let failed = |cause| AssembleError::Source {
+        origin: SourceKind::Candles,
+        symbol: symbol.to_owned(),
+        cause,
+    };
+    let end =
+        NaiveTime::from_hms_opt(23, 59, 59).ok_or(AssembleError::InvalidRequest { field: "to" })?;
+    let range = CandleRange::new(
+        symbol,
+        Interval::Day,
+        ist(req.from, NaiveTime::MIN, "from")?,
+        ist(req.to, end, "to")?,
+        true,
+    );
+    let mut bars = source.read_candles(&range).await.map_err(failed)?;
+    // The source is not trusted with the range: nothing after `to` may reach the run.
+    bars.retain(|c| (req.from..=req.to).contains(&trade_date(c)));
+    if bars.is_empty() {
+        return Err(AssembleError::InvalidRequest { field: "candles" });
+    }
+    let mut days = BTreeSet::new();
+    let mut previous = None;
+    for c in &bars {
+        let day = trade_date(c);
+        if c.interval() != Interval::Day {
+            return Err(AssembleError::UnsupportedInterval(c.interval()));
+        }
+        if !c.adjusted() {
+            return Err(AssembleError::UnadjustedCandle {
+                symbol: symbol.to_owned(),
+                date: day,
+            });
+        }
+        // Two bars on one day, or out of order, is a broken store.
+        if previous.is_some_and(|p| p >= day) {
+            return Err(failed(RepoError::Corrupt));
+        }
+        if !calendar.is_trading_day(day, Segment::Equity)? {
+            return Err(AssembleError::NonTradingDayBar {
+                symbol: symbol.to_owned(),
+                date: day,
+            });
+        }
+        previous = Some(day);
+        days.insert(day);
+    }
+    for day in req.from.iter_days().take_while(|d| *d <= req.to) {
+        if calendar.is_trading_day(day, Segment::Equity)? && !days.contains(&day) {
+            return Err(AssembleError::MissingTradingDay {
+                symbol: symbol.to_owned(),
+                date: day,
+            });
+        }
+    }
+    Ok(bars)
+}
+
+/// Every row the repo returned is the requested instrument (AC-81), also a row dropped later.
+fn check_identity(
+    req: &AssembleRequest,
+    symbol: &str,
+    rows: &[InstrumentSnapshot],
+) -> Result<(), AssembleError> {
+    let foreign = rows
+        .iter()
+        .find(|r| r.instrument.tradingsymbol != symbol || r.instrument.exchange != req.exchange);
+    foreign.map_or(Ok(()), |r| {
+        Err(AssembleError::SnapshotForOtherInstrument {
+            symbol: symbol.to_owned(),
+            on: r.fetched_on,
+        })
+    })
+}
+
+/// Every row the run reads is cash equity: type `EQ` and segment equal to the requested
+/// exchange's code, compared verbatim (a Kite index row is type `EQ`, segment `INDICES`).
+fn check_cash_equity(
+    req: &AssembleRequest,
+    symbol: &str,
+    rows: &[InstrumentSnapshot],
+) -> Result<(), AssembleError> {
+    let bad = rows.iter().find(|r| {
+        r.instrument.instrument_type != InstrumentType::Equity
+            || r.instrument.segment != req.exchange.as_str()
+    });
+    bad.map_or(Ok(()), |r| {
+        Err(AssembleError::NonEquity {
+            symbol: symbol.to_owned(),
+            on: r.fetched_on,
+            instrument_type: r.instrument.instrument_type.clone(),
+            segment: r.instrument.segment.clone(),
+        })
+    })
+}
+
+/// The rows the run reads for `symbol`: the row in force on `from` plus the rows dated inside
+/// the range; when there is none, only the earliest later row. Checked before any history is
+/// built.
+async fn read_rows<H: InstrumentHistoryRepo>(
+    req: &AssembleRequest,
+    symbol: &str,
+    repo: &H,
+) -> Result<Vec<InstrumentSnapshot>, AssembleError> {
+    let failed = |cause| AssembleError::Source {
+        origin: SourceKind::InstrumentHistory,
+        symbol: symbol.to_owned(),
+        cause,
+    };
+    let mut rows = repo
+        .snapshots_between(&req.exchange, symbol, req.from, req.to)
+        .await
+        .map_err(failed)?;
+    check_identity(req, symbol, &rows)?;
+    if rows.is_empty() {
+        let (y, m, d) = LAST_SNAPSHOT_DAY;
+        let last = NaiveDate::from_ymd_opt(y, m, d)
+            .ok_or(AssembleError::InvalidRequest { field: "to" })?;
+        rows = repo
+            .snapshots_between(&req.exchange, symbol, req.to, last)
+            .await
+            .map_err(failed)?;
+        check_identity(req, symbol, &rows)?;
+    }
+    rows.sort_by_key(|r| r.fetched_on);
+    // Rows after `to` are dropped, except the earliest when nothing earlier exists.
+    let keep = rows.iter().take_while(|r| r.fetched_on <= req.to).count();
+    rows.truncate(keep.max(1));
+    if rows.is_empty() {
+        return Err(BacktestError::NoInstrumentSnapshot {
+            symbol: symbol.to_owned(),
+            on: req.from,
+            first: None,
+        }
+        .into());
+    }
+    check_cash_equity(req, symbol, &rows)?;
+    Ok(rows)
+}
+
+/// The history the run reads for `symbol`, built through `InstrumentHistory::new`. When the
+/// earliest row is dated after `first_bar` it is re-dated to `from` (P3 = Q139) and its stored
+/// date is returned; the constructor checks run on the stored dates first, so a refusal names
+/// the real date.
+async fn read_history<H: InstrumentHistoryRepo>(
+    req: &AssembleRequest,
+    symbol: &str,
+    first_bar: NaiveDate,
+    repo: &H,
+) -> Result<(InstrumentHistory, Option<NaiveDate>), AssembleError> {
+    let mut rows = read_rows(req, symbol, repo).await?;
+    let stored = InstrumentHistory::new(rows.clone())?;
+    let earliest = rows.first_mut().filter(|r| r.fetched_on > first_bar);
+    let (history, widened_from) = match earliest {
+        Some(row) => {
+            let real = row.fetched_on;
+            row.fetched_on = req.from;
+            (InstrumentHistory::new(rows)?, Some(real))
+        }
+        None => (stored, None),
+    };
+    history.as_of(first_bar)?;
+    Ok((history, widened_from))
+}
+
+/// Read and check the stored data one run needs. The clock is part of the agreed signature and
+/// is not read here.
+///
+/// # Errors
+/// A typed [`AssembleError`] naming what was refused; no partial result.
+pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
+    req: &AssembleRequest,
+    config_dir: &Path,
+    candles: &C,
+    instruments: &H,
+    _clock: &(dyn Clock + Sync),
+) -> Result<Assembly, AssembleError> {
+    let universe = check_request(req)?;
+    let config = config::load::<CalendarConfig>(config_dir)
+        .map_err(|e| AssembleError::Config(e.to_string()))?;
+    let calendar = MarketCalendar::from_config(&config);
+    let charges =
+        config::load::<ChargesConfig>(config_dir).map_err(|e| config_error("charges.toml", e))?;
+    let backtest =
+        BacktestConfig::load(config_dir).map_err(|e| config_error("backtest.toml", e))?;
+    let limits = read_limits(config_dir)?;
+    let exchange = match req.exchange {
+        Exchange::Nse => ChargeExchange::Nse,
+        Exchange::Bse => ChargeExchange::Bse,
+        _ => return Err(AssembleError::InvalidRequest { field: "exchange" }),
+    };
+    let mut symbols = BTreeMap::new();
+    for name in universe {
+        let bars = read_bars(req, name, &calendar, candles).await?;
+        let first_bar = bars.first().map_or(req.from, trade_date);
+        let (history, widened_from) = read_history(req, name, first_bar, instruments).await?;
+        let inputs = Inputs {
+            bars,
+            history,
+            widened_from,
+        };
+        symbols.insert(name.to_owned(), inputs);
+    }
+    Ok(Assembly {
+        symbols,
+        calendar,
+        config: backtest,
+        charges,
+        exchange,
+        limits,
+    })
+}

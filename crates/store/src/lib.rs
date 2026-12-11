@@ -8,7 +8,9 @@ mod approvals;
 mod audit;
 #[cfg(test)]
 mod audit_tests;
+mod backtest_runs;
 mod candles;
+mod decision_replays;
 mod duck;
 mod killswitch;
 mod ledger;
@@ -23,6 +25,7 @@ pub use anchor::{AdoptReport, AnchorFault, AnchorStatus};
 pub use approvals::{ApprovalDecision, ApprovalRow};
 pub use duck::DuckStore;
 pub use killswitch::KillSwitchRow;
+pub use ledger::AllSessions;
 pub use orders::{OrderEvent, OrderRow, OrderTransition};
 pub use parquet::ParquetStore;
 pub use sqlite::SqliteStore;
