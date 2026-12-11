@@ -18,7 +18,7 @@ use bazaar_core::ports::{AuditDraft, AuditRepo, PaperLedgerRepo};
 use bazaar_execution::audit::chain_hash;
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product, Side};
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
@@ -28,11 +28,19 @@ use crate::cost_pool::replay::LineFault;
 use crate::fill::{
     FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook, WorkingOrder,
 };
+use crate::restore::Restored;
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
+
+/// Refusal reason of a restore seed after startup (RISK-312-3).
+pub const SEED_AFTER_START: &str = "restore seed after startup";
 
 /// Instrument master lookup (lot, tick, freeze, segment).
 pub trait SpecSource: Send + Sync {
     fn spec(&self, symbol: &str) -> Option<InstrumentSpec>;
+
+    /// The spec as it stands on `today` (IST). No default: every source says how a date it did
+    /// not check affects freshness, so none can serve a stale spec as fresh (RISK-320-3/4).
+    fn spec_on(&self, symbol: &str, today: NaiveDate) -> Option<InstrumentSpec>;
 }
 
 /// What one tick did.
@@ -127,6 +135,42 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
             .any(|p| !b.open_positions(p).is_empty())
     }
 
+    /// Startup only, before the pipeline runs (AC-11, AC-57): the book's positions become the
+    /// restored ones (replaced, never added to) and each MIS symbol held since an earlier IST
+    /// day is carried, so it is due at once and alarms until flat. A held symbol without a spec
+    /// is kept; returns how many such symbols there are. Until 3b (AC-55) only an MIS one alarms, when its
+    /// square-off fails: at once if held since an earlier day, from the square-off time if held
+    /// since today; a CNC one is silent.
+    ///
+    /// # Errors
+    /// `InvalidInput(SEED_AFTER_START)`, nothing changed, once the book holds a position or a
+    /// working order or the square-off has seen a clock call (RISK-312-3).
+    pub fn seed_positions(&self, restored: &Restored) -> Result<usize, ExecError> {
+        let today = self.clock.now_ist().date_naive();
+        let mut book = lock(&self.book);
+        let mut square = lock(&self.square);
+        let open = [Product::Mis, Product::Cnc, Product::Nrml]
+            .into_iter()
+            .any(|p| !book.open_positions(p).is_empty());
+        if open || !book.orders.is_empty() || square.started() {
+            return Err(ExecError::InvalidInput(SEED_AFTER_START));
+        }
+        book.set_positions(restored.held());
+        // Counted per symbol (AC-64), not per (symbol, product) holding.
+        let symbols: std::collections::BTreeSet<&String> =
+            restored.held().iter().map(|(s, _, _)| s).collect();
+        let mut missing = 0;
+        for symbol in symbols {
+            if let Some(spec) = self.specs.spec_on(symbol, today) {
+                book.specs.insert(symbol.clone(), spec);
+            } else {
+                missing += 1;
+            }
+        }
+        square.seed_mis_since(restored.mis_since(), today, &book);
+        Ok(missing)
+    }
+
     /// Number of orders still working.
     #[must_use]
     pub fn working_count(&self) -> usize {
@@ -138,7 +182,8 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
     /// can put an order on the paper book without the gate and the approval.
     ///
     /// # Errors
-    /// `InvalidInput` (lot, tick, freeze, quantity, position, unknown instrument, duplicate),
+    /// `InvalidInput` (lot, tick, freeze, quantity, position, unknown instrument, stale
+    /// instrument master for anything but a `reduce_only` sell, duplicate),
     /// `MarginUnavailable` (no reference price or no charge estimate), `InsufficientFunds`,
     /// `Storage`.
     pub(crate) async fn accept(&self, i: &OrderIntent) -> Result<ExecAck, ExecError> {
@@ -147,8 +192,16 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         let _d = self.driver.lock().await;
         let spec = self
             .specs
-            .spec(&i.symbol)
+            .spec_on(&i.symbol, self.clock.now_ist().date_naive())
             .ok_or(ExecError::InvalidInput("unknown instrument"))?;
+        // AC-97, AC-119: a stale or exit-only spec serves only an exit. Paper is long-only cash, so that is a
+        // `reduce_only` SELL (the flag alone is no proof); `validate` still caps it at held less
+        // working sells and re-checks lot and tick from the stored spec.
+        if let Some(rule) = spec.freshness.entry_refusal()
+            && !(i.reduce_only && i.side == Side::Sell)
+        {
+            return Err(ExecError::InvalidInput(rule));
+        }
         let reference = self.validate(i, &spec)?;
         if i.side == Side::Buy {
             let b = FillBooking {
@@ -615,13 +668,18 @@ mod tests {
     struct Specs;
     impl SpecSource for Specs {
         fn spec(&self, s: &str) -> Option<InstrumentSpec> {
-            (s == "ABC").then(|| InstrumentSpec {
+            matches!(s, "ABC" | "XYZ").then(|| InstrumentSpec {
                 segment: Segment::Equity,
                 kind: InstrumentKind::CashNonFno,
                 lot_size: 5,
                 tick_size: d("0.05"),
                 freeze_qty: Some(100),
+                freshness: crate::fill::SpecFreshness::Fresh,
             })
+        }
+        /// A fixed test master: the date does not change its freshness.
+        fn spec_on(&self, s: &str, _today: NaiveDate) -> Option<InstrumentSpec> {
+            self.spec(s)
         }
     }
 
@@ -815,6 +873,213 @@ mod tests {
         let mixed = vec![fill(1).remove(0), fill(2).remove(1)];
         assert_eq!(l.append_many(mixed).await, Err(RepoError::Other));
         assert_eq!(sizes(l), before);
+    }
+
+    /// A rig whose session 1 also holds `buys` (symbol, product, qty, days before today), its
+    /// opening line two days back, and the restore of that ledger (the book not seeded yet).
+    async fn restored_ledger(buys: &[(&str, Product, u32, i64)]) -> (Rig, Restored) {
+        let r = rig("100000").await;
+        let ts = |ago| (at(10, 0, 0) - chrono::Duration::days(ago)).to_rfc3339();
+        {
+            let mut g = lock(&r.ledger.epochs);
+            g[0][0].ts_ist_rfc3339 = ts(2);
+            for (i, (symbol, product, qty, ago)) in (0u128..).zip(buys) {
+                let charge = LedgerEntry {
+                    ref_id: Some(i),
+                    ts_ist_rfc3339: ts(*ago),
+                    ..line(1, "charge", "-1")
+                };
+                let fill = bazaar_core::ports::LedgerFill {
+                    symbol: (*symbol).into(),
+                    qty: *qty,
+                    product: product.as_str().into(),
+                };
+                let buy = LedgerEntry {
+                    kind: "buy".into(),
+                    amount: d("-100") * Decimal::from(*qty),
+                    fill: Some(fill),
+                    ..charge.clone()
+                };
+                g[0].extend([charge, buy]);
+            }
+        }
+        let lines = r.ledger.current_epoch().await.unwrap();
+        let restored = crate::restore::restore(&lines, 1, at(10, 0, 0).date_naive()).unwrap();
+        (r, restored)
+    }
+
+    /// `restored_ledger` with the book seeded as startup does.
+    async fn restored_rig(buys: &[(&str, Product, u32, i64)]) -> Rig {
+        let (r, restored) = restored_ledger(buys).await;
+        r.ex.seed_positions(&restored).unwrap();
+        r
+    }
+
+    type Held = Vec<(String, &'static str, i64)>;
+
+    fn as_held<'a>(h: impl IntoIterator<Item = (&'a str, Product, i64)>) -> Held {
+        let mut v: Held = (h.into_iter())
+            .map(|(s, p, q)| (s.to_owned(), p.as_str(), q))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Every open position of the book and its spec symbols, both sorted.
+    fn book_state(r: &Rig) -> (Held, Vec<String>) {
+        let b = lock(&r.ex.book);
+        let mut held: Held = [Product::Mis, Product::Cnc, Product::Nrml]
+            .into_iter()
+            .flat_map(|p| {
+                b.open_positions(p)
+                    .into_iter()
+                    .map(move |(s, q)| (s, p.as_str(), q))
+            })
+            .collect();
+        held.sort();
+        let mut specs: Vec<String> = b.specs.keys().cloned().collect();
+        specs.sort();
+        (held, specs)
+    }
+
+    /// AC-64: the positions become `Restored::held()` exactly (a symbol in two products, spec
+    /// or not), a spec'd symbol gets its spec, the count is per symbol without a spec (LOST,
+    /// held twice, counts once); nothing written, no order; a second seed never doubles.
+    #[tokio::test]
+    async fn restore_seed_is_startup_only_and_not_additive() {
+        use Product::{Cnc, Mis};
+        let buys = [
+            ("ABC", Cnc, 10, 1),
+            ("GONE", Cnc, 2, 1),
+            ("LOST", Cnc, 4, 1),
+            ("LOST", Mis, 3, 1),
+            ("ABC", Mis, 5, 0),
+        ];
+        let (r, restored) = restored_ledger(&buys).await;
+        let want = as_held(buys.map(|(s, p, q, _)| (s, p, i64::from(q))));
+        let held = restored.held().iter();
+        assert_eq!(
+            as_held(held.map(|(s, p, q)| (s.as_str(), *p, i64::from(*q)))),
+            want
+        );
+        let lines = cnt(&r);
+        assert_eq!(r.ex.seed_positions(&restored), Ok(2), "GONE and LOST");
+        assert_eq!(book_state(&r), (want.clone(), vec!["ABC".to_owned()]));
+        assert_eq!((r.ex.working_count(), cnt(&r)), (0, lines));
+        let refused = Err(ExecError::InvalidInput(SEED_AFTER_START));
+        assert_eq!(r.ex.seed_positions(&restored), refused);
+        assert_eq!(book_state(&r).0, want, "never doubled");
+        // The seeded shares are held: a reduce-only sell of them is accepted.
+        tick_at(&r, "100", 1000, 0).await;
+        let sell = OrderIntent {
+            reduce_only: true,
+            ..intent(9, Side::Sell, 10, OrderKind::Market, Product::Cnc)
+        };
+        assert!(r.ex.accept(&sell).await.is_ok());
+        // An empty restore leaves an empty book; it is still the one startup seed.
+        let (r, empty) = restored_ledger(&[]).await;
+        assert_eq!(r.ex.seed_positions(&empty), Ok(0));
+        assert_eq!(book_state(&r), (vec![], vec![]));
+        assert_eq!(r.ex.seed_positions(&empty), refused);
+    }
+
+    /// The seed is refused with `SEED_AFTER_START` and changes nothing: `xyz` holds an
+    /// earlier-day MIS of XYZ (spec'd), so a seed that went through would show as a position,
+    /// a spec and an overdue carry.
+    async fn assert_seed_refused(r: &Rig, xyz: &Restored) {
+        let before = (book_state(r), r.ex.working_count());
+        assert_eq!(
+            r.ex.seed_positions(xyz),
+            Err(ExecError::InvalidInput(SEED_AFTER_START))
+        );
+        assert_eq!((book_state(r), r.ex.working_count()), before);
+        let run = r.ex.on_clock().await.square_off;
+        assert!(!run.overdue && run.queued.is_empty(), "{run:?}");
+    }
+
+    /// RISK-312-3: each blocker alone refuses a seed: a held position, a working order, a
+    /// square-off clock call, an earlier seed (even of an empty restore).
+    #[tokio::test]
+    async fn restore_seed_after_startup_is_refused() {
+        let (_, xyz) = restored_ledger(&[("XYZ", Product::Mis, 5, 1)]).await;
+        assert_eq!(xyz.mis_since().len(), 1);
+        let buy = intent(1, Side::Buy, 10, OrderKind::Market, Product::Cnc);
+        // A held position alone: filled, no working order, no clock call.
+        let r = rig("100000").await;
+        tick_at(&r, "100", 1000, 0).await; // reference price only, no clock call
+        r.ex.accept(&buy).await.unwrap();
+        tick_at(&r, "100", 1000, 1).await;
+        let held = (r.ex.working_count(), r.ex.position("ABC", Product::Cnc));
+        assert_eq!(held, (0, 10));
+        assert_seed_refused(&r, &xyz).await;
+        // A working order alone: no position, no clock call.
+        let r = rig("100000").await;
+        tick_at(&r, "100", 1000, 0).await;
+        r.ex.accept(&buy).await.unwrap();
+        assert_seed_refused(&r, &xyz).await;
+        // A clock call alone, on an empty book.
+        let r = rig("100000").await;
+        r.ex.on_clock().await;
+        assert_seed_refused(&r, &xyz).await;
+        // An earlier seed of an empty restore.
+        let (r, empty) = restored_ledger(&[]).await;
+        assert_eq!(r.ex.seed_positions(&empty), Ok(0));
+        assert_seed_refused(&r, &xyz).await;
+    }
+
+    /// AC-64, AC-57: of two restored MIS symbols, only the one held since an earlier IST day is
+    /// queued before the square-off time and overdue until flat; today's waits for the
+    /// square-off time; an earlier-day CNC is never queued. Both ways round.
+    #[tokio::test]
+    async fn stale_mis_restored_is_due_and_alarms() {
+        for (stale, todays) in [("ABC", "XYZ"), ("XYZ", "ABC")] {
+            let buys = [
+                (stale, Product::Mis, 5, 1),
+                ("DEF", Product::Cnc, 7, 1),
+                (todays, Product::Mis, 5, 0),
+            ];
+            let r = restored_rig(&buys).await;
+            let run = r.ex.on_clock().await.square_off;
+            assert_eq!(run.queued, [(run.queued[0].0, stale.to_owned(), 5)]);
+            assert!(run.overdue && run.failed.is_empty(), "{run:?}");
+            assert!(
+                r.ex.on_clock().await.square_off.overdue,
+                "{stale}: still due"
+            );
+            let mut t = tick("100", 1_000_000, 1);
+            t.symbol = stale.into();
+            r.clock.set(t.at);
+            assert_eq!(r.ex.on_tick(&t).await.fills.len(), 1, "{stale}");
+            assert_eq!(r.ex.position(stale, Product::Mis), 0);
+            let run = r.ex.on_clock().await.square_off;
+            assert!(!run.overdue && run.queued.is_empty(), "{run:?}");
+            assert_eq!(r.ex.position(todays, Product::Mis), 5);
+            assert_eq!(r.ex.working_count(), 0);
+            r.clock.set(at(13, 30, 0));
+            let run = r.ex.on_clock().await.square_off;
+            assert_eq!(run.queued, [(run.queued[0].0, todays.to_owned(), 5)]);
+            assert_eq!(r.ex.position("DEF", Product::Cnc), 7);
+        }
+    }
+
+    /// The seed sets the last date seen: today's restored MIS waits on the seed date and is
+    /// carried (queued before the square-off time, overdue) at the first clock call of the next
+    /// IST date, also when that is the first call since the seed. 00:30 IST is the seed date
+    /// in UTC.
+    #[tokio::test]
+    async fn todays_restored_mis_is_carried_on_the_next_date() {
+        let next = at(0, 30, 0) + chrono::Duration::days(1);
+        for same_day_call in [true, false] {
+            let r = restored_rig(&[("ABC", Product::Mis, 5, 0)]).await;
+            if same_day_call {
+                let run = r.ex.on_clock().await.square_off;
+                assert!(!run.overdue && run.queued.is_empty(), "{run:?}");
+            }
+            r.clock.set(next);
+            let run = r.ex.on_clock().await.square_off;
+            assert_eq!(run.queued, [(run.queued[0].0, "ABC".to_owned(), 5)]);
+            assert!(run.overdue, "{run:?}");
+        }
     }
 
     async fn tick_at(r: &Rig, price: &str, vol: u64, s: u32) -> TickOutcome {
@@ -1636,4 +1901,11 @@ mod tests {
             failed[0]
         );
     }
+
+    /// AC-119: an exit-only spec serves only a reduce_only sell.
+    mod exit_only;
+    /// AC-65: restored carry without a spec; a carried symbol's working MIS orders.
+    mod seed;
+    /// AC-97: a stale spec serves only a `reduce_only` sell.
+    mod stale;
 }

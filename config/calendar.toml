@@ -4,6 +4,8 @@
 # schema, so every [[holiday]] row comes from the page URL in the top-level `source`.
 # The circular id and the Muhurat 2026-11-08 timings are unconfirmed, so no Muhurat [[special_session]]
 # row ships: 2026-11-08 stays closed (fail closed). Notes are in docs/owner-input/F2-calendar.md.
+# A [[special_session]] row needs date, segments, kind, live_data, source and verified_on, plus
+# start and end once the exchange announces them (without both, a history fetch over it refuses).
 # Not in the owner's source, so deliberately absent: derivatives/currency/commodity session
 # windows, closing-auction / closing-session rows (applicability by instrument kind and start date
 # unknown), and any year other than 2026. Holidays are applied to equity and equity_derivatives

@@ -5,22 +5,96 @@ Summary: slices of the LIVE plan; each lands in the code of an existing feature.
 Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 
 ## What was built
+- Slice 0c, shared text checks: `core::text_guard` (`is_hidden`, `name_ok`, `text_ok`, `MAX_NAME_LEN`) refuses blank,
+  over-long, control and hidden characters, and non-ASCII names; `core::field` holds `Field<T>` and `UnknownReason`.
+  Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). They are used by `core::recommendation` (slice 0b).
 - Slice 6, Kite login (BZ-406a2): `data::kite::KiteLogin` in `crates/data/src/kite/login.rs` builds the login link
-  and exchanges the reply for the daily access token through the `TokenStore` port. No route calls it yet (slice 7).
+  and exchanges the reply for the daily access token through the `TokenStore` port.
+- Slice 7b, Kite login at server start (BZ-406c, AC-76, AC-77): with both key files readable in `secrets/` the
+  server sets up the login and restores a still-valid token before it listens; otherwise it starts anyway, the
+  Kite routes answer "not configured" and the log names the file and rule only. Restart after saving keys.
+  Details: `F3-kite-data.md`.
+- Slice 7, Kite login routes (BZ-406b): `GET /api/v1/kite/login-url` and `/status` (session) and the exempt
+  `/api/v1/kite/callback`. Wired at startup by slice 7b. Details: `F3-kite-data.md`.
   Config keys: `[kite] login_url`, `allowed_hosts`, `token_expiry_hour_ist`, `token_expiry_minute_ist`.
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 0b, stored trade idea: `core::recommendation::RecommendationSnapshot` holds one scan idea. A figure that
+  cannot be known is `Field::Unknown` with a reason, never zero, and a known price, risk or qty at or below zero is
+  refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
+  stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
+  `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
+- Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
+  and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Details: `F3-kite-data.md`.
+- Slice 9a2, newer stock list (BZ-408 part a2): an import now replaces the stored list in one step; a symbol the
+  new file lacks leaves it and stays in earlier dated copies. An empty file or an older date changes nothing, and
+  `import-instruments` prints how many index rows it skipped. Details: `F3-kite-data.md`.
+- Slice 5, `set-secret`: the owner types the Kite API key or secret at a hidden prompt and it is saved to a private
+  file under `secrets/`. `.env.example` and the justfile comments no longer mention the Keychain (CR-290-1).
+  New dependency `rpassword` (`cli` only, Q241). Details and design: `F3-kite-data.md`.
+- Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
+  finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
+  gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
+  bind) and on each write. A failed lookup, or no store wired, is 503 `storage_unavailable` and nothing is decided.
+  Details: `F10-execution-pipeline.md`.
+- Slice 9a1, exits on a stale master (AC-97): a stale stock list still loads the stored specs marked stale; paper
+  then accepts only a `reduce_only` sell of what is held and refuses entries naming the stale master.
+  Details: `F10-execution-pipeline.md`.
+- Slice 9a1h, held stocks after a restart (AC-119, RISK-320-1): every stock held in paper gets a spec at start,
+  even off every watchlist or dropped from the stock list, taken from its latest stored row and marked exit-only;
+  paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read leave every watchlist spec exit-only, with a start-up warning.
+  Details: `F10-execution-pipeline.md`.
+- Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
+  (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
+- Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
+  (`crates/data/src/kite/historical.rs`). Special-session days are refused until slice 10b. Nothing calls it yet.
+  Details: `F3-kite-data.md`.
+- Slice 10a, step 3 of 3: `data::kite::fetch_candles` downloads past bars into the candle store, stores only closed
+  ones and reports every missing range. Nothing calls it until slice 10b. Details: `F3-kite-data.md`.
+- Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
+  through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
+  price or exchange time, an old or missing last trade, or a failed read, is unknown;
+  a missing or non-positive circuit limit is `None`. Nothing calls it yet (the gate wiring is slice 18:
+  `err_quote_reaches_gate_as_unknown_and_names_g15`). Config key: `[kite] quote_per_sec` (unverified until O13).
+  Details and design: `F3-kite-data.md`.
+- Slice 8b, broker margins (BZ-410 part b): `data::kite::KiteMargins` in `crates/data/src/kite/margins.rs` asks
+  Kite what margin one order needs (`POST /margins/orders`, a calculation; no order is placed). A failed, late or
+  incomplete answer, or a total of 0 or below, is unknown with a typed reason, never 0 or an earlier figure.
+  Nothing calls it yet; carrying the reason to the gate is slice 21 (`margin_unknown_reason_reaches_the_gate`).
+  Details: `F3-kite-data.md`.
+- Slice 10b1, special trading sessions (AC-506): a special session on a weekend or holiday gives price bars from
+  its `start` and `end` in `config/calendar.toml`; a missing bar is a gap. Without hours, or beside regular
+  trading, the history fetch refuses naming the date. No real session is listed yet: the owner supplies the
+  announced hours. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
+  - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
+  - RISK-323-1: a reduce-only exit approves while the margin source answers Unknown (it is never asked); the approval
+    re-run asks again with the order's own quantity.
+  - SEC-323-1: each read takes the current login's token, so a read after logout sends nothing.
+- SEC-319-1: the `QuoteSource` that reads the token from the login, and a test that a read after logout sends nothing:
+  `defer: slice 18a (quote_source_reads_current_login_token, quote_read_after_logout_sends_nothing)`
 - RISK-307-1: `complete` runs in a spawned task so a client disconnect cannot cancel it: defer: slice 7
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
   Accepted by the owner (Q237).
+- RISK-307-2 (slice 7 part): the callback answer and the UI read `status()` after `complete`, never `Ok` alone: defer: slice 7 (callback_reply_after_cutoff_says_login_required). Accepted by the owner (Q237).
+- `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`.
+- Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run. Closed in slice 10b1 for the rule and the config fields; no real entry is listed.
+- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
+- 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
+- 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
+- 2026-12-11: Kite login routes (slice 7).
+- 2026-12-11: slice 7b (AC-76, AC-77): the server sets up the Kite login at start.
+- 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
+- 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
+- 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).

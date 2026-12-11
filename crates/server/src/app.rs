@@ -2,7 +2,8 @@
 //!
 //! Layers, outermost first: `security_headers`, `TraceLayer` (path only), `host_guard`,
 //! `origin_guard`, `problem_backstop`, then the request timeout and body limit (so a 408 or 413
-//! also becomes problem+json). Public: `/healthz`, `/auth`; `/api/v1/**` needs a session.
+//! also becomes problem+json). Public: `/healthz`, `/auth` and the Kite callback; the rest of
+//! `/api/v1/**` needs a session.
 
 use std::time::Duration;
 
@@ -41,6 +42,11 @@ pub fn build(state: AppState) -> Router {
     let public = Router::new()
         .route("/healthz", get(routes::status::healthz))
         .route("/auth", get(security::auth))
+        // Exempt from the session. `get` would also serve HEAD, which must not use up a login.
+        .route(
+            "/api/v1/kite/callback",
+            get(routes::kite::callback).head(|| async { error::ApiError::MethodNotAllowed }),
+        )
         .route("/api/{*rest}", any(error::unknown_api));
 
     let index = state.web_dist.join("index.html");

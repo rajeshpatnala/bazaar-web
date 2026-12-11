@@ -8,6 +8,7 @@ use std::path::Path;
 
 use bazaar_core::backtest_run::MAX_PARAMS_TEXT_LEN;
 use bazaar_core::config::{self, StrategiesConfig};
+use bazaar_core::text_guard::is_hidden;
 use bazaar_strategies::{canonical_params_text, params_hash};
 use sha2::{Digest, Sha256};
 
@@ -58,7 +59,19 @@ fn canonical_params_text_escapes_string_newline() {
     };
     // Each differs only in how the string breaks.
     let values = [
-        "a\nb", "ab", "a b", "a\\nb", "a\r\nb", "a\u{1b}b", "a\u{0}b",
+        "a\nb",
+        "ab",
+        "a b",
+        "a\\nb",
+        "a\r\nb",
+        "a\u{1b}b",
+        "a\u{0}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{202E}b",
+        "a\u{2066}b",
+        "a\u{200F}b",
+        "a\u{E0041}b",
     ];
     let mut texts = Vec::new();
     let mut hashes = Vec::new();
@@ -66,6 +79,8 @@ fn canonical_params_text_escapes_string_newline() {
         let t = with(v);
         let text = canonical_params_text("donchian_breakout", &t).unwrap();
         assert!(!text.chars().any(char::is_control), "{v:?}: {text:?}");
+        // SEC-318-1: bidi and line/paragraph separators are escaped too, never written raw.
+        assert!(!text.chars().any(is_hidden), "{v:?}: {text:?}");
         assert_eq!(parsed(&text)["note"].as_str(), Some(v), "{v:?}: {text:?}");
         hashes.push(params_hash("donchian_breakout", &t).unwrap());
         texts.push(text);

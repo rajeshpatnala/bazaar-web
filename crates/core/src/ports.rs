@@ -65,15 +65,24 @@ impl RepoError {
 pub struct UpsertSummary {
     /// Rows written (inserted or replaced with the same key).
     pub written: u64,
+    /// Rows in the master before this import.
+    pub master_before: u64,
+    /// Rows in the master after it.
+    pub master_after: u64,
 }
 
 /// The instrument master: write once per fetch, query by data only.
 ///
 /// Rows are keyed by `(exchange, tradingsymbol)`; importing the same rows twice leaves the
-/// store identical. Each import records `fetched_on` and keeps a dated snapshot.
+/// store identical. Each import replaces the master, records `fetched_on` and keeps a dated
+/// snapshot.
 pub trait InstrumentRepo: Send + Sync {
-    /// Idempotent upsert of `rows` fetched on `fetched_on` (IST date). One transaction per
-    /// call: the caller bounds `rows` (the parser caps a master at its `max_rows`).
+    /// Replace the master with `rows`, a whole file fetched on `fetched_on` (IST date): a
+    /// symbol not in `rows` leaves the master and stays in earlier dated snapshots. Empty
+    /// `rows`, a row failing [`Instrument::validate`], a date older than the latest import, or
+    /// a same-day re-import dropping a symbol whose latest earlier snapshot is not an NSE equity
+    /// row with today's lot and tick (`rows_dropped_today`) is `InvalidArgument`, no change.
+    /// One transaction per call: the caller bounds `rows` (the parser caps it at `max_rows`).
     fn upsert_instruments(
         &self,
         rows: &[Instrument],
@@ -609,6 +618,7 @@ mod tests {
             fetched_on: NaiveDate,
         ) -> Result<UpsertSummary, RepoError> {
             let mut store = self.rows.lock().map_err(|_| RepoError::Other)?;
+            let master_before = store.len() as u64;
             for r in rows {
                 store.retain(|s| !(s.exchange == r.exchange && s.tradingsymbol == r.tradingsymbol));
                 store.push(r.clone());
@@ -616,6 +626,8 @@ mod tests {
             *self.fetched.lock().map_err(|_| RepoError::Other)? = Some(fetched_on);
             Ok(UpsertSummary {
                 written: rows.len() as u64,
+                master_before,
+                master_after: store.len() as u64,
             })
         }
         async fn get(&self, e: &Exchange, s: &str) -> Result<Option<Instrument>, RepoError> {

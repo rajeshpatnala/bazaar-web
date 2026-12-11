@@ -162,9 +162,11 @@ pub fn parse_params<P: ParamSet>(id: &str, table: &toml::Table) -> Result<P, Par
     Ok(p)
 }
 
-/// The canonical text of a whole `[strategy.<id>]` table except `enabled` (AC-56b): ONE line of
+/// The canonical text of a whole `[strategy.<id>]` table except `enabled` (AC-87; the run record
+/// stores it per AC-56b): ONE line of
 /// inline TOML with keys sorted (`toml::Table` is a sorted map), e.g. `{ a = 1, b = { c = "x" } }`.
-/// Strings are basic strings with every control character escaped (`\n`, `\u001B`, ...), never
+/// Strings are basic strings with every control character and every hidden character of
+/// `bazaar_core::text_guard::is_hidden` (bidi, U+2028/U+2029, ...) escaped (`\n`; U+202E as a `\u` escape), never
 /// the raw multi-line form `toml` would pick, so the text holds no control character and two
 /// tables that differ only in a line break never share a text. It is the run record's
 /// `params_text` and exactly what [`params_hash`] hashes.
@@ -217,7 +219,14 @@ fn write_string(out: &mut String, s: &str) -> std::fmt::Result {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => write!(out, "\\u{:04X}", u32::from(c))?,
+            // SEC-318-1: bidi, separator and other hidden characters too, never written raw.
+            c if c.is_control() || bazaar_core::text_guard::is_hidden(c) => {
+                if u32::from(c) > 0xFFFF {
+                    write!(out, "\\U{:08X}", u32::from(c))?;
+                } else {
+                    write!(out, "\\u{:04X}", u32::from(c))?;
+                }
+            }
             c => out.push(c),
         }
     }

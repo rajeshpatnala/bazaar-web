@@ -285,6 +285,43 @@ pub fn escape_control(s: &str) -> String {
     out
 }
 
+/// `GET /api/v1/kite/login-url`.
+#[derive(Serialize, ToSchema)]
+pub struct KiteLoginUrlDto {
+    /// Open this in the browser to log in to Kite.
+    pub url: String,
+}
+
+/// Hides the link: it carries the API key and the login nonce.
+impl std::fmt::Debug for KiteLoginUrlDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KiteLoginUrlDto").finish_non_exhaustive()
+    }
+}
+
+/// Why there is no Kite login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KiteStatusReason {
+    /// No token, or it has expired.
+    LoginRequired,
+    /// No Kite key files are set up.
+    NotConfigured,
+}
+
+/// `GET /api/v1/kite/status`. All three fields are always sent; never a token.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct KiteStatusDto {
+    /// True only while an unexpired token is held.
+    pub logged_in: bool,
+    /// When the token expires (IST, RFC 3339); null when not logged in.
+    #[schema(required)]
+    pub expires_at: Option<String>,
+    /// Null when logged in.
+    #[schema(required)]
+    pub reason: Option<KiteStatusReason>,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
