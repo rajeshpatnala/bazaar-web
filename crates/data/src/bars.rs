@@ -10,7 +10,9 @@
 //! emitted nor counted (a trailing partial bucket is indistinguishable from one still arriving).
 //! A bucket that mixes adjusted and unadjusted minutes is dropped and counted.
 //!
-//! A daily bar closes at the calendar's close time for the day, like the downloaded daily bar.
+//! A daily bar closes at the calendar's close time for the day, like the downloaded daily bar. It
+//! covers Normal-session minutes only, so with a later special session it is returned before that
+//! close time.
 //! On a day with a closing auction no daily bar is built: the official close is the auction price,
 //! which minute bars do not carry.
 
@@ -270,6 +272,7 @@ impl<'a> BarBuilder<'a> {
             return Ok(None);
         };
         let end = if self.target == Interval::Day {
+            // The error arm is defensive: a date with a window is a trading day with a session.
             let Ok(close) = self.cal.close_time(b.id.0, self.seg, self.kind) else {
                 self.stats.calendar_errors += 1;
                 return Ok(None);
