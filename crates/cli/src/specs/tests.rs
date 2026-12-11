@@ -86,6 +86,9 @@ mod stale;
 /// RISK-320-2/3: typed warnings and the freshness date.
 mod warnings;
 
+/// RISK-320-1: held symbols off the watchlists.
+mod held;
+
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
     let data = tempfile::tempdir().unwrap();

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use bazaar_cli::compose::{BuiltPipeline, ComposeError, Ports, UnknownCost, build_pipeline};
 use bazaar_cli::costs::{F9Charges, GateCost};
-use bazaar_cli::specs::InstrumentSnapshot;
+use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{ChargesConfig, RiskConfig, parse_str};
@@ -34,6 +34,8 @@ use bazaar_paper::account::{
 };
 use bazaar_paper::executor::PaperExecutor;
 use bazaar_paper::fill::SimConfig;
+use bazaar_paper::line_cap::RESTORE_READ_BOUND;
+use bazaar_paper::restore::restore;
 use bazaar_paper::squareoff::ValidatedSquareOffTime;
 use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
 use bazaar_risk::config::Baseline;
@@ -41,7 +43,8 @@ use bazaar_risk::gate::CostModel;
 use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::PortfolioSnapshot;
 use bazaar_risk::types::Tri;
-use bazaar_store::{KillSwitchRow, SqliteStore};
+use bazaar_store::{AllSessions, KillSwitchRow, SqliteStore};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -432,6 +435,29 @@ async fn ensure_no_open_lots(store: &SqliteStore) -> Result<(), StartError> {
     Ok(())
 }
 
+/// AC-119: the net open symbols of the active paper session, for the spec loader. A ledger that
+/// cannot be read, is over the read bound or that `restore` refuses is `Unreadable`, never an
+/// empty list (no store text is kept); no session yet is an empty list.
+pub async fn held_symbols(store: &SqliteStore) -> HeldSymbols {
+    let Ok(AllSessions::Lines { active, lines }) =
+        store.ledger_all_sessions(RESTORE_READ_BOUND).await
+    else {
+        return HeldSymbols::Unreadable;
+    };
+    if active == 0 {
+        return HeldSymbols::Read(Vec::new());
+    }
+    // Only the held symbols are used here; refusing future-dated lines is the restart restore's
+    // job (F10 slice 3a), which has the clock.
+    let Ok(restored) = restore(&lines, active, NaiveDate::MAX) else {
+        return HeldSymbols::Unreadable;
+    };
+    // One entry per symbol: `held` is per symbol and product, sorted by symbol.
+    let mut symbols: Vec<String> = restored.held().iter().map(|h| h.0.clone()).collect();
+    symbols.dedup();
+    HeldSymbols::Read(symbols)
+}
+
 async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     store: &SqliteStore,
     risk_toml: &str,
@@ -444,7 +470,9 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    let (specs, warnings) = InstrumentSnapshot::load_typed(store, config_dir, &*clock).await;
+    // AC-119, RISK-320-1: held stocks keep a spec, so their exits work after a restart.
+    let held = held_symbols(store).await;
+    let (specs, warnings) = InstrumentSnapshot::load_held(store, config_dir, &*clock, held).await;
     for w in &warnings {
         // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
         let f = w.log_fields();
