@@ -958,7 +958,8 @@ async fn held_symbol_exit_after_restart() {
     assert_eq!((sale.cost_out, sale.charge_out), (d("25000"), d("20")));
     assert_eq!(sale.result, d("2480") + charge);
 
-    // Control: only the symbol off the watchlist is exit-only.
+    // Control: only the symbol off the watchlist is exit-only. A buy needs a price first.
+    env.tick(&rt.paper, "ABC", "100", 1_000_000).await;
     desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100")
         .await
         .expect("a watchlist symbol can still be bought");
@@ -1007,6 +1008,7 @@ async fn held_symbols_come_from_the_restored_book() {
         "sold out is not held, so it gets no spec"
     );
     for symbol in ["ABC", "XYZ"] {
+        env.tick(&rt.paper, symbol, "100", 1_000_000).await;
         desk.order(Side::Buy, symbol, Product::Cnc, 1, "100")
             .await
             .unwrap_or_else(|e| panic!("{symbol}: a watchlist buy was refused: {e:?}"));
