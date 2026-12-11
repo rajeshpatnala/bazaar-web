@@ -232,6 +232,30 @@ describe("AC-127 engage warning (TS-s50-1)", () => {
   });
 });
 
+describe("AC-127 the engage explanation may move but is never removed (tech lead 2026-12-11)", () => {
+  // Whether Engage now is on screen at 320x568 needs real layout: that is the T2 browser check.
+  it.each([
+    "This is the emergency stop: new entries are blocked.",
+    "It never places an order.",
+    "Once saved, it stays on after a restart. To turn it off, you type the release phrase.",
+    "To save a reason, type it before you press Engage now; Enter in this box does the same.",
+    'Blank is saved as "unspecified". If the switch is already saved as on, the first reason is kept.',
+    "The reason is recorded in logs and history, so do not type passwords, keys or tokens.",
+  ])("ac127 modal_opens_scrolled_to_top: making room for Engage now keeps the text %s", async (sentence) => {
+    renderApp();
+    const { d } = await openEngage();
+    const text = (e: Element) => (e.textContent ?? "").replace(/\s+/g, " ");
+    const holder = [...elementsIn(d)].filter((e) => text(e).includes(sentence)).at(-1);
+    expect(holder, "the sentence is still in the dialog").toBeDefined();
+    for (let e: Element | null = holder!; e && e !== d; e = e.parentElement) {
+      expect(styleOf(e, "display")).not.toBe("none");
+      expect(styleOf(e, "visibility")).not.toBe("hidden");
+      expect(e.tagName, "not folded away").not.toBe("DETAILS");
+      expect(e).not.toHaveAttribute("hidden");
+    }
+  });
+});
+
 describe("AC-127 release warnings (TS-s50-2)", () => {
   /** Opens the release dialog, then applies the causes in the order given. */
   async function warned(causes: ("long" | "stale")[]) {
