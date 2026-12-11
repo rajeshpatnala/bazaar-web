@@ -145,7 +145,7 @@ impl KiteQuotes {
 }
 
 /// Printable ASCII without `:`, which separates the exchange from the symbol.
-fn is_symbol(symbol: &str) -> bool {
+pub(super) fn is_symbol(symbol: &str) -> bool {
     (1..=MAX_SYMBOL_LEN).contains(&symbol.len())
         && symbol
             .bytes()

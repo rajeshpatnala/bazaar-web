@@ -1,6 +1,6 @@
-//! The HTTP base: allowlisted HTTPS `GET` (and the one login `POST`) only, no redirects, no
-//! proxy, a timeout on every call and a cap on every body. Limits and hosts come from
-//! `data.toml [kite]`. Every attempt waits for a rate slot from the shared limiter; a failed
+//! The HTTP base: allowlisted HTTPS `GET` and two fixed `POST`s (login, and the order-margins
+//! calculation; neither places an order) only, no redirects, no proxy, a timeout on every call
+//! and a cap on every body. Limits and hosts come from `data.toml [kite]`. Every attempt waits for a rate slot from the shared limiter; a failed
 //! `GET` is retried only as `retry_decision` allows, at most `max_retries` times (the
 //! reqwest-level retry stays off). A retry refused by a full queue returns the error of the
 //! attempt before it, so `Busy` means nothing was sent.
@@ -180,7 +180,7 @@ impl KiteClient {
             .await
     }
 
-    /// The one write: trade a login's `request_token` for an access token. The path is fixed
+    /// A fixed write: trade a login's `request_token` for an access token. The path is fixed
     /// here, there is no `Authorization` header, and `retry_decision` never repeats a `POST`.
     pub(super) async fn post_session_token<T: DeserializeOwned>(
         &self,
@@ -197,6 +197,26 @@ impl KiteClient {
             .request(method.clone(), url)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(encoder.query().unwrap_or_default().to_owned());
+        let body = self.send(Bucket::for_path(path), &method, request).await?;
+        unwrap_envelope(&body)
+    }
+
+    /// The other fixed `POST`: the margin these orders would need. A calculation only, nothing
+    /// is ordered. Never repeated, since `retry_decision` retries no `POST`.
+    pub(super) async fn post_order_margins<T: DeserializeOwned>(
+        &self,
+        orders: &serde_json::Value,
+        credentials: KiteCredentials<'_>,
+    ) -> Result<T, KiteError> {
+        let path = "/margins/orders";
+        let url = self.url(path, &[])?;
+        let method = Method::POST;
+        let request = self
+            .http
+            .request(method.clone(), url)
+            .header(AUTHORIZATION, authorization(credentials)?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(orders.to_string());
         let body = self.send(Bucket::for_path(path), &method, request).await?;
         unwrap_envelope(&body)
     }
