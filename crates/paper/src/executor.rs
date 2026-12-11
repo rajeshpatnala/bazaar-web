@@ -161,7 +161,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
             restored.held().iter().map(|(s, _, _)| s).collect();
         let mut missing = 0;
         for symbol in symbols {
-            if let Some(spec) = self.specs.spec(symbol) {
+            if let Some(spec) = self.specs.spec_on(symbol, today) {
                 book.specs.insert(symbol.clone(), spec);
             } else {
                 missing += 1;
