@@ -78,9 +78,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
-- 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-11: Kite login routes (slice 7).
 - 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
 - 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
+- 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
