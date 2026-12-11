@@ -29,7 +29,7 @@ use bazaar_backtest::types::{ChargeBreakdown, Fill, FillKind, Leg, LegInstrument
 use bazaar_backtest::walkforward::{Fold, Window, split};
 use bazaar_backtest::{BacktestConfig, CostModel, HistoryPolicy, Product, Trade};
 use bazaar_cli::backtest::{AssembleError, Assembled, Assembly};
-use bazaar_core::backtest_run::{ChargesRange, CostBasis, InstrumentBasis, RunKind, Verdict};
+use bazaar_core::backtest_run::{ChargesRange, CostBasis, InstrumentBasis, RunKind};
 use bazaar_core::candle::Candle;
 use bazaar_core::config::{self, ChargeExchange, ChargesConfig};
 use bazaar_core::money::{Price, Qty};
@@ -282,6 +282,7 @@ fn walk(
                 trades,
                 equity: Vec::new(),
                 skipped: u32::from(e.skip),
+                order_cap_skips: 0,
                 lot_skips,
                 snapshot_dates: e.dates,
             })
@@ -318,7 +319,7 @@ async fn ac45_walk_forward_record_matches_the_out_of_sample_legs() {
     );
     assert!(run.candidates.contains(&1));
 
-    let r = &run.got.record;
+    let r = &run.got.draft;
     // AC-89: the record is keyed by the table, the tried sets are provenance only.
     let text = canonical_params_text(ID, &table).unwrap();
     assert_eq!(r.params_text(), text);
@@ -328,9 +329,7 @@ async fn ac45_walk_forward_record_matches_the_out_of_sample_legs() {
     assert_eq!(r.kind(), RunKind::WalkForward);
     assert_eq!(r.cost_basis(), CostBasis::Approximate);
     assert_eq!(r.instrument_basis(), InstrumentBasis::AsOf);
-    assert_eq!(*r.verdict(), Verdict::NotAssessed);
     assert_eq!((r.data_from(), r.data_to()), (A, B));
-    assert_eq!(r.created_at(), clock_time());
     assert_eq!(
         r.charges_config_sha256(),
         file_hash(w.config.path(), "charges.toml")
@@ -371,7 +370,7 @@ async fn walk_forward_skipped_fold_has_no_row_and_keeps_index() {
     let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, Some(1), |_, _, _| {
         Extra::default()
     });
-    let r = &run.got.record;
+    let r = &run.got.draft;
     let rows: Vec<u32> = r.folds().iter().map(|f| f.index).collect();
     assert_eq!(rows, vec![1, 3, 4]);
     assert_eq!(r.trials(), 2);
@@ -427,7 +426,7 @@ async fn cr_l5_walk_forward_on_a_widened_date_is_approximate() {
         Extra::default()
     });
     assert_eq!(
-        run.got.record.instrument_basis(),
+        run.got.draft.instrument_basis(),
         InstrumentBasis::Approximate
     );
 }
@@ -446,7 +445,7 @@ async fn walk_forward_closure_gets_the_canonical_set_per_candidate() {
     assert!(run.candidates.contains(&0) && run.candidates.contains(&1));
     // The display text of the tried sets, not the record key.
     assert_eq!(run.got.tried_params, "n=1.5;n=2");
-    assert_eq!(run.got.record.trials(), 2);
+    assert_eq!(run.got.draft.trials(), 2);
 }
 
 #[tokio::test]
@@ -496,6 +495,7 @@ fn refused_walk(
                 trades: Vec::new(),
                 equity: Vec::new(),
                 skipped: 0,
+                order_cap_skips: 0,
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
             })
@@ -536,7 +536,7 @@ async fn walk_forward_record_keys_by_table_and_keeps_tried_sets() {
         })
     };
     let first = run(&shipped);
-    let r = &first.got.record;
+    let r = &first.got.draft;
 
     // The record key is the table's canonical text and hash, exactly as a plain record's.
     let text = canonical_params_text(ID, &shipped).unwrap();
@@ -553,16 +553,16 @@ async fn walk_forward_record_keys_by_table_and_keeps_tried_sets() {
     let mut off = shipped.clone();
     off.insert("enabled".into(), toml::Value::Boolean(false));
     let same = run(&off);
-    assert_eq!(same.got.record.params_text(), r.params_text());
-    assert_eq!(same.got.record.params_sha256(), r.params_sha256());
+    assert_eq!(same.got.draft.params_text(), r.params_text());
+    assert_eq!(same.got.draft.params_sha256(), r.params_sha256());
 
     // A changed penalty weight (same params, same tried sets) is another key.
     let mut changed = shipped.clone();
     changed["penalty_weight"] = toml::Value::Float(0.4);
     let other = run(&changed);
-    assert_ne!(other.got.record.params_sha256(), r.params_sha256());
+    assert_ne!(other.got.draft.params_sha256(), r.params_sha256());
     assert_eq!(
-        other.got.record.params_sha256(),
+        other.got.draft.params_sha256(),
         params_hash(ID, &changed).unwrap()
     );
     assert_eq!(other.got.tried_params, first.got.tried_params);
@@ -622,6 +622,7 @@ fn refused_with(
                 trades: Vec::new(),
                 equity: Vec::new(),
                 skipped: 0,
+                order_cap_skips: 0,
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
             })
@@ -657,12 +658,107 @@ async fn sec_t13_walk_forward_table_value_with_a_control_char_is_written_escaped
         let run = walk(&w, &a, &folds, &t, TWO_SETS, None, |_, _, _| {
             Extra::default()
         });
-        let text = run.got.record.params_text();
+        let text = run.got.draft.params_text();
         assert!(!text.chars().any(char::is_control), "{value:?}: {text:?}");
         // Still keyed by the table and still matched against the tried set n=1.5.
         assert_eq!(text, canonical_params_text(ID, &t).unwrap());
         assert_eq!(run.got.tried_params, "n=1.5;n=2");
     }
+}
+
+/// Source text of the backtest module with line comments dropped.
+fn backtest_sources() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("backtest.rs")];
+    for name in ["error.rs", "params.rs", "record.rs"] {
+        files.push(root.join("backtest").join(name));
+    }
+    let mut out = String::new();
+    for p in files {
+        let text = std::fs::read_to_string(&p).unwrap_or_default();
+        for line in text.lines() {
+            out.push_str(line.split("//").next().unwrap_or(""));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The text of the `{ ... }` block that starts at the first `marker`.
+fn block_after(src: &str, marker: &str) -> String {
+    let start = src
+        .find(marker)
+        .unwrap_or_else(|| panic!("`{marker}` not found in the backtest sources"));
+    let rest = &src[start..];
+    let open = rest.find('{').expect("block opens");
+    let mut depth = 0usize;
+    for (i, c) in rest[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return rest[open..open + i + 1].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced block after `{marker}`");
+}
+
+// AC-90: a walk-forward yields a draft, never a record, an input or a store row.
+#[test]
+fn walk_forward_returns_a_draft_never_a_record() {
+    let src = backtest_sources();
+    assert!(src.contains("WalkForwardDraft"), "no WalkForwardDraft type");
+
+    // No conversion out of the draft.
+    for banned in [
+        "From<WalkForwardDraft>",
+        "From<&WalkForwardDraft>",
+        "Into<BacktestRunRecord>",
+        "Into<BacktestRunInput>",
+        "Deref for WalkForwardDraft",
+        "AsRef<BacktestRunInput> for WalkForwardDraft",
+    ] {
+        assert!(!src.contains(banned), "found `{banned}`");
+    }
+
+    // The draft's own methods: no verdict, no created_at, nothing record, input or store.
+    let imp = block_after(&src, "impl WalkForwardDraft");
+    for banned in [
+        "BacktestRunRecord",
+        "BacktestRunInput",
+        "Verdict",
+        "fn verdict",
+        "fn created_at",
+        "fn into_",
+        "fn seal",
+        "fn to_record",
+        "Store",
+        "insert",
+        "save",
+        "Connection",
+    ] {
+        assert!(!imp.contains(banned), "draft impl has `{banned}`");
+    }
+
+    // The draft keeps its input private.
+    let decl = block_after(&src, "struct WalkForwardDraft");
+    assert!(!decl.contains("pub input"), "draft input must be private");
+    assert!(!decl.contains("pub(crate) input"), "draft input must be private");
+
+    // walk_forward builds no record and no verdict.
+    let wf = block_after(&src, "fn walk_forward");
+    for banned in ["BacktestRunRecord", "Verdict", "NotAssessed", "created_at"] {
+        assert!(!wf.contains(banned), "walk_forward mentions `{banned}`");
+    }
+
+    // The assembled result carries the draft, not a record.
+    let asm = block_after(&src, "struct WalkForwardAssembled");
+    assert!(asm.contains("draft"), "WalkForwardAssembled has no draft field");
+    assert!(!asm.contains("BacktestRunRecord"), "assembled result holds a record");
 }
 
 #[tokio::test]
