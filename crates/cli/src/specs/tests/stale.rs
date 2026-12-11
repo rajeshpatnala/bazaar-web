@@ -127,8 +127,8 @@ async fn ac97_stale_master_with_a_store_read_error_refuses_that_symbol() {
 
 /// RISK-317-4, the minimum the finding asks for: a held symbol whose stored row is refused on
 /// read does not lose its exit path silently, because the load names it. It gets no spec, so
-/// entries stay refused. A fake returns the read error: the store re-check that refuses such a
-/// row (PR 317) is not merged. Letting that exit through needs the owner's decision.
+/// entries stay refused. A fake returns the read error, standing in for the store re-check that
+/// refuses such a row. Letting that exit through needs the owner's decision.
 #[tokio::test]
 async fn exit_of_held_symbol_when_stored_row_refused_on_read() {
     let (_d, cfg, store) = setup(&["TESTEQ", "BROKEN"]).await;

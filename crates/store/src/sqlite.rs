@@ -11,6 +11,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
+use bazaar_core::error::DomainError;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::{InstrumentRepo, RepoError, UpsertSummary};
 use chrono::NaiveDate;
@@ -233,7 +234,7 @@ pub(crate) fn to_instrument(row: &SqliteRow) -> Result<Instrument, RepoError> {
     let tick: String = row.try_get("tick_size").map_err(g)?;
     let exchange: String = row.try_get("exchange").map_err(g)?;
     let itype: String = row.try_get("instrument_type").map_err(g)?;
-    Ok(Instrument {
+    let stored = Instrument {
         instrument_token: u64::try_from(token).map_err(|_| RepoError::Corrupt)?,
         exchange_token: u64::try_from(ex_token).map_err(|_| RepoError::Corrupt)?,
         tradingsymbol: row.try_get("tradingsymbol").map_err(g)?,
@@ -249,6 +250,12 @@ pub(crate) fn to_instrument(row: &SqliteRow) -> Result<Instrument, RepoError> {
             .map_err(|_| RepoError::Corrupt)?,
         tick_size: Decimal::from_str(&tick).map_err(|_| RepoError::Corrupt)?,
         lot_size: u32::try_from(lot).map_err(|_| RepoError::Corrupt)?,
+    };
+    // A row written before a rule existed, or edited by hand, is refused: field name only.
+    Instrument::new(stored).map_err(|e| {
+        let field = refused_field(&e);
+        tracing::error!(field, "a stored instrument row is refused");
+        RepoError::Corrupt
     })
 }
 
@@ -345,12 +352,29 @@ async fn refuse_nonpositive_keys(pool: &SqlitePool) -> Result<(), RepoError> {
     Ok(())
 }
 
+/// The column a row failing [`Instrument::validate`] is refused for.
+fn refused_field(e: &DomainError) -> &'static str {
+    match e {
+        DomainError::InvalidTick => "tick_size",
+        DomainError::InvalidLotSize => "lot_size",
+        DomainError::InvalidExpiry => "expiry",
+        DomainError::InvalidStrike => "strike",
+        DomainError::ControlCharacter { field } => field,
+        _ => "row",
+    }
+}
+
 impl InstrumentRepo for SqliteStore {
     async fn upsert_instruments(
         &self,
         rows: &[Instrument],
         fetched_on: NaiveDate,
     ) -> Result<UpsertSummary, RepoError> {
+        // Checked before any write, so a bad batch changes nothing.
+        for r in rows {
+            r.validate()
+                .map_err(|e| RepoError::InvalidArgument(refused_field(&e)))?;
+        }
         let day = fmt_date(fetched_on);
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
         let latest: Option<String> =

@@ -1335,6 +1335,7 @@ mod tests {
             exchange: Exchange::Nfo,
             instrument_type: InstrumentType::Future,
             segment: "NFO-FUT".into(),
+            expiry: chrono::NaiveDate::from_ymd_opt(2031, 1, 29),
             ..master_row()
         };
         let fetched = clock.now_ist().date_naive() - chrono::Duration::days(master_age_days);
