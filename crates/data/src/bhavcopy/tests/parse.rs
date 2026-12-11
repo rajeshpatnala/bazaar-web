@@ -21,7 +21,7 @@ fn price_that_would_be_reinterpreted_or_rounded_is_refused() {
                 line: 2,
                 column,
                 ..
-            }) if column.to_string() == "ClsPric"
+            }) if *column == "ClsPric"
         );
         assert!(refused, "{value}: {got:?}");
     }
