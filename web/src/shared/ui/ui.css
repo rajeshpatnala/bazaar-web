@@ -48,10 +48,12 @@
 .safety-reason-label { display: block; margin-top: 1rem; }
 .safety-input { display: block; width: 100%; margin-top: 0.25rem; padding: 0.5rem 0.75rem; font: 1rem var(--font-ui); color: var(--ink); background: var(--card); border: 1px solid var(--muted); border-radius: 8px; }
 /* Room kept for a warning before it shows, enough for its wrapped text at 320 px (lines of 1.6em). */
+/* flow-root: the margins stay inside that room, or they would add to it when the warning shows. */
+.safety-warning-slot { display: flow-root; }
 .safety-warning-slot > p { margin: 0.25rem 0; }
 .safety-warning-reason { min-height: 10em; }
-.safety-warning-long { min-height: 3.7em; }
-.safety-warning-stale { min-height: 6.9em; }
+.safety-warning-long { min-height: 3.75em; }
+.safety-warning-stale { min-height: 7em; }
 .safety-alarms { border: 1px solid var(--red); border-radius: var(--radius); padding: 0.75rem 1.25rem; margin: 0.5rem 0 1rem; background: var(--red-bg); font: 0.95rem var(--font-ui); overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; }
 .safety-alarm-meta { font-size: 0.8rem; }
 /* Demo mode only: banner and disclaimer are pinned as one block, above the scrim, and dialogs keep clear of both. */

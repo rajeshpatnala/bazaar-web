@@ -25,9 +25,14 @@ describe("AC-127 dialogs fit a small phone", () => {
     expect(screen.getByText(/Open orders stay open\. It never places an order\./)).toBeInTheDocument();
   });
 
+  const here = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(resolve(here, "../../shared/ui/ui.css"), "utf8");
+
+  it("keeps a warning's margins inside its reserved space, so they cannot push the buttons", () => {
+    expect(/^\.safety-warning-slot \{[^}]*\}/m.exec(css)?.[0]).toContain("display: flow-root;");
+  });
+
   it("never makes a dialog taller than the room the backdrop leaves, so its title stays on screen", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const css = readFileSync(resolve(here, "../../shared/ui/ui.css"), "utf8");
     expect(/^\.ui-modal \{[^}]*\}/m.exec(css)?.[0]).toContain("max-height: min(90vh, 100%);");
   });
 });
