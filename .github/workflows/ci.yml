@@ -102,7 +102,7 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: hashFiles('Cargo.toml') != ''
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with: { tool: "cargo-nextest,cargo-llvm-cov" }
       - if: hashFiles('Cargo.toml') != '' && needs.changes.outputs.full != 'yes'
         name: tests on changed crates and their dependents (coverage gate runs on the full run)
@@ -178,7 +178,7 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: hashFiles('Cargo.toml') != ''
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with: { tool: cargo-nextest }
       - if: hashFiles('Cargo.toml') != ''
         run: cargo nextest run --workspace --no-tests=pass
