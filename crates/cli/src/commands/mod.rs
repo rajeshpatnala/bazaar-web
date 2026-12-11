@@ -48,8 +48,8 @@ pub enum CommandError {
     /// data rows from 1.
     #[error("row {row} breaks the rule {reason:?}")]
     InvalidRow { row: u64, reason: RejectReason },
-    /// A same-day re-import would erase a symbol's only snapshot.
-    #[error("the file lacks a symbol first listed by an earlier import today")]
+    /// A same-day re-import drops a symbol with no matching earlier snapshot.
+    #[error("the file drops a symbol kept since an earlier import today; import it tomorrow")]
     RowsDroppedToday,
     /// The store failed; the label is the `RepoError` category.
     #[error("store error")]

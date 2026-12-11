@@ -5,8 +5,8 @@
 //! `exchange` is stored as its canonical code; `name` is stored verbatim and matched with
 //! `UPPER(TRIM(name))` in queries. Each import replaces the master in one transaction. One
 //! dated before the latest is refused (`InvalidArgument("fetched_on")`), so older data never
-//! overwrites newer rows. So is a same-day re-import that would erase a symbol's only snapshot
-//! (`InvalidArgument("rows_dropped_today")`).
+//! overwrites newer rows. So is a same-day re-import dropping a symbol with no matching earlier
+//! snapshot (`InvalidArgument("rows_dropped_today")`).
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -368,8 +368,19 @@ fn refused_field(e: &DomainError) -> &'static str {
     }
 }
 
-/// Whether replacing `day`'s snapshot with `rows` would erase the only snapshot of a symbol,
-/// and with it the exit-only spec of a held position.
+/// Whether `earlier` is a readable NSE equity row (one that gives an exit spec) with the same
+/// lot and tick as `today`.
+fn same_exit_spec(earlier: &SqliteRow, today: &SqliteRow) -> bool {
+    let (Ok(old), Ok(new)) = (to_instrument(earlier), to_instrument(today)) else {
+        return false;
+    };
+    (old.exchange, old.instrument_type) == (Exchange::Nse, InstrumentType::Equity)
+        && (old.expiry, old.strike) == (None, None)
+        && (old.lot_size, old.tick_size) == (new.lot_size, new.tick_size)
+}
+
+/// Whether replacing `day`'s snapshot with `rows` would drop a symbol whose latest earlier
+/// snapshot row cannot stand in for today's, changing a held position's exit-only spec.
 async fn drops_only_snapshot(
     conn: &mut SqliteConnection,
     rows: &[Instrument],
@@ -380,7 +391,8 @@ async fn drops_only_snapshot(
         .map(|r| (r.exchange.as_str().to_owned(), norm(&r.tradingsymbol)))
         .collect();
     let stored = sqlx::query(
-        "SELECT exchange, tradingsymbol FROM instrument_snapshots WHERE fetched_on = ?",
+        "SELECT instrument_token, exchange_token, tradingsymbol, name, exchange, instrument_type, \
+         segment, expiry, strike, tick_size, lot_size FROM instrument_snapshots WHERE fetched_on = ?",
     )
     .bind(day)
     .fetch_all(&mut *conn)
@@ -396,9 +408,11 @@ async fn drops_only_snapshot(
         }
         // Listing the earlier dates lets the lookup use the primary key.
         let earlier = sqlx::query(
-            "SELECT 1 FROM instrument_snapshots WHERE fetched_on IN \
+            "SELECT instrument_token, exchange_token, tradingsymbol, name, exchange, \
+             instrument_type, segment, expiry, strike, tick_size, lot_size \
+             FROM instrument_snapshots WHERE fetched_on IN \
              (SELECT fetched_on FROM instrument_imports WHERE fetched_on < ?1) \
-             AND exchange = ?2 AND tradingsymbol = ?3 LIMIT 1",
+             AND exchange = ?2 AND tradingsymbol = ?3 ORDER BY fetched_on DESC LIMIT 1",
         )
         .bind(day)
         .bind(key.0)
@@ -406,7 +420,7 @@ async fn drops_only_snapshot(
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| map_err(&e))?;
-        if earlier.is_none() {
+        if !earlier.is_some_and(|e| same_exit_spec(&e, row)) {
             return Ok(true);
         }
     }

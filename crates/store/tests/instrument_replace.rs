@@ -360,3 +360,70 @@ async fn same_day_reimport_keeping_only_the_other_exchange_is_refused() {
     assert_eq!(got, Err(RepoError::InvalidArgument("rows_dropped_today")));
     assert_eq!(e.dump().await, before);
 }
+
+/// QUAN-332-3, RISK-332-4: an earlier row with another lot or tick would give a held position
+/// the wrong exit spec, so today's row cannot be dropped today.
+#[tokio::test]
+async fn same_day_drop_with_changed_lot_or_tick_is_refused() {
+    let mut lot = nse("BBB", 2);
+    lot.lot_size = 25;
+    let mut tick = nse("BBB", 2);
+    tick.tick_size = Decimal::new(10, 2);
+    for (case, today) in [("lot", lot), ("tick", tick)] {
+        let e = env().await;
+        e.import(&[nse("AAA", 1), nse("BBB", 2)], 4).await;
+        e.import(&[nse("AAA", 1), today], 5).await;
+        let before = e.dump().await;
+
+        let got = e.store.upsert_instruments(&[nse("AAA", 1)], day(5)).await;
+
+        let want = Err(RepoError::InvalidArgument("rows_dropped_today"));
+        assert_eq!(got, want, "{case}");
+        assert_eq!(e.dump().await, before, "{case}");
+    }
+}
+
+/// QUAN-332-3: only the latest earlier row counts, and it must give a spec. Here it has today's
+/// lot and tick but is not a readable NSE equity row, while an older one is usable.
+#[tokio::test]
+async fn same_day_drop_with_only_unusable_earlier_row_is_refused() {
+    for unusable in [
+        "UPDATE instrument_snapshots SET instrument_type = 'FUT', expiry = '2031-01-30' \
+         WHERE fetched_on = '2031-01-04' AND tradingsymbol = 'BBB'",
+        "UPDATE instrument_snapshots SET expiry = '2031-01-30' \
+         WHERE fetched_on = '2031-01-04' AND tradingsymbol = 'BBB'",
+        "UPDATE instrument_snapshots SET strike = '100' \
+         WHERE fetched_on = '2031-01-04' AND tradingsymbol = 'BBB'",
+        "UPDATE instrument_snapshots SET tick_size = 'x' \
+         WHERE fetched_on = '2031-01-04' AND tradingsymbol = 'BBB'",
+    ] {
+        let e = env().await;
+        for d in [3, 4, 5] {
+            e.import(&[nse("AAA", 1), nse("BBB", 2)], d).await;
+        }
+        sqlx::query(unusable).execute(&e.raw).await.unwrap();
+        let before = e.dump().await;
+
+        let got = e.store.upsert_instruments(&[nse("AAA", 1)], day(5)).await;
+
+        let want = Err(RepoError::InvalidArgument("rows_dropped_today"));
+        assert_eq!(got, want, "{unusable}");
+        assert_eq!(e.dump().await, before, "{unusable}");
+    }
+}
+
+/// The latest earlier row has the same lot and tick (compared as numbers, so 0.050 is 0.05):
+/// the drop is accepted, whatever an older row said.
+#[tokio::test]
+async fn same_day_drop_matching_the_latest_earlier_row_is_accepted() {
+    let e = env().await;
+    e.import(&[nse("AAA", 1), changed(nse("BBB", 2))], 3).await;
+    e.import(&[nse("AAA", 1), nse("BBB", 2)], 4).await;
+    let mut rescaled = nse("BBB", 2);
+    rescaled.tick_size = Decimal::new(50, 3);
+    e.import(&[nse("AAA", 1), rescaled], 5).await;
+
+    e.import(&[nse("AAA", 1)], 5).await;
+
+    assert_eq!(e.symbols().await, ["NSE:AAA"]);
+}

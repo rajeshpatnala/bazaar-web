@@ -80,9 +80,9 @@ pub trait InstrumentRepo: Send + Sync {
     /// Replace the master with `rows`, a whole file fetched on `fetched_on` (IST date): a
     /// symbol not in `rows` leaves the master and stays in earlier dated snapshots. Empty
     /// `rows`, a row failing [`Instrument::validate`], a date older than the latest import, or
-    /// a same-day re-import lacking a symbol that only today's snapshot holds
-    /// (`rows_dropped_today`) is `InvalidArgument` and nothing changes. One transaction per
-    /// call: the caller bounds `rows` (the parser caps a master at its `max_rows`).
+    /// a same-day re-import dropping a symbol whose latest earlier snapshot is not an NSE equity
+    /// row with today's lot and tick (`rows_dropped_today`) is `InvalidArgument`, no change.
+    /// One transaction per call: the caller bounds `rows` (the parser caps it at `max_rows`).
     fn upsert_instruments(
         &self,
         rows: &[Instrument],

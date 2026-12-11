@@ -229,6 +229,7 @@ async fn import_refusals_say_why_and_that_nothing_changed() {
 
     let fewer = refusal(&data, &csv(tmp.path(), "one.csv", &GOOD[..1]));
     assert!(fewer.contains(DROPPED_TODAY), "{fewer}");
+    assert!(fewer.contains("tomorrow"), "no way forward: {fewer}");
 
     let bad_last = "4,4,DDD,DDD,,0,0,1,EQ,NSE,NSE\n";
     let bad = refusal(&data, &csv(tmp.path(), "bad.csv", &[GOOD[0], bad_last]));
@@ -248,11 +249,14 @@ async fn import_refusals_say_why_and_that_nothing_changed() {
     let ahead_before = stored(&ahead).await;
     let older = refusal(&ahead, &all);
     assert!(!older.contains(DROPPED_TODAY), "{older}");
+    assert!(older.contains("later-dated"), "{older}");
     assert_eq!(stored(&ahead).await, ahead_before);
 
     for text in [&fewer, &bad, &none, &missing, &older] {
         assert!(text.ends_with(UNCHANGED), "{text}");
-        assert!(!text.contains("AAA"), "file text echoed: {text}");
+        for symbol in ["AAA", "BBB", "CCC", "DDD"] {
+            assert!(!text.contains(symbol), "file text echoed: {text}");
+        }
     }
 
     // A write that fails is `Other`.

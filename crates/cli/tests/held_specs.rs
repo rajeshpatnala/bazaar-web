@@ -919,7 +919,7 @@ async fn ac511_unreadable_with_unavailable_master_loads_nothing() {
 
 /// RISK-332-1, SEC-332-2: a same-day re-import that would erase a symbol's only snapshot (NEWCO,
 /// first listed today) is refused and changes nothing. One that drops only OLDCO is accepted,
-/// since day 2 still has it, so both can still be sold.
+/// since day 2 has it with the same lot and tick, so both can still be sold.
 #[tokio::test]
 async fn same_day_reimport_dropping_symbol_keeps_held_exit_spec() {
     let watched = || eq("WATCHED", 1, "0.05");
@@ -927,7 +927,7 @@ async fn same_day_reimport_dropping_symbol_keeps_held_exit_spec() {
     let env = Env::new(
         &["WATCHED"],
         &[
-            (2, vec![watched(), eq("OLDCO", 1, "0.05")]),
+            (2, vec![watched(), eq("OLDCO", 2, "0.10")]),
             (5, vec![watched(), eq("OLDCO", 2, "0.10"), newco()]),
         ],
     )
@@ -947,7 +947,7 @@ async fn same_day_reimport_dropping_symbol_keeps_held_exit_spec() {
     assert_eq!(done.written, 2);
     assert_eq!(env.store.get(&Exchange::Nse, "OLDCO").await, Ok(None));
     let (snap, w) = env.load(5, &["OLDCO", "NEWCO"]).await;
-    for (symbol, lot, tick) in [("OLDCO", 1, "0.05"), ("NEWCO", 5, "0.20")] {
+    for (symbol, lot, tick) in [("OLDCO", 2, "0.10"), ("NEWCO", 5, "0.20")] {
         let want = Some((lot, dec(tick), SpecFreshness::ExitOnly));
         assert_eq!(snap.spec(symbol).as_ref().map(figures), want, "{symbol}");
     }
