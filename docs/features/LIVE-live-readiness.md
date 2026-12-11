@@ -37,7 +37,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
-- Slice 21 criterion for margins, when they are wired into the gate: `defer: slice 21 (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
+- Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
   - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
   - RISK-323-1: a reduce-only exit approves while the margin source answers Unknown (it is never asked); the approval
     re-run asks again with the order's own quantity.
