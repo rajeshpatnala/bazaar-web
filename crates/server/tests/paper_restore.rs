@@ -1085,7 +1085,8 @@ fn held_symbols_come_from_the_restored_book_never_a_second_read_ac63() {
 }
 
 /// AC-63: an old flat session over the read bound, with a position open in the active session:
-/// the start either refuses on the read bound or allows no entry at all.
+/// one outcome (tech lead 2026-12-11): the start is refused on the read bound naming that old
+/// session, and nothing binds, so no entry is served.
 #[tokio::test]
 async fn over_bound_old_session_with_open_position_serves_no_entry() {
     let env = Env::new().await;
@@ -1104,20 +1105,12 @@ async fn over_bound_old_session_with_open_position_serves_no_entry() {
     let before = env.rows().await;
 
     match env.boot().await {
-        Err(StartError::Restore(e)) => assert!(is_read_bound(&e), "another rule: {e:?}"),
+        Err(StartError::Restore(e)) => assert!(
+            is_read_bound(&e) && matches!(e, RestoreError::ReadBound { session: 1 }),
+            "another rule or session: {e:?}"
+        ),
         Err(e) => panic!("not a read bound refusal: {e:?}"),
-        Ok(rt) => {
-            let mut desk = env.desk(&rt).await;
-            for symbol in ["HELD", "ABC", "XYZ"] {
-                assert_eq!(
-                    desk.order(Side::Buy, symbol, Product::Cnc, 1, "100").await,
-                    Err(EXIT_ONLY),
-                    "{symbol}: an entry was served"
-                );
-            }
-            let switch = bazaar_server::state::KillSwitchRead::read(&*rt.kill_switch).await;
-            assert!(switch.readable, "the kill switch must stay reachable");
-        }
+        Ok(_) => panic!("the start must be refused, never served exit-only"),
     }
     assert_eq!(env.rows().await.0, before.0, "no ledger line was written");
 }
