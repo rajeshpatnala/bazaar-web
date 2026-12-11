@@ -9,6 +9,7 @@ mod import_instruments;
 
 use std::path::Path;
 
+use bazaar_core::instrument::RejectReason;
 use thiserror::Error;
 
 pub use audit_anchor::{AdoptOutcome, AnchorReport, audit_anchor_adopt, audit_anchor_status};
@@ -43,6 +44,13 @@ pub enum CommandError {
     /// The file held no valid row, so nothing was imported.
     #[error("no valid rows")]
     NoValidRows,
+    /// One bad row refuses the whole file, since an import replaces the master. `row` counts
+    /// data rows from 1.
+    #[error("row {row} breaks the rule {reason:?}")]
+    InvalidRow { row: u64, reason: RejectReason },
+    /// A same-day re-import drops a symbol with no matching earlier snapshot.
+    #[error("the file drops a symbol kept since an earlier import today; import it tomorrow")]
+    RowsDroppedToday,
     /// The store failed; the label is the `RepoError` category.
     #[error("store error")]
     Store(&'static str),

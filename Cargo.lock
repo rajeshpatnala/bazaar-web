@@ -501,13 +501,17 @@ dependencies = [
  "bazaar-data",
  "bazaar-execution",
  "bazaar-paper",
+ "bazaar-regime",
  "bazaar-risk",
  "bazaar-store",
+ "bazaar-strategies",
  "chrono",
  "chrono-tz",
  "clap",
+ "rpassword",
  "rust_decimal",
  "serde_json",
+ "sha2",
  "sqlx",
  "tempfile",
  "thiserror",
@@ -525,6 +529,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "toml",
 ]
@@ -537,10 +542,14 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "csv",
+ "getrandom 0.4.3",
  "reqwest",
  "rust_decimal",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tempfile",
  "thiserror",
  "tokio",
@@ -557,6 +566,7 @@ dependencies = [
  "bazaar-risk",
  "chrono",
  "chrono-tz",
+ "getrandom 0.4.3",
  "proptest",
  "rust_decimal",
  "serde_json",
@@ -564,6 +574,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -654,6 +665,7 @@ dependencies = [
  "bazaar-broker",
  "bazaar-cli",
  "bazaar-core",
+ "bazaar-data",
  "bazaar-execution",
  "bazaar-paper",
  "bazaar-risk",
@@ -693,6 +705,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1258,7 +1271,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2798,6 +2811,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rust_decimal"
 version = "1.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2839,7 +2873,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3484,7 +3518,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

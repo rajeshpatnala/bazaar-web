@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
+use crate::text_guard::is_hidden;
 
 /// Exchange an instrument trades on. Unknown codes are kept, never dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -97,8 +98,9 @@ impl InstrumentType {
     }
 }
 
-/// One row of the instrument master. Money-like fields are `Decimal`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One row of the instrument master. Money-like fields are `Decimal`. Deserializing goes
+/// through [`Instrument::new`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Instrument {
     pub instrument_token: u64,
     pub exchange_token: u64,
@@ -117,7 +119,41 @@ pub struct Instrument {
     pub lot_size: u32,
 }
 
+/// Field-for-field mirror of [`Instrument`], so that a decoded row can be checked.
+#[derive(Deserialize)]
+#[serde(remote = "Instrument")]
+struct Unchecked {
+    instrument_token: u64,
+    exchange_token: u64,
+    tradingsymbol: String,
+    name: String,
+    exchange: Exchange,
+    instrument_type: InstrumentType,
+    segment: String,
+    expiry: Option<NaiveDate>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    strike: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str")]
+    tick_size: Decimal,
+    lot_size: u32,
+}
+
+impl<'de> Deserialize<'de> for Instrument {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::new(Unchecked::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
 impl Instrument {
+    /// The checked constructor: `row` as given, or the first rule [`Self::validate`] breaks.
+    ///
+    /// # Errors
+    /// See [`Self::validate`].
+    pub fn new(row: Self) -> Result<Self, DomainError> {
+        row.validate()?;
+        Ok(row)
+    }
+
     /// Map the source's strike 0 on non-options (futures, equities) to `None`.
     /// The parser calls this before `validate`.
     pub fn normalise(&mut self) {
@@ -130,10 +166,22 @@ impl Instrument {
         }
     }
 
-    /// Check the invariants the cleaning step enforces: positive tick and lot size, a
-    /// derivative has an expiry (an equity has none), an option has a positive strike and
-    /// nothing else has one. Other types are not checked for expiry or strike.
+    /// Check the invariants the cleaning step enforces: no control or hidden character
+    /// ([`is_hidden`]) in a text field, positive tick and lot size, a derivative has an expiry (an equity has none), an
+    /// option has a positive strike and nothing else has one. Other types are not checked for
+    /// expiry or strike.
     pub fn validate(&self) -> Result<(), DomainError> {
+        let text = [
+            ("tradingsymbol", self.tradingsymbol.as_str()),
+            ("name", &self.name),
+            ("segment", &self.segment),
+            ("exchange", self.exchange.as_str()),
+            ("instrument_type", self.instrument_type.as_str()),
+        ];
+        let bad = |c: char| c.is_control() || is_hidden(c);
+        if let Some((field, _)) = text.iter().find(|(_, v)| v.chars().any(bad)) {
+            return Err(DomainError::ControlCharacter { field });
+        }
         if self.tick_size <= Decimal::ZERO {
             return Err(DomainError::InvalidTick);
         }
@@ -172,6 +220,7 @@ pub enum RejectReason {
     MalformedDate,
     InvalidExpiry,
     InvalidStrike,
+    ControlCharacter,
     MissingField,
     FieldTooLong,
     /// Same `(exchange, tradingsymbol)` or instrument token seen earlier in the file.
@@ -298,6 +347,20 @@ mod tests {
     }
 
     #[test]
+    fn constructor_refuses_hidden_characters() {
+        for c in ['\u{202E}', '\u{200B}', '\u{2028}', '\u{2066}', '\u{FEFF}'] {
+            let mut i = sample();
+            i.tradingsymbol = format!("AB{c}C");
+            let field = "tradingsymbol";
+            assert_eq!(
+                Instrument::new(i),
+                Err(DomainError::ControlCharacter { field }),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
     fn normalise_maps_zero_strike_on_non_options_only() {
         let mut f = opt(InstrumentType::Future, Some(Decimal::ZERO), true);
         f.normalise();
@@ -333,8 +396,8 @@ mod tests {
 
     #[test]
     fn decimal_strike_serialises_as_string() {
-        let mut i = sample();
-        i.strike = Some(Decimal::new(2_250_050, 2));
+        // Only an option may carry a strike, and decoding checks it.
+        let i = opt(InstrumentType::Call, Some(Decimal::new(2_250_050, 2)), true);
         let toml = toml::to_string(&i).unwrap();
         assert!(toml.contains("strike = \"22500.50\""), "{toml}");
         let back: Instrument = toml::from_str(&toml).unwrap();

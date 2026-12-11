@@ -3,3 +3,4 @@
 pub mod bars;
 pub mod instruments;
 pub mod kite;
+pub mod secrets;

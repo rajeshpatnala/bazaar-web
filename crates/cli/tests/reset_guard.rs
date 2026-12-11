@@ -104,6 +104,11 @@ fn line(kind: &str, amount: i64) -> LedgerEntry {
 /// A closed round trip as the account books one: buy 1 at 100, sell it for `proceeds`, each order
 /// a [charge, trade] pair with its own `ref_id`. Nets `proceeds - 102`.
 fn round_trip(proceeds: i64, n: u16) -> [LedgerEntry; 4] {
+    round_trip_at(100, proceeds, n)
+}
+
+/// Like `round_trip`, buying at `cost` instead of 100.
+fn round_trip_at(cost: i64, proceeds: i64, n: u16) -> [LedgerEntry; 4] {
     let leg = |kind: &str, amount: i64, order: u16| {
         let mut trade = line(kind, amount);
         trade.fill = Some(LedgerFill {
@@ -117,7 +122,7 @@ fn round_trip(proceeds: i64, n: u16) -> [LedgerEntry; 4] {
         }
         pair
     };
-    let [buy_charge, buy] = leg("buy", -100, 2 * n);
+    let [buy_charge, buy] = leg("buy", -cost, 2 * n);
     let [sell_charge, sell] = leg("sell", proceeds, 2 * n + 1);
     [buy_charge, buy, sell_charge, sell]
 }
@@ -142,8 +147,14 @@ async fn opened(batches: u16) -> (SqliteStore, TempDir) {
     let first = reset(&store, ResetReason::Initial, &RefuseAll).await;
     assert_eq!(first, Ok(1));
     for _ in 0..batches {
-        let batch = (0..250).flat_map(|n| round_trip(106, n)).collect();
-        PaperLedgerRepo::append_many(&store, batch).await.unwrap();
+        // The store takes one [charge, trade] pair per append.
+        for n in 0..250 {
+            for pair in round_trip(106, n).chunks(2) {
+                PaperLedgerRepo::append_many(&store, pair.to_vec())
+                    .await
+                    .unwrap();
+            }
+        }
     }
     if batches > 0 {
         let carry = Passes(1 + 1_000 * u64::from(batches));
@@ -259,13 +270,18 @@ async fn a_guard_deadline_refuses_and_leaves_the_store_usable() {
 #[tokio::test]
 async fn a_monday_loss_with_a_tuesday_gain_is_weekly_loss_on_the_real_store() {
     let (store, _dir) = opened(0).await;
-    let mut loss = line("charge", -5_000);
-    loss.ts_ist_rfc3339 = "2026-11-23T10:00:00+05:30".into();
-    let mut lines = vec![loss];
+    let mut lines = round_trip_at(5_100, 100, 0).to_vec();
+    for l in &mut lines {
+        l.ts_ist_rfc3339 = "2026-11-23T10:00:00+05:30".into();
+    }
     lines.extend(round_trip(3_102, 1));
-    PaperLedgerRepo::append_many(&store, lines).await.unwrap();
+    for pair in lines.chunks(2) {
+        PaperLedgerRepo::append_many(&store, pair.to_vec())
+            .await
+            .unwrap();
+    }
     let before = contents(&store).await;
-    assert_eq!((before.1, before.2), (6, 1));
+    assert_eq!((before.1, before.2), (9, 1));
     let guard = guard(&store, Duration::from_secs(5));
     assert_eq!(guard.check().await, Err(ResetRule::WeeklyLoss));
     let refused = AccountError::ResetRefused(ResetRule::WeeklyLoss);
@@ -286,10 +302,14 @@ async fn the_real_guard_judges_the_real_ledger_and_commits_on_its_tail() {
     assert_eq!(rows[2].draft.kind, "paper_reset");
     assert_eq!(verify_chain(&rows), Ok(()));
 
-    // Today's net is still +1000 across all epochs. A charge of 1001 turns it negative.
-    let mut loss = line("charge", -1_001);
-    loss.epoch = 3;
-    PaperLedgerRepo::append(&store, loss).await.unwrap();
+    // A round trip netting -1,001 (buy 1,100, sell 101, 2 in charges) makes the day's net
+    // negative across all epochs, so the reset is refused as DailyLoss.
+    for mut pair in round_trip_at(1_100, 101, 900).chunks(2).map(<[_]>::to_vec) {
+        for l in &mut pair {
+            l.epoch = 3;
+        }
+        PaperLedgerRepo::append_many(&store, pair).await.unwrap();
+    }
     let before = contents(&store).await;
     let refused = AccountError::ResetRefused(ResetRule::DailyLoss);
     let owner = ResetReason::OwnerRequested;

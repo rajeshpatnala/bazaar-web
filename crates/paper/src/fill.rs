@@ -33,6 +33,34 @@ pub struct InstrumentSpec {
     pub tick_size: Decimal,
     /// Exchange freeze quantity; `None` when the instrument has none.
     pub freeze_qty: Option<u32>,
+    /// Whether the master this spec came from was fresh; a stale spec serves exits only.
+    pub freshness: SpecFreshness,
+}
+
+/// Age of the instrument master a spec was read from (AC-97). No default on purpose: every
+/// spec source must say which one it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecFreshness {
+    /// The master is current (fetched on or after the last trading day).
+    Fresh,
+    /// The last valid stored row of a master whose newer import was refused or skipped: it
+    /// serves only `reduce_only` sells of what is held, never an entry.
+    Stale,
+    /// A held symbol on no watchlist or gone from the master (AC-119, RISK-320-1): loaded so it
+    /// can be exited, never entered.
+    ExitOnly,
+}
+
+impl SpecFreshness {
+    /// The rule that refuses an entry on this spec; `None` when entries are allowed.
+    #[must_use]
+    pub fn entry_refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Fresh => None,
+            Self::Stale => Some("stale instrument master"),
+            Self::ExitOnly => Some("exit-only held symbol"),
+        }
+    }
 }
 
 /// Simulator settings, all from `[execution]`.
@@ -148,6 +176,9 @@ pub struct WorkingBook {
     /// Spec of every symbol an order was accepted for (square-off orders reuse it).
     pub specs: HashMap<String, InstrumentSpec>,
     next_synth: u128,
+    /// Per symbol: fills that left its MIS position flat or flipped its side (square-off ends
+    /// that symbol's overdue carry on a change).
+    mis_flats: HashMap<String, u64>,
 }
 
 impl WorkingBook {
@@ -183,6 +214,12 @@ impl WorkingBook {
         v
     }
 
+    /// Fills so far that left this symbol's MIS position flat or flipped its side.
+    #[must_use]
+    pub fn mis_flats(&self, symbol: &str) -> u64 {
+        self.mis_flats.get(symbol).copied().unwrap_or(0)
+    }
+
     /// Next id for a simulated order.
     pub fn synth_id(&mut self) -> IntentId {
         self.next_synth = self.next_synth.saturating_add(1);
@@ -197,10 +234,23 @@ impl WorkingBook {
             .positions
             .entry((f.symbol.clone(), f.product.as_str()))
             .or_insert(0);
+        let before = *p;
         *p = p.saturating_add(delta);
+        if f.product == Product::Mis && (*p == 0 || before.signum() * p.signum() < 0) {
+            let n = self.mis_flats.entry(f.symbol.clone()).or_insert(0);
+            *n = n.wrapping_add(1);
+        }
         if f.complete {
             self.orders.retain(|o| o.id != f.id);
         }
+    }
+
+    /// Startup restore only: the held shares per symbol and product become the positions,
+    /// replacing (never adding to) what the book held.
+    pub(crate) fn set_positions(&mut self, held: &[(String, Product, u32)]) {
+        self.positions = (held.iter())
+            .map(|(s, p, q)| ((s.clone(), p.as_str()), i64::from(*q)))
+            .collect();
     }
 
     /// Remove an order without filling it.
@@ -409,6 +459,7 @@ pub(crate) mod tests {
             lot_size: 1,
             tick_size: d("0.05"),
             freeze_qty: None,
+            freshness: SpecFreshness::Fresh,
         }
     }
 
@@ -448,6 +499,20 @@ pub(crate) mod tests {
             orders: vec![o],
             ..WorkingBook::default()
         }
+    }
+
+    /// AC-64: positions are replaced, never added to; one not in the new set is dropped.
+    #[test]
+    fn set_positions_replaces_never_adds() {
+        let mut b = WorkingBook::default();
+        b.set_positions(&[
+            ("ABC".into(), Product::Cnc, 3),
+            ("DEF".into(), Product::Mis, 4),
+        ]);
+        assert_eq!(b.position("DEF", Product::Mis), 4);
+        b.set_positions(&[("ABC".into(), Product::Cnc, 10)]);
+        assert_eq!(b.position("ABC", Product::Cnc), 10);
+        assert_eq!(b.position("DEF", Product::Mis), 0);
     }
 
     #[test]

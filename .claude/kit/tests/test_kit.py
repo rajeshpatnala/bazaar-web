@@ -2506,7 +2506,7 @@ class PrePrTests(Base):
         self.fake = self.r.dir.parent / f"{self.r.dir.name}-answer.json"
         os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
         self.b = "feat/F1-s1-save"
-        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.branch(self.b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F1-thing.md": "# F1\n"})
 
     def tearDown(self):
         os.environ.pop("KIT_FAKE_HEADLESS", None)
@@ -3189,7 +3189,7 @@ class SpeedTests(Base):
         self.assertIn("AC-1: Given a timeout", out)
         self.r.branch("test/F1-s1-acceptance", {"tests/acc_test.rs": "assert_eq!(save(), Ok(()));\n"})
         dev = "feat/F1-s1-a"
-        self.r.branch(dev, {"src/a.rs": "pub fn save() {}\n"})
+        self.r.branch(dev, {"src/a.rs": "pub fn save() {}\n", "docs/features/F1-thing.md": "# F1\n"})
         rc, out = self.r.kit("pre-pr", "--branch", dev, "--dry-run")
         self.assertEqual(rc, 1, out)
         self.assertIn("take-tests", out)
@@ -3387,7 +3387,7 @@ class ReviewFixTests(Base):
         fake = proj.parent / f"{proj.name}-answer.json"
         fake.write_text(json.dumps({"criteria": [{"id": "AC-1", "status": "met"}], "problems": []}))
         self.addCleanup(fake.unlink, True)
-        self.r.branch("feat/F1-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 9 }\n"})
+        self.r.branch("feat/F1-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 9 }\n", "docs/features/F1-thing.md": "# F1\n"})
         r = subprocess.run([sys.executable, str(proj / ".claude/kit/kit.py"), "pre-pr", "--branch", "feat/F1-s1-x"], cwd=proj,
                            capture_output=True, text=True,
                            env=dict(os.environ, KIT_ROOT=str(proj), KIT_FAKE_HEADLESS=str(fake), PATH="/usr/bin:/bin"))
@@ -3535,7 +3535,7 @@ class ShippedDefaultsTests(Base):
             self.assertIn("tests alongside", out)
         if self.setting("parallel_tests") in ("on", "yes") or self.setting("tests_first") in ("team", "on"):
             self.r.branch("test/F1-s1-acceptance", {"tests/save_test.rs": "#[test] fn ac1() {}\n"})
-        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F1-thing.md": "# F1\n"})
         if self.setting("tests_first") in ("team", "on"):  # 2026-12-06: tests first, agreed before the developer starts
             self.assertIn("tests first", out)
             self.assertEqual(self.r.kit("test-list", "open", "F1", "--slice", "1")[0], 0)
@@ -3756,6 +3756,34 @@ class LoopholeTests(Base):
         self.r.review(b, "security.md", "PASS", [row("SEC-x-1", "high", "src/auth.rs:1", dec="accepted: owner Q3")])
         rc, out = self.r.kit("merge-check", "--branch", b, "--feature", "F1")
         self.assertNotIn("SEC-x-1", out)
+
+    def test_with_proof_off_an_agent_answer_does_not_clear_a_finding(self):
+        b = "feat/F1-sx"
+        self.r.branch(b, {"src/auth.rs": "pub fn login() {}\n"})
+        self.r.review(b, "code-review.md", "APPROVE", [])
+        self.r.approve(b)
+        self.r.gate_pass(b)
+
+        def blocked(qid: str, *reply, typed: str = "") -> bool:
+            self.assertEqual(self.r.kit("ask-owner", "--holds", "nothing", "--findings", "SEC-x-1", "-",
+                                        stdin=FINDING_Q)[0], 0)
+            if typed:
+                self.r.owner_says(typed)
+            rc, out = self.r.kit("answered", qid, *reply)
+            self.assertEqual(rc, 0, out)
+            self.r.review(b, "security.md", "PASS", [row("SEC-x-1", "high", "src/auth.rs:1", dec=f"accepted: owner {qid}")])
+            return "SEC-x-1" in self.r.kit("merge-check", "--branch", b, "--feature", "F1")[1]
+
+        self.r.set("owner_answer_proof", "off")
+        self.assertTrue(blocked("Q1", "2"))
+        self.assertTrue(blocked("Q2", "accept the risk"))
+        self.assertTrue(blocked("Q3", "--quote", "2"))
+        self.assertTrue(blocked("Q4", "--quote", "accept the risk", "go", typed="accept the risk"))
+        # under `quote` the owner's really typed reply accepts the risk the first time
+        self.r.set("owner_answer_proof", "quote")
+        self.assertTrue(blocked("Q5", "--quote", "1", typed="1"))  # "fix it first" accepts nothing
+        self.assertFalse(blocked("Q6", "--quote", "2", typed="2"))
+        self.assertFalse(blocked("Q7", "--quote", "Q7: accept the risk", typed="Q7: accept the risk"))
 
     def test_review_rounds_past_the_limit_need_the_owner(self):
         b = "feat/F1-rr"
@@ -4403,7 +4431,7 @@ class Fixes20261201Tests(GuardBase):
         for name, ac in (("F10-execution-pipeline", "feature-wide criterion"), ("F10-slice10", "slice-ten criterion")):
             self.r.write(f".agents/plans/{name}.md", f"# plan\n\n## Acceptance criteria\n- AC-1: {ac}\n")
         b = "feat/F10-slice10-s2b2-active-session"
-        self.r.branch(b, {"src/session.rs": "pub fn s() {}\n"})
+        self.r.branch(b, {"src/session.rs": "pub fn s() {}\n", "docs/features/F10-x.md": "# F10\n"})
         rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
         self.assertEqual(rc, 0, out)
         self.assertIn("slice-ten criterion", out)
@@ -4413,7 +4441,8 @@ class Fixes20261201Tests(GuardBase):
         self.r.git("switch", "-q", "develop")
         for name, text in plans.items():
             self.r.write(f".agents/plans/{name}.md", text)
-        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n"})
+        fid = b.split("/")[1].split("-")[0]
+        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n", f"docs/features/{fid}-x.md": f"# {fid}\n"})
         return b
 
     def test_pre_pr_ignores_worktree_plan_over_main(self):  # SEC-232-1
@@ -5268,6 +5297,47 @@ class AuditOwnerProofTests(GuardBase):
         self.r.owner_says("2")
         self.assertEqual(self.r.kit("answered", "Q1", "--quote", "2")[0], 0)
 
+    def test_editor_blocks_are_not_the_owners_words(self):
+        self.r.write(".agents/plans/F7.md", "# plan\n")
+        self.r.ask_ok("plan", "F7")
+        opened = "<ide_opened_file>The user opened notes.md</ide_opened_file>\n"
+        for typed, quote in (("<ide_selection>yes</ide_selection>what is this?", "yes"),  # only inside the block
+                             (opened + "1 but wait", "1"),  # not the whole typed text
+                             (opened, "The user opened notes.md"),  # nothing typed at all
+                             ("<ide_selection></ide_selection>yes<ide_selection></ide_selection>no", "yes"),
+                             ("<ide_selection>a</ide_selection>yes</ide_selection>", "yes</ide_selection>"),  # leftover tag
+                             ("<other>x</other>1", "1"),  # only the editor's own blocks are skipped
+                             ("1<ide_selection>x</ide_selection>", "1")):  # and only in front
+            self.hook_say(typed)
+            rc, out = self.r.kit("owner-ok", "plan", "F7", "--quote", quote)
+            self.assertEqual(rc, 1, (typed, out))
+        self.hook_say(opened + "<ide_selection>2\nmore " + "x" * 9000 + "</ide_selection>1")
+        rc, out = self.r.kit("owner-ok", "plan", "F7", "--quote", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.kitmod().owner_oks("plan", "F7"))
+
+    def test_reply_may_start_with_the_number_of_its_own_question_only(self):
+        self.r.write(".agents/plans/F7.md", "# plan\n")
+        self.r.write(".agents/plans/F8.md", "# plan\n")
+        self.r.ask_ok("plan", "F7")  # Q1
+        self.r.ask_ok("plan", "F8")  # Q2
+        for no in ("Q1: 1", "Q1: yes", "Q22: 1", "Q2: 2", "Q2: no", "Q2: 1 but wait"):
+            self.r.owner_says(no)
+            rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", no)
+            self.assertEqual(rc, 1, (no, out))
+        self.r.owner_says("Q1: 1")  # `answered` reads the number too, though Q2 was asked last
+        rc, out = self.r.kit("answered", "Q2", "--quote", "Q1: 1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("starts with Q1, not Q2", out)
+        self.r.owner_says("Q2: 1")
+        rc, out = self.r.kit("owner-ok", "plan", "F8", "--quote", "Q2: 1")
+        self.assertEqual(rc, 0, out)
+        kit = self.kitmod()
+        self.assertTrue(kit.owner_oks("plan", "F8"))
+        self.assertEqual((kit._picked("Q2: 1", "Q2"), kit._picked("Q1: 1", "Q2"), kit._picked("Q2: 1")), (1, 0, 0))
+        self.assertTrue(kit._accepts_risk("Q2: accept the risk", "Q2"))
+        self.assertFalse(kit._accepts_risk("Q1: accept the risk", "Q2"))
+
     def test_verify_fixes_refuses_hand_edited_file(self):  # A-11
         b, ref = "feat/F1-vf", "feat-F1-vf"
         self.r.branch(b, {"src/lib.rs": "pub fn a() -> i32 { 5 }\n"})
@@ -5511,6 +5581,183 @@ class AuditGateTests(GuardBase):
         self.assertRegex(out, r"FAIL started-early slice caught up.*still carries feat/F1-s1-save")
         out = self.r.kit("merge-check", "--branch", b)[1]
         self.assertNotIn("FAIL started-early", out)
+
+    def stack_branch(self, new: str, on: str):
+        """A branch with one commit of its own on top of `on`; leaves the repo on develop."""
+        self.r.git("switch", "-q", "-c", new, on)
+        self.r.write(f"src/{new.split('/')[-1]}.rs", "pub fn s() {}\n")
+        self.r.commit(f"feat: {new}")
+        self.r.git("switch", "-q", "develop")
+
+    def early_line(self, branch: str) -> str:
+        out = self.r.kit("merge-check", "--branch", branch)[1]
+        return next((l for l in out.splitlines() if "started-early slice caught up" in l), "")
+
+    def in_process_kit(self):
+        """The temp repo's kit.py loaded here, so a test can fake the open-PR lookup (no real gh call)."""
+        from unittest import mock
+        env = mock.patch.dict(os.environ, {"KIT_ROOT": str(self.r.dir)})
+        env.start()
+        self.addCleanup(env.stop)
+        return load_module("kit_open_pr", self.r.dir / ".claude" / "kit" / "kit.py")
+
+    def test_merge_check_allows_earlier_drafts_of_the_same_slice(self):
+        from unittest import mock
+        draft, final = "feat/F1-s27b2a-draft", "fix/f1-s27b2a-final"  # prefix and id case don't matter
+        self.stack_branch(draft, "develop")
+        self.stack_branch(final, draft)
+        self.stack_branch("feat/F1-s27b2b-next", draft)  # control: the same draft under another slice is refused
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(final), [])
+            ((_, ok, why),) = k.early_checks("feat/F1-s27b2b-next")
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {draft}", why)
+
+    def test_merge_check_refuses_draft_started_on_another_slice_that_moved(self):  # SEC-296-1
+        first, draft, final = "feat/F1-s1-base", "feat/F1-s2-draft", "feat/F1-s2-final"
+        self.stack_branch(first, "develop")
+        self.stack_branch(draft, first)
+        self.r.git("config", f"branch.{draft}.kitAfter", first)
+        self.stack_branch(final, draft)
+        self.r.git("switch", "-q", first)  # review fixes: the first slice's tip is no longer under `final`
+        self.r.write("src/review_fix.rs", "pub fn f() {}\n")
+        self.r.commit("fix: review")
+        self.r.git("switch", "-q", "develop")
+        from unittest import mock
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)) as lookup:  # only the --after note refuses
+            ((_, ok, why),) = k.early_checks(final)
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {draft}", why)
+        lookup.assert_not_called()
+
+    def test_merge_check_refuses_same_slice_branch_with_open_pr(self):  # CR-296-1, SEC-296-2
+        part1, part2 = "feat/F1-s3-part1", "feat/F1-s3-part2"
+        self.stack_branch(part1, "develop")
+        self.stack_branch(part2, part1)
+        from unittest import mock
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(part2), [])  # control: without a PR it is a draft
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, 12)):
+            ((_, ok, why),) = k.early_checks(part2)
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {part1}", why)
+        self.assertNotIn("couldn't be checked", why)
+
+    def test_merge_check_refuses_same_slice_draft_when_pr_lookup_fails(self):  # AC-14
+        draft, final = "feat/F1-s3-draft", "feat/F1-s3-final"
+        self.stack_branch(draft, "develop")
+        self.stack_branch(final, draft)
+        # the temp repo has no origin remote, so the real lookup can't be completed
+        self.assertRegex(self.early_line(final),
+                         rf"FAIL .*still carries {draft} \(its open-PR state couldn't be checked\)")
+
+    def test_merge_check_skips_pr_lookup_for_other_slices(self):  # AC-15, SEC-296-1
+        from unittest import mock
+        under = "feat/F1-s27b2a-under"
+        self.stack_branch(under, "develop")
+        tops = ("feat/F1-s27b2b-sibling", "feat/F2-s27b2a-other-work", "feat/F1-no-slice")
+        for top in tops:
+            self.stack_branch(top, under)
+        k = self.in_process_kit()
+        for top in tops:
+            with self.subTest(top), mock.patch.object(k, "open_pr_lookup", return_value=(True, None)) as lookup:
+                ((_, ok, why),) = k.early_checks(top)
+                self.assertFalse(ok)
+                self.assertIn(f"still carries {under}", why)
+                lookup.assert_not_called()
+
+    def test_open_pr_lookup_tells_no_pr_apart_from_unchecked(self):  # AC-14
+        from unittest import mock
+        k = self.in_process_kit()
+        b = "feat/F1-s3-part1"
+        row = {"number": 12, "headRefName": b, "isCrossRepository": False}
+
+        def gh(stdout="", code=0, error=None):
+            done = subprocess.CompletedProcess([], code, stdout=stdout, stderr="")
+            return mock.patch.object(k.subprocess, "run", side_effect=error, return_value=done)
+
+        with mock.patch.object(k, "git", return_value=""), gh(json.dumps([row])) as run:
+            self.assertEqual(k.open_pr_lookup(b), (False, None))  # no origin remote
+            run.assert_not_called()
+        cases = (
+            ("gh missing", {"error": OSError("no gh")}, (False, None)),
+            ("timeout", {"error": subprocess.TimeoutExpired("gh", 8)}, (False, None)),
+            ("exit not 0", {"stdout": "[]", "code": 1}, (False, None)),
+            ("not JSON", {"stdout": "oops"}, (False, None)),
+            ("not a list", {"stdout": "{}"}, (False, None)),
+            ("open PR", {"stdout": json.dumps([row])}, (True, 12)),
+            ("no rows", {"stdout": "[]"}, (True, None)),
+            ("fork", {"stdout": json.dumps([{**row, "isCrossRepository": True}])}, (True, None)),
+            ("other head", {"stdout": json.dumps([{**row, "headRefName": "x"}])}, (True, None)),
+            ("number not int", {"stdout": json.dumps([{**row, "number": "12"}])}, (False, None)),
+            ("number is a bool", {"stdout": json.dumps([{**row, "number": True}])}, (False, None)),
+            ("row not a dict", {"stdout": "[12]"}, (False, None)),
+            ("no fork flag", {"stdout": json.dumps([{"number": 12, "headRefName": b}])}, (False, None)),
+            ("no head name", {"stdout": json.dumps([{"number": 12, "isCrossRepository": False}])}, (False, None)),
+            ("bad row, then the PR", {"stdout": json.dumps([12, row])}, (True, 12)),
+        )
+        for name, fake, want in cases:
+            with self.subTest(name), mock.patch.object(k, "git", return_value="url\n"), gh(**fake):
+                self.assertEqual(k.open_pr_lookup(b), want)
+                self.assertEqual(k.branch_open_pr(b), want[1])
+
+    def assert_refused_without_pr_lookup(self, k, top: str, under: str):
+        """Refused for carrying `under` even though a lookup would say it has no PR: the names alone refuse it."""
+        from unittest import mock
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)) as lookup:
+            ((_, ok, why),) = k.early_checks(top)
+        self.assertFalse(ok)
+        self.assertIn(f"still carries {under}", why)
+        lookup.assert_not_called()
+
+    def test_merge_check_still_refuses_another_slice_or_work_id(self):
+        under = "feat/F1-s27b2a-under"
+        self.stack_branch(under, "develop")
+        k = self.in_process_kit()
+        for top in ("feat/F1-s27b2b-sibling", "feat/F1-s27-parent-number", "feat/F2-s27b2a-other-work"):
+            with self.subTest(top):
+                self.stack_branch(top, under)
+                self.assert_refused_without_pr_lookup(k, top, under)
+                self.r.git("branch", "-q", "-D", top)
+
+    def test_merge_check_allows_earlier_revisions_of_a_branch_without_a_slice(self):
+        from unittest import mock
+        first, r1, final = "fix/kit-drafts", "fix/kit-drafts-r1", "fix/kit-drafts-r2"
+        self.stack_branch(first, "develop")
+        self.stack_branch(r1, first)
+        self.stack_branch(final, r1)
+        k = self.in_process_kit()
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            self.assertEqual(k.early_checks(final), [])
+        for answer in ((True, 12), (False, None)):  # its own open PR, or can't tell: still refused
+            with self.subTest(answer), mock.patch.object(k, "open_pr_lookup", return_value=answer):
+                ((_, ok, why),) = k.early_checks(final)
+                self.assertFalse(ok)
+                self.assertIn(r1, why)
+        self.stack_branch("fix/kit-twin", "develop")  # the same name under another type is not a revision
+        for twin in ("feat/kit-twin", "feat/kit-twin-r1"):
+            self.r.git("switch", "-q", "-c", twin, "fix/kit-twin")
+            self.r.write("src/twin2.rs", "pub fn t() {}\n")
+            self.r.commit("feat: twin")
+            self.r.git("switch", "-q", "develop")
+            self.assert_refused_without_pr_lookup(k, twin, "fix/kit-twin")
+        self.r.git("config", f"branch.{r1}.kitAfter", "feat/F1-other")
+        with mock.patch.object(k, "open_pr_lookup", return_value=(True, None)):
+            ((_, ok, why),) = k.early_checks(final)
+        self.assertIn(f"still carries {r1}", why)
+
+    def test_merge_check_still_refuses_when_a_branch_name_has_no_slice(self):
+        k = self.in_process_kit()
+        for under, top in (("feat/F1-notes", "feat/F1-s3-uses-notes"),  # the branch underneath has none
+                           ("feat/F1-s4-base", "feat/F1-wrap"),  # the branch being merged has none
+                           ("feat/F1-first", "feat/F1-second")):  # neither has one: the names differ
+            with self.subTest(top):
+                self.stack_branch(under, "develop")
+                self.stack_branch(top, under)
+                self.assert_refused_without_pr_lookup(k, top, under)
 
     def test_approve_refuses_without_reviews_covering_head(self):  # E-21
         b = "feat/F1-ap"
@@ -6704,6 +6951,25 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True)[0], 300)
         self.assertEqual(kit.slice_cap(["tests/risk_test.rs"])[0], 500, "tests on a risky path don't make it risky")
 
+    def test_tests_rs_without_a_test_marker_on_a_risky_path_still_hits_the_300_cap(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-tr", {"risk/tests.rs": "pub fn limit() -> i32 { 5 }\n",
+                                      "risk/real/tests.rs": "#[cfg(test)]\nmod t { #[test]\n fn a() {} }\n",
+                                      "risk/tok/tests.rs": "#[tokio::test]\nasync fn a() {}\n"})
+        ref = "feat/F9-tr"  # read at the branch head: develop (the checked-out tree) has none of these files
+        self.assertEqual(kit.slice_cap(["risk/tests.rs"], ref=ref)[0], 300, "no #[test] marker: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/tok/tests.rs"], ref=ref)[0], 500)
+        self.assertEqual(kit.slice_cap(["risk/missing/tests.rs"], ref=ref)[0], 300, "unreadable: not a test")
+        self.assertEqual(kit.slice_cap(["risk/real/tests.rs"])[0], 300, "no ref: not a test")
+
+    def test_tests_rs_without_a_test_marker_counts_in_full_in_size_split(self):
+        kit = self.kitmod()
+        self.r.branch("feat/F9-sz", {"a/tests.rs": "pub fn x() {}\n", "b/tests.rs": "#[test]\nfn t() {}\n"})
+        stats = [(100, 0, "a/tests.rs"), (100, 0, "b/tests.rs")]
+        self.assertEqual(kit.size_split(stats, "feat/F9-sz")[0], 150, "marker-less in full, real tests at half")
+        self.assertEqual(kit.size_split([(100, 0, "b/tests.rs")], "feat/F9-sz")[0], 50)
+
     # --- approve with minors (A2)
     def test_approve_with_minors_passes_and_can_be_switched_off(self):
         rc, out = self.r.review(self.b, "code-review.md", "APPROVE WITH MINORS", [row("CR-1-1", "minor")])
@@ -6757,6 +7023,9 @@ class LeanReviewTests(GuardBase):
         words = {"Q1": "2", "Q2": "2"}
         kit.owner_questions = lambda: list(qs.values())
         kit.q_words = lambda qid: words.get(qid, "")
+        kit.answer_confirmed = lambda q: False
+        self.assertFalse(kit.review_approves("risk.md", wm, owned, [], ok))  # words nobody typed clear nothing
+        kit.answer_confirmed = lambda q: bool(words.get(q["id"]))
         # T-a: a reviewer-written `defer: backlog` with no owner question never passes (SEC-263-1)
         self.assertFalse(kit.review_approves("risk.md", wm, backlog, [], ok))
         self.assertFalse(kit.review_approves("risk.md", wm, [r("minor", "defer: backlog (owner Q7)")], [], ok))  # no such question
@@ -6955,6 +7224,185 @@ class LeanReviewTests(GuardBase):
         self.assertEqual(rc, 1, out)
         self.assertIn("HELD", out)
         self.assertEqual(self.r.kit("slice-ready", "--branch", self.b, agent_env={"PATH": "/usr/bin:/bin"})[0], 1)
+
+
+class TestsRsIsATestFile(Base):
+    def test_rust_tests_rs_counts_as_a_test_file(self):
+        kit = load_module("kit_testsrs", self.r.dir / ".claude" / "kit" / "kit.py")
+        for p in ("crates/backtest/src/engine/tests.rs", "tests.rs"):
+            self.assertTrue(kit.is_test_file(p), p)
+            self.assertTrue(kit.matches(p, kit.TEST_GLOBS_DEFAULT), p)
+        self.assertFalse(kit.is_test_file("crates/backtest/src/engine/mod.rs"))
+        self.assertFalse(kit.is_test_file("crates/backtest/src/my_tests.rs"))
+
+
+class FewerReviewRoundsTests(Base):
+    """Owner, 2026-12-10: 75 more lines for review fixes, stronger tests, and the written record before the PR."""
+
+    kitmod = Fixes20261201Tests.kitmod
+    B = "feat/F1-s1-save"
+    RECORD = "docs/features/F1-thing.md"
+
+    def setUp(self):
+        super().setUp()
+        self.r.write(".agents/plans/F1.md", PLAN_AC)
+        self.fake = self.r.dir.parent / f"{self.r.dir.name}-answer.json"
+        self.fake.write_text(json.dumps({"criteria": [{"id": "AC-1", "status": "met"}], "problems": []}))
+        os.environ["KIT_FAKE_HEADLESS"] = str(self.fake)
+
+    def tearDown(self):
+        os.environ.pop("KIT_FAKE_HEADLESS", None)
+        for f in (self.fake, pathlib.Path(str(self.fake) + ".last-message")):
+            f.unlink(missing_ok=True)
+        super().tearDown()
+
+    def grow(self, lines: int):
+        self.r.git("switch", "-q", self.B)
+        self.r.write("risk/limits.rs", "".join(f"pub const L{i}: i32 = {i};\n" for i in range(lines)))
+        self.r.commit("feat: grow")
+        self.r.git("switch", "-q", "develop")
+
+    def pre_pr(self) -> tuple:
+        return self.r.kit("pre-pr", "--branch", self.B)
+
+    def test_money_change_stops_at_300_until_reviewed_then_at_375(self):
+        self.r.branch(self.B, {"risk/limits.rs": "".join(f"pub const L{i}: i32 = {i};\n" for i in range(340)),
+                               self.RECORD: "# F1\n"})
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cap 300", out)
+        self.r.review(self.B, "code-review.md", "REQUEST CHANGES", [row("CR-1-1", "major", dec="fix now (auto)")],
+                      save=False)
+        rc, out = self.pre_pr()
+        self.assertIn("cap 300", out, "a report the kit didn't save is no review")
+        self.assertEqual(self.r.review(self.B, "code-review.md", "REQUEST CHANGES",
+                                       [row("CR-1-1", "major", dec="fix now (auto)")])[0], 0)
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("cap 375", out)
+        _, plan = self.r.kit("review-plan", "--branch", self.B, "--feature", "F1")
+        self.assertNotIn("slice cap", plan)
+        self.grow(376)
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("cap 375", out)
+        _, plan = self.r.kit("review-plan", "--branch", self.B, "--feature", "F1")
+        self.assertIn("over the 375-line slice cap", plan)
+        _, brief = self.r.kit("fix-list", "--branch", self.B, "--feature", "F1")
+        self.assertIn("may grow 75 lines", brief)
+        self.assertNotIn("explanatory comments", brief)  # SEC-306-3: the owner never said it
+
+    def test_a_review_saved_under_the_pr_number_counts_and_other_caps_stay(self):
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        head = self.r.git("rev-parse", self.B)
+        self.r.write(".agents/reviews/F1/pr-7/code-review.md", f"Verdict: REQUEST CHANGES\nCommit: {head}\n")
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, None)
+        self.assertFalse(kit.has_had_review("F1", self.B), "no open PR: that report isn't this branch's")
+        kit.open_pr_lookup = lambda b: (True, 7)
+        self.assertTrue(kit.has_had_review("F1", self.B))
+        self.assertEqual(kit.slice_cap(["risk/limits.rs"], reviewed=True)[0], 375)
+        self.assertEqual(kit.slice_cap(["src/lib.rs"], live=True, reviewed=True)[0], 375)
+        self.assertEqual(kit.slice_cap(["src/lib.rs"], reviewed=True)[0], 500, "other work gets no buffer")
+
+    def test_feature_slice_without_its_record_is_fix_first(self):
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F2-other.md": "# F2\n"})
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the written record is missing", out, "another feature's record doesn't count")
+        self.r.git("switch", "-q", self.B)
+        self.r.write(self.RECORD, "# F1\n")
+        self.r.commit("docs: record")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 0, out)
+
+    def test_deleting_the_record_does_not_count_as_writing_it(self):
+        self.r.write(self.RECORD, "# F1\n")
+        self.r.commit("docs: record")
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.git("switch", "-q", self.B)
+        self.r.git("rm", "-q", self.RECORD)
+        self.r.commit("docs: drop record")
+        self.r.git("switch", "-q", "develop")
+        rc, out = self.pre_pr()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the written record is missing", out)
+
+    def test_bug_fixes_and_the_off_switch_need_no_record_and_a_lettered_id_counts(self):
+        self.r.branch("feat/F9E-s1-x", {"src/lib.rs": "pub fn a() -> i32 { 2 }\n", "docs/features/F9E-x.md": "# F9E\n"})
+        kit = self.kitmod()
+        stats = [(1, 0, "src/lib.rs")]
+        self.assertTrue(kit.missing_record_update("fix", "F1", "1", "develop", stats))
+        self.assertFalse(kit.missing_record_update("fix", "B12", "1", "develop", stats), "a bug has its own record")
+        self.assertFalse(kit.missing_record_update("feat", "F9", "1", "feat/F9E-s1-x",
+                                                   stats + [(1, 0, "docs/features/F9E-x.md")]))
+        kit.team_setting = lambda name, default="": "no" if name == "require_feature_record" else default
+        self.assertFalse(kit.missing_record_update("fix", "F1", "1", "develop", stats))
+
+    def test_only_a_report_naming_its_commit_opens_the_buffer_and_live_slices_are_capped(self):
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        head = self.r.git("rev-parse", self.B)
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, 7)
+        self.r.write(".agents/reviews/F1/pr-7/code-review.md", "Verdict: REQUEST CHANGES\n")
+        self.r.write(f".agents/reviews/F1/pr-7/{kit.APPROVAL_FILE}", f"Verdict: REQUEST CHANGES\nCommit: {head}\n")
+        self.assertFalse(kit.has_had_review("F1", self.B), "neither is a reviewer's report on a commit")
+        why = " ".join(kit.required_reviews("feat", [(340, 0, "src/lib.rs")], live="yes")[1])
+        self.assertIn("over the 300-line slice cap", why)
+
+    def buffer_opened_by(self, kit, verdict: str, commit: str, rows=()) -> bool:
+        body = f"Verdict: {verdict}\nCommit: {commit}\n\n{FINDINGS_HEAD}" + "".join(
+            "| " + " | ".join(r) + " |\n" for r in rows)
+        self.r.write(".agents/reviews/F1/feat-F1-s1-save/code-review.md", body)
+        return kit.has_had_review("F1", self.B)
+
+    def test_stale_or_clean_review_does_not_open_the_fix_buffer(self):  # SEC-306-1
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        tip, base = self.r.git("rev-parse", self.B), self.r.git("rev-parse", "develop")
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, None)
+        finding = [row("CR-1-1", "major")]
+        self.assertFalse(self.buffer_opened_by(kit, "APPROVE", tip), "a clean review asked for no fix")
+        self.assertFalse(self.buffer_opened_by(kit, "PASS", tip))
+        self.assertFalse(self.buffer_opened_by(kit, "REQUEST CHANGES", base, finding), "already in the base")
+        self.assertFalse(self.buffer_opened_by(kit, "REQUEST CHANGES", "0" * 40, finding), "no such commit")
+        self.assertTrue(self.buffer_opened_by(kit, "REQUEST CHANGES", tip))
+        self.assertTrue(self.buffer_opened_by(kit, "BLOCK", tip))
+        self.assertTrue(self.buffer_opened_by(kit, "APPROVE", tip, [row("CR-1-1", "major", status="fixed")]),
+                        "the finding still counts once it is marked fixed")
+
+    def test_old_report_naming_an_unrelated_commit_does_not_open_the_fix_buffer(self):  # CR-306-1
+        self.r.branch("feat/F1-s9-old", {"src/old.rs": "pub fn old() {}\n"})
+        unrelated = self.r.git("rev-parse", "feat/F1-s9-old")
+        self.r.branch(self.B, {"src/lib.rs": "pub fn a() -> i32 { 2 }\n"})
+        self.r.set("reviews_from_kit_only", "no")
+        kit = self.kitmod()
+        kit.open_pr_lookup = lambda b: (True, None)
+        self.assertFalse(self.buffer_opened_by(kit, "REQUEST CHANGES", unrelated, [row("CR-1-1", "major")]))
+
+    def test_record_is_not_asked_of_kit_docs_test_or_dependency_changes(self):
+        kit = self.kitmod()
+
+        def asked(*paths, kind="feat", n="1"):
+            return bool(kit.missing_record_update(kind, "F1", n, "develop", [(1, 0, p) for p in paths]))
+
+        exempt = [".claude/kit/kit.py", ".agents/team.md", "justfile", "docs/guide.md", "tests/save_test.rs",
+                  "Cargo.toml", "Cargo.lock", "web/package.json"]
+        for p in exempt:
+            self.assertFalse(asked(p), p)
+        self.assertFalse(asked(*exempt))
+        self.assertTrue(asked(*exempt, "src/lib.rs"), "one code file among them still needs the record")
+        self.assertFalse(asked("src/lib.rs", kind="chore"))
+        self.assertFalse(asked("src/lib.rs", n=""), "not a slice")
+
+    def test_test_brief_asks_for_cases_that_catch_half_right_code(self):
+        rc, out = self.r.kit("test-brief", "F1", "--slice", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fails if the code gets it half right", out)
 
 
 if __name__ == "__main__":

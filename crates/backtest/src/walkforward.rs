@@ -24,8 +24,9 @@
 
 use std::ops::Range;
 
+use bazaar_core::backtest_run;
 use bazaar_core::candle::Candle;
-use bazaar_risk::rules::inputs::EvidenceInputs;
+use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs};
 use bazaar_risk::types::Tri;
 use chrono::{Days, Months, NaiveDate};
 use rust_decimal::Decimal;
@@ -38,7 +39,7 @@ use crate::foldvote::{FoldVote, vote};
 use crate::gate_policy::{EventsFor, GateEnv};
 use crate::metrics::{Assessment, Metrics, RunFacts, assess};
 use crate::provenance::ChargesEvidence;
-use crate::types::{BacktestError, ChargeBreakdown, Trade};
+use crate::types::{BacktestError, ChargeBreakdown, HistoryPolicy, Trade};
 
 /// What the provenance records about the gate's evidence in a walk-forward run.
 pub const GATE_EVIDENCE: &str = "chosen-candidate IS window; walk_forward_pass assumed true \
@@ -203,6 +204,14 @@ pub struct WalkForwardResult {
     pub gate_evidence: &'static str,
 }
 
+/// From the run's cost model, never a constant or the caller.
+fn run_cost_basis(cost: &CostModel<'_>) -> CostBasis {
+    CostBasis::from(match cost.policy() {
+        HistoryPolicy::Strict => backtest_run::CostBasis::Dated,
+        HistoryPolicy::LatestForAll => backtest_run::CostBasis::Approximate,
+    })
+}
+
 /// G01 evidence for measuring a candidate in the OOS window from its IS metrics.
 ///
 /// `walk_forward_pass` is set `Known(true)` HERE and nowhere else: it is measurement context only
@@ -212,26 +221,28 @@ pub struct WalkForwardResult {
 /// fails closed. The IS trade count is passed as `oos_trades`, so a G01 rejection line reading
 /// "N out-of-sample trades" counts IS trades here.
 #[must_use]
-pub(crate) fn measurement_evidence(is: &Metrics) -> EvidenceInputs {
+pub(crate) fn measurement_evidence(is: &Metrics, basis: CostBasis) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(is.r_trades),
         profit_factor: is.profit_factor.map_or(Tri::Unknown, Tri::Known),
         expectancy_r: is.expectancy_r.map_or(Tri::Unknown, Tri::Known),
         walk_forward_pass: Tri::Known(true),
+        cost_basis: Tri::Known(basis),
     }
 }
 
 /// The evidence an IS run is gated with: the G01 leg passes by construction (maximal figures, no
 /// threshold literal here), so IS runs measure the strategy under every OTHER gate rule. It is a
 /// selection-only policy: IS trades are never pooled and never reach a verdict. Never reuse it.
-/// Only G01 reads these four fields (a test runs the real gate on them); if another rule ever reads
+/// Only G01 reads these fields (a test runs the real gate on them); if another rule ever reads
 /// the evidence, these sentinels must be revisited.
-fn selection_evidence() -> EvidenceInputs {
+fn selection_evidence(basis: CostBasis) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(u32::MAX),
         profit_factor: Tri::Known(Decimal::MAX),
         expectancy_r: Tri::Known(Decimal::MAX),
         walk_forward_pass: Tri::Known(true),
+        cost_basis: Tri::Known(basis),
     }
 }
 
@@ -244,11 +255,12 @@ fn selection_evidence() -> EvidenceInputs {
 pub(crate) fn window_env(
     window: Window,
     evidence: Option<EvidenceInputs>,
+    basis: CostBasis,
     sector: String,
     events: EventsFor<'_>,
 ) -> Result<GateEnv<'_>, BacktestError> {
     let evidence = match (window, evidence) {
-        (Window::InSample, _) => selection_evidence(),
+        (Window::InSample, _) => selection_evidence(basis),
         (Window::OutOfSample, Some(e)) => e,
         (Window::OutOfSample, None) => {
             return Err(BacktestError::Invalid(
@@ -413,7 +425,7 @@ pub fn walk_forward(
             continue;
         };
         let oos = if met.is_some() {
-            let ev = Some(measurement_evidence(&is));
+            let ev = Some(measurement_evidence(&is, run_cost_basis(&p.cost)));
             let out = run(Window::OutOfSample, chosen, &oos_bars, ev)?;
             let m = Metrics::from_trades(&out.trades, p.capital, &out.equity)?;
             pooled.extend(out.trades);
@@ -484,8 +496,9 @@ pub fn walk_forward_gated(
 ) -> Result<(WalkForwardResult, ChargesEvidence), BacktestError> {
     // Running range merged per run: no leg is kept (CR-94-2).
     let mut range: Option<(NaiveDate, NaiveDate)> = None;
+    let basis = run_cost_basis(&p.cost);
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
-        let env = window_env(w, ev, sector.to_owned(), events)?;
+        let env = window_env(w, ev, basis, sector.to_owned(), events)?;
         let out = run(w, c, b, env)?;
         for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
             let want = p.cost.charges_excl_dp(&fill.leg)?;

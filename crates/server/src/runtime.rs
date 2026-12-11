@@ -17,23 +17,24 @@ use std::sync::Arc;
 
 use bazaar_cli::compose::{BuiltPipeline, ComposeError, Ports, UnknownCost, build_pipeline};
 use bazaar_cli::costs::{F9Charges, GateCost};
-use bazaar_cli::specs::InstrumentSnapshot;
+use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{ChargesConfig, RiskConfig, parse_str};
-use bazaar_core::ports::{
-    OrderRepo, PaperLedgerRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError,
-};
+use bazaar_core::config::{ChargesConfig, KiteSection, RiskConfig, parse_str};
+use bazaar_core::ports::{OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError};
+use bazaar_core::secret::Secret;
 use bazaar_core::segment::{InstrumentKind, Segment};
+use bazaar_data::kite::{KiteClient, KiteLogin};
+use bazaar_data::secrets::{FileTokenStore, read_credentials};
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
 use bazaar_execution::pipeline::{PipelineHandle, ReloadReport};
 use bazaar_execution::types::OrderIntent;
-use bazaar_paper::account::{
-    ChargeSource, LedgerKind, PaperAccount, RefuseAll, ResetReason, ResetRequest,
-};
+use bazaar_paper::account::{ChargeSource, PaperAccount, RefuseAll, ResetReason, ResetRequest};
 use bazaar_paper::executor::PaperExecutor;
 use bazaar_paper::fill::SimConfig;
+use bazaar_paper::line_cap::RESTORE_READ_BOUND;
+use bazaar_paper::restore::{RestoreError, Restored, restore};
 use bazaar_paper::squareoff::ValidatedSquareOffTime;
 use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
 use bazaar_risk::config::Baseline;
@@ -41,12 +42,15 @@ use bazaar_risk::gate::CostModel;
 use bazaar_risk::rules::inputs::{DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::PortfolioSnapshot;
 use bazaar_risk::types::Tri;
-use bazaar_store::{KillSwitchRow, SqliteStore};
+use bazaar_store::{AllSessions, KillSwitchRow, SqliteStore};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::kite::KiteAuth;
 use crate::state::{
-    KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture, PendingRead, ReadFuture,
+    DecisionReplays, KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture,
+    PendingRead, ReadFuture,
 };
 
 /// No quote feed is wired: every quote read fails, so the re-gate blocks (fail closed).
@@ -113,6 +117,34 @@ fn cost_adapters(
     (RuntimeCharges::Unavailable, Arc::new(UnknownCost))
 }
 
+/// The Kite login from the key files in `secrets_dir`, with any stored token restored. `None` is
+/// "not configured": the server still starts and the Kite routes say so. It only reads files;
+/// nothing is sent to Kite or written. Logs name the file and rule, never a value.
+pub async fn kite_login(
+    secrets_dir: &Path,
+    config: &KiteSection,
+    clock: Arc<dyn Clock>,
+) -> Option<Arc<dyn KiteAuth>> {
+    let keys = read_credentials(secrets_dir)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    let store = FileTokenStore::new(secrets_dir.to_path_buf(), clock.clone());
+    let client = KiteClient::new(config)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    // `Secret` is not `Clone` and `Credentials` only lends its values.
+    let own = |value: &Secret| Secret::new(value.expose().to_owned());
+    let (key, secret) = (own(keys.api_key()), own(keys.api_secret()));
+    let login = KiteLogin::new(client, config, key, secret, store, clock)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    // A failed restore leaves it logged out, and the owner can log in again.
+    if let Err(error) = login.restore().await {
+        tracing::warn!(%error, "stored kite login not restored");
+    }
+    Some(Arc::new(login))
+}
+
 /// No broker baseline: `Baseline::none()`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoBaseline;
@@ -144,6 +176,7 @@ impl GateContext for ProdBase {
                     profit_factor: Tri::Unknown,
                     expectancy_r: Tri::Unknown,
                     walk_forward_pass: Tri::Unknown,
+                    cost_basis: Tri::Unknown,
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Unknown,
@@ -200,6 +233,9 @@ pub enum StartError {
     Config(String),
     #[error("paper setup: {0}")]
     Paper(String),
+    /// The paper book cannot be restored from the ledger (AC-50); no row text.
+    #[error("paper restore: {0}")]
+    Restore(#[from] RestoreError),
     #[error("pipeline build: {0}")]
     Compose(#[from] ComposeError),
     #[error("reload failed: {0}")]
@@ -215,6 +251,8 @@ pub struct Runtime {
     pub store: SqliteStore,
     /// Orders awaiting a decision (read only).
     pub pending: Arc<dyn PendingRead>,
+    /// How long decision replies are kept: `[hard_limits] max_approval_ttl_secs`.
+    pub replay_retention_secs: u32,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -371,9 +409,25 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         clock: clock.clone(),
         ttl: chrono::Duration::seconds(i64::from(risk.execution.approval_ttl_secs)),
     });
-    let (mut pipe, paper) =
-        build(&store, risk_toml, config_dir, clock, calendar, quotes, base).await?;
+    let replays = DecisionReplays {
+        store: store.clone(),
+        retention_secs: risk.hard_limits.max_approval_ttl_secs,
+    };
+    let (mut pipe, paper) = build(
+        &store,
+        risk_toml,
+        config_dir,
+        clock.clone(),
+        calendar,
+        quotes,
+        base,
+    )
+    .await?;
     let report = pipe.reload().await.map_err(StartError::Reload)?;
+    // Not fatal: replay stays first-wins and the next stored reply purges again.
+    if let Err(e) = replays.purge(clock.as_ref()).await {
+        tracing::warn!(category = %e, "purge of old decision replies failed at start");
+    }
     let handle = pipe.spawn();
     Ok(Runtime {
         kill_switch: Arc::new(StoreKillSwitch {
@@ -385,30 +439,50 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         paper,
         store,
         pending,
+        replay_retention_secs: replays.retention_secs,
     })
 }
 
-/// RISK-136-4: ledger lines carry no symbol, quantity or product, so the paper position book
-/// cannot be rebuilt from them. Fail closed: any buy or sell line in the current epoch may be an
-/// open lot, so startup refuses to serve until the account is reset (new epoch). An unreadable
-/// or corrupt ledger refuses too.
-async fn ensure_no_open_lots(store: &SqliteStore) -> Result<(), StartError> {
-    let lines = PaperLedgerRepo::current_epoch(store)
-        .await
-        .map_err(|e| StartError::Paper(format!("ledger unreadable: {e}")))?;
-    for l in &lines {
-        match LedgerKind::parse(&l.kind) {
-            Some(LedgerKind::Opening | LedgerKind::Charge) => {}
-            Some(LedgerKind::Buy | LedgerKind::Sell) => {
-                return Err(StartError::Paper(
-                    "open paper lots may exist and cannot be restored from the ledger; reset the paper account"
-                        .into(),
-                ));
-            }
-            None => return Err(StartError::Paper("ledger has an unknown line kind".into())),
-        }
+/// AC-11, AC-24: the open positions of the active session, replayed from every session's lines
+/// with the same session checks as the P&L. Fail closed: a session over the read bound or any
+/// failed check refuses the start; a store read failure stays `StartError::Store`. Only reads.
+async fn restore_book(store: &SqliteStore, today: NaiveDate) -> Result<Restored, StartError> {
+    match store.ledger_all_sessions(RESTORE_READ_BOUND).await? {
+        AllSessions::OverBound { session } => Err(RestoreError::ReadBound { session }.into()),
+        AllSessions::Lines { active, lines } => Ok(restore(&lines, active, today)?),
     }
-    Ok(())
+}
+
+/// AC-119: the net open symbols of the active paper session, for the spec loader. A ledger that
+/// cannot be read, has any session over the read bound (an old closed one is enough; never
+/// narrowed to the active session, RISK-327-2) or that `restore` refuses is `Unreadable`, never
+/// an empty list (no store text is kept); no session yet is an empty list.
+pub async fn held_symbols(store: &SqliteStore) -> HeldSymbols {
+    held_symbols_within(store, RESTORE_READ_BOUND).await
+}
+
+/// [`held_symbols`] with the per-session read bound as a parameter (TS-327-3).
+async fn held_symbols_within(store: &SqliteStore, bound: usize) -> HeldSymbols {
+    let Ok(AllSessions::Lines { active, lines }) = store.ledger_all_sessions(bound).await else {
+        return HeldSymbols::Unreadable;
+    };
+    if active == 0 {
+        return HeldSymbols::Read(Vec::new());
+    }
+    // Only the held symbols are used here; refusing future-dated lines is the restart restore's
+    // job (F10 slice 3a), which has the clock.
+    let Ok(restored) = restore(&lines, active, NaiveDate::MAX) else {
+        return HeldSymbols::Unreadable;
+    };
+    held_of(&restored)
+}
+
+/// AC-63: the held symbols of one restore result, each once (`held` is per symbol and product,
+/// sorted by symbol).
+fn held_of(restored: &Restored) -> HeldSymbols {
+    let mut symbols: Vec<String> = restored.held().iter().map(|h| h.0.clone()).collect();
+    symbols.dedup();
+    HeldSymbols::Read(symbols)
 }
 
 async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
@@ -423,15 +497,6 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    let (specs, warnings) = InstrumentSnapshot::load(store, config_dir, &*clock).await;
-    if !warnings.is_empty() {
-        // Fixed category and a count; the warning texts are not echoed (SEC-152-2).
-        tracing::warn!(
-            category = "instrument_master",
-            count = warnings.len(),
-            "instrument master warnings: symbols without specs are refused"
-        );
-    }
     let account = Arc::new(PaperAccount::new(
         store.clone(),
         charges,
@@ -455,13 +520,29 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
             .await
             .map_err(|e| StartError::Paper(e.to_string()))?;
     }
-    ensure_no_open_lots(store).await?;
+    let today = clock.now_ist().date_naive();
+    let restored = restore_book(store, today).await?;
+    // AC-119, RISK-320-1: held stocks keep a spec, so their exits work after a restart. AC-63:
+    // the symbols come from the restore above (one ledger read), never a second read.
+    let held = held_of(&restored);
+    let (specs, warnings) = InstrumentSnapshot::load_held(store, config_dir, &*clock, held).await;
+    for w in &warnings {
+        // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
+        let f = w.log_fields();
+        tracing::warn!(
+            category = f.category,
+            reason = f.reason,
+            count = f.count,
+            symbols = %f.symbols,
+            "{}",
+            f.message
+        );
+    }
     let cal = Arc::new(calendar.clone());
     let segs = [(Segment::Equity, InstrumentKind::CashNonFno)];
     // RISK-138-5: validate on the latest trading day (today when it is one), so a start on a
     // weekend or holiday still works and the kill-switch route stays reachable. Covered:
     // Equity / CashNonFno only (the segments the paper executor accepts today).
-    let today = clock.now_ist().date_naive();
     let on = if cal
         .is_trading_day(today, Segment::Equity)
         .map_err(|e| StartError::Paper(e.to_string()))?
@@ -482,6 +563,18 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         SimConfig::from_section(ex, PAPER_SIM_SEED),
         square_off,
     ));
+    // Before `reload()` and the bind: the only place positions enter the book.
+    let without_spec =
+        (paper.seed_positions(&restored)).map_err(|e| StartError::Paper(e.to_string()))?;
+    if without_spec > 0 {
+        // A count only, no symbol text. Until 3b (AC-55) only an MIS one alarms, when its
+        // square-off fails: at once if held since an earlier day, from the square-off time if
+        // held since today; a CNC one is silent.
+        tracing::warn!(
+            count = without_spec,
+            "restored paper positions without an instrument spec are kept"
+        );
+    }
     let ports = Ports {
         executor: SharedPaper(paper.clone()),
         pnl: LedgerPnl::new(
@@ -522,6 +615,7 @@ mod tests {
     use bazaar_execution::approval::Outcome;
     use bazaar_execution::audit::chain_hash;
     use bazaar_execution::types::{IntentId, OrderKind, Product};
+    use bazaar_risk::rules::inputs::CostBasis;
     use bazaar_risk::types::Side;
     use chrono::TimeZone;
     use chrono_tz::Asia::Kolkata;
@@ -868,98 +962,164 @@ mod tests {
         }
     }
 
-    /// RISK-136-4: a ledger with fills cannot restore the position book, so startup refuses.
+    /// CR-T11, AC-15: restore takes the active session from the latest event id. P#2 is opened
+    /// under a lower event id than P#1, so `MAX(epoch)` would pick the flat P#2 and refuse
+    /// P#1's open pool as outside the active session; the latest event id restores its 5 INFY.
     #[tokio::test]
-    async fn reopen_refuses_while_the_ledger_may_hold_open_lots() {
+    async fn restore_active_session_is_latest_event_id() {
         use bazaar_core::ports::LedgerEntry;
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("x.db");
         let c = clock();
-        // A flat ledger (opening only) reopens fine.
-        drop(
-            start(&db, RISK, &cfg(), c.clone(), calendar())
-                .await
-                .unwrap(),
-        );
-        drop(
-            start(&db, RISK, &cfg(), c.clone(), calendar())
-                .await
-                .unwrap(),
-        );
         let store = bazaar_cli::compose::open_store(&db).await.unwrap();
-        let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
-        PaperLedgerRepo::append(
-            &store,
-            LedgerEntry {
-                epoch,
-                kind: "buy".into(),
-                amount: Decimal::from(-500),
-                ref_id: Some(9),
-                ts_ist_rfc3339: c.now_ist().to_rfc3339(),
-                fill: Some(bazaar_core::ports::LedgerFill {
-                    symbol: "INFY".into(),
-                    qty: 1,
-                    product: "cnc".into(),
-                }),
-            },
-        )
-        .await
-        .unwrap();
-        drop(store);
-        let e = start(&db, RISK, &cfg(), c, calendar()).await;
-        match e {
-            Err(StartError::Paper(m)) => assert!(m.contains("open paper lots may exist"), "{m}"),
-            other => panic!("expected a refusal, got {other:?}"),
+        let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+            .await
+            .unwrap();
+        let ts = c.now_ist().to_rfc3339();
+        // P#2 (the highest epoch) opened under event id 5, P#1 under id 10.
+        for (session, id) in [(2_i64, 5_i64), (1, 10)] {
+            let draft = AuditDraft {
+                ts_ist_rfc3339: ts.clone(),
+                actor: "a".into(),
+                kind: "paper_reset".into(),
+                payload: format!("{{\"epoch\":{session}}}"),
+            };
+            let row = AuditRepo::append(&store, draft, chain_hash).await.unwrap();
+            sqlx::query(
+                "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
+                 VALUES (?, 'opening', '250000', ?)",
+            )
+            .bind(session)
+            .bind(&ts)
+            .execute(&raw)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO paper_session_events (id, session, event, ts_ist, actor, audit_seq) \
+                 VALUES (?, ?, 'opened', ?, 'a', ?)",
+            )
+            .bind(id)
+            .bind(session)
+            .bind(&ts)
+            .bind(i64::try_from(row.seq).unwrap())
+            .execute(&raw)
+            .await
+            .unwrap();
         }
-    }
-
-    /// RISK-142-7: charge lines alone are fine; an unknown line kind is refused.
-    #[tokio::test]
-    async fn reopen_accepts_charge_lines_and_refuses_an_unknown_kind() {
-        use bazaar_core::ports::LedgerEntry;
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("x.db");
-        let c = clock();
-        drop(
-            start(&db, RISK, &cfg(), c.clone(), calendar())
-                .await
-                .unwrap(),
-        );
-        let store = bazaar_cli::compose::open_store(&db).await.unwrap();
-        let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
-        let add = |kind: &str| LedgerEntry {
-            epoch,
-            kind: kind.into(),
+        let charge = LedgerEntry {
+            epoch: 1,
+            kind: "charge".into(),
             amount: Decimal::from(-1),
-            ref_id: Some(3),
-            ts_ist_rfc3339: c.now_ist().to_rfc3339(),
+            ref_id: Some(9),
+            ts_ist_rfc3339: ts.clone(),
             fill: None,
         };
-        PaperLedgerRepo::append(&store, add("charge"))
+        let (symbol, product) = ("INFY".into(), "cnc".into());
+        let buy = LedgerEntry {
+            kind: "buy".into(),
+            amount: Decimal::from(-500),
+            fill: Some(bazaar_core::ports::LedgerFill {
+                symbol,
+                qty: 5,
+                product,
+            }),
+            ..charge.clone()
+        };
+        PaperLedgerRepo::append_many(&store, vec![charge, buy])
             .await
             .unwrap();
-        assert!(ensure_no_open_lots(&store).await.is_ok());
-        let refused = PaperLedgerRepo::append(&store, add("mystery")).await;
-        let other = bazaar_core::ports::RepoError::Other;
-        assert!(matches!(refused, Err(e) if e == other), "unknown kind");
-        // A row from before that rule (0012) must still stop the start.
-        {
-            use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
-            let options = SqliteConnectOptions::new().filename(&db);
-            let mut conn = options.connect().await.unwrap();
-            sqlx::query("DROP TRIGGER paper_ledger_known_kind")
-                .execute(&mut conn)
+        drop(store);
+        raw.close().await;
+        let rt = start(&db, RISK, &cfg(), c, calendar()).await.unwrap();
+        assert_eq!(rt.paper.position("INFY", Product::Cnc), 5);
+        assert!(rt.paper.has_open_positions());
+    }
+
+    /// AC-119: a readable ledger that `restore` refuses (a sell of shares never bought) gives
+    /// `Unreadable`, never an empty list.
+    #[tokio::test]
+    async fn held_symbols_of_a_ledger_restore_refuses_are_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.db");
+        let c = clock();
+        drop(
+            start(&db, RISK, &cfg(), c.clone(), calendar())
                 .await
-                .unwrap();
-            conn.close().await.unwrap();
+                .unwrap(),
+        );
+        let store = bazaar_cli::compose::open_store(&db).await.unwrap();
+        let epoch = PaperLedgerRepo::current_epoch(&store).await.unwrap()[0].epoch;
+        // The account refuses this line, so it is written past it.
+        let url = format!("sqlite://{}", db.display());
+        let raw = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let sql = "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist, symbol, qty, product) \
+                   VALUES (?, 'sell', '500', ?, 'INFY', 5, 'cnc')";
+        let query = sqlx::query(sql).bind(epoch).bind(c.now_ist().to_rfc3339());
+        query.execute(&raw).await.unwrap();
+        assert_eq!(held_symbols(&store).await, HeldSymbols::Unreadable);
+    }
+
+    /// RISK-327-2, TS-327-3: an old flat session over the read bound makes the held symbols
+    /// `Unreadable` (said at start), never `Read(empty)`, though the active session is flat too.
+    #[tokio::test]
+    async fn over_bound_old_session_gives_unreadable() {
+        use bazaar_core::ports::LedgerEntry;
+        use bazaar_paper::account::{RefuseAll, ResetGuard, ResetReason, ResetRequest, ResetRule};
+        struct AllowAt(u64);
+        impl ResetGuard for AllowAt {
+            fn check(&self) -> impl Future<Output = Result<u64, ResetRule>> + Send {
+                std::future::ready(Ok(self.0))
+            }
         }
-        PaperLedgerRepo::append(&store, add("mystery"))
+        let dir = tempfile::tempdir().unwrap();
+        let store = bazaar_cli::compose::open_store(&dir.path().join("x.db"))
             .await
             .unwrap();
-        match ensure_no_open_lots(&store).await {
-            Err(StartError::Paper(m)) => assert_eq!(m, "ledger has an unknown line kind"),
-            other => panic!("expected a refusal, got {other:?}"),
+        let c: Arc<dyn Clock> = clock();
+        let (charges, _) = cost_adapters(&cfg(), 10, &c);
+        let acct = PaperAccount::new(store.clone(), charges, c.clone(), Decimal::from(1000));
+        let req = |reason| ResetRequest {
+            reason,
+            actor: "test".into(),
+        };
+        assert_eq!(
+            acct.reset(&req(ResetReason::Initial), &RefuseAll).await,
+            Ok(1)
+        );
+        // Session 1: the opening, a buy and its sell, each with a charge (5 lines, flat); then
+        // session 2 (1 line).
+        for (id, kind, amount) in [(9, "buy", -500), (10, "sell", 500)] {
+            let charge = LedgerEntry {
+                epoch: 1,
+                kind: "charge".into(),
+                amount: Decimal::from(-1),
+                ref_id: Some(id),
+                ts_ist_rfc3339: c.now_ist().to_rfc3339(),
+                fill: None,
+            };
+            let fill = bazaar_core::ports::LedgerFill {
+                symbol: "INFY".into(),
+                qty: 5,
+                product: "cnc".into(),
+            };
+            let trade = LedgerEntry {
+                kind: kind.into(),
+                amount: Decimal::from(amount),
+                fill: Some(fill),
+                ..charge.clone()
+            };
+            let pair = PaperLedgerRepo::append_many(&store, vec![charge, trade]);
+            pair.await.unwrap();
         }
+        let owner = req(ResetReason::OwnerRequested);
+        assert_eq!(acct.reset(&owner, &AllowAt(5)).await, Ok(2));
+
+        assert_eq!(held_symbols(&store).await, HeldSymbols::Read(Vec::new()));
+        let held = held_symbols_within(&store, 4).await;
+        assert_eq!(held, HeldSymbols::Unreadable);
+        let (_, w) = InstrumentSnapshot::load_held(&store, &cfg(), &*c, held).await;
+        let unreadable = bazaar_cli::specs::SpecWarning::HeldPositionsUnreadable;
+        assert!(w.contains(&unreadable), "{w:?}");
     }
 
     #[test]
@@ -1061,6 +1221,7 @@ mod tests {
                 profit_factor: Tri::Known(d("2")),
                 expectancy_r: Tri::Known(d("0.3")),
                 walk_forward_pass: Tri::Known(true),
+                cost_basis: Tri::Known(CostBasis::Dated),
             };
             g.data.stock_fno_underlying = Tri::Known(None);
             g.data.events = EventFlags {
@@ -1194,6 +1355,7 @@ mod tests {
             exchange: Exchange::Nfo,
             instrument_type: InstrumentType::Future,
             segment: "NFO-FUT".into(),
+            expiry: chrono::NaiveDate::from_ymd_opt(2031, 1, 29),
             ..master_row()
         };
         let fetched = clock.now_ist().date_naive() - chrono::Duration::days(master_age_days);
@@ -1421,9 +1583,10 @@ mod tests {
         drop(store);
         let rt = e.open().await;
         let out = e.approve(&rt, "TESTEQ").await; // asserts Queued first
+        // AC-97: the stored spec loads marked stale, so an entry is refused naming the master.
         assert_eq!(
             out,
-            Outcome::ExecFailed(ExecError::InvalidInput("unknown instrument"))
+            Outcome::ExecFailed(ExecError::InvalidInput("stale instrument master"))
         );
         assert_eq!(rt.paper.working_count(), 0);
     }
@@ -1503,7 +1666,8 @@ mod tests {
             std::path::PathBuf::new(),
         )
         .with_pipeline(rt.handle.clone(), rt.kill_switch.clone())
-        .with_pending(rt.pending.clone());
+        .with_pending(rt.pending.clone())
+        .with_decision_replays(rt.store.clone(), rt.replay_retention_secs);
         let router = crate::app::build(state);
         let url = security.launch_url(8787, false).unwrap();
         let path = url.strip_prefix(ORIGIN).unwrap().to_owned();
@@ -1953,4 +2117,10 @@ mod tests {
             .unwrap();
         assert_eq!(ap, [("approved".to_owned(), "owner".to_owned())]);
     }
+
+    /// AC-97: a start on a stale master, through the wired server.
+    mod stale_master;
+
+    /// RISK-320-3: `Fresh` lasts one IST date without a restart.
+    mod rollover;
 }

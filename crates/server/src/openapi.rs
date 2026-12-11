@@ -6,7 +6,8 @@ use utoipa_axum::router::OpenApiRouter;
 use crate::{
     dto::{
         AlarmDto, ApprovalDto, ApprovalListDto, DecisionDto, DecisionOutcomeDto,
-        DecisionRequestDto, EngageRequestDto, KillSwitchDto, OutcomeKind, ReleaseRequestDto,
+        DecisionRequestDto, EngageRequestDto, KillSwitchDto, KiteLoginUrlDto, KiteStatusDto,
+        KiteStatusReason, OutcomeKind, ReleaseRequestDto,
     },
     error::{FieldError, Problem},
     routes,
@@ -28,7 +29,10 @@ use crate::{
         OutcomeKind,
         KillSwitchDto,
         EngageRequestDto,
-        ReleaseRequestDto
+        ReleaseRequestDto,
+        KiteLoginUrlDto,
+        KiteStatusDto,
+        KiteStatusReason
     ))
 )]
 struct ApiDoc;
@@ -102,6 +106,8 @@ mod tests {
                 "/api/v1/killswitch",
                 "/api/v1/killswitch/engage",
                 "/api/v1/killswitch/release",
+                "/api/v1/kite/login-url",
+                "/api/v1/kite/status",
                 "/api/v1/status"
             ]
         );

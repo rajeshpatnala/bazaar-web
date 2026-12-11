@@ -10,6 +10,7 @@ use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeState};
 use bazaar_risk::config::EffectiveLimits;
+use bazaar_risk::rules::inputs::CostBasis;
 use bazaar_strategies::{
     ExitAction, ExitPlan, OpenPosition, PortfolioView, Strategy, StrategyContext, StrategyMeta,
 };
@@ -121,6 +122,7 @@ fn good_evidence() -> EvidenceInputs {
         profit_factor: Tri::Known(d("3")),
         expectancy_r: Tri::Known(d("1")),
         walk_forward_pass: Tri::Known(true),
+        cost_basis: Tri::Known(CostBasis::Dated),
     }
 }
 
@@ -292,7 +294,16 @@ fn the_selection_only_sentinel_evidence_passes_g01_and_every_other_rule_still_ap
     use crate::walkforward::{Window, window_env};
     let r = rig(&[FLAT, FLAT, FLAT, FLAT, FLAT, FLAT]);
     let spec = r.spec();
-    let sel = |events| window_env(Window::InSample, None, "IT".into(), events).unwrap();
+    let sel = |events| {
+        window_env(
+            Window::InSample,
+            None,
+            CostBasis::Dated,
+            "IT".into(),
+            events,
+        )
+        .unwrap()
+    };
     // The sentinel maxima clear G01 in the real gate: the trade goes through.
     let (out, p) = go(&r, &spec, &[1], sel(&quiet));
     assert_eq!((p.approved(), out.trades.len()), (1, 1));
@@ -555,4 +566,54 @@ fn a_reused_policy_starts_over_when_the_ledger_is_shorter() {
     assert_eq!(p.closed.len(), 0);
     assert_eq!(p.approved(), 0);
     assert_eq!(p.rejections(), &[]);
+}
+
+// F9E s17a2 AC-77: approximate costs need a paper gate config, and the refusal says so.
+#[test]
+fn approximate_costs_need_a_paper_gate_config_and_say_so() {
+    use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
+    let text = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
+    let shipped = "execution_mode = \"paper\"";
+    assert!(
+        text.contains(shipped),
+        "the mode replacement below would be a no-op"
+    );
+    for (name, mode) in [("paper", Paper), ("semi_auto", SemiAuto), ("auto", Auto)] {
+        let mut r = rig(&[FLAT; 6]);
+        let new = format!("execution_mode = \"{name}\"");
+        r.gate = GateConfig::from_toml_str(&text.replace(shipped, &new)).unwrap();
+        assert_eq!(r.gate.mode(), mode);
+        // The run's limits are this config's own, so the limits check cannot be what refuses.
+        r.limits = r.gate.effective(&Baseline::none());
+        let spec = r.spec();
+        let with_basis = |basis| {
+            let mut evidence = good_evidence();
+            evidence.cost_basis = basis;
+            GatePolicy::new(&spec, &r.gate, env(evidence, &quiet))
+        };
+
+        let approximate = with_basis(Tri::Known(CostBasis::Approximate));
+        if mode == Paper {
+            assert!(approximate.is_ok(), "{approximate:?}");
+            let mut evidence = good_evidence();
+            evidence.cost_basis = Tri::Known(CostBasis::Approximate);
+            let (out, p) = go(&r, &spec, &[1], env(evidence, &quiet));
+            assert_eq!(
+                (p.approved(), out.trades.len()),
+                (1, 1),
+                "{:?}",
+                p.rejections()
+            );
+        } else {
+            let why = format!(
+                "approximate costs count for paper only: the gate config's mode is {mode:?}"
+            );
+            assert_eq!(approximate.unwrap_err(), BacktestError::Invalid(why));
+        }
+        // Only approximate costs are refused here; the other bases are left to G01.
+        for basis in [Tri::Known(CostBasis::Dated), Tri::Unknown] {
+            let got = with_basis(basis);
+            assert!(got.is_ok(), "{mode:?} {basis:?}: {got:?}");
+        }
+    }
 }

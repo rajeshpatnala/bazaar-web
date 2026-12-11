@@ -148,7 +148,7 @@ pub struct BacktestRunInput {
     pub universe: String,
     /// Charge-rate basis.
     pub cost_basis: CostBasis,
-    /// Lot/tick basis.
+    /// Lot/tick basis. An `Approximate` basis is paper-only in G01 (rule enforced in 17a/17b).
     pub instrument_basis: InstrumentBasis,
     /// SHA-256 of `charges.toml`.
     pub charges_config_sha256: String,
@@ -301,6 +301,12 @@ impl BacktestRunRecord {
             return Err(RunRecordError::new(
                 "verdict",
                 "a plain run is never assessed",
+            ));
+        }
+        if input.kind == RunKind::WalkForward && input.verdict == Verdict::NotAssessed {
+            return Err(RunRecordError::new(
+                "verdict",
+                "a walk-forward run is always Pass or Fail",
             ));
         }
         for f in &input.folds {

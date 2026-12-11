@@ -1,15 +1,24 @@
-//! The HTTP base: allowlisted HTTPS `GET` only, no redirects, no proxy, a timeout on every call
-//! and a cap on every body. Limits and hosts come from `data.toml [kite]`. Every attempt waits
-//! for a rate slot from the shared limiter; a failed `GET` is retried only as `retry_decision`
-//! allows, at most `max_retries` times (the reqwest-level retry stays off).
+//! The HTTP base: allowlisted HTTPS `GET` and two fixed `POST`s (login, and the order-margins
+//! calculation; neither places an order) only, no redirects, no proxy, a timeout on every call
+//! and a cap on every body. Limits and hosts come from `data.toml [kite]`. Every attempt waits for a rate slot from the shared limiter; a failed
+//! `GET` is retried only as `retry_decision` allows, at most `max_retries` times (the
+//! reqwest-level retry stays off). A retry refused by a full queue returns the error of the
+//! attempt before it, so `Busy` means nothing was sent.
+//!
+//! Worst case for one call: `max_retries + 1` attempts, each a queue wait (up to
+//! `max_queued_requests / default_per_sec` seconds, about 6 s as shipped; historical calls use
+//! `historical_per_sec`, about 21 s) plus `request_timeout_secs`, and between attempts a backoff
+//! of up to `retry_max_ms`. As shipped that is about 130 s, or 190 s for a historical call.
+//! Quote reads have their own lane, and `KiteQuotes` cuts each one off after
+//! `request_timeout_secs`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bazaar_core::config::KiteSection;
 use bazaar_core::secret::Secret;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER};
-use reqwest::{Method, Url, redirect, retry};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::{Method, RequestBuilder, Url, redirect, retry};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -28,7 +37,7 @@ pub struct KiteCredentials<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Scheme {
+pub(super) enum Scheme {
     Https,
     /// Plain HTTP to a mock server on 127.0.0.1; does not exist outside this crate's tests.
     #[cfg(test)]
@@ -67,7 +76,7 @@ impl KiteClient {
         Self::build(config, Scheme::Https)
     }
 
-    fn build(config: &KiteSection, scheme: Scheme) -> Result<Self, KiteError> {
+    pub(super) fn build(config: &KiteSection, scheme: Scheme) -> Result<Self, KiteError> {
         if config.connect_timeout_secs == 0 || config.request_timeout_secs == 0 {
             return Err(KiteError::Config("timeouts must be above zero"));
         }
@@ -104,6 +113,7 @@ impl KiteClient {
             limiter: Limiter::new(
                 config.historical_per_sec,
                 config.default_per_sec,
+                config.quote_per_sec,
                 config.max_queued_requests,
             )?,
         };
@@ -162,25 +172,85 @@ impl KiteClient {
         credentials: KiteCredentials<'_>,
     ) -> Result<Vec<u8>, KiteError> {
         let url = self.url(path, query)?;
-        let auth = authorization(credentials)?;
-        let bucket = Bucket::for_path(path);
-        let method = Method::GET;
+        let request = self
+            .http
+            .get(url)
+            .header(AUTHORIZATION, authorization(credentials)?);
+        self.send(Bucket::for_path(path), &Method::GET, request)
+            .await
+    }
+
+    /// A fixed write: trade a login's `request_token` for an access token. The path is fixed
+    /// here, there is no `Authorization` header, and `retry_decision` never repeats a `POST`.
+    pub(super) async fn post_session_token<T: DeserializeOwned>(
+        &self,
+        form: &[(&str, &str)],
+    ) -> Result<T, KiteError> {
+        let path = "/session/token";
+        let url = self.url(path, &[])?;
+        // `Url` does the form encoding; the encoded text goes in the body, never in the URL.
+        let mut encoder = url.clone();
+        encoder.query_pairs_mut().extend_pairs(form);
+        let method = Method::POST;
+        let request = self
+            .http
+            .request(method.clone(), url)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(encoder.query().unwrap_or_default().to_owned());
+        let body = self.send(Bucket::for_path(path), &method, request).await?;
+        unwrap_envelope(&body)
+    }
+
+    /// The other fixed `POST`: the margin these orders would need. A calculation only, nothing
+    /// is ordered. Never repeated, since `retry_decision` retries no `POST`.
+    pub(super) async fn post_order_margins<T: DeserializeOwned>(
+        &self,
+        orders: &serde_json::Value,
+        credentials: KiteCredentials<'_>,
+    ) -> Result<T, KiteError> {
+        let path = "/margins/orders";
+        let url = self.url(path, &[])?;
+        let method = Method::POST;
+        let request = self
+            .http
+            .request(method.clone(), url)
+            .header(AUTHORIZATION, authorization(credentials)?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(orders.to_string());
+        let body = self.send(Bucket::for_path(path), &method, request).await?;
+        unwrap_envelope(&body)
+    }
+
+    /// Send with rate limiting, retrying only as `retry_decision` allows.
+    async fn send(
+        &self,
+        bucket: Bucket,
+        method: &Method,
+        request: RequestBuilder,
+    ) -> Result<Vec<u8>, KiteError> {
         let mut retry = 0_u32;
+        // The error of the attempt before this one; `None` until something has been sent.
+        let mut sent_error = None;
         loop {
             // Every attempt waits for a rate slot; a full queue is refused here, nothing is
             // sent, and a refusal is never retried.
             if let Err(busy) = self.limiter.acquire(bucket).await {
+                // After a send, what went wrong upstream is the answer, not our full queue.
+                let error = sent_error.unwrap_or(busy);
                 tracing::warn!(
                     endpoint = bucket.label(),
                     attempt = retry + 1,
-                    category = category(&busy),
+                    category = category(&error),
                     "kite call refused"
                 );
-                return Err(busy);
+                return Err(error);
             }
-            let (result, retry_after) = self.send_once(&method, &url, &auth).await;
+            let attempt = request
+                .try_clone()
+                .ok_or(KiteError::InvalidRequest("request cannot be repeated"))?;
+            let (result, retry_after) = self.send_once(attempt).await;
             let Err(error) = result else { return result };
-            if !retry_decision(&method, &error) {
+            if !retry_decision(method, &error) {
                 return Err(error);
             }
             let Some(wait) = self.backoff.wait(retry, retry_after) else {
@@ -194,6 +264,7 @@ impl KiteClient {
                 "kite call will be retried"
             );
             tokio::time::sleep(wait).await;
+            sent_error = Some(error);
             retry += 1;
         }
     }
@@ -201,17 +272,9 @@ impl KiteClient {
     /// One attempt; also the `Retry-After` the server sent, in whole seconds.
     async fn send_once(
         &self,
-        method: &Method,
-        url: &Url,
-        auth: &HeaderValue,
+        request: RequestBuilder,
     ) -> (Result<Vec<u8>, KiteError>, Option<Duration>) {
-        let sent = self
-            .http
-            .request(method.clone(), url.clone())
-            .header(AUTHORIZATION, auth.clone())
-            .send()
-            .await;
-        let response = match sent {
+        let response = match request.send().await {
             Ok(response) => response,
             Err(e) => return (Err(transport_error(&e)), None),
         };
@@ -239,15 +302,7 @@ impl KiteClient {
         query: &[(&str, &str)],
         credentials: KiteCredentials<'_>,
     ) -> Result<T, KiteError> {
-        let body = self.get_bytes(path, query, credentials).await?;
-        let head: Head = decode(&body)?;
-        if head.status.as_deref() != Some("success") {
-            return Err(KiteError::Rejected {
-                status: 200,
-                kind: ApiErrorType::from_wire(head.error_type.as_deref()),
-            });
-        }
-        decode::<Envelope<T>>(&body).map(|e| e.data)
+        unwrap_envelope(&self.get_bytes(path, query, credentials).await?)
     }
 
     /// Read at most `max_bytes`, whether or not the server declares a length.
@@ -293,6 +348,18 @@ fn transport_error(error: &reqwest::Error) -> KiteError {
     }
 }
 
+/// The `data` of a 200 whose envelope says success.
+fn unwrap_envelope<T: DeserializeOwned>(body: &[u8]) -> Result<T, KiteError> {
+    let head: Head = decode(body)?;
+    if head.status.as_deref() != Some("success") {
+        return Err(KiteError::Rejected {
+            status: 200,
+            kind: ApiErrorType::from_wire(head.error_type.as_deref()),
+        });
+    }
+    decode::<Envelope<T>>(body).map(|e| e.data)
+}
+
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, KiteError> {
     serde_json::from_slice(body).map_err(|e| KiteError::Decode {
         line: e.line(),
@@ -301,9 +368,5 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, KiteError> {
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::cloned_ref_to_slice_refs
-)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

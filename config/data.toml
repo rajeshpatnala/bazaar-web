@@ -11,13 +11,17 @@
 # (source/verified_on "owner confirmed 2026-11-22"; see `source`). The file-level `verified_on` is NOT
 # bumped: nse.*, staleness and history are still unverified, and the `unverified` list is the only
 # authority on what is confirmed. nsearchives.nseindia.com, staleness and
-# history still await confirmation.
+# history still await confirmation, as does kite.historical_adjusted (added 2026-12-11, O13).
+# kite.quote_per_sec (added 2026-12-11, after that confirmation) is from memory of the Kite Connect
+# rate limits (https://kite.trade/docs/connect/v3/exceptions/) and stays unverified until the owner
+# confirms it (O13), before first real use.
 schema_version = 1
 verified_on = "2026-11-21"
-source = "kite.*: owner confirmed 2026-11-22; nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
+source = "kite.*: owner confirmed 2026-11-22 (not kite.historical_adjusted, added later, see unverified, nor kite.quote_per_sec, from memory); nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
 unverified = [
+  "kite.historical_adjusted",
   "nse.allowed_hosts", "nse.bhavcopy_url_template", "nse.banlist_url_template",
-  "nse.max_download_bytes", "staleness", "history",
+  "nse.max_download_bytes", "staleness", "history", "kite.quote_per_sec",
 ]
 
 [kite]
@@ -30,12 +34,17 @@ request_timeout_secs = 20
 max_response_bytes = 16777216
 historical_per_sec = 3
 default_per_sec = 10
+# /quote, /quote/ohlc and /quote/ltp, in their own queue; at most default_per_sec.
+quote_per_sec = 1
 max_quote_batch = 500
 # These are engineering defaults, not Kite facts (so not in `unverified`): a failed GET is retried
 # max_retries times, waiting retry_base_ms doubling up to retry_max_ms; at most
-# Worst case for one call: (max_retries + 1) x request_timeout_secs + max_retries x retry_max_ms,
-# plus any wait for a rate slot on each attempt (3 retries: about 4 x 20 s + 3 x 8 s = 104 s).
 # max_queued_requests callers may wait for a rate slot, one more is refused at once.
+# Worst case for one call: (max_retries + 1) x (queue wait + request_timeout_secs)
+# + max_retries x retry_max_ms, where each attempt's queue wait is up to
+# max_queued_requests / default_per_sec seconds (64 / 10, about 6 s; historical calls
+# max_queued_requests / historical_per_sec = 64 / 3, about 21 s). With the values below:
+# 4 x (6 s + 20 s) + 3 x 8 s = about 130 s; historical 4 x (21 s + 20 s) + 24 s = about 190 s.
 max_retries = 3
 retry_base_ms = 500
 retry_max_ms = 8000
@@ -43,6 +52,10 @@ max_queued_requests = 64
 # The access token expires at about 06:00 IST on the next day.
 token_expiry_hour_ist = 6
 token_expiry_minute_ist = 0
+# Kite's historical candles come adjusted for splits and bonuses; every stored bar is flagged with
+# this. source: Kite Connect v3 historical data docs (added after the owner's kite.* check).
+# verified_on: not yet; the day written is 2026-12-11 and it stays in `unverified` until O13.
+historical_adjusted = true
 
 # Largest span (days) one historical call may cover.
 [kite.span_days]

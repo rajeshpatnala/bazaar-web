@@ -85,7 +85,9 @@ Every checklist item is marked pass, fail or not applicable. Every blocker cites
 - **Tests first (when the manager asks you to build and sign a slice's tests):** read the slice with `just plan <id>
   --slice <n>` and the shared list (`.agents/handoffs/<plan>-s<n>-tests.md`); write your must-test lines and comments
   with `just test-list add <id> --slice <n> --as <you> --section list|discussion|answer "<text>"` (never by hand);
-  a refusal test must assert WHICH rule refused. When the list and the tester's tests cover your area, `just test-list
+  a refusal test must assert WHICH rule refused. Before you sign: every rule that says all, only, never or until has
+  a case that fails if the code gets it half right (e.g. two items where one is not enough).
+  When the list and the tester's tests cover your area, `just test-list
   sign <id> --slice <n> --as <you>`. Answer the developer's questions there the same way. At the code review, judge
   pass/fail against the agreed tests and the plan; don't re-review the agreed tests unless the developer changed them.
 

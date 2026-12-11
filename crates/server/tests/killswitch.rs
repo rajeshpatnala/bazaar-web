@@ -4,7 +4,13 @@
 
 mod common;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+};
 
 use axum::{
     body::Body,
@@ -13,18 +19,20 @@ use axum::{
 use bazaar_cli::compose::{Ports, UnknownCost, build_pipeline, open_store};
 use bazaar_core::{
     calendar::MarketCalendar,
+    clock::Clock,
     config::{CalendarConfig, load},
     ports::KillSwitchRepo,
     testutil::FakeClock,
 };
-use bazaar_execution::fills::RecordingExecutor;
+use bazaar_execution::{fills::RecordingExecutor, pipeline::PipelineHandle};
 use bazaar_server::{
     runtime::{LedgerPnl, NoBaseline, ProdBase, UnavailableQuotes},
     security::SESSION_ACTOR,
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
 use bazaar_store::SqliteStore;
-use chrono::TimeZone;
+use chrono::{DateTime, TimeZone};
+use chrono_tz::Tz;
 use common::{HOST, ORIGIN, TestApp, body_json};
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
@@ -83,11 +91,47 @@ async fn login(app: &TestApp) -> (String, String) {
     (cookie, csrf)
 }
 
+/// A read port during which a new engage lands: it answers with the state from before it.
+struct EngagesOnRead(PipelineHandle);
+impl KillSwitchRead for EngagesOnRead {
+    fn read(&self) -> ReadFuture<'_> {
+        Box::pin(async move {
+            self.0
+                .set_kill_switch(true, "breaker", "mid-read")
+                .await
+                .unwrap();
+            KillSwitchReading {
+                engaged: false,
+                reason: None,
+                readable: true,
+                latched: false,
+            }
+        })
+    }
+}
+
 /// Real pipeline over a temp store; `fixed` replaces the read port (else it reads the store).
 async fn rig_with(fixed: Option<KillSwitchReading>) -> Rig {
+    rig_port(|store, _| match fixed {
+        Some(f) => Arc::new(Fixed(f)),
+        None => Arc::new(StoreRead(store)),
+    })
+    .await
+}
+
+async fn rig_port(
+    port: impl FnOnce(SqliteStore, PipelineHandle) -> Arc<dyn KillSwitchRead>,
+) -> Rig {
+    rig_clock(|clock| Arc::new(clock), port).await
+}
+
+async fn rig_clock(
+    clock: impl FnOnce(FakeClock) -> Arc<dyn Clock>,
+    port: impl FnOnce(SqliteStore, PipelineHandle) -> Arc<dyn KillSwitchRead>,
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
-    let clock = Arc::new(FakeClock::at(
+    let clock = clock(FakeClock::at(
         chrono_tz::Asia::Kolkata
             .with_ymd_and_hms(2026, 11, 19, 11, 0, 0)
             .unwrap(),
@@ -106,10 +150,7 @@ async fn rig_with(fixed: Option<KillSwitchReading>) -> Rig {
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
-    let port: Arc<dyn KillSwitchRead> = match fixed {
-        Some(f) => Arc::new(Fixed(f)),
-        None => Arc::new(StoreRead(store)),
-    };
+    let port = port(store, handle.clone());
     let app = TestApp::with_state(false, |s| s.with_pipeline(handle, port));
     let (cookie, csrf) = login(&app).await;
     Rig {
@@ -159,6 +200,13 @@ impl Rig {
         r.0
     }
 
+    /// The release body the UI sends: the phrase and the `engage_count` of the latest read.
+    async fn release(&self, phrase: &str) -> Response<Body> {
+        let count = self.get().await["engage_count"].clone();
+        let body = serde_json::json!({ "phrase": phrase, "engage_count": count });
+        self.post(RELEASE, &body.to_string()).await
+    }
+
     async fn state_rows(&self) -> i64 {
         self.count("SELECT COUNT(*) FROM kill_switch_events").await
     }
@@ -203,9 +251,7 @@ async fn engage_then_release_writes_one_state_and_one_audit_row_each() {
         .await;
     assert_eq!(by_session, 1, "actor comes from the session");
 
-    let res = r
-        .post(RELEASE, &format!(r#"{{"phrase":"{PHRASE}"}}"#))
-        .await;
+    let res = r.release(PHRASE).await;
     assert_eq!(res.status(), 200);
     assert_eq!(body_json(res).await["engaged"], false);
     assert_eq!((r.state_rows().await, r.audit_rows().await), (2, 2));
@@ -224,9 +270,7 @@ async fn wrong_empty_or_short_phrase_is_403_naming_the_rule_and_writes_nothing()
     let r = rig().await;
     r.post(ENGAGE, r#"{"reason":"x"}"#).await;
     for phrase in ["", "RELEASE", "release kill switch", "RELEASE KILL SWITCH "] {
-        let res = r
-            .post(RELEASE, &format!(r#"{{"phrase":"{phrase}"}}"#))
-            .await;
+        let res = r.release(phrase).await;
         assert_eq!(res.status(), 403, "{phrase:?}");
         assert_eq!(body_json(res).await["code"], "release_phrase_mismatch");
     }
@@ -240,7 +284,10 @@ async fn body_actor_and_unknown_fields_are_rejected_and_nothing_written() {
     let res = r.post(ENGAGE, r#"{"reason":"x","actor":"mallory"}"#).await;
     assert_eq!(res.status(), 422);
     let res = r
-        .post(RELEASE, &format!(r#"{{"phrase":"{PHRASE}","actor":"m"}}"#))
+        .post(
+            RELEASE,
+            &format!(r#"{{"phrase":"{PHRASE}","engage_count":"x","actor":"m"}}"#),
+        )
         .await;
     assert_eq!(res.status(), 422);
     assert_eq!((r.state_rows().await, r.audit_rows().await), (0, 0));
@@ -253,7 +300,7 @@ async fn over_500_bytes_is_422_and_nothing_is_written() {
     let res = r.post(ENGAGE, &format!(r#"{{"reason":"{long}"}}"#)).await;
     assert_eq!(res.status(), 422);
     assert_eq!(body_json(res).await["code"], "validation_error");
-    let res = r.post(RELEASE, &format!(r#"{{"phrase":"{long}"}}"#)).await;
+    let res = r.release(&long).await;
     assert_eq!(res.status(), 422);
     assert_eq!((r.state_rows().await, r.audit_rows().await), (0, 0));
     // exactly 500 bytes is accepted
@@ -298,9 +345,7 @@ async fn blank_reason_is_stored_as_unspecified() {
 #[tokio::test]
 async fn release_when_not_engaged_is_200_and_writes_nothing() {
     let r = rig().await;
-    let res = r
-        .post(RELEASE, &format!(r#"{{"phrase":"{PHRASE}"}}"#))
-        .await;
+    let res = r.release(PHRASE).await;
     assert_eq!(res.status(), 200);
     assert_eq!(body_json(res).await["engaged"], false);
     assert_eq!((r.state_rows().await, r.audit_rows().await), (0, 0));
@@ -310,12 +355,10 @@ async fn release_when_not_engaged_is_200_and_writes_nothing() {
 async fn correct_phrase_after_a_refused_attempt_releases() {
     let r = rig().await;
     r.post(ENGAGE, r#"{"reason":"x"}"#).await;
-    let bad = r.post(RELEASE, r#"{"phrase":"nope"}"#).await;
+    let bad = r.release("nope").await;
     assert_eq!(bad.status(), 403);
     assert_eq!(r.get().await["engaged"], true);
-    let ok = r
-        .post(RELEASE, &format!(r#"{{"phrase":"{PHRASE}"}}"#))
-        .await;
+    let ok = r.release(PHRASE).await;
     assert_eq!(ok.status(), 200);
     assert_eq!(body_json(ok).await["engaged"], false);
     assert_eq!((r.state_rows().await, r.audit_rows().await), (2, 2));
@@ -326,9 +369,7 @@ async fn failed_release_audit_write_is_503_and_stays_engaged() {
     let r = rig().await;
     r.post(ENGAGE, r#"{"reason":"x"}"#).await;
     r.exec("DROP TABLE audit_log").await;
-    let res = r
-        .post(RELEASE, &format!(r#"{{"phrase":"{PHRASE}"}}"#))
-        .await;
+    let res = r.release(PHRASE).await;
     assert_eq!(res.status(), 503);
     assert_eq!(body_json(res).await["code"], "storage_unavailable");
     assert_eq!(r.state_rows().await, 1);
@@ -369,7 +410,7 @@ async fn unwired_is_503_pipeline_closed_on_all_routes() {
     assert_eq!(body_json(g).await["code"], "pipeline_closed");
     for (p, b) in [
         (ENGAGE, r#"{"reason":"x"}"#),
-        (RELEASE, r#"{"phrase":"abc"}"#),
+        (RELEASE, r#"{"phrase":"abc","engage_count":"x"}"#),
     ] {
         let res = post(&app, &cookie, &csrf, p, b).await;
         assert_eq!(res.status(), 503, "{p}");
@@ -381,7 +422,9 @@ async fn unwired_is_503_pipeline_closed_on_all_routes() {
 async fn no_session_or_no_csrf_is_rejected_on_both_writes_and_changes_nothing() {
     let r = rig().await;
     r.post(ENGAGE, r#"{"reason":"x"}"#).await;
-    let body_release = format!(r#"{{"phrase":"{PHRASE}"}}"#);
+    // The current count, so a guard that let the request through would really release.
+    let count = r.get().await["engage_count"].clone();
+    let body_release = serde_json::json!({ "phrase": PHRASE, "engage_count": count }).to_string();
     for (path, body) in [
         (ENGAGE, r#"{"reason":"y"}"#),
         (RELEASE, body_release.as_str()),
@@ -413,10 +456,27 @@ async fn no_session_or_no_csrf_is_rejected_on_both_writes_and_changes_nothing() 
     assert_eq!(r.get().await["engaged"], true);
 }
 
+/// AC-431: GET reads `engage_count` before the stored state, so an engage landing in between
+/// leaves the answer with the older count (which `release_if` refuses), never the newer one.
+#[tokio::test]
+async fn get_reads_engage_count_before_the_state() {
+    let mut handle = None;
+    let r = rig_port(|_, h| {
+        handle = Some(h.clone());
+        Arc::new(EngagesOnRead(h))
+    })
+    .await;
+    let handle = handle.unwrap();
+    let before = handle.engage_count();
+    let body = r.get().await;
+    assert_ne!(handle.engage_count(), before, "no engage landed");
+    assert_eq!(body["engage_count"], before.as_str());
+}
+
 /// Source scan: fragile by nature (a renamed helper evades it). The real guard is the type-level
 /// boundary: `AppState` holds no repo, only the `PipelineHandle` and a read-only port.
 #[test]
-fn routes_use_the_pipeline_handle_not_the_repo_and_escape_the_reason() {
+fn routes_use_the_pipeline_handle_not_the_repo_and_never_log_the_reason() {
     let src = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src/routes/killswitch.rs"
@@ -425,5 +485,47 @@ fn routes_use_the_pipeline_handle_not_the_repo_and_escape_the_reason() {
     let prod = src.split("#[cfg(test)]").next().unwrap();
     assert!(prod.contains("set_kill_switch("));
     assert!(!prod.contains("KillSwitchRepo") && !prod.contains("bazaar_store"));
-    assert!(prod.contains("escape_control(&body.reason)"));
+    // SEC-208-1 (slice 43a): the reason value is no longer logged, so it is not escaped for a log.
+    assert!(!prod.contains("escape_control(&body.reason)"));
+}
+
+/// A clock that kills whoever reads it once armed: the pipeline task dies holding the command.
+struct DiesOnRead(FakeClock, Arc<AtomicBool>);
+impl Clock for DiesOnRead {
+    fn now_ist(&self) -> DateTime<Tz> {
+        assert!(!self.1.load(SeqCst), "armed: the pipeline task dies here");
+        self.0.now_ist()
+    }
+}
+
+/// AC-436: the pipeline took the engage or release and died, so the effect is unknown.
+#[tokio::test]
+async fn kill_switch_reply_lost_is_unknown_not_nothing_done() {
+    for path in [ENGAGE, RELEASE] {
+        let armed = Arc::new(AtomicBool::new(false));
+        let flag = armed.clone();
+        let r = rig_clock(
+            |clock| Arc::new(DiesOnRead(clock, flag)),
+            |store, _| Arc::new(StoreRead(store)),
+        )
+        .await;
+        let body = if path == ENGAGE {
+            r#"{"reason":"x"}"#.to_owned()
+        } else {
+            assert_eq!(r.post(ENGAGE, r#"{"reason":"x"}"#).await.status(), 200);
+            let count = r.get().await["engage_count"].clone();
+            serde_json::json!({ "phrase": PHRASE, "engage_count": count }).to_string()
+        };
+        armed.store(true, SeqCst);
+        let res = r.post(path, &body).await;
+        assert_eq!(res.status(), 500, "{path}");
+        let v = body_json(res).await;
+        assert_eq!(v["type"], "urn:bazaar:problem:internal", "{path}: {v}");
+        assert!(!v.to_string().contains("Nothing was done"), "{path}: {v}");
+        assert!(!v.to_string().contains(PHRASE), "{path}: {v}");
+        // The next request is never taken, so it can still say that nothing was done.
+        let next = r.post(path, &body).await;
+        assert_eq!(next.status(), 503, "{path}");
+        assert_eq!(body_json(next).await["code"], "pipeline_stopped", "{path}");
+    }
 }

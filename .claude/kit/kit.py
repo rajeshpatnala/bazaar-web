@@ -1049,34 +1049,90 @@ def generated_globs() -> list:
     return GENERATED_DEFAULT + stack().get("generated_globs", [])
 
 
+TESTS_RS_GLOBS = ["**/tests.rs", "tests.rs"]  # Rust `#[cfg(test)] mod tests;` files
 TEST_GLOBS_DEFAULT = ["**/tests/**", "**/test/**", "**/__tests__/**", "**/*_test.*", "**/*.test.*", "**/*.spec.*",
-                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**"]
+                      "**/test_*.py", "**/*_spec.rb", "**/testdata/**", "**/fixtures/**"] + TESTS_RS_GLOBS
 
 
 def test_globs_all() -> list:
     return TEST_GLOBS_DEFAULT + (stack().get("test_check", {}) or {}).get("test_globs", [])
 
 
-def size_split(stats: list) -> tuple:
+def size_split(stats: list, ref: str = None) -> tuple:
     """(counted lines, generated lines, generated paths, docs lines). Counted = what a reviewer actually reads:
     production lines in full, test lines at half; generated files and docs-only files not at all."""
     gen = generated_globs()
     g = [(a + d, p) for a, d, p in stats if matches(p, gen)]
     docs = [(a + d, p) for a, d, p in stats if not matches(p, gen) and matches(p, LIGHT_GLOBS) and not never_light(p)]
-    tests = sum(a + d for a, d, p in stats if not matches(p, gen) and matches(p, test_globs_all()))
+    tests = sum(a + d for a, d, p in stats if not matches(p, gen) and matches(p, test_globs_all()) and _tests_rs_has_tests(p, ref))
     total = sum(a + d for a, d, _ in stats)
     counted = total - sum(n for n, _ in g) - sum(n for n, _ in docs) - tests + tests // 2
     return counted, sum(n for n, _ in g), [p for _, p in g], sum(n for n, _ in docs)
 
 
-def slice_cap(paths=(), live: bool = False) -> tuple:
+def _tests_rs_has_tests(path: str, ref: str = None) -> bool:
+    """A tests.rs counts as a test only if it holds a #[test] or #[tokio::test] (SEC-282-1). The file is read at `ref`
+    (the branch head being measured, `git show ref:path`); no ref or unreadable = not a test."""
+    if not matches(path, TESTS_RS_GLOBS):
+        return True
+    if not ref:
+        return False
+    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        return False
+    text = r.stdout
+    return "#[test]" in text or "#[tokio::test" in text
+
+
+# Extra lines a 300-capped (money/live) change may grow by in a review fix round (owner, 2026-12-10).
+RISKY_FIX_BUFFER_LINES = 75
+ASKS_FOR_FIX = ("REQUEST CHANGES", "CHANGES REQUESTED", "BLOCK", "FAIL")
+
+
+def risky_fix_buffer() -> int:
+    v = (team_setting("risky_slice_fix_buffer_lines", "") or "").replace(",", "").strip()
+    return int(v) if v.isdigit() else RISKY_FIX_BUFFER_LINES
+
+
+def has_had_review(feature: str, head: str) -> bool:
+    """A reviewer's report that asked for a fix, saved by the kit, on a commit of this branch's own work, exists for
+    this branch or its open PR. A rewritten history closes the buffer again (the safe way to be wrong)."""
+    if not (feature and head):
+        return False
+    base = base_ref()
+
+    def asked_for_a_fix(f: pathlib.Path) -> bool:
+        text = f.read_text(errors="replace")
+        commit = file_commit(text)
+        # an unknown commit is nobody's ancestor; one already in the base was read on earlier work
+        if not commit or not is_ancestor(commit, head) or is_ancestor(commit, base):
+            return False
+        verdict, rows = findings_text(text)  # a finding row still counts once it is marked fixed
+        return verdict in ASKS_FOR_FIX or any(re.search(r"\d", r.get("id", "")) for r in rows)
+
+    def reviewed(ref: str) -> bool:
+        return any(f.name != APPROVAL_FILE and asked_for_a_fix(f) and kit_written(f)
+                   for f in review_dir(feature, ref).glob("*.md"))
+
+    if reviewed(review_ref(branch=head)):
+        return True
+    number = open_pr_lookup(head)[1]
+    return bool(number) and reviewed(review_ref(pr=str(number)))
+
+
+def slice_cap(paths=(), live: bool = False, ref: str = None, reviewed: bool = False) -> tuple:
     """(cap, why) for one slice/PR: team.md max_slice_changed_lines, or the lower risky_slice_max_lines (owner,
-    2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests."""
+    2026-12-06: 300) when the slice is a live path or touches a safety reviewer's (money/live) paths outside tests.
+    Once it has had a review, that lower cap gets risky_slice_fix_buffer_lines more for the fixes."""
     cap = int(team_setting("max_slice_changed_lines", "500").replace(",", "") or 500)
     risky = int((team_setting("risky_slice_max_lines", "300") or "300").replace(",", "") or 300)
-    hit = [p for p in paths if matches(p, safety_globs()) and not matches(p, test_globs_all())]
+    hit = [p for p in paths if matches(p, safety_globs()) and not (matches(p, test_globs_all()) and _tests_rs_has_tests(p, ref))]
     if risky < cap and (live or hit):
-        return risky, ("live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})")
+        why = "live-path slice" if live else f"touches money/live paths ({', '.join(hit[:3])})"
+        if not reviewed:
+            return risky, why
+        extra = risky_fix_buffer()
+        return min(cap, risky + extra), f"{why}; {risky} plus {extra} for review fixes"
     return cap, ""
 
 
@@ -1092,9 +1148,9 @@ def tester_files(head: str, base: str) -> set:
     return {f for f in changed_files(mb, tb) if is_test_file(f)} if mb else set()
 
 
-def size_note(stats: list) -> str:
+def size_note(stats: list, ref: str = None) -> str:
     total = sum(a + d for a, d, _ in stats)
-    counted, gl, gp, dl = size_split(stats)
+    counted, gl, gp, dl = size_split(stats, ref)
     extra = []
     if gl:
         extra.append(f"{gl} in lock/generated files")
@@ -1126,7 +1182,7 @@ def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> 
     src_globs = s.get("test_check", {}).get("source_globs", [])
     test_globs = s.get("test_check", {}).get("test_globs", [])
     total = sum(a + d for a, d, _ in stats)
-    counted = size_split(stats)[0]
+    counted = size_split(stats, head or None)[0]
     gen = generated_globs()
     src_lines = sum(a + d for a, d, p in stats if matches(p, src_globs) and not matches(p, test_globs) and not matches(p, gen)) \
         if src_globs else sum(a + d for a, d, p in stats if not matches(p, test_globs) and not matches(p, gen)
@@ -1140,8 +1196,10 @@ def required_reviews(kind: str, stats: list, live: str = "", head: str = "") -> 
     if team_setting("light_review_docs", "yes").lower() == "yes" and stats and not sens \
             and all(matches(p, LIGHT_GLOBS) and not never_light(p) for _, _, p in stats):
         return ["light"], [f"docs only ({len(stats)} files, {total} lines): no reviewer launch; tech lead reads the diff"]
-    req, why = ["code"], [f"{size_note(stats)}, {src_lines} production"]
-    cap_n, cap_why = slice_cap([p for _, _, p in stats])
+    req, why = ["code"], [f"{size_note(stats, head or None)}, {src_lines} production"]
+    cap_n, cap_why = slice_cap([p for _, _, p in stats], bool(live), head or None)
+    if counted > cap_n and cap_why and has_had_review(classify(head)[1], head):
+        cap_n, cap_why = slice_cap([p for _, _, p in stats], bool(live), head, reviewed=True)
     if counted > cap_n:
         why.append(f"over the {cap_n}-line slice cap{' (' + cap_why + ')' if cap_why else ''}: the plan should cut "
                    "smaller slices next time (a flag, not a question)")
@@ -1511,12 +1569,12 @@ def git_diff_reviewable(base: str, headref: str, context: int, stats: list) -> t
     return diff, summary
 
 
-def envelope_reasons(req: list, stats: list) -> list:
+def envelope_reasons(req: list, stats: list, ref: str = None) -> list:
     """Why a change can't take the one-call envelope (empty list = eligible)."""
     reasons = []
     if team_setting("envelope_reviews", "yes").lower() != "yes":
         reasons.append("envelope_reviews is off in team.md")
-    total, limit = size_split(stats)[0], int(team_setting("envelope_max_lines", "400").replace(",", ""))
+    total, limit = size_split(stats, ref)[0], int(team_setting("envelope_max_lines", "400").replace(",", ""))
     if total > limit:
         reasons.append(f"{total} counted lines > envelope_max_lines {limit}")
     blocked = [p for _, _, p in stats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
@@ -1547,7 +1605,7 @@ def recheck_plan(feature: str, ref: str, req: list, base: str, headref: str, sta
     if "security" in by_call:
         whole = [p for _, _, p in stats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
         limit = int(team_setting("envelope_max_lines", "400").replace(",", "") or 400)
-        if whole or size_split(stats)[0] > limit:
+        if whole or size_split(stats, headref)[0] > limit:
             by_call = [r for r in by_call if r != "security"]
             own = own + ["security"]
             if not by_call:
@@ -1562,7 +1620,7 @@ def recheck_plan(feature: str, ref: str, req: list, base: str, headref: str, sta
     fstats = [x for x in diff_stats(since, headref) if x[2] in files]
     if not fstats:
         return False, [], own, "no code changes since the review"
-    lines, cap = size_split(fstats)[0], int(re.sub(r"\D", "", team_setting("recheck_max_lines", "150")) or 150)
+    lines, cap = size_split(fstats, headref)[0], int(re.sub(r"\D", "", team_setting("recheck_max_lines", "150")) or 150)
     if lines > cap:
         return False, [], own, f"the fix is {lines} counted lines > recheck_max_lines {cap}"
     blocked = [p for _, _, p in fstats if matches(p, ENVELOPE_EXCLUDE + stack().get("envelope_exclude_globs", []))]
@@ -1593,7 +1651,7 @@ def envelope(argv: list) -> int:
     if recheck:
         covered = by_call  # the safety reviewer (risk) re-checks its own paths itself
     else:
-        reasons = envelope_reasons(req, stats)
+        reasons = envelope_reasons(req, stats, headref)
         if reasons:
             print(f"envelope: not eligible ({'; '.join(reasons)}). Launch the reviewers instead: "
                   + ", ".join(agents.get(r, r) for r in covered))
@@ -1613,7 +1671,7 @@ def envelope(argv: list) -> int:
         print(f"envelope: not eligible (diff with context is {len(diff)} chars > {max_chars}). Launch the reviewers instead: "
               + ", ".join(agents.get(r, r) for r in covered))
         return 3
-    parts = [f"# Change to review\nBranch {head} -> {base}; feature {feature}; {len(stats)} files, {size_note(stats)}."
+    parts = [f"# Change to review\nBranch {head} -> {base}; feature {feature}; {len(stats)} files, {size_note(stats, headref)}."
              + ("\nNot shown:\n" + "\n".join(gen_lines) if gen_lines else ""),
              "Requested reviews: " + ", ".join(covered)]
     if acc:
@@ -1832,7 +1890,7 @@ def pre_pr_cmd(argv: list) -> int:
     if not stats:
         sys.exit(f"pre-pr: no changes on {head} against {base}")
     theirs = tester_files(head, base)  # the tester's files are reviewed with the test list, not the developer's cap
-    counted = size_split([x for x in stats if x[2] not in theirs])[0]
+    counted = size_split([x for x in stats if x[2] not in theirs], head)[0]
     plan_row = {}
     try:
         _p0 = plan_path(feature)
@@ -1840,7 +1898,10 @@ def pre_pr_cmd(argv: list) -> int:
     except Exception:  # noqa: BLE001
         plan_row = {}
     live = any("live" in k and v.strip().lower().startswith("yes") for k, v in plan_row.items())
-    cap, cap_why = slice_cap([p for _, _, p in stats if p not in theirs], live)
+    mine = [p for _, _, p in stats if p not in theirs]
+    cap, cap_why = slice_cap(mine, live, head)
+    if counted > cap and cap_why and has_had_review(feature, head):
+        cap, cap_why = slice_cap(mine, live, head, reviewed=True)
     if stacked_on(head):
         print(f"pre-pr {head}: FIX FIRST - this slice was started early on {stacked_on(head)}; once that has merged run "
               "`just catch-up`, then `just pre-pr` again. Nothing was sent.")
@@ -1856,6 +1917,10 @@ def pre_pr_cmd(argv: list) -> int:
                  + (f"; the tester's {len(theirs)} test file(s) not counted" if theirs else "") + ".")
     if counted > cap:
         print(f"pre-pr {head}: FIX FIRST - {size_line} Split the change before opening the PR; nothing was sent.")
+        return 1
+    no_record = missing_record_update(kind, feature, n, head, stats)
+    if no_record:
+        print(f"pre-pr {head}: FIX FIRST - {no_record}. Nothing was sent.")
         return 1
     feat_plan = plan_path(feature)  # main checkout first
     # resolved paths: a symlinked checkout (macOS /private/var) must not count as another folder
@@ -1886,7 +1951,7 @@ def pre_pr_cmd(argv: list) -> int:
     if len(diff) > max_chars:
         print(f"pre-pr {head}: FIX FIRST - the diff is {len(diff)} characters (> {max_chars}); split the change. Nothing was sent.")
         return 1
-    parts = [f"# Change to check\nBranch {head} -> {base}; feature {feature}" + (f", slice {n}" if n else "") + f"; {size_note(stats)}."]
+    parts = [f"# Change to check\nBranch {head} -> {base}; feature {feature}" + (f", slice {n}" if n else "") + f"; {size_note(stats, head)}."]
     source = f" (from {acc_plan.name})" if acc else ""
     parts.append(f"## Acceptance criteria{source}\n" + (acc or "(the plan has none: check the change for the problems above)"))
     if checks:
@@ -1942,6 +2007,37 @@ def pre_pr_cmd(argv: list) -> int:
     print(f"Put this line in the PR description: Pre-PR check: PASS at {head_sha[:9]} ({len(crit)} criteria checked, "
           f"{len(probs)} minor note(s)). {size_line}")
     return 0
+
+
+# The team's own tools: a change to them needs no feature record (docs, tests and dependency files are told apart
+# by the usual globs).
+RECORD_EXEMPT_KIT = [".claude/**", ".agents/**", ".github/**", "justfile", "AGENT-*.md", "CLAUDE.md", "**/CLAUDE.md"]
+
+
+def missing_record_update(kind: str, feature: str, n: str, head: str, stats: list) -> str:
+    """Why a feature slice isn't ready: its product code changed but docs/features/<id>-*.md did not (owner,
+    2026-12-10). '' for bug fixes, work without a slice, and kit, docs-only, test-only or dependency changes."""
+    if not n or kind not in ("feat", "fix", "refactor", "perf") or re.fullmatch(r"B\d+", feature, re.I) \
+            or team_setting("require_feature_record", "yes").lower() == "no":
+        return ""
+    paths = [p for _, _, p in stats]
+    product = [p for p in paths
+               if not matches(p, RECORD_EXEMPT_KIT + generated_globs())
+               and not (matches(p, LIGHT_GLOBS) and not never_light(p, head))
+               and not (matches(p, test_globs_all()) and _tests_rs_has_tests(p, head))
+               and not re.search(DEP_FILES, p) and not re.search(DEP_UNREAD, p)]
+    if not product:
+        return ""
+    # F9E's branches classify as F9, so the id as written in the branch name counts too
+    ids = {x.upper() for x in (feature, _split_slice(head)[0].split("-")[0]) if x}
+    for p in paths:
+        name = pathlib.PurePosixPath(p).name.upper()
+        if p.startswith(FEATURE_DIR + "/") and p.endswith(".md") and any(name.startswith(i + "-") for i in ids) \
+                and git("ls-tree", "--name-only", head, "--", p).strip():  # a deleted record doesn't count
+            return ""
+    return (f"the written record is missing: this slice changes code ({', '.join(product[:3])}) but not "
+            f"{FEATURE_DIR}/{feature}-*.md. Add what this slice did to it (new record: "
+            ".agents/templates/feature-record.md), commit, and run `just pre-pr` again")
 
 
 def feature_arg(argv: list, fid: str, what: str) -> str:
@@ -3950,7 +4046,7 @@ def set_setting(argv: list) -> int:
         if q and not why:
             why = owner_said_problem(said, q["meta"].get("asked", ""), purpose=q["id"], tie={"question": q["id"]},
                                      after=q_after(q))
-        if q and not why and not _affirmative(said, [x for x in q["meta"].get("yes", "").split(";") if x]):
+        if q and not why and not _affirmative(said, [x for x in q["meta"].get("yes", "").split(";") if x], q["id"]):
             why = "the owner's reply doesn't say yes on its own"
         if why:
             sys.exit(f"kit: an agent changes a team setting only when the owner said yes to exactly this change: add "
@@ -4909,8 +5005,9 @@ def owner_cleared(decision: str, finding: str = "") -> bool:
             return False
         acc = q["meta"].get("accept", "")
         words = q_words(q["id"])
-        return acc.isdigit() and bool(words) and (_picked(words) == int(acc) or
-                                                  _accepts_risk(words))
+        # answer_confirmed: a message the owner really typed, whatever owner_answer_proof says
+        return acc.isdigit() and answer_confirmed(q) and (_picked(words, q["id"]) == int(acc) or
+                                                          _accepts_risk(words, q["id"]))
     return all(f"Q{i}" in closed and cleared_by(closed[f"Q{i}"]) for i in ids)
 
 
@@ -5443,23 +5540,36 @@ def slice_checklist_cmd(argv: list) -> int:
 PR_LOOKUP_SECONDS = 8  # well inside the slice-ready hook's 30 s
 
 
-def branch_open_pr(branch: str):
-    """The number of an open PR from this repository's own `branch`, or None. Anything that can't be told (no remote,
-    gh missing, failing, hung or unreadable, a fork's PR) is None, so the caller keeps its refusal (BZ-595)."""
+def open_pr_lookup(branch: str) -> tuple:
+    """(known, number) for an open PR from this repository's own `branch`. (False, None): it couldn't be checked (no
+    remote, gh missing, failing, hung or unreadable). Only (True, None) confirms there is no such PR."""
     if not git("remote", "get-url", "origin").strip():
-        return None
+        return False, None
     try:
         r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json",
                             "number,headRefName,isCrossRepository"],
                            cwd=ROOT, capture_output=True, text=True, timeout=PR_LOOKUP_SECONDS)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    for x in rows if isinstance(rows, list) else []:
-        if (isinstance(x, dict) and x.get("isCrossRepository") is False and x.get("headRefName") == branch
-                and isinstance(x.get("number"), int)):
-            return x["number"]
-    return None
+        return False, None
+    if not isinstance(rows, list):
+        return False, None
+    unread = False
+    for x in rows:
+        if not (isinstance(x, dict) and isinstance(x.get("isCrossRepository"), bool)
+                and isinstance(x.get("headRefName"), str)):
+            unread = True
+        elif x["isCrossRepository"] is False and x["headRefName"] == branch:
+            if type(x.get("number")) is int:
+                return True, x["number"]
+            unread = True
+    return (False, None) if unread else (True, None)
+
+
+def branch_open_pr(branch: str):
+    """The number of an open PR from this repository's own `branch`, or None. Anything that can't be told (no remote,
+    gh missing, failing, hung or unreadable, a fork's PR) is None, so the caller keeps its refusal (BZ-595)."""
+    return open_pr_lookup(branch)[1]
 
 
 def branch_own_plan(branch: str, fid: str) -> tuple:
@@ -7508,11 +7618,11 @@ def review_pack(argv: list) -> int:
     s = stack()
     max_lines = int(team_setting("review_pack_max_diff_lines", "1200"))
     collect_reviews(quiet=True)
-    print(f"# Review pack: {head} -> {base}  (feature {feature or '?'}, {len(stats)} files, {size_note(stats)})")
+    print(f"# Review pack: {head} -> {base}  (feature {feature or '?'}, {len(stats)} files, {size_note(stats, headref)})")
     print(f"Reviews needed: {', '.join(req)}  ({'; '.join(why)})")
     big = int(team_setting("review_save_as_you_go_lines", "1500").replace(",", "") or 1500)
-    if size_split(stats)[0] > big:  # 2026-12-01: a 6,000-line review ran out of steps with nothing saved
-        print(f"LARGE: {size_split(stats)[0]} counted lines (over {big}). Save as you go: after each part, write your "
+    if size_split(stats, headref)[0] > big:  # 2026-12-01: a 6,000-line review ran out of steps with nothing saved
+        print(f"LARGE: {size_split(stats, headref)[0]} counted lines (over {big}). Save as you go: after each part, write your "
               "report with a `## Not reviewed` list and run `just save-review <path>`, so a stop at the step limit "
               "still leaves a saved partial report. Until the last part, the Verdict is not an approving one.")
     pr_no = argv[0] if argv and not argv[0].startswith("--") else ""
@@ -7621,6 +7731,12 @@ FIX_RULES = """Fix-round rules:
 9. Before pushing, run `just pre-pr` again: it prints the size figure reviewers use and refuses a change over the cap."""
 
 
+def fix_rules() -> str:
+    # before the last rule: `pre-pr` stays the final thing the developer reads
+    return FIX_RULES.replace("\n9. ", f"\n9. In a fix round a money/live change may grow {risky_fix_buffer()} lines past "
+                             "its first-push cap.\n10. ")
+
+
 VERIFY_BY_RX = re.compile(r"verify[- ]by\s*:?\s*(.+?)(?:$|(?<=\.)\s)", re.I)
 
 
@@ -7665,7 +7781,7 @@ def fix_list_backlog(feature: str) -> int:
     print(f"Task: {feature} backlog batch - one PR (branch fix/{feature}-backlog-<date>) for these {len(items)} minor point(s):\n"
           + "\n".join(f"- {x['id']} [{x['severity']}{', ' + x['priority'] if x['priority'] else ''}] {x['where'] or '-'}: "
                       f"{x['issue'][:200]}\n  Fix: {(x['fix'] or '(see the issue)')[:240]}" for x in items)
-          + "\n\n" + FIX_RULES + f"\n\nAfter the batch PR merges, the tech lead runs `just backlog {feature} --done "
+          + "\n\n" + fix_rules() + f"\n\nAfter the batch PR merges, the tech lead runs `just backlog {feature} --done "
           + " ".join(x["id"] for x in items[:12]) + " --pr <n>`.")
     return 0
 
@@ -7696,7 +7812,7 @@ def fix_list(argv: list) -> int:
         print(f"fix-list {ref}: " + (later if undecided else "nothing to fix"))
         return 1 if undecided else 0
     print(f"Task: {feature} fix round for {ref}\nFix exactly these {len(items)} finding(s):\n" + "\n".join(items)
-          + "\n\n" + FIX_RULES + (f"\n\n{later}" if undecided else ""))
+          + "\n\n" + fix_rules() + (f"\n\n{later}" if undecided else ""))
     return 0
 
 
@@ -7958,7 +8074,7 @@ def next_cmd(argv: list) -> int:
             action = f"light change - the tech lead reads the diff; then `just ship {n}`"
         elif missing_reviews(fid, ref, req):
             miss = missing_reviews(fid, ref, req)
-            env = not envelope_reasons(req, stats) and all(m != "tests" for m in miss)
+            env = not envelope_reasons(req, stats, headref) and all(m != "tests" for m in miss)
             action = (f"reviews missing ({', '.join(miss)}): `just envelope {n}`" if env else
                       f"reviews missing ({', '.join(miss)}): launch them together in one message, then `just review-wait {n}`")
         else:
@@ -8338,30 +8454,53 @@ PICK_FILLER = (r"(?:(?:ok(?:ay)?|yes|yep|yeah|sure|fine|i|we|go(?: with)?|pick(?
                r"select(?:ed)?|take|let'?s go with)[\s,]+)*")
 
 
-def _picked(text: str) -> int:
-    """The option number a reply picks when the whole message is just that ("2", "option 2", "b", "okay approved 1");
-    0 otherwise, and 0 whenever the reply also says no, not, but, a question... (AUD-A-8)."""
+def _for_question(text: str, qid: str) -> str:
+    """The reply without a leading "Q12:" when 12 is the question being answered; another number stays, so it fails."""
+    m = re.match(r"\s*(q\d+)\s*:", text or "", re.I)
+    return text[m.end():] if m and m.group(1).upper() == qid.upper() else text
+
+
+def _picked(text: str, qid: str = "") -> int:
+    """The option number a reply picks when the whole message is just that ("2", "option 2", "b", "okay approved 1",
+    "Q12: 1" when answering Q12); 0 otherwise, and 0 whenever the reply also says no, not, but, a question...
+    (AUD-A-8)."""
+    text = _for_question(text, qid)
     if NO_RX.search((text or "").replace("\u2019", "'")):
         return 0
     m = re.fullmatch(PICK_FILLER + r"(?:option\s*|choice\s*|#)?([1-9]|[a-c])", _said_norm(text))
     return 0 if not m else int(m.group(1)) if m.group(1).isdigit() else "abc".index(m.group(1)) + 1
 
 
-def _accepts_risk(text: str) -> bool:
+def _accepts_risk(text: str, qid: str = "") -> bool:
     """The reply is the owner accepting the risk in so many words ("accept the risk", "I accept the risk")."""
+    text = _for_question(text, qid)
     if NO_RX.search((text or "").replace("\u2019", "'")):
         return False
     return bool(re.fullmatch(PICK_FILLER + r"accept(?:ed)? (?:the |this |that )?risks?", _said_norm(text)))
 
 
-def _affirmative(text: str, yes_opts=()) -> bool:
+def _affirmative(text: str, yes_opts=(), qid: str = "") -> bool:
     """The whole message says yes and nothing against it (AUD-A-8: "No." or "Should we? Absolutely not." never
     approves), or it is the number of an option that says yes."""
+    text = _for_question(text, qid)
     n = _picked(text)
     if n:
         return n in {int(x) for x in yes_opts if str(x).isdigit()}
     raw = (text or "").replace("\u2019", "'")
     return bool(YES_RX.match(_said_norm(raw))) and not NO_RX.search(raw)
+
+
+IDE_BLOCKS = re.compile(r"\A(?:\s*<(ide_opened_file|ide_selection)>.*?</\1>)+", re.S)
+
+
+def _typed(text: str) -> str:
+    """The message without the blocks the editor extension puts in front of what the person typed (the file or text
+    they have open). Nothing inside them is ever their words; any tag left over means we can't tell, so '' (no match)."""
+    m = IDE_BLOCKS.match(text or "")
+    if not m:
+        return text or ""
+    rest = text[m.end():]
+    return "" if re.search(r"</?ide_(opened_file|selection)>", rest) else rest.strip()
 
 
 def _said_sha(s: str) -> str:
@@ -8443,8 +8582,9 @@ def owner_said_hook(argv: list) -> int:
     if not isinstance(data, dict):
         return 0
     text = data.get("prompt") or ""
-    if data.get("agent_id") or not isinstance(text, str) or not text.strip():
+    if data.get("agent_id") or not isinstance(text, str) or not _typed(text).strip():
         return 0
+    text = _typed(text)  # before the cut below, so a long selection can't push the reply out
     session, tp = str(data.get("session_id") or ""), str(data.get("transcript_path") or "")
     if transcript_problem(tp, session):
         return 0  # not Claude Code's own record: nothing to keep
@@ -8510,7 +8650,7 @@ def owner_questions_raw() -> list:
 def _same_message(part: str, text: str) -> bool:
     """A typed message in Claude Code's record is this one: exactly the same words (AUD-A-10: a piece of a longer
     message never is). The kit keeps the first 8,000 characters, so only a message cut there compares by its start."""
-    a, b = _said_norm(part), _said_norm(text)
+    a, b = _said_norm(_typed(part)), _said_norm(_typed(text))
     if not b:
         return False
     return a == b or (len(text or "") >= 8000 and a.startswith(b))
@@ -8651,7 +8791,7 @@ def owner_said_problem(quote: str, since: str = "", purpose: str = "", tie: dict
         r = rows[idx]
         if (idx < after if after >= 0 else r.get("at", "") <= since) or (until and r.get("at", "") > until):
             continue
-        if q != _said_norm(r["text"]):  # the whole message, never a piece of it (AUD-A-9)
+        if q != _said_norm(_typed(r["text"])):  # the whole message, never a piece of it (AUD-A-9)
             continue
         tp = r.get("transcript") or ""
         if transcript_problem(tp, r.get("session") or "") or not pathlib.Path(tp).is_file():
@@ -8659,7 +8799,7 @@ def owner_said_problem(quote: str, since: str = "", purpose: str = "", tie: dict
             continue
         # the n-th time the owner typed these words in this conversation is the n-th such message in Claude Code's record
         nth = sum(1 for x in rows[:idx] if x.get("session") == r.get("session") and
-                  _said_norm(x["text"]) == _said_norm(r["text"]))
+                  _said_norm(_typed(x["text"])) == q)
         before = _transcript_turn(tp, r["text"], nth)
         if before is None:
             reason = reason or "the message is not in Claude Code's own record of the conversation"
@@ -8674,6 +8814,10 @@ def owner_said_problem(quote: str, since: str = "", purpose: str = "", tie: dict
             qid = tie.get("question") or ""
             if not qid:
                 reason = reason or "a reply counts only as the answer to a question asked with `just ask-owner`"
+                continue
+            lead = re.match(r"(q\d+)\s*:", q)
+            if lead and lead.group(1).upper() != qid.upper():
+                reason = reason or f"that reply starts with {lead.group(1).upper()}, not {qid}"
                 continue
             if not names_any(quote, [qid]):
                 prior = [t for t in _question_times() if (t[5] <= idx if t[5] >= 0 else (t[0] and t[0] < r.get("at", "")))]
@@ -8765,7 +8909,7 @@ def owner_ok_cmd(argv: list) -> int:
         return 1
     why = owner_said_problem(quote, q["meta"].get("asked", ""), purpose=q["id"], tie={"question": q["id"]}, after=q_after(q))
     yes = [x for x in q["meta"].get("yes", "").split(";") if x]
-    if not why and not _affirmative(quote, yes):
+    if not why and not _affirmative(quote, yes, q["id"]):
         why = ("the reply doesn't say yes on its own (a no, a question, a condition or a choice of a no-option is never "
                "an OK)")
     if not why and kind == "plan" and plan_hash(oid) != q["meta"].get("plan"):
@@ -8838,7 +8982,7 @@ def owner_oks(kind: str, oid: str) -> list:
             continue
         if kind == "plan" and (not r.get("plan") or r["plan"] != plan_hash(oid)):
             continue
-        if not _affirmative(r.get("quote", ""), r.get("yes") or []):
+        if not _affirmative(r.get("quote", ""), r.get("yes") or [], r["q"]):
             continue
         if not owner_said_problem(r.get("quote", ""), r.get("asked", ""), purpose=r["q"], until=r.get("at", ""),
                                   after=r["seq"] if isinstance(r.get("seq"), int) else -1):
@@ -9229,8 +9373,9 @@ def ask_owner(argv: list) -> int:
     return 0
 
 
-def close_question(qid: str, quote: str, answer: str) -> list:
-    """Close an owner question on the owner's own words; returns the work it freed."""
+def close_question(qid: str, quote: str, answer: str, proven: bool = True) -> list:
+    """Close an owner question on the owner's own words; returns the work it freed. `proven` False (proof off): the
+    words are kept but not marked as checked, so turning proof on opens the question again."""
     qs = owner_questions()
     q = next((x for x in qs if x["id"] == qid), None)
     if not q:
@@ -9241,7 +9386,10 @@ def close_question(qid: str, quote: str, answer: str) -> list:
         body = f.read_text(errors="replace") if f.exists() else f"# {qid}\n"
         body = re.sub(r"^Owner's words: .*\n?", "", body, flags=re.M)
         f.write_text(body.rstrip("\n") + "\n\nOwner's words: " + " ".join(quote.split()) + "\n")
-        q["meta"]["said"] = _said_sha(" ".join(quote.split()))
+        if proven:
+            q["meta"]["said"] = _said_sha(" ".join(quote.split()))
+        else:
+            q["meta"].pop("said", None)
     q.pop("unconfirmed", None)
     q["open"], q["answer"] = False, answer
     q["meta"]["answered"] = dt.datetime.now().isoformat(timespec="seconds")
@@ -9273,13 +9421,15 @@ def answered_cmd(argv: list) -> int:
     if not q["open"]:
         print(f"answered: {qid} was already closed ({q['answer']})")
         return 0
-    if owner_proof_on():
+    proof = owner_proof_on()
+    if proof:
         why = owner_said_problem(quote, q["meta"].get("asked", ""), purpose=qid, tie={"question": qid}, after=q_after(q))
         if why:
             print(f"answered: {qid} NOT closed - {why}.\n{usage}")
             return 1
         owner_said_use(qid)
-    freed, still = close_question(qid, quote if owner_proof_on() else "", answer)
+    # proof off: the quote is kept unchecked, so it closes the question but clears no safety finding (owner_cleared)
+    freed, still = close_question(qid, quote, answer, proven=proof)
     print(f"answered: {qid} closed and noted in decisions.md."
           + (f" Free to go on now: {', '.join(freed)} (`just next`, `just slice-ready`)." if freed else "")
           + (f" Still held by another question: {', '.join(still)}." if still else ""))
@@ -9645,7 +9795,11 @@ def catch_up(argv: list) -> int:
 def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     """The slice isn't still built on another slice's unmerged commits. Read from history (AUD-E-19), not only from
     the local `kitAfter` note, which an unset, a rename or another clone loses: another work branch whose tip is in
-    this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base."""
+    this branch but not in the base, or a commit the kit merged by squash that is in this branch but not the base.
+    Another branch of this branch's own work id and slice is an earlier draft of it, not another slice; without a
+    slice number, only the same name apart from a -r<n> revision ending is (fix/x, fix/x-r1, fix/x-r2).
+    Split parts of one slice are stacked with --after or have their own open PR; only a draft with neither,
+    where the lookup confirms there is no PR, is skipped."""
     after = stacked_on(head)
     if after:
         return [("started-early slice caught up", False, f"started on {after}: once that merges, the developer runs `just catch-up`")]
@@ -9653,13 +9807,27 @@ def early_checks(head: str, h_sha: str = "", b_ref: str = "") -> list:
     if not h_sha or not sha_of(b_ref):
         return [("started-early slice caught up", False, f"can't read {head} or {b_ref} to tell")]
     under = []
+    wid, sid = _split_slice(head)
     for line in git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads", "refs/remotes/origin").splitlines():
         name, _, sha = line.partition(" ")
         short = name.split("/", 1)[1] if name.startswith("origin/") else name
         if short in (head, "HEAD") or short.lower().startswith(("test/", RECORDS_BRANCH)) or not classify(short)[0]:
             continue
-        if sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref):
-            under.append(short)
+        if not (sha != h_sha and is_ancestor(sha, h_sha) and not is_ancestor(sha, b_ref)):
+            continue
+        o_wid, o_sid = _split_slice(short)
+        if sid or o_sid:
+            same = sid and (o_wid.lower(), o_sid) == (wid.lower(), sid)
+        else:
+            mine, other = (re.sub(r"-r\d+$", "", b.lower()) for b in (head, short))  # the type counts too
+            same = mine == other
+        known, number = True, None
+        draft = False
+        if same and not stacked_on(short):
+            known, number = open_pr_lookup(short)
+            draft = known and number is None
+        if not draft:
+            under.append(short if known else f"{short} (its open-PR state couldn't be checked)")
     merged = [x for x in kit_merged()[1] if x and sha_of(x) and x != h_sha and is_ancestor(x, h_sha) and not is_ancestor(x, b_ref)]
     if under or merged:
         what = ", ".join(sorted(set(under))[:3]) or f"work the kit already merged ({merged[0][:9]})"
@@ -9985,7 +10153,7 @@ def tests_branch(head: str) -> tuple:
 
 def is_test_file(path: str) -> bool:
     globs = (stack().get("test_check") or {}).get("test_globs") or ["tests/**", "**/tests/**", "**/*_test.*", "**/*.test.*"]
-    return matches(path, globs)
+    return matches(path, globs + TESTS_RS_GLOBS)  # whatever stack.json lists
 
 
 def test_brief(argv: list) -> int:
@@ -10010,6 +10178,8 @@ def test_brief(argv: list) -> int:
           "Work only from the acceptance criteria and checklist below, never from the developer's code: one test per "
           "criterion and failure path, named after it (AC-3 -> test name contains ac3). Use the names the criteria give; "
           "where a name isn't given, write the test against the plainest public name and list it under 'Names assumed'.\n"
+          "For every rule that says all, only, never or until, include a case that fails if the code gets it half "
+          "right (e.g. two items where one is not enough).\n"
           "The tests may fail or not compile until the developer's code exists: that is expected. Don't run the full gate.\n"
           + (f"Work in the shared list: `just test-list add {feature} --slice {n} --as tester --section list|discussion "
              "\"...\"`; read the reviewers' comments there and answer them; when the list and the tests are settled, "

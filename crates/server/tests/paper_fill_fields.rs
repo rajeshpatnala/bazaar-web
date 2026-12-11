@@ -12,7 +12,7 @@ use bazaar_paper::account::{
     AccountError, ChargeSource, FillBooking, PaperAccount, RefuseAll, ResetReason, ResetRequest,
 };
 use bazaar_paper::cost_pool::PaperSessionId;
-use bazaar_paper::cost_pool::replay::{PoolKey, ReplayLine, Replayed, replay_pools};
+use bazaar_paper::cost_pool::replay::{LineFault, PoolKey, ReplayLine, Replayed, replay_pools};
 use bazaar_store::SqliteStore;
 use chrono::{NaiveDate, TimeZone};
 use rust_decimal::Decimal;
@@ -197,14 +197,18 @@ async fn apply_fill_with_a_refused_fill_field_writes_neither_line_ac18() {
     let dir = tempfile::tempdir().unwrap();
     let (store, account) = opened(&dir.path().join("x.db")).await;
     let before = (lines(&store).await, account.balances().await.unwrap());
-    for b in [
-        booking(1, "infy", true, 1, "100", "cnc"),
-        booking(1, "INFY ", true, 1, "100", "cnc"),
-        booking(1, "INFY", true, 1, "100", "MIS"),
-        booking(1, "INFY", false, 1, "100", "Cnc"),
+    // Since 2d a product label replay cannot read is refused by the account before the store
+    // (the store's own refusal of it is in store/tests/ledger_fill_fields.rs).
+    let store_refuses = AccountError::Ledger(RepoError::Other);
+    let replay_refuses = AccountError::ReplayBound(LineFault::UnknownProduct);
+    for (b, want) in [
+        (booking(1, "infy", true, 1, "100", "cnc"), store_refuses),
+        (booking(1, "INFY ", true, 1, "100", "cnc"), store_refuses),
+        (booking(1, "INFY", true, 1, "100", "MIS"), replay_refuses),
+        (booking(1, "INFY", false, 1, "100", "Cnc"), replay_refuses),
     ] {
         let got = account.apply_fill(&b).await;
-        assert_eq!(got, Err(AccountError::Ledger(RepoError::Other)), "{b:?}");
+        assert_eq!(got, Err(want), "{b:?}");
         let now = (lines(&store).await, account.balances().await.unwrap());
         assert_eq!(now, before, "{b:?}");
     }

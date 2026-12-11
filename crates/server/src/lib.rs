@@ -5,6 +5,7 @@
 pub mod app;
 pub mod dto;
 pub mod error;
+pub mod kite;
 pub mod openapi;
 pub mod routes;
 pub mod runtime;
