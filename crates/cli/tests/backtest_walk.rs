@@ -590,3 +590,106 @@ async fn walk_forward_enabled_only_table_is_refused() {
         "params"
     );
 }
+
+// ---------------------------------------------------------------- SEC-T13 (control characters)
+
+/// A walk-forward that must be refused before the closure runs: the error and the call count.
+fn refused_with(
+    w: &World,
+    a: &Assembly,
+    id: &str,
+    table: &toml::Table,
+    sets: &[Vec<(String, String)>],
+) -> (AssembleError, u32) {
+    let events = |_: NaiveDate| EventFlags {
+        results_window: Tri::Known(false),
+        policy_day: Tri::Known(false),
+        option_on_own_expiry: Tri::Known(false),
+    };
+    let mut calls = 0;
+    let e = err(a.walk_forward(
+        "ABC",
+        id,
+        1,
+        table,
+        sets,
+        d("500000"),
+        "it",
+        &events,
+        &mut |_window, _c, _set, _bars, _env| {
+            calls += 1;
+            Ok(RunOutput {
+                trades: Vec::new(),
+                equity: Vec::new(),
+                skipped: 0,
+                lot_skips: Vec::new(),
+                snapshot_dates: Vec::new(),
+            })
+        },
+        &w.clock,
+    ));
+    (e, calls)
+}
+
+#[tokio::test]
+async fn sec_t13_walk_forward_strategy_id_with_a_control_char_is_refused() {
+    let (w, a, _) = long_world(&[]).await;
+    let sets = [params(&[("n", "1.5")])];
+    for id in ["fi\nre", "fire\r", "fi\u{1b}[2J", "fi\u{0}re"] {
+        let (e, calls) = refused_with(&w, &a, id, &tbl(), &sets);
+        let field = match &e {
+            AssembleError::InvalidRequest { field } => *field,
+            AssembleError::Record(r) => r.field(),
+            other => panic!("{id:?}: {other:?}"),
+        };
+        assert_eq!(field, "strategy_id", "{id:?}");
+        assert_eq!(calls, 0, "{id:?}: closure ran");
+        assert!(!e.to_string().chars().any(char::is_control), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn sec_t13_walk_forward_table_value_with_a_control_char_is_written_escaped() {
+    let (w, a, folds) = long_world(&[]).await;
+    for value in ["a\nb", "a\r\nb", "a\u{1b}[2J", "a\u{0}"] {
+        let mut t = tbl();
+        t.insert("note".into(), toml::Value::String(value.into()));
+        let run = walk(&w, &a, &folds, &t, TWO_SETS, None, |_, _, _| {
+            Extra::default()
+        });
+        let text = run.got.record.params_text();
+        assert!(!text.chars().any(char::is_control), "{value:?}: {text:?}");
+        // Still keyed by the table and still matched against the tried set n=1.5.
+        assert_eq!(text, canonical_params_text(ID, &t).unwrap());
+        assert_eq!(run.got.tried_params, "n=1.5;n=2");
+    }
+}
+
+#[tokio::test]
+async fn sec_t13_walk_forward_tried_set_with_a_separator_or_control_char_is_refused() {
+    let (w, a, _) = long_world(&[]).await;
+    let bad = [
+        ("n,m", "1"),
+        ("n;m", "1"),
+        ("n=m", "1"),
+        ("n", "1,2"),
+        ("n", "1;2"),
+        ("n", "1=2"),
+        ("n\n", "1"),
+        ("n", "1\u{1b}[2J"),
+        ("n", "1\u{0}"),
+    ];
+    for (key, value) in bad {
+        let sets = [params(&[("n", "1.5")]), params(&[(key, value)])];
+        let (e, calls) = refused_with(&w, &a, ID, &tbl(), &sets);
+        assert!(
+            matches!(
+                e,
+                AssembleError::Param { .. } | AssembleError::InvalidRequest { field: "params" }
+            ),
+            "{key:?}={value:?}: {e:?}"
+        );
+        assert_eq!(calls, 0, "{key:?}={value:?}: closure ran");
+        assert!(!e.to_string().chars().any(char::is_control), "{e}");
+    }
+}
