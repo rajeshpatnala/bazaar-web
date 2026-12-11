@@ -156,14 +156,14 @@ async fn bhavcopy_download_and_unzip_bounded_at_cap_and_one_over_ac112() {
     config.max_download_bytes -= 1;
     let e = failed(&config).await;
     assert!(
-        matches!(e, BhavcopyError::TooLarge { max, .. } if max == zip.len() as u64 - 1),
+        matches!(e, BhavcopyError::DownloadTooLarge { max } if max == zip.len() as u64 - 1),
         "{e:?}"
     );
 }
 
 #[tokio::test]
 async fn bhavcopy_download_and_unzip_bounded_while_body_still_arriving_ac112() {
-    // Chunked, no length, never finished: only a streaming cap answers TooLarge.
+    // Chunked, no length, never finished: only a streaming cap answers DownloadTooLarge.
     // A client that reads the whole body first would time out instead.
     let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1000\r\n".to_vec();
     reply.extend(vec![b'a'; 0x1000]);
@@ -172,7 +172,7 @@ async fn bhavcopy_download_and_unzip_bounded_while_body_still_arriving_ac112() {
     config.max_download_bytes = 1000;
     let e = failed(&config).await;
     assert!(
-        matches!(e, BhavcopyError::TooLarge { max: 1000, .. }),
+        matches!(e, BhavcopyError::DownloadTooLarge { max: 1000 }),
         "{e:?}"
     );
 }
