@@ -9,6 +9,8 @@
 //! `max_queued_requests / default_per_sec` seconds, about 6 s as shipped; historical calls use
 //! `historical_per_sec`, about 21 s) plus `request_timeout_secs`, and between attempts a backoff
 //! of up to `retry_max_ms`. As shipped that is about 130 s, or 190 s for a historical call.
+//! Quote reads have their own lane, and `KiteQuotes` cuts each one off after
+//! `request_timeout_secs`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,6 +113,7 @@ impl KiteClient {
             limiter: Limiter::new(
                 config.historical_per_sec,
                 config.default_per_sec,
+                config.quote_per_sec,
                 config.max_queued_requests,
             )?,
         };

@@ -83,6 +83,8 @@ pub struct KiteSection {
     pub max_response_bytes: u64,
     pub historical_per_sec: u32,
     pub default_per_sec: u32,
+    /// Quote calls per second, in their own queue; at most `default_per_sec`.
+    pub quote_per_sec: u32,
     pub max_quote_batch: u32,
     /// Engineering default (not a Kite fact): retries of a failed GET after the first try.
     pub max_retries: u32,
@@ -214,6 +216,7 @@ const KNOWN_KEYS: &[&str] = &[
     "kite.max_response_bytes",
     "kite.historical_per_sec",
     "kite.default_per_sec",
+    "kite.quote_per_sec",
     "kite.max_quote_batch",
     "kite.token_expiry_hour_ist",
     "kite.token_expiry_minute_ist",
@@ -363,6 +366,8 @@ impl KiteSection {
             1000,
         )?;
         positive(file, "kite.default_per_sec", self.default_per_sec, 1000)?;
+        let most = self.default_per_sec;
+        positive(file, "kite.quote_per_sec", self.quote_per_sec, most)?;
         positive(file, "kite.max_quote_batch", self.max_quote_batch, 10_000)?;
         range(file, "kite.max_retries", self.max_retries, 0, 5)?;
         range(file, "kite.retry_base_ms", self.retry_base_ms, 50, 5000)?;
@@ -526,6 +531,7 @@ request_timeout_secs = 20
 max_response_bytes = 8388608
 historical_per_sec = 3
 default_per_sec = 10
+quote_per_sec = 1
 max_quote_batch = 500
 max_retries = 3
 retry_base_ms = 500
@@ -637,6 +643,7 @@ min15_years = 1
             "request_timeout_secs = 20",
             "historical_per_sec = 3",
             "default_per_sec = 10",
+            "quote_per_sec = 1",
             "max_quote_batch = 500",
             "request_timeout_secs = 30",
             "bhavcopy_max_age_days = 4",
