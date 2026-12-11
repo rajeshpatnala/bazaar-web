@@ -868,3 +868,251 @@ impl Env {
         .unwrap();
     }
 }
+
+const EXIT_ONLY: ExecError = ExecError::InvalidInput("exit-only held symbol");
+
+/// A new active session 2 funded with `cash`; session 1 stays flat.
+async fn second_session(env: &Env, cash: &str) {
+    env.forge_line(2, "opening", cash, TUE).await;
+    env.open_session_event(2).await;
+}
+
+/// AC-62: an open Rs 25,000 CNC position in a symbol on no watchlist survives the restart, can be
+/// sold in full through an approved order, and can never be bought.
+#[tokio::test]
+async fn held_symbol_exit_after_restart() {
+    use bazaar_paper::cost_pool::replay::{ReplayLine, replay_pools};
+
+    let env = Env::new().await;
+    env.import_master(&["ABC", "XYZ", "HELD"]).await;
+    second_session(&env, "100000").await;
+    env.fill(2, TUE, true, "HELD", "cnc", 250, "100", "20")
+        .await;
+    let cash = env.cash().await;
+    assert_eq!(cash, d("74980"), "1,00,000 - 25,000 - 20");
+    let before = env.rows().await.0;
+
+    let rt = env
+        .start_ok("restart holding a symbol on no watchlist")
+        .await;
+    assert_eq!(rt.paper.position("HELD", Product::Cnc), 250);
+    let mut desk = env.desk(&rt).await;
+    // Refused as exit-only, never as "unknown instrument".
+    assert_eq!(
+        desk.order(Side::Buy, "HELD", Product::Cnc, 1, "100").await,
+        Err(EXIT_ONLY)
+    );
+    assert_eq!(rt.paper.working_count(), 0);
+    desk.order(Side::Sell, "HELD", Product::Cnc, 250, "110")
+        .await
+        .expect("a reduce_only sell of everything held is accepted");
+    assert_eq!(env.rows().await.0, before, "nothing booked before a tick");
+    assert_eq!(rt.paper.position("HELD", Product::Cnc), 250);
+
+    let out = env.tick(&rt.paper, "HELD", "111", 1_000_000).await;
+    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    assert_eq!(out.fills.len(), 1, "{:?}", out.fills);
+    assert_eq!((out.fills[0].qty, out.fills[0].price), (250, d("110")));
+    assert_eq!(rt.paper.position("HELD", Product::Cnc), 0);
+    assert_eq!(rt.paper.working_count(), 0);
+    assert!(!rt.paper.has_open_positions());
+
+    let rows = env.rows().await.0;
+    assert_eq!(rows.len(), before.len() + 2, "one charge and one sell line");
+    let new: Vec<Vec<&str>> = rows[before.len()..]
+        .iter()
+        .map(|r| r.split('|').collect())
+        .collect();
+    assert_eq!((new[0][2], new[1][2]), ("charge", "sell"), "{rows:?}");
+    assert_eq!((new[1][6], new[1][7], new[1][8]), ("HELD", "250", "cnc"));
+    assert_eq!(d(new[1][3]), d("27500"));
+    let charge = d(new[0][3]);
+    // Delivery sell of Rs 27,500: STT 0.1% alone is Rs 27.50; with DP Rs 15.34 about Rs 44.
+    assert!(charge < d("-27.5") && charge > d("-50"), "{charge}");
+    assert_eq!(env.cash().await, cash + d("27500") + charge);
+    assert_eq!(
+        env.pool("HELD", "cnc").await,
+        (0, Decimal::ZERO, Decimal::ZERO)
+    );
+
+    // Realised: proceeds less the sale charge, less the share cost, less the buy charge.
+    let lines = bazaar_core::ports::PaperLedgerRepo::current_epoch(&env.store().await)
+        .await
+        .unwrap();
+    let replayed = replay_pools(
+        lines.iter().map(|l| ReplayLine {
+            session: l.epoch,
+            kind: &l.kind,
+            amount: l.amount,
+            ref_id: l.ref_id,
+            ts_ist_rfc3339: &l.ts_ist_rfc3339,
+            symbol: l.fill.as_ref().map(|f| f.symbol.as_str()),
+            qty: l.fill.as_ref().map(|f| f.qty),
+            product: l.fill.as_ref().map(|f| f.product.as_str()),
+        }),
+        env.clock.now_ist().date_naive(),
+    )
+    .expect("stored ledger replays");
+    assert_eq!(replayed.sales.len(), 1);
+    let sale = &replayed.sales[0].split;
+    assert_eq!((sale.cost_out, sale.charge_out), (d("25000"), d("20")));
+    assert_eq!(sale.result, d("2480") + charge);
+
+    // Control: only the symbol off the watchlist is exit-only.
+    desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100")
+        .await
+        .expect("a watchlist symbol can still be bought");
+    drop((desk, rt));
+    let rt = env.start_ok("after the exit").await;
+    assert!(!rt.paper.has_open_positions());
+}
+
+/// AC-63: the spec loader is given what the restored book holds: every open symbol of both
+/// products gets a spec, a sold-out one does not.
+#[tokio::test]
+async fn held_symbols_come_from_the_restored_book() {
+    let env = Env::new().await;
+    env.import_master(&["ABC", "XYZ", "HELDA", "HELDB", "SOLDOUT"])
+        .await;
+    env.fill(1, MON, true, "HELDA", "cnc", 10, "100", "10")
+        .await;
+    env.fill(1, MON, true, "ABC", "cnc", 2, "100", "1").await;
+    env.fill(1, MON, true, "SOLDOUT", "cnc", 4, "100", "1")
+        .await;
+    env.fill(1, MON, false, "SOLDOUT", "cnc", 4, "100", "1")
+        .await;
+    env.fill(1, TUE, true, "HELDB", "mis", 5, "100", "10").await;
+
+    let rt = env.start_ok("two held symbols off the watchlist").await;
+    let mut desk = env.desk(&rt).await;
+    for (symbol, product, qty) in [("HELDA", Product::Cnc, 10), ("HELDB", Product::Mis, 5)] {
+        assert_eq!(rt.paper.position(symbol, product), qty, "{symbol}");
+        assert_eq!(
+            desk.order(Side::Buy, symbol, product, 1, "100").await,
+            Err(EXIT_ONLY),
+            "{symbol}"
+        );
+        desk.order(Side::Sell, symbol, product, qty, "100")
+            .await
+            .unwrap_or_else(|e| panic!("{symbol}: the exit was refused: {e:?}"));
+    }
+    assert_eq!(
+        desk.order(Side::Buy, "SOLDOUT", Product::Cnc, 1, "100")
+            .await,
+        Err(ExecError::InvalidInput("unknown instrument")),
+        "sold out is not held, so it gets no spec"
+    );
+    for symbol in ["ABC", "XYZ"] {
+        desk.order(Side::Buy, symbol, Product::Cnc, 1, "100")
+            .await
+            .unwrap_or_else(|e| panic!("{symbol}: a watchlist buy was refused: {e:?}"));
+    }
+}
+
+/// The column-0 functions of a source file as `(name, body)`, comment lines removed.
+fn free_fns(source: &str) -> Vec<(String, String)> {
+    let code: String = production(source)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in code.split_inclusive('\n') {
+        let rest = ["pub(crate) ", "pub ", "async "]
+            .iter()
+            .fold(line, |l, p| l.strip_prefix(p).unwrap_or(l));
+        if let Some(sig) = rest.strip_prefix("fn ") {
+            let name = sig
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let body = &code[at..];
+            let end = body.find("\n}\n").unwrap_or(body.len());
+            // The signature line is dropped, so a function does not count as calling itself.
+            out.push((name, body[line.len().min(end)..end].to_owned()));
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// How many times a run of `name` reads the paper ledger, following calls to other free functions.
+fn ledger_reads(fns: &[(String, String)], name: &str, depth: u32) -> usize {
+    assert!(depth < 8, "recursion at {name}");
+    let (_, body) = fns
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no fn {name}"));
+    let direct =
+        body.matches(".ledger_all_sessions(").count() + body.matches("current_epoch(").count();
+    let through: usize = fns
+        .iter()
+        .filter(|(callee, _)| callee != name)
+        .map(|(callee, _)| {
+            let calls = body
+                .match_indices(&format!("{callee}("))
+                .filter(|(i, _)| {
+                    !body[..*i].ends_with(|c: char| {
+                        c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':'
+                    })
+                })
+                .count();
+            if calls == 0 {
+                0
+            } else {
+                calls * ledger_reads(fns, callee, depth + 1)
+            }
+        })
+        .sum();
+    direct + through
+}
+
+/// AC-63: one ledger read, one answer. Start-up reads the ledger for positions exactly once, so
+/// the held symbols cannot come from a second read that answers differently.
+#[test]
+fn held_symbols_come_from_the_restored_book_never_a_second_read_ac63() {
+    let fns = free_fns(include_str!("../src/runtime.rs"));
+    assert_eq!(ledger_reads(&fns, "build", 0), 1, "reads in build()");
+    assert_eq!(ledger_reads(&fns, "open_with", 0), 1, "reads in a start");
+    let (_, build) = fns.iter().find(|(n, _)| n == "build").unwrap();
+    assert_eq!(build.matches("load_held(").count(), 1, "held specs loaded");
+}
+
+/// AC-63: an old flat session over the read bound, with a position open in the active session:
+/// the start either refuses on the read bound or allows no entry at all.
+#[tokio::test]
+async fn over_bound_old_session_with_open_position_serves_no_entry() {
+    let env = Env::new().await;
+    env.import_master(&["ABC", "XYZ", "HELD"]).await;
+    let bound = i64::try_from(RESTORE_READ_BOUND).unwrap();
+    // An odd count keeps session 1 flat (the opening line and whole pairs).
+    env.fill_to(1, bound - 3).await;
+    second_session(&env, "100000").await;
+    env.fill(2, TUE, true, "HELD", "cnc", 250, "100", "20")
+        .await;
+    drop(
+        env.start_ok("control: the old session under the bound")
+            .await,
+    );
+    env.fill_to(1, bound + 1).await;
+    let before = env.rows().await;
+
+    match env.boot().await {
+        Err(StartError::Restore(e)) => assert!(is_read_bound(&e), "another rule: {e:?}"),
+        Err(e) => panic!("not a read bound refusal: {e:?}"),
+        Ok(rt) => {
+            let mut desk = env.desk(&rt).await;
+            for symbol in ["HELD", "ABC", "XYZ"] {
+                assert_eq!(
+                    desk.order(Side::Buy, symbol, Product::Cnc, 1, "100").await,
+                    Err(EXIT_ONLY),
+                    "{symbol}: an entry was served"
+                );
+            }
+            let switch = bazaar_server::state::KillSwitchRead::read(&*rt.kill_switch).await;
+            assert!(switch.readable, "the kill switch must stay reachable");
+        }
+    }
+    assert_eq!(env.rows().await.0, before.0, "no ledger line was written");
+}
