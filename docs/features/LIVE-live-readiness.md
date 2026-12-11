@@ -37,6 +37,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- The margin port answers a bare `Unavailable` (the reason is only logged): `defer: slice 21 (margin_unknown_reason_reaches_the_gate)`.
 - SEC-319-1: the `QuoteSource` that reads the token from the login, and a test that a read after logout sends nothing:
   `defer: slice 18a (quote_source_reads_current_login_token, quote_read_after_logout_sends_nothing)`
 - RISK-307-1: `complete` runs in a spawned task so a client disconnect cannot cancel it: defer: slice 7
