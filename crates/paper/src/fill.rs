@@ -33,6 +33,34 @@ pub struct InstrumentSpec {
     pub tick_size: Decimal,
     /// Exchange freeze quantity; `None` when the instrument has none.
     pub freeze_qty: Option<u32>,
+    /// Whether the master this spec came from was fresh; a stale spec serves exits only.
+    pub freshness: SpecFreshness,
+}
+
+/// Age of the instrument master a spec was read from (AC-97). No default on purpose: every
+/// spec source must say which one it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecFreshness {
+    /// The master is current (fetched on or after the last trading day).
+    Fresh,
+    /// The last valid stored row of a master whose newer import was refused or skipped: it
+    /// serves only `reduce_only` sells of what is held, never an entry.
+    Stale,
+    /// A held symbol on no watchlist or gone from the master (AC-119, RISK-320-1): loaded so it
+    /// can be exited, never entered.
+    ExitOnly,
+}
+
+impl SpecFreshness {
+    /// The rule that refuses an entry on this spec; `None` when entries are allowed.
+    #[must_use]
+    pub fn entry_refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Fresh => None,
+            Self::Stale => Some("stale instrument master"),
+            Self::ExitOnly => Some("exit-only held symbol"),
+        }
+    }
 }
 
 /// Simulator settings, all from `[execution]`.
@@ -423,6 +451,7 @@ pub(crate) mod tests {
             lot_size: 1,
             tick_size: d("0.05"),
             freeze_qty: None,
+            freshness: SpecFreshness::Fresh,
         }
     }
 
