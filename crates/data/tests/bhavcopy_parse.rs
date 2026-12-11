@@ -633,7 +633,7 @@ fn bhavcopy_refuses_any_number_not_written_plainly_ac113() {
 #[test]
 fn bhavcopy_price_digit_cap_keeps_price_times_quantity_inside_decimal_sec_335_4() {
     // price < 10^cap and quantity <= u64::MAX (< 1.9e19) must stay under Decimal max (~7.9e28).
-    assert!(MAX_PRICE_DIGITS <= 9, "cap {MAX_PRICE_DIGITS} too high");
+    const { assert!(MAX_PRICE_DIGITS <= 9, "price digit cap too high") };
     let at = format!("0.{}1", "0".repeat(MAX_PRICE_DIGITS - 2));
     parse_bhavcopy(kit::with_cell(2, "LwPric", &at).as_bytes(), file_date()).expect("at the cap");
     let over = format!("0.{}1", "0".repeat(MAX_PRICE_DIGITS - 1));
