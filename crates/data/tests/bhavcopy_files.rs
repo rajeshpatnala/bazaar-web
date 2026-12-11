@@ -1,0 +1,199 @@
+//! Slice 11a2 acceptance tests, public API: URL (AC-111) and unzip bounds (AC-112); parse is `bhavcopy_parse.rs`.
+//! No network at all. The HTTP side is in `src/bhavcopy/tests/download.rs`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    // Names in errors are compared through `to_string`, so any bounded text type works.
+    clippy::cmp_owned,
+    clippy::implicit_clone,
+    unreachable_pub,
+    dead_code
+)]
+
+#[path = "common/bhavcopy_kit.rs"]
+mod kit;
+
+use bazaar_core::config::NseSection;
+use bazaar_data::bhavcopy::{BhavcopyError, MAX_UNZIPPED_BYTES, bhavcopy_url, unzip_bhavcopy};
+use kit::{CSV, ENTRY, Member, day, file_date};
+
+const HOST: &str = "archive.example.test";
+
+fn nse(template: &str) -> NseSection {
+    NseSection {
+        allowed_hosts: vec![HOST.to_owned()],
+        bhavcopy_url_template: template.to_owned(),
+        banlist_url_template: format!("https://{HOST}/ban_{{ddmmyyyy}}.csv"),
+        request_timeout_secs: 5,
+        max_download_bytes: 1 << 20,
+    }
+}
+
+#[test]
+fn bhavcopy_url_from_template_only_ac111() {
+    let cfg = nse("https://archive.example.test/x/cm_{yyyymmdd}_F.csv.zip");
+    let url = bhavcopy_url(&cfg, day(2026, 3, 5)).unwrap();
+    assert_eq!(
+        url.to_string(),
+        "https://archive.example.test/x/cm_20260305_F.csv.zip"
+    );
+    // A different template gives a different URL: nothing about the path is built in.
+    let cfg = nse("https://archive.example.test/other/{yyyymmdd}.zip");
+    let url = bhavcopy_url(&cfg, day(2027, 12, 31)).unwrap();
+    assert_eq!(
+        url.to_string(),
+        "https://archive.example.test/other/20271231.zip"
+    );
+}
+
+#[test]
+fn bhavcopy_url_from_template_only_refuses_host_not_allowed_ac111() {
+    for template in [
+        "https://evil.example.test/{yyyymmdd}.zip",
+        "https://archive.example.test.evil.test/{yyyymmdd}.zip",
+        "https://sub.archive.example.test/{yyyymmdd}.zip",
+        "https://archive.example.test@evil.example.test/{yyyymmdd}.zip",
+        "https://user:pw@archive.example.test/{yyyymmdd}.zip",
+        "https://archive.example.test:8443/{yyyymmdd}.zip",
+        "http://archive.example.test/{yyyymmdd}.zip",
+        "file:///etc/{yyyymmdd}.zip",
+        "not a url {yyyymmdd}",
+    ] {
+        let got = bhavcopy_url(&nse(template), file_date());
+        assert!(
+            matches!(got, Err(BhavcopyError::DisallowedUrl { .. })),
+            "{template}: {got:?}"
+        );
+    }
+    let mut none_allowed = nse("https://archive.example.test/{yyyymmdd}.zip");
+    none_allowed.allowed_hosts.clear();
+    let got = bhavcopy_url(&none_allowed, file_date());
+    assert!(
+        matches!(got, Err(BhavcopyError::DisallowedUrl { .. })),
+        "{got:?}"
+    );
+}
+
+fn unzip(bytes: &[u8]) -> Result<Vec<u8>, BhavcopyError> {
+    unzip_bhavcopy(bytes, ENTRY)
+}
+
+fn deflated(data: &[u8], declared: Option<u32>) -> Vec<u8> {
+    kit::zip(&[Member {
+        name: ENTRY,
+        data,
+        declared,
+        deflate: true,
+    }])
+}
+
+fn max_unzipped() -> usize {
+    usize::try_from(MAX_UNZIPPED_BYTES).unwrap()
+}
+
+#[test]
+fn bhavcopy_limits_are_finite_and_roomy_ac112() {
+    // A real daily file is a few MB and a few thousand rows.
+    assert!((4 << 20..=256 << 20).contains(&max_unzipped()));
+}
+
+#[test]
+fn bhavcopy_download_and_unzip_bounded_size_at_cap_and_one_over_ac112() {
+    let mut data = vec![b'a'; max_unzipped()];
+    assert_eq!(unzip(&deflated(&data, None)).unwrap().len(), data.len());
+    data.push(b'a');
+    let got = unzip(&deflated(&data, None)).map(|v| v.len());
+    assert!(
+        matches!(got, Err(BhavcopyError::UncompressedTooLarge { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn bhavcopy_download_and_unzip_bounded_real_bytes_not_declared_size_ac112() {
+    let big = vec![b'a'; max_unzipped() + 1];
+    let got = unzip(&deflated(&big, Some(10))).map(|v| v.len());
+    assert!(
+        matches!(got, Err(BhavcopyError::UncompressedTooLarge { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn bhavcopy_unzip_reads_stored_and_deflated_entries_ac112() {
+    // The real archive is deflated; stored-only support would refuse every real file.
+    for zip in [kit::zipped(CSV), deflated(CSV.as_bytes(), None)] {
+        assert_eq!(unzip(&zip).unwrap(), CSV.as_bytes());
+    }
+}
+
+#[test]
+fn bhavcopy_download_and_unzip_bounded_refuses_extra_entries_ac112() {
+    let two = kit::zip(&[
+        Member::stored(ENTRY, CSV.as_bytes()),
+        Member::stored("second.csv", b"x\n"),
+    ]);
+    let got = unzip(&two);
+    assert!(
+        matches!(got, Err(BhavcopyError::TooManyEntries { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn bhavcopy_unzip_refuses_bad_archives_ac112() {
+    let good = kit::zipped(CSV);
+    assert!(unzip(&good).is_ok(), "control");
+    // One data byte flipped: the CRC no longer matches.
+    let mut bad_crc = good.clone();
+    bad_crc[30 + ENTRY.len() + 5] ^= 1;
+    let cases: [(&str, Vec<u8>); 5] = [
+        ("empty input", Vec::new()),
+        ("html error page", b"<html>blocked</html>".to_vec()),
+        ("cut in half", good[..good.len() / 2].to_vec()),
+        ("no entries", kit::zip(&[])),
+        ("bad crc", bad_crc),
+    ];
+    for (what, bytes) in cases {
+        let got = unzip(&bytes);
+        assert!(
+            matches!(got, Err(BhavcopyError::BadZip { .. })),
+            "{what}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn bhavcopy_entry_name_never_a_path_ac112() {
+    for name in [
+        "../../escape.csv".to_owned(),
+        format!("../{ENTRY}"),
+        format!("/tmp/{ENTRY}"),
+        format!("dir/{ENTRY}"),
+        "other.csv".to_owned(),
+        "run.sh".to_owned(),
+    ] {
+        let got = unzip(&kit::zip(&[Member::stored(&name, CSV.as_bytes())]));
+        assert!(
+            matches!(got, Err(BhavcopyError::BadEntryName { .. })),
+            "{name}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn bhavcopy_entry_name_error_never_echoes_input_ac112() {
+    for name in ["Z".repeat(60_000), "\u{1b}[2J\ngone.csv".to_owned()] {
+        let got = unzip(&kit::zip(&[Member::stored(&name, CSV.as_bytes())]));
+        let Err(e @ BhavcopyError::BadEntryName { .. }) = got else {
+            panic!("not refused by the entry-name rule");
+        };
+        for shown in [e.to_string(), format!("{e:?}")] {
+            assert!(shown.len() < 500, "{} bytes", shown.len());
+            assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        }
+    }
+}
+
