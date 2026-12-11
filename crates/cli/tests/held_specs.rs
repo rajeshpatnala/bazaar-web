@@ -446,7 +446,8 @@ async fn ac119_held_symbol_read_error_is_named_and_never_a_normal_spec() {
 }
 
 /// AC-119: positions that cannot be read are said so at start, and the watchlist specs still
-/// load normally. An empty list of positions is not that case and warns nothing.
+/// load, exit-only (RISK-327-1, tech lead 2026-12-11). An empty list of positions is not that
+/// case and warns nothing.
 #[tokio::test]
 async fn held_symbols_unreadable_named_at_start() {
     let env = Env::new(&["WATCHED"], &today_master()).await;
@@ -454,7 +455,7 @@ async fn held_symbols_unreadable_named_at_start() {
     let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
     assert_eq!(
         snap.spec("WATCHED").as_ref().map(figures),
-        Some((1, dec("0.05"), SpecFreshness::Fresh))
+        Some((1, dec("0.05"), SpecFreshness::ExitOnly))
     );
     assert_eq!(snap.len(), 1);
     assert_eq!(w, [SpecWarning::HeldPositionsUnreadable]);
@@ -462,6 +463,38 @@ async fn held_symbols_unreadable_named_at_start() {
     let (snap, w) = env.load(6, &[]).await;
     assert_eq!(snap.len(), 1);
     assert!(w.is_empty(), "{w:?}");
+}
+
+/// RISK-327-1: with the held positions unknown, every loaded spec is exit-only on every date: a
+/// fresh watched one and a watched one gone from the master. None is added or lost.
+#[tokio::test]
+async fn unreadable_held_loads_every_spec_exit_only() {
+    let env = Env::new(&["WATCHED", "DROPPED"], &dropped_master()).await;
+    let (normal, _) = env.load(6, &[]).await;
+    assert_eq!(
+        freshness(&normal, "WATCHED"),
+        Some(SpecFreshness::Fresh),
+        "setup"
+    );
+    assert_eq!(
+        freshness(&normal, "DROPPED"),
+        Some(SpecFreshness::Fresh),
+        "setup"
+    );
+
+    let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
+    for s in ["WATCHED", "DROPPED"] {
+        let want = normal.spec(s).map(|spec| InstrumentSpec {
+            freshness: SpecFreshness::ExitOnly,
+            ..spec
+        });
+        assert_eq!(snap.spec(s), want, "{s}");
+        for on in [day(6), day(7)] {
+            assert_eq!(snap.spec_on(s, on), want, "{s} {on}");
+        }
+    }
+    assert_eq!(snap.len(), normal.len());
+    assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
 }
 
 /// AC-119: held and watched is one normal spec, even on two watchlists and held twice (two

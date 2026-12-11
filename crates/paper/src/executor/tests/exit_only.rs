@@ -125,6 +125,21 @@ impl Rig {
             .collect()
     }
 
+    /// The one sell line's (symbol, qty, product) and the session's realised P&L today.
+    fn sold(&self) -> ((String, u32, String), Decimal) {
+        let entries = lock(&self.ledger.epochs).last().unwrap().clone();
+        let mut found = entries.iter().filter(|e| e.kind == "sell");
+        let line = found.next().unwrap();
+        assert!(found.next().is_none(), "{entries:?}");
+        let f = line.fill.clone().unwrap();
+        let lines: Vec<_> = entries.iter().map(crate::account::replay_line).collect();
+        let session = crate::cost_pool::PaperSessionId::new(line.epoch).unwrap();
+        let today = self.clock.now_ist().date_naive();
+        let figures = crate::pnl::session_figures(&lines, today, session, |_| None).unwrap();
+        let realised = figures.get(session).unwrap().day.realised;
+        ((f.symbol, f.qty, f.product), realised)
+    }
+
     /// `i` is refused for exactly `why`, and nothing moves.
     async fn refused(&self, i: &OrderIntent, why: ExecError) {
         let before = (
@@ -220,6 +235,10 @@ async fn ac119_reduce_only_exit_fills_on_an_exit_only_spec() {
     assert_eq!(of("sell"), [d("24000")], "{lines:?}");
     assert_eq!(of("charge"), [d("-1"), d("-1")], "{lines:?}");
     assert_eq!(lines.len(), 5, "{lines:?}");
+    // TS-327-2: the sell line's fill, and realised P&L 24,000 - 1 - (25,000 + 1) = -1,002.
+    let (fill, realised) = r.sold();
+    assert_eq!(fill, ("ABC".into(), 250, "cnc".into()));
+    assert_eq!(realised, d("-1002"));
 }
 
 /// The exit is still capped at held less pending exits, and bound by lot and tick.
@@ -266,4 +285,32 @@ async fn ac119_mis_square_off_fills_on_an_exit_only_spec() {
         .await;
     assert!(filled.blocked_square_offs.is_empty(), "{filled:?}");
     assert_eq!(r.ex.position("ABC", Product::Mis), 0);
+    // TS-327-1: market sell at 99 less 10 bps = 98.90 on tick; 1,00,000 - 5,000 - 1 + 4,945 - 1.
+    assert_eq!(r.cash().await, d("99943"));
+    let lines = r.lines();
+    let new = [("charge".into(), d("-1")), ("sell".into(), d("4945"))];
+    assert_eq!(lines[lines.len() - 2..], new, "{lines:?}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
+}
+
+/// RISK-327-1: a normally fresh spec made exit-only because the held positions were unreadable.
+/// Every entry is refused naming the rule; the reduce-only sell of what is held is accepted.
+#[tokio::test]
+async fn ac119_unreadable_held_exit_only_spec_serves_exits_only() {
+    let r = rig().await;
+    r.hold(50, Product::Cnc).await;
+    r.go_exit_only();
+    let buy = intent(2, Side::Buy, 5, OrderKind::Limit(d("100")), Product::Cnc);
+    let reduce_buy = OrderIntent {
+        reduce_only: true,
+        ..buy.clone()
+    };
+    let plain_sell = intent(3, Side::Sell, 5, OrderKind::Limit(d("100")), Product::Cnc);
+    for i in [&buy, &reduce_buy, &plain_sell] {
+        r.refused(i, EXIT_ONLY).await;
+    }
+    r.ex.accept(&exit(4, 50, OrderKind::Limit(d("100")), Product::Cnc))
+        .await
+        .unwrap();
+    assert_eq!(r.ex.working_count(), 1);
 }

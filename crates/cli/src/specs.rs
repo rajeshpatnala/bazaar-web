@@ -46,7 +46,8 @@ const MAX_HELD_NAME: usize = 64;
 pub enum HeldSymbols {
     /// The net open symbols, in any order; a repeat loads once.
     Read(Vec<String>),
-    /// The positions could not be read: said at start, the watchlist specs still load.
+    /// The positions could not be read: said at start, the watchlist specs still load, every one
+    /// exit-only (RISK-327-1).
     Unreadable,
 }
 
@@ -162,6 +163,10 @@ impl InstrumentSnapshot {
         let today = clock.now_ist().date_naive();
         let (mut snap, mut warnings) = Self::load_typed(repo, config_dir, clock).await;
         let HeldSymbols::Read(held) = held else {
+            // RISK-327-1: with the positions unknown, no entry anywhere; loaded specs serve exits.
+            for spec in snap.specs.values_mut() {
+                spec.freshness = SpecFreshness::ExitOnly;
+            }
             warnings.push(SpecWarning::HeldPositionsUnreadable);
             return (snap, warnings);
         };
