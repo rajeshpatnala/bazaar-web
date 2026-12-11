@@ -108,8 +108,8 @@ pub struct SquareOff {
     at: NaiveTime,
     done_on: Option<NaiveDate>,
     last_seen: Option<NaiveDate>,
-    /// Per MIS symbol open at the first call of a new IST date: its `WorkingBook::mis_flats`
-    /// then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
+    /// Per MIS symbol open at the first call of a new IST date, or seeded by restore as held
+    /// since an earlier IST date: its `WorkingBook::mis_flats` then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
     carried: BTreeMap<String, u64>,
     /// Symbols that could not be queued on the last call: retried on every call until queued or
     /// flat (a replaced square-off is otherwise retried only on a due or new-date call).
@@ -170,7 +170,8 @@ impl SquareOff {
         self.carried
             .retain(|s, n| *n == book.mis_flats(s) && open.iter().any(|(o, _)| o == s));
         // Working MIS orders are cancelled and every open symbol queued only on a due or new-date
-        // call; a stale square-off (below) is replaced on every call.
+        // call; a stale square-off (below) is replaced and a carried symbol (also one seeded by
+        // restore) queued on every call, cancelling that symbol's working MIS orders first.
         let full = due || new_day;
         let is_working_mis =
             |o: &crate::fill::WorkingOrder| full && o.product == Product::Mis && !o.square_off;
@@ -221,6 +222,14 @@ impl SquareOff {
                 run.failed.push(symbol);
                 continue;
             };
+            // CR-330-1: a carried symbol's own working MIS orders are cancelled before its square-off
+            // is queued, so they cannot fill beside it (a full call has cancelled them already).
+            let mine = |o: &WorkingOrder| {
+                carried && o.symbol == symbol && o.product == Product::Mis && !o.square_off
+            };
+            run.cancelled
+                .extend(book.orders.iter().filter(|o| mine(o)).map(|o| o.id));
+            book.orders.retain(|o| !mine(o));
             let side = if net > 0 { Side::Sell } else { Side::Buy };
             let id = book.synth_id();
             book.orders.push(WorkingOrder {

@@ -501,6 +501,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// AC-64: positions are replaced, never added to; one not in the new set is dropped.
+    #[test]
+    fn set_positions_replaces_never_adds() {
+        let mut b = WorkingBook::default();
+        b.set_positions(&[
+            ("ABC".into(), Product::Cnc, 3),
+            ("DEF".into(), Product::Mis, 4),
+        ]);
+        assert_eq!(b.position("DEF", Product::Mis), 4);
+        b.set_positions(&[("ABC".into(), Product::Cnc, 10)]);
+        assert_eq!(b.position("ABC", Product::Cnc), 10);
+        assert_eq!(b.position("DEF", Product::Mis), 0);
+    }
+
     #[test]
     fn market_fills_on_next_tick_not_the_acceptance_instant() {
         let mut b = book_with(order(1, Side::Buy, 5, OrderKind::Market));

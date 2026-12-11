@@ -29,6 +29,7 @@ pub mod instrument;
 pub mod mode;
 pub mod money;
 pub mod ports;
+pub mod recommendation;
 pub mod secret;
 pub mod segment;
 #[cfg(feature = "test-util")]

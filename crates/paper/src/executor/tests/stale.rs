@@ -378,3 +378,19 @@ async fn ac97_mis_square_off_fills_on_a_stale_spec() {
     assert!(filled.blocked_square_offs.is_empty(), "{filled:?}");
     assert_eq!(r.ex.position("ABC", Product::Mis), 0);
 }
+
+/// RISK-330-1 (AC-65): a seed on a date other than the master's checked date takes each spec with
+/// `spec_on(symbol, today)`, so it is seeded `Stale`, never the `Fresh` that `spec` says.
+#[tokio::test]
+async fn restore_seed_uses_spec_on_today() {
+    let r = rig().await;
+    let (_, restored) = super::restored_ledger(&[("ABC", Product::Cnc, 10, 1)]).await;
+    r.clock.set(at(10, 0, 0) + chrono::Duration::days(1));
+    assert_eq!(r.ex.seed_positions(&restored), Ok(0));
+    assert_eq!(
+        r.master.spec("ABC").unwrap().freshness,
+        SpecFreshness::Fresh
+    );
+    let seeded = lock(&r.ex.book).specs.get("ABC").map(|s| s.freshness);
+    assert_eq!(seeded, Some(SpecFreshness::Stale));
+}

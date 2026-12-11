@@ -65,6 +65,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 # Secret files (F3 BZ-406a1): safe geteuid and O_NOFOLLOW/O_NONBLOCK flags; already in Cargo.lock.
 rustix = { version = "1.1", features = ["fs", "process"] }
 
+# Hidden terminal input for `set-secret` (LIVE s5; owner-approved, Q241). crates/cli only.
+rpassword = "7"
+
 # dev only
 wiremock = "0.6"
 tempfile = "3.27"
