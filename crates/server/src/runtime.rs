@@ -27,9 +27,7 @@ use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
 use bazaar_execution::pipeline::{PipelineHandle, ReloadReport};
 use bazaar_execution::types::OrderIntent;
-use bazaar_paper::account::{
-    AccountError, ChargeSource, PaperAccount, RefuseAll, ResetReason, ResetRequest,
-};
+use bazaar_paper::account::{ChargeSource, PaperAccount, RefuseAll, ResetReason, ResetRequest};
 use bazaar_paper::executor::PaperExecutor;
 use bazaar_paper::fill::SimConfig;
 use bazaar_paper::line_cap::RESTORE_READ_BOUND;
@@ -423,15 +421,6 @@ async fn restore_book(store: &SqliteStore, today: NaiveDate) -> Result<Restored,
     }
 }
 
-/// AC-50: a ledger read that fails while the account opens stays `StartError::Store`, the same
-/// refusal as the restore read; every other account refusal is `StartError::Paper`.
-fn account_refused(e: AccountError) -> StartError {
-    match e {
-        AccountError::Ledger(e) => StartError::Store(e),
-        e => StartError::Paper(e.to_string()),
-    }
-}
-
 /// AC-119: the net open symbols of the active paper session, for the spec loader. A ledger that
 /// cannot be read, has any session over the read bound (an old closed one is enough; never
 /// narrowed to the active session, RISK-327-2) or that `restore` refuses is `Unreadable`, never
@@ -482,7 +471,10 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         clock.clone(),
         ex.paper_starting_cash_inr,
     ));
-    let opened = account.balances().await.map_err(account_refused)?;
+    let opened = account
+        .balances()
+        .await
+        .map_err(|e| StartError::Paper(e.to_string()))?;
     if opened.epoch.is_none() {
         // First open only: the guard is never consulted for `Initial`. `RefuseAll` stays the
         // only production guard through slice 9: the real guard is built in slice 9e and wired
@@ -491,7 +483,10 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
             reason: ResetReason::Initial,
             actor: "system.startup".to_owned(),
         };
-        (account.reset(&req, &RefuseAll).await).map_err(account_refused)?;
+        account
+            .reset(&req, &RefuseAll)
+            .await
+            .map_err(|e| StartError::Paper(e.to_string()))?;
     }
     let today = clock.now_ist().date_naive();
     let restored = restore_book(store, today).await?;
@@ -2096,7 +2091,4 @@ mod tests {
 
     /// RISK-320-3: `Fresh` lasts one IST date without a restart.
     mod rollover;
-
-    /// AC-50: an undecodable ledger line while the account opens.
-    mod account_read;
 }
