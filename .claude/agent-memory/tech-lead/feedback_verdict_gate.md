@@ -1,21 +1,22 @@
 ---
 name: verdict-gate
-description: merge-check needs reviewer verdict exactly APPROVE/PASS (kit 202612022000+); "APPROVE WITH MINORS" now fails; tech-lead defer/reject does not clear a non-approving verdict
+description: merge-check verdict rules - WITH MINORS passes for code-review/security/tests (approve_with_minors=pass) but a risk.md WITH MINORS fails unless every unfixed row is backlog+owner Q; deferring doesn't change a verdict
 metadata:
   type: feedback
 ---
 
-Deferring or rejecting every finding clears open blockers and lets `just approve` pass, but merge-check still fails
-"code review approved" / "security review passed" while the verdict line says REQUEST CHANGES or BLOCK. Only the
-reviewer can change its verdict (re-check round on the same commit); the tech lead never edits it.
+Only the reviewer can change its verdict (re-check round, `just save-review`); the tech lead never edits it.
 
-Kit update 2026-12-03 (202612022000) changed merge-check and save-review from `startswith("APPROVE")` to exact
-`== "APPROVE"`, but the findings template and code-review skill still offer "APPROVE WITH MINORS". Reviews saved before
-(e.g. PR 222) now read "FAIL code review approved (verdict APPROVE WITH MINORS; open: none)". Reported as a kit bug on
-2026-12-04; fix is either a kit change (owner approves) or the reviewer re-saving with `Verdict: APPROVE`.
+Kit `review_approves` (checked 2026-12-11, kit.py ~5785):
+- Plain APPROVE/PASS passes when no open blocker remains (accepted: owner Qn counts as cleared).
+- With team.md `approve_with_minors = pass`: "APPROVE WITH MINORS" (code-review), "PASS WITH MINORS" (security),
+  "SIGN-OFF WITH MINORS" (tests) pass when the open rows are triaged minors/nits.
+- A safety domain file (risk.md, no kind) "APPROVE WITH MINORS" passes ONLY if every not-fixed non-info row is a
+  minor/nit decided `defer: backlog (owner Qn)` with the owner's accept answer. A major row "deferred"/accepted, or a
+  minor with an empty decision, makes merge-check say "FAIL risk review ... (verdict APPROVE WITH MINORS; open: none)".
+  Seen on PR 310 and 312 (2026-12-11).
 
-**Why:** seen on PR 214 (2026-11-29) and PR 222 (2026-12-04).
-**How to apply:** when deferring everything on a REQUEST CHANGES/BLOCK review, tell the manager up front that a
-reviewer re-check is needed for the verdict; use full reviewers (not the one-call recheck) on `.claude/**` PRs. Check
-whether the template/skill now match the kit before blaming a reviewer for "WITH MINORS".
-Related: [[findings-table-pipes]], [[review-file-edits]]. Editing decision cells by script: an empty last cell shifts split columns; check the status cell survived.
+**Why:** owner rule "approve with minors passes" is implemented per kind; safety minors can't be set aside without the owner.
+**How to apply:** for a risk.md WITH MINORS failure: decide each undecided safety row `fix now` (owner prefers fixes
+over questions, 2026-12-11) or record the owner's accepted Q; then ask risk-guardian for a re-check saving plain
+`Verdict: APPROVE`. Related: [[findings-table-pipes]], [[review-file-edits]], [[owner-accept-words]].

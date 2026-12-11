@@ -37,6 +37,8 @@ a branch type to get past a check: the type follows the change's content; report
 the security reviewer's re-check and save, so give the decision to the manager for that reviewer. To undo an edit,
 restore the exact bytes: the file must match `.saved/` (cmp) for the fingerprint to pass again. Check whether these kit bugs are fixed before relying on it.
 Related: [[verdict-gate]], [[findings-table-pipes]].
+2026-12-07 (PRs 261/262): `just decide <pr> <id> "<decision>"` takes ONE id and the bare form only (`defer: slice 43b (test_name)`, no trailing text; put instructions in the reply). It REFUSES anything but `fix now` on SEC-* and RISK-* rows (even info/nit) unless `accepted: owner Q<n>`: those deferrals/rejects need an owner question or the reviewer closing the row.
+2026-12-07 (PR 258): `just backlog LIVE --set <id> normal` now WORKS (guard fixed); priority is bare high|normal|low, not "priority normal". `just decide` exists now.
 2026-12-06 (PR 254, LIVE): still no decision writer; decisions put in a handoff brief for the fix round.
 Round 6 of PR 254: the manager asked me to write decision cells, and the files were already unsaved (envelope rounds), so I used the Edit tool (Bash writes are blocked by write-scope). Triage then refuses "changed by hand" until the reviewer re-saves.
 2026-12-06 (PR 245, KIT): decisions recorded with `just approve 245 --feature KIT --note "..."` worked (APPROVE/PASS, no blockers).

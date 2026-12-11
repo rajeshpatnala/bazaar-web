@@ -11,4 +11,5 @@ finding and blocks the approval and the merge check (first seen on PR 102 RISK-1
 
 **Why:** the kit matches a row's cells to the header and fails closed when the count differs.
 **How to apply:** write it in words ("or"), or escape it as `\|\|`. If a closed finding still shows open, check that
-row's cell count first. If the kit step still fails, stop and report; never edit the kit's `.saved/` copies by hand.
+row's cell count first. Same for plan checklist tables: a MISSING `|` before the answer (slice 48 B-CR-231-2,
+2026-12-07) makes `slice-ready` report "no answer"; check with `awk -F'|' '{print NF}'` (expect 5). If the kit step still fails, stop and report; never edit the kit's `.saved/` copies by hand.

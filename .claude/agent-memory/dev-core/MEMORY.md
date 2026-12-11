@@ -1,0 +1,2 @@
+- [Fix-round local branch name](fix-round-local-branch-name.md) — keep the slice id in it, or pre-pr counts the tester's files and refuses
+- [env_clear in binary tests](env-clear-binary-tests.md) — keep loader path and LLVM_PROFILE_FILE or Linux coverage CI fails
