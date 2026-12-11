@@ -29,8 +29,8 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use wiremock::Request;
 
-use crate::kite::client::{KiteClient, Scheme};
-use crate::kite::test_server::{Mock, MockServer, ResponseTemplate, method, raw_server};
+use crate::kite::client::{KiteClient, KiteCredentials, Scheme};
+use crate::kite::test_server::{Mock, MockServer, ResponseTemplate, method, path, raw_server};
 use crate::kite::{KiteMargins, MarginUnknown};
 
 const KEY: &str = "KEY-zzz111";
@@ -106,6 +106,10 @@ struct Rig {
 impl Rig {
     fn new(config: &KiteSection) -> Self {
         let client = KiteClient::build(config, Scheme::LoopbackHttp).unwrap();
+        Self::with_client(client, config)
+    }
+
+    fn with_client(client: KiteClient, config: &KiteSection) -> Self {
         let clock = FakeClock(Arc::new(Mutex::new(ist(11, 10, 16, 10))));
         let margins = KiteMargins::new(
             client,
@@ -623,17 +627,32 @@ async fn margins_fail_full_queue_is_busy_ac87() {
 async fn sec_margins_waits_in_the_shared_default_bucket_ac87() {
     within_30s(async {
         let server = serve(good()).await;
+        Mock::given(method("GET"))
+            .and(path("/user/profile"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
         let config = KiteSection {
-            default_per_sec: 2,
+            default_per_sec: 1,
             ..cfg(&server.uri())
         };
-        let rig = Rig::new(&config);
+        let client = KiteClient::build(&config, Scheme::LoopbackHttp).unwrap();
+        let rig = Rig::with_client(client.clone(), &config);
+        let (key, token) = (Secret::new(KEY.into()), Secret::new(TOKEN.into()));
+        let credentials = KiteCredentials {
+            api_key: &key,
+            access_token: &token,
+        };
         let start = Instant::now();
-        // Three calls at 2 per second need at least 1 s.
-        for _ in 0..3 {
-            rig.infy().await.unwrap();
-        }
-        assert!(start.elapsed() >= Duration::from_secs(1), "not paced");
+        // Another user of the same client spends this second's slot.
+        client
+            .get_bytes("/user/profile", &[], credentials)
+            .await
+            .unwrap();
+        // So the first margin call waits its turn: a limiter of its own, or another
+        // bucket, would send at once.
+        rig.infy().await.unwrap();
+        assert!(start.elapsed() >= Duration::from_secs(1), "not shared");
     })
     .await;
 }
@@ -671,10 +690,6 @@ async fn margins_missing_field_is_unknown_ac87() {
             Some(json!("")),
             Some(json!(true)),
             Some(json!({"amount": 1498.25})),
-            Some(json!(0)),
-            Some(json!(0.0)),
-            Some(json!(-1498.25)),
-            Some(json!(-100.00)),
         ];
         for total in bad_totals {
             let got = after_good(envelope(&json!([changed("total", total.clone())]))).await;
@@ -701,6 +716,11 @@ async fn margins_missing_field_is_unknown_ac87() {
                 "derivative exchange",
                 json!([changed("exchange", Some(json!("NFO")))]),
             ),
+            ("no exchange", json!([changed("exchange", None)])),
+            (
+                "null exchange",
+                json!([changed("exchange", Some(Value::Null))]),
+            ),
             ("no symbol", json!([changed("tradingsymbol", None)])),
             (
                 "null symbol",
@@ -723,6 +743,28 @@ async fn margins_missing_field_is_unknown_ac87() {
         let server = serve(envelope(&json!([changed("total", None)]))).await;
         let rig = Rig::new(&cfg(&server.uri()));
         assert_eq!(rig.infy_port().await, Err(SourceError::Unavailable));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn margins_non_positive_total_is_unknown_ac87() {
+    within_30s(async {
+        // A Rs 0 figure would let every funds check pass, so it is Unknown on both sides.
+        for total in ["0", "0.0", "0.00", "-100.00", "-1498.25"] {
+            for is_buy in [true, false] {
+                let case = format!("{total}, buy {is_buy}");
+                let server = serve_then(good(), with_total_text(total)).await;
+                let rig = Rig::new(&cfg(&server.uri()));
+                assert_eq!(rig.infy().await, Ok(dec("1498.25")), "{case}");
+                let got = rig.ask("INFY", 10, is_buy, "CNC").await;
+                assert_eq!(got, Err(MarginUnknown::NonPositive), "{case}");
+                let port = rig.margins.with_token(&rig.token);
+                let got = port.required_margin("INFY", 10, is_buy, "CNC").await;
+                assert_eq!(got, Err(SourceError::Unavailable), "{case}");
+                assert_eq!(hits(&server).await, 3, "{case}: sent once each");
+            }
+        }
     })
     .await;
 }
@@ -769,7 +811,7 @@ fn capture_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
 }
 
 /// The reasons a caller of the port can only see in the log.
-const REASONS: [&str; 7] = [
+const REASONS: [&str; 8] = [
     "loginrequired",
     "invalidrequest",
     "busy",
@@ -777,6 +819,7 @@ const REASONS: [&str; 7] = [
     "refused",
     "badreply",
     "missingtotal",
+    "nonpositive",
 ];
 
 /// Where the margin source's own log lines come from.
@@ -829,6 +872,7 @@ async fn margins_fail_is_unknown_through_the_port_and_logs_the_reason_ac87() {
             ),
             (envelope(&json!([])), "badreply"),
             (envelope(&no_total), "missingtotal"),
+            (with_total_text("0"), "nonpositive"),
             (good().set_delay(Duration::from_secs(10)), "timeout"),
         ];
         for (reply, reason) in cases {
@@ -924,6 +968,34 @@ async fn sec_margins_failures_leak_nothing_ac87() {
             );
             assert_clean(&shown, "error or Debug", &[number]);
         }
+
+        // Refused before anything is sent: the rejected input is not echoed.
+        let server = serve(good()).await;
+        let rig = Rig::new(&cfg(&server.uri()));
+        let forged = "SYMLEAK\n2026-12-11T04:46:10Z  WARN bazaar_data::kite::margins: SYMLEAK";
+        let refused = [
+            ("BSE:SYMLEAK", "CNC", 11, MarginUnknown::InvalidRequest),
+            (forged, "CNC", 11, MarginUnknown::InvalidRequest),
+            ("INFY", "SYMLEAK", 11, MarginUnknown::InvalidRequest),
+            // The token expired at 06:00 IST on the 12th.
+            ("SYMLEAK", "CNC", 12, MarginUnknown::LoginRequired),
+        ];
+        for (symbol, product, day, reason) in refused {
+            rig.clock.set(ist(day, 10, 16, 10));
+            let error = rig.ask(symbol, 10, true, product).await.unwrap_err();
+            assert_eq!(error, reason, "{symbol:?} {product}");
+            let port = rig.margins.with_token(&rig.token);
+            let through_port = port
+                .required_margin(symbol, 10, true, product)
+                .await
+                .unwrap_err();
+            let shown = format!(
+                "{error} {error:?} {through_port} {through_port:?} {:?}",
+                rig.margins
+            );
+            assert_clean(&shown, "refusal or Debug", &[]);
+        }
+        assert_eq!(hits(&server).await, 0, "a refused order was sent");
     })
     .await;
     let logs = capture.text();
