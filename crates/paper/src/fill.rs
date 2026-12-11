@@ -505,7 +505,10 @@ pub(crate) mod tests {
     #[test]
     fn set_positions_replaces_never_adds() {
         let mut b = WorkingBook::default();
-        b.set_positions(&[("ABC".into(), Product::Cnc, 3), ("DEF".into(), Product::Mis, 4)]);
+        b.set_positions(&[
+            ("ABC".into(), Product::Cnc, 3),
+            ("DEF".into(), Product::Mis, 4),
+        ]);
         assert_eq!(b.position("DEF", Product::Mis), 4);
         b.set_positions(&[("ABC".into(), Product::Cnc, 10)]);
         assert_eq!(b.position("ABC", Product::Cnc), 10);

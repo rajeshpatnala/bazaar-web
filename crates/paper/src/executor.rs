@@ -930,7 +930,11 @@ mod tests {
         let b = lock(&r.ex.book);
         let mut held: Held = [Product::Mis, Product::Cnc, Product::Nrml]
             .into_iter()
-            .flat_map(|p| b.open_positions(p).into_iter().map(move |(s, q)| (s, p.as_str(), q)))
+            .flat_map(|p| {
+                b.open_positions(p)
+                    .into_iter()
+                    .map(move |(s, q)| (s, p.as_str(), q))
+            })
             .collect();
         held.sort();
         let mut specs: Vec<String> = b.specs.keys().cloned().collect();
@@ -954,7 +958,10 @@ mod tests {
         let (r, restored) = restored_ledger(&buys).await;
         let want = as_held(buys.map(|(s, p, q, _)| (s, p, i64::from(q))));
         let held = restored.held().iter();
-        assert_eq!(as_held(held.map(|(s, p, q)| (s.as_str(), *p, i64::from(*q)))), want);
+        assert_eq!(
+            as_held(held.map(|(s, p, q)| (s.as_str(), *p, i64::from(*q)))),
+            want
+        );
         let lines = cnt(&r);
         assert_eq!(r.ex.seed_positions(&restored), Ok(2), "GONE and LOST");
         assert_eq!(book_state(&r), (want.clone(), vec!["ABC".to_owned()]));
