@@ -21,6 +21,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
+- Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
+  (`crates/data/src/kite/historical.rs`). Special-session days are refused until slice 10b. Nothing calls it yet.
+  Details: `F3-kite-data.md`.
 - Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
   through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
   price or exchange time, an old or missing last trade, or a failed read, is unknown;

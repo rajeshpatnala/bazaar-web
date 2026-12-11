@@ -6,6 +6,7 @@
 
 mod client;
 mod error;
+mod historical;
 mod limiter;
 mod login;
 mod margins;
@@ -18,6 +19,7 @@ mod test_server;
 
 pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
+pub use historical::{CandleRequest, ChunkCause};
 pub use login::{KiteLogin, LoginError, LoginStatus, MAX_REQUEST_TOKEN_LEN};
 pub use margins::{KiteMargins, MarginUnknown};
 pub use quote::KiteQuotes;
