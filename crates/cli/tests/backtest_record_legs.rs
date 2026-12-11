@@ -69,6 +69,35 @@ async fn pooled_totals_overflowing_build_no_record() {
     refused_as_trades(&try_record(&w, &a, &big));
 }
 
+/// SEC-338-1: a FIFO in place of a hashed config file is refused naming the file; opening it would
+/// block until a writer appears, so the assembly runs on its own thread with a deadline.
+#[test]
+fn config_fifo_is_refused_not_hung() {
+    for file in ["charges.toml", "backtest.toml"] {
+        let w = World::one();
+        let path = w.config.path().join(file);
+        std::fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let e = rt.block_on(w.refused(&request(&["ABC"])));
+            let _ = tx.send(e.to_string());
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{file}: assemble hung on a FIFO"));
+        assert_eq!(got, format!("config: {file}: not a regular file"), "{file}");
+    }
+}
+
 /// The config bytes are read once, capped, and must be a regular file; the refusal names the file.
 #[tokio::test]
 async fn config_files_are_read_once_from_regular_files_within_the_cap() {

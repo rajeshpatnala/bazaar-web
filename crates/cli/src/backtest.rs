@@ -173,9 +173,15 @@ fn config_error(file: &str, e: impl std::fmt::Display) -> AssembleError {
 /// bytes, so the hash in the record is of exactly the text that is parsed.
 fn read_hashed(dir: &Path, file: &str) -> Result<(String, String), AssembleError> {
     use std::io::Read;
+    let path = dir.join(file);
+    // Stat before opening (SEC-338-1): opening a FIFO blocks until a writer appears.
+    let before = std::fs::metadata(&path).map_err(|e| config_error(file, e.kind()))?;
+    if !before.is_file() {
+        return Err(config_error(file, "not a regular file"));
+    }
     let f = std::fs::OpenOptions::new()
         .read(true)
-        .open(dir.join(file))
+        .open(&path)
         .map_err(|e| config_error(file, e.kind()))?;
     let meta = f.metadata().map_err(|e| config_error(file, e.kind()))?;
     if !meta.is_file() {
