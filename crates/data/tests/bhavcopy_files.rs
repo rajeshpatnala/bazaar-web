@@ -158,6 +158,30 @@ fn bhavcopy_unzip_refuses_duplicate_entry_names() {
 }
 
 #[test]
+fn fake_end_record_in_comment_is_refused() {
+    // A real two-entry archive whose comment holds a complete fake end record claiming one entry.
+    // A parser that scans backwards for the end marker would believe the fake and never see the
+    // second record. The rule: the end marker counts only if eocd + 22 + comment_len == zip.len(),
+    // and a non-empty comment is refused. The refusal is the entry-count rule (TooManyEntries).
+    let real = kit::zip(&[
+        Member::stored(ENTRY, CSV.as_bytes()),
+        Member::stored("second.csv", b"x\n"),
+    ]);
+    let fake = kit::zip(&[Member::stored(ENTRY, CSV.as_bytes())]);
+    let fake_eocd = fake[fake.len() - 22..].to_vec();
+    assert_eq!(&fake_eocd[..4], &[0x50, 0x4b, 0x05, 0x06]);
+    let mut crafted = real.clone();
+    let at = crafted.len() - 2;
+    crafted[at..].copy_from_slice(&u16::try_from(fake_eocd.len()).unwrap().to_le_bytes());
+    crafted.extend_from_slice(&fake_eocd);
+    let got = unzip(&crafted);
+    assert!(
+        matches!(got, Err(BhavcopyError::TooManyEntries { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn bhavcopy_unzip_refuses_bad_archives_ac112() {
     let good = kit::zipped(CSV);
     assert!(unzip(&good).is_ok(), "control");
