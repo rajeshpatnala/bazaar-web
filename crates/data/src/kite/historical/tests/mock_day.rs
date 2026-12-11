@@ -15,7 +15,7 @@ fn candle_mock_session_on_a_trading_day_keeps_its_normal_bar() {
     let text = format!(
         "{CALENDAR}\n[[special_session]]\ndate = \"2026-08-03\"\nsegments = [\"equity\"]\n\
          kind = \"mock\"\nstart = \"18:00\"\nend = \"19:00\"\nlive_data = false\n\
-         source = \"synthetic\"\n"
+         source = \"synthetic\"\nverified_on = \"2026-01-01\"\n"
     );
     let calendar = MarketCalendar::from_config(&parse_str::<CalendarConfig>(&text).unwrap());
     let date = "2026-08-03".parse().unwrap();

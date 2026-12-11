@@ -8,14 +8,15 @@
 //! Kite stamps a bar with its start; the store keys it by close time. An intraday bar closes at
 //! start plus the interval, cut at the end of the normal session. A daily bar closes at the
 //! calendar's close of the day, after any closing auction. The calendar says which bars should
-//! exist, and a row that is not one of them refuses the whole reply. A day with a special
-//! session (muhurat and the like, not a mock) is an error until special hours are turned into bars.
+//! exist, and a row that is not one of them refuses the whole reply. A day whose only trading is a
+//! special session (muhurat and the like, not a mock) takes its bars from that session's listed
+//! hours; without hours, or beside regular trading, it is an error.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::successors;
 
-use bazaar_core::calendar::{CalendarError, MarketCalendar, Session};
+use bazaar_core::calendar::{CalendarError, MarketCalendar};
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
 use bazaar_core::config::KiteSection;
@@ -241,28 +242,9 @@ fn midnight(date: NaiveDate) -> Result<DateTime<Tz>, CalendarError> {
         .ok_or(CalendarError::InvalidLocalTime(date))
 }
 
-/// Is there a special session on `date` that trades? A mock session does not.
-fn has_special_session(
-    calendar: &MarketCalendar,
-    segment: Segment,
-    kind: InstrumentKind,
-    date: NaiveDate,
-) -> Result<bool, CalendarError> {
-    let start = midnight(date)?.to_utc();
-    for minute in 0..1440 {
-        let at = start + TimeDelta::minutes(minute);
-        if let Session::Special(name) = calendar.session_at(at, segment, kind)?
-            && name != "mock"
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Every daily or normal-session bar from `request.from` to `last_day`. A trading day with no
-/// normal session is an error, never a day with nothing to miss. So is a day with a special
-/// session: the regular hours could stamp its bar closed before that session had begun.
+/// Every daily or in-session bar from `request.from` to `last_day`: of the normal session, or of
+/// a special session that is the day's only trading. A trading day with neither is an error,
+/// never a day with nothing to miss.
 fn slots(
     calendar: &MarketCalendar,
     request: &CandleRequest,
@@ -274,23 +256,30 @@ fn slots(
         if !calendar.is_trading_day(date, segment)? {
             continue;
         }
-        let window = if has_special_session(calendar, segment, kind, date)? {
-            None
+        let special = calendar.special_window(date, segment, kind)?;
+        let (open, end) = if let Some(hours) = special {
+            hours
         } else {
-            normal_window(calendar, segment, kind, date)?
+            let window = normal_window(calendar, segment, kind, date)?;
+            let window = window.ok_or(CalendarError::NoSession {
+                date,
+                segment,
+                kind,
+            })?;
+            (window.open, window.end)
         };
-        let window = window.ok_or(CalendarError::NoSession {
-            date,
-            segment,
-            kind,
-        })?;
-        let open = window.open.with_timezone(&Kolkata);
-        let end = window.end.with_timezone(&Kolkata);
+        let (open, end) = (open.with_timezone(&Kolkata), end.with_timezone(&Kolkata));
         match request.interval.minutes() {
             // Kite stamps a daily bar 00:00. Its closing price exists only after any auction.
             None => {
-                let close = calendar.close_time(date, segment, kind)?;
-                slots.insert(midnight(date)?, close.with_timezone(&Kolkata));
+                // `close_time` would also count regular hours, which a special day does not run.
+                let close = match special {
+                    Some(_) => end,
+                    None => calendar
+                        .close_time(date, segment, kind)?
+                        .with_timezone(&Kolkata),
+                };
+                slots.insert(midnight(date)?, close);
             }
             Some(minutes) => {
                 let step = TimeDelta::minutes(minutes.into());
