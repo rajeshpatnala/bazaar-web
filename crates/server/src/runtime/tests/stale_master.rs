@@ -197,7 +197,8 @@ async fn ledger(rt: &Runtime) -> Vec<(String, Decimal)> {
 
 /// RISK-317-1: 10 TESTEQ are held from a fresh master. The next trading day's import is really
 /// refused (one bad row) and stores nothing, so the master is stale: a new entry is refused
-/// naming the stale master, and the approved exit of the held lot is placed and fills.
+/// (by the breaker while the lot is open, then naming the stale master once flat), and the
+/// approved exit of the held lot is placed and fills.
 #[tokio::test]
 async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     let mut e = env(&["TESTEQ"]).await;
@@ -235,10 +236,9 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     tick(&e, &rt, "1950").await;
     let before = ledger(&rt).await;
     let out = submit_and_approve(&e, &rt, cnc(&e, 2, Side::Buy)).await;
-    assert_eq!(
-        out,
-        Outcome::ExecFailed(ExecError::InvalidInput("stale instrument master"))
-    );
+    // While the lot is open this server has no day P&L (no marks), so the daily-loss breaker
+    // refuses the entry before the executor. The stale-master refusal is shown once flat.
+    assert_eq!(out, Outcome::GuardBlocked(ExecError::BreakerTripped));
     assert_eq!(rt.paper.working_count(), 0);
     assert_eq!(rt.paper.position("TESTEQ", Product::Cnc), 10);
     assert_eq!(ledger(&rt).await, before, "a refused entry moves nothing");
@@ -263,6 +263,18 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
         new.iter().any(|l| l.0 == "charge" && l.1 < Decimal::ZERO),
         "{new:?}"
     );
+
+    // The next day the book is flat and the breaker is clear, and still nothing was imported:
+    // the entry now reaches the executor and is refused naming the stale master.
+    e.clock.advance(chrono::Duration::days(1));
+    let out = submit_and_approve(&e, &rt, cnc(&e, 4, Side::Buy)).await;
+    assert_eq!(
+        out,
+        Outcome::ExecFailed(ExecError::InvalidInput("stale instrument master"))
+    );
+    assert_eq!(rt.paper.working_count(), 0);
+    assert_eq!(rt.paper.position("TESTEQ", Product::Cnc), 0);
+    assert_eq!(ledger(&rt).await, after, "a refused entry moves nothing");
 }
 
 /// Collects what is logged on this thread while the guard from `capture` lives.
@@ -316,7 +328,7 @@ async fn damage_testeq(e: &Env) {
     c.close().await.unwrap();
     let store = bazaar_cli::compose::open_store(&e.db).await.unwrap();
     assert_eq!(
-        store.get(&Exchange::Nse, "TESTEQ").await,
+        InstrumentRepo::get(&store, &Exchange::Nse, "TESTEQ").await,
         Err(RepoError::Corrupt)
     );
 }
