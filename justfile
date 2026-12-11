@@ -302,7 +302,7 @@ fmt:
 # HUMAN-ONLY: build the UI and run the server on 127.0.0.1:8787 against your data/ and the secret files under secrets/; opens the browser with a one-time login link
 run:
     pnpm -C web build
-    cargo run --release -p bazaar-server
+    cargo run --release -p bazaar-server -- serve
 
 # HUMAN-ONLY: debug server + UI with hot reload on :5173 (stop `just run` first); open the printed http://localhost:5173/auth?token=... link once Vite is up
 ui-dev:
