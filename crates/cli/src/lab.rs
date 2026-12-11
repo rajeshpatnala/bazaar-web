@@ -55,6 +55,7 @@ pub struct LabRowParts {
 
 /// One checked row. Built only through [`LabRow::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LabRow {
     pub strategy_id: String,
     pub params_text: String,
@@ -75,7 +76,6 @@ pub struct LabRow {
     pub label: LabLabel,
     pub trials: u32,
     pub warnings: Vec<String>,
-    _sealed: (),
 }
 
 /// Figures worked from the trades alone.
@@ -100,7 +100,9 @@ fn work(nets: &[Decimal], rs: &[Decimal]) -> Option<Worked> {
         peak = peak.max(eq);
         dd = dd.max(peak.checked_sub(eq)?);
     }
-    let sum_r = rs.iter().try_fold(Decimal::ZERO, |a, r| a.checked_add(*r))?;
+    let sum_r = rs
+        .iter()
+        .try_fold(Decimal::ZERO, |a, r| a.checked_add(*r))?;
     let exp = if rs.is_empty() {
         None
     } else {
@@ -171,11 +173,10 @@ impl LabRow {
             return Err(bad("capital"));
         }
         let w = work(&p.trade_nets, &p.trade_rs).ok_or(bad("trade_nets"))?;
-        let dd_pct = w
-            .dd
-            .checked_div(p.capital)
-            .and_then(|x| x.checked_mul(Decimal::ONE_HUNDRED))
-            .ok_or(bad("max_drawdown_pct"))?;
+        let dd_pct =
+            w.dd.checked_div(p.capital)
+                .and_then(|x| x.checked_mul(Decimal::ONE_HUNDRED))
+                .ok_or(bad("max_drawdown_pct"))?;
         for (field, ok) in [
             ("net_after_charges", p.net_after_charges == w.net),
             ("profit_factor", p.profit_factor == w.pf),
@@ -210,7 +211,6 @@ impl LabRow {
             label: p.label,
             trials: p.trials,
             warnings: p.warnings,
-            _sealed: (),
         })
     }
 }
