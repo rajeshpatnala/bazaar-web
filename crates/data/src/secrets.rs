@@ -15,6 +15,10 @@ pub use token::{FileTokenStore, TEMP_FILE};
 mod write;
 pub use write::{HiddenInput, SecretName, SetSecretError, set_secret};
 
+/// The secrets directory (ADR 0002), relative to the working directory. The server never takes
+/// it from the environment or a flag.
+pub const SECRETS_DIR: &str = "secrets";
+
 const KEY_FILE: &str = "kite_api_key";
 const SECRET_FILE: &str = "kite_api_secret";
 const MAX_BYTES: u64 = 4096;
@@ -101,7 +105,7 @@ impl Credentials {
     }
 }
 
-/// Reads `kite_api_key` and `kite_api_secret` from the caller's credential directory (ADR 0002: files, not the OS keychain). The owner writes them with the HUMAN-ONLY `just set-secret <name>` command ([`set_secret`]). Nothing calls this function yet.
+/// Reads `kite_api_key` and `kite_api_secret` from the caller's credential directory (ADR 0002: files, not the OS keychain). The owner writes them with the HUMAN-ONLY `just set-secret <name>` command ([`set_secret`]).
 ///
 /// One trailing newline is trimmed from each value.
 pub fn read_credentials(dir: &Path) -> Result<Credentials, CredentialError> {
