@@ -177,16 +177,71 @@ fn candle_expected_intraday_bar_count_follows_the_interval_ac121() {
     }
 }
 
-/// An F&O share has a closing auction after 14:00: no bar is expected for it.
+/// An F&O share has a closing auction after 14:00: no intraday bar is expected for it, but the
+/// daily bar is not closed until the auction has set the closing price. The auction ends 14:20 up
+/// to 30 June and 14:30 from 1 July.
 #[test]
 fn candle_expected_bars_end_with_the_normal_session_not_the_auction_ac121() {
-    let mut ask = request(Interval::Day, "2026-08-03", "2026-08-03");
+    for (date, auction_end) in [("2026-06-30", "14:20"), ("2026-08-03", "14:30")] {
+        let mut ask = request(Interval::Day, date, date);
+        ask.kind = InstrumentKind::CashFno;
+        assert_eq!(
+            expected(SHORT, &ask).unwrap(),
+            day_slots(date, &[("00:00", auction_end)])
+        );
+        ask.interval = Interval::Min60;
+        let got = expected(SHORT, &ask).unwrap();
+        assert_eq!(got.len(), 4, "{date}");
+        assert_eq!(got.values().last(), Some(&ist(date, "14:00")));
+    }
+}
+
+/// A daily bar must not look closed before its closing price exists (QUAN-322-1).
+#[test]
+fn candle_daily_bar_closes_at_calendar_close_time_incl_auction() {
+    // One request across the change of auction hours: each day takes its own end.
+    let mut ask = request(Interval::Day, "2026-06-30", "2026-07-01");
     ask.kind = InstrumentKind::CashFno;
-    assert_eq!(expected(SHORT, &ask).unwrap(), daily_slots(&["2026-08-03"]));
-    ask.interval = Interval::Min60;
-    let got = expected(SHORT, &ask).unwrap();
-    assert_eq!(got.len(), 4);
-    assert_eq!(got.values().last(), Some(&ist("2026-08-03", "14:00")));
+    let mut want = day_slots("2026-06-30", &[("00:00", "14:20")]);
+    want.extend(day_slots("2026-07-01", &[("00:00", "14:30")]));
+    assert_eq!(expected(SHORT, &ask).unwrap(), want);
+
+    // Every trading day of the fixture year, for every kind that has hours: the daily bar closes
+    // when the calendar says the day closes. 7 November (muhurat) is refused, see below.
+    let calendar = calendar(SHORT);
+    for (segment, kind) in [
+        (Segment::Equity, InstrumentKind::CashNonFno),
+        (Segment::Equity, InstrumentKind::CashFno),
+        (Segment::EquityDerivatives, InstrumentKind::Derivative),
+        (
+            Segment::EquityDerivatives,
+            InstrumentKind::DerivativeExpiringIndex,
+        ),
+        (Segment::Currency, InstrumentKind::Derivative),
+    ] {
+        let mut days = 0;
+        for (from, to) in [("2026-01-01", "2026-11-06"), ("2026-11-08", "2026-12-31")] {
+            let mut ask = request(Interval::Day, from, to);
+            (ask.segment, ask.kind) = (segment, kind);
+            let want: Slots = ask
+                .from
+                .iter_days()
+                .take_while(|d| *d <= ask.to)
+                .filter(|d| calendar.is_trading_day(*d, segment).unwrap())
+                .map(|d| {
+                    let close = calendar.close_time(d, segment, kind).unwrap();
+                    (ist(&d.to_string(), "00:00"), close.with_timezone(&Kolkata))
+                })
+                .collect();
+            days += want.len();
+            assert_eq!(
+                slots(&calendar, &ask, ask.to).unwrap(),
+                want,
+                "{segment:?} {kind:?} {from}..{to}"
+            );
+        }
+        assert!(days > 200, "{segment:?} {kind:?}: only {days} days checked");
+    }
 }
 
 /// The fixture covers 2026 only. A range that leaves it at either end is refused, never shortened.
