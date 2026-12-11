@@ -18,7 +18,7 @@ use bazaar_core::ports::{AuditDraft, AuditRepo, PaperLedgerRepo};
 use bazaar_execution::audit::chain_hash;
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product, Side};
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
@@ -37,6 +37,10 @@ pub const SEED_AFTER_START: &str = "restore seed after startup";
 /// Instrument master lookup (lot, tick, freeze, segment).
 pub trait SpecSource: Send + Sync {
     fn spec(&self, symbol: &str) -> Option<InstrumentSpec>;
+
+    /// The spec as it stands on `today` (IST). No default: every source says how a date it did
+    /// not check affects freshness, so none can serve a stale spec as fresh (RISK-320-3/4).
+    fn spec_on(&self, symbol: &str, today: NaiveDate) -> Option<InstrumentSpec>;
 }
 
 /// What one tick did.
@@ -175,7 +179,8 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
     /// can put an order on the paper book without the gate and the approval.
     ///
     /// # Errors
-    /// `InvalidInput` (lot, tick, freeze, quantity, position, unknown instrument, duplicate),
+    /// `InvalidInput` (lot, tick, freeze, quantity, position, unknown instrument, stale
+    /// instrument master for anything but a `reduce_only` sell, duplicate),
     /// `MarginUnavailable` (no reference price or no charge estimate), `InsufficientFunds`,
     /// `Storage`.
     pub(crate) async fn accept(&self, i: &OrderIntent) -> Result<ExecAck, ExecError> {
@@ -184,8 +189,16 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         let _d = self.driver.lock().await;
         let spec = self
             .specs
-            .spec(&i.symbol)
+            .spec_on(&i.symbol, self.clock.now_ist().date_naive())
             .ok_or(ExecError::InvalidInput("unknown instrument"))?;
+        // AC-97, AC-119: a stale or exit-only spec serves only an exit. Paper is long-only cash, so that is a
+        // `reduce_only` SELL (the flag alone is no proof); `validate` still caps it at held less
+        // working sells and re-checks lot and tick from the stored spec.
+        if let Some(rule) = spec.freshness.entry_refusal()
+            && !(i.reduce_only && i.side == Side::Sell)
+        {
+            return Err(ExecError::InvalidInput(rule));
+        }
         let reference = self.validate(i, &spec)?;
         if i.side == Side::Buy {
             let b = FillBooking {
@@ -658,7 +671,12 @@ mod tests {
                 lot_size: 5,
                 tick_size: d("0.05"),
                 freeze_qty: Some(100),
+                freshness: crate::fill::SpecFreshness::Fresh,
             })
+        }
+        /// A fixed test master: the date does not change its freshness.
+        fn spec_on(&self, s: &str, _today: NaiveDate) -> Option<InstrumentSpec> {
+            self.spec(s)
         }
     }
 
@@ -1789,4 +1807,9 @@ mod tests {
             failed[0]
         );
     }
+
+    /// AC-119: an exit-only spec serves only a reduce_only sell.
+    mod exit_only;
+    /// AC-97: a stale spec serves only a `reduce_only` sell.
+    mod stale;
 }
