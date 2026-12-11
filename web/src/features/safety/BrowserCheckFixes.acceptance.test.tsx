@@ -139,7 +139,7 @@ function styleOf(el: Element, property: string): string | undefined {
   if (inline) return inline;
   let best: { rank: number; value: string } | undefined;
   for (const { selector, decls } of cssRules()) {
-    let hit = false;
+    let hit: boolean;
     try {
       hit = el.matches(selector);
     } catch {
