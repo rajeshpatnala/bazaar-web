@@ -143,6 +143,21 @@ fn bhavcopy_download_and_unzip_bounded_refuses_extra_entries_ac112() {
 }
 
 #[test]
+fn bhavcopy_unzip_refuses_duplicate_entry_names() {
+    // Two entries with the expected name but different contents: refused by the entry-count rule,
+    // never "first wins" or "last wins".
+    let dup = kit::zip(&[
+        Member::stored(ENTRY, CSV.as_bytes()),
+        Member::stored(ENTRY, b"other,content\n"),
+    ]);
+    let got = unzip(&dup);
+    assert!(
+        matches!(got, Err(BhavcopyError::TooManyEntries { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn bhavcopy_unzip_refuses_bad_archives_ac112() {
     let good = kit::zipped(CSV);
     assert!(unzip(&good).is_ok(), "control");
