@@ -467,8 +467,9 @@ async fn held_symbols_unreadable_named_at_start() {
     assert!(w.is_empty(), "{w:?}");
 }
 
-/// RISK-327-1: with the held positions unknown, every loaded spec is exit-only on every date: a
-/// fresh watched one and a watched one gone from the master. None is added or lost.
+/// RISK-327-1, AC-511: with the held positions unknown, every loaded spec is exit-only on every
+/// date: a fresh watched one, and a watched one gone from the master, which gets its latest
+/// snapshot's lot and tick although the normal load has no spec for it.
 #[tokio::test]
 async fn unreadable_held_loads_every_spec_exit_only() {
     let env = Env::new(&["WATCHED", "DROPPED"], &dropped_master()).await;
@@ -478,24 +479,25 @@ async fn unreadable_held_loads_every_spec_exit_only() {
         Some(SpecFreshness::Fresh),
         "setup"
     );
-    assert_eq!(
-        freshness(&normal, "DROPPED"),
-        Some(SpecFreshness::Fresh),
-        "setup"
-    );
+    assert_eq!(normal.spec("DROPPED"), None, "setup");
 
     let (snap, w) = env.load_with(6, HeldSymbols::Unreadable).await;
-    for s in ["WATCHED", "DROPPED"] {
-        let want = normal.spec(s).map(|spec| InstrumentSpec {
-            freshness: SpecFreshness::ExitOnly,
-            ..spec
-        });
-        assert_eq!(snap.spec(s), want, "{s}");
-        for on in [day(6), day(7)] {
-            assert_eq!(snap.spec_on(s, on), want, "{s} {on}");
-        }
+    let want = normal.spec("WATCHED").map(|spec| InstrumentSpec {
+        freshness: SpecFreshness::ExitOnly,
+        ..spec
+    });
+    assert_eq!(snap.spec("WATCHED"), want);
+    for on in [day(6), day(7)] {
+        assert_eq!(snap.spec_on("WATCHED", on), want, "{on}");
     }
-    assert_eq!(snap.len(), normal.len());
+    // The day-5 snapshot's figures, not day 2's (lot 1, tick 0.05).
+    let dropped = Some((2, dec("0.10"), SpecFreshness::ExitOnly));
+    assert_eq!(snap.spec("DROPPED").as_ref().map(figures), dropped);
+    for on in [day(6), day(7)] {
+        let got = snap.spec_on("DROPPED", on);
+        assert_eq!(got.as_ref().map(figures), dropped, "{on}");
+    }
+    assert_eq!(snap.len(), 2);
     assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
 }
 

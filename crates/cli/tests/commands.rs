@@ -180,7 +180,7 @@ async fn older_dated_import_is_refused() {
     let e = import(tmp.path(), &good(), &clock(2026, 1, 6))
         .await
         .unwrap_err();
-    assert_eq!(e, CommandError::Store("other"));
+    assert_eq!(e, CommandError::Store("invalid_argument"));
 }
 
 #[cfg(unix)]
