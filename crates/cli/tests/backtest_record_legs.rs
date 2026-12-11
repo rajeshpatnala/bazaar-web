@@ -10,11 +10,11 @@ mod run_support;
 use backtest_support::*;
 use bazaar_backtest::ChargeBreakdown;
 use bazaar_backtest::engine::RunOutput;
-use bazaar_core::segment::Segment;
-use chrono::NaiveDate;
 use bazaar_cli::backtest::{AssembleError, Assembly};
 use bazaar_core::backtest_run::BacktestRunRecord;
 use bazaar_core::config::{self, StrategiesConfig};
+use bazaar_core::segment::Segment;
+use chrono::NaiveDate;
 use run_support::*;
 use rust_decimal::Decimal;
 
