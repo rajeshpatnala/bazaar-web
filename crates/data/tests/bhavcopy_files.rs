@@ -234,10 +234,7 @@ fn bhavcopy_unzip_refuses_duplicate_hidden_behind_comment_end_record() {
     // Refused by the directory-end rule (BadZip: the end record carries a non-empty comment),
     // not accepted via the fake record.
     let got = unzip(&crafted);
-    assert!(
-        matches!(got, Err(BhavcopyError::BadZip { .. })),
-        "{got:?}"
-    );
+    assert!(matches!(got, Err(BhavcopyError::BadZip { .. })), "{got:?}");
 }
 
 #[test]
@@ -250,7 +247,10 @@ fn bhavcopy_unzip_refuses_fake_end_record_library_would_skip() {
         Member::stored(ENTRY, CSV.as_bytes()),
         Member::stored("other.csv", b"other,content\n"),
     ]);
-    assert!(unzip(&real).is_err(), "control: two entries are refused anyway");
+    assert!(
+        unzip(&real).is_err(),
+        "control: two entries are refused anyway"
+    );
     let eocd_at = real.len() - 22;
     assert_eq!(&real[eocd_at..eocd_at + 4], &[0x50, 0x4b, 0x05, 0x06]);
     let mut fake = real[eocd_at..].to_vec();

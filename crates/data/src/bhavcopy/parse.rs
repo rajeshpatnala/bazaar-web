@@ -265,6 +265,8 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     let bad = |reason| BhavcopyError::BadZip { reason };
     let mut archive =
         zip::ZipArchive::new(Cursor::new(zip)).map_err(|_| bad("not a readable zip"))?;
+    // Our own scan of the end record comes first: it refuses a directory the end record lies about.
+    let (records, dir_start) = central_records(zip)?;
     // The library skips an end marker that fails its own checks and uses an earlier one, so the
     // end record it settled on must be plain: no comment, no bytes before the archive.
     if !archive.comment().is_empty() || archive.offset() != 0 {
@@ -278,7 +280,6 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     if archive.len() != 1 {
         return Err(BhavcopyError::TooManyEntries { max: 1 });
     }
-    let (records, dir_start) = central_records(zip)?;
     if records != 1 {
         return Err(BhavcopyError::TooManyEntries { max: 1 });
     }
