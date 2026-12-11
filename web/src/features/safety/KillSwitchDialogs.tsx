@@ -39,7 +39,7 @@ export function EngageDialog({
   };
   return (
     <Modal title="Engage the kill switch" onClose={onCancel} anchorTop returnFocus={returnFocus}>
-      <p>This is the emergency stop: new entries are blocked.</p>
+      <p>New entries are blocked; open positions stay open.</p>
       <div className="dialog-actions">
         <Button variant="ghost" onClick={onCancel}>
           Cancel
@@ -48,7 +48,7 @@ export function EngageDialog({
           Engage now
         </Button>
       </div>
-      <p>{notCancelled} It never places an order.</p>
+      <p>This is the emergency stop: new entries are blocked. {notCancelled} It never places an order.</p>
       <p>Once saved, it stays on after a restart. To turn it off, you type the release phrase.</p>
       <label htmlFor={id} className="safety-reason-label">
         Reason (optional)

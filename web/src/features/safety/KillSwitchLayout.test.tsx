@@ -21,7 +21,7 @@ describe("AC-127 dialogs fit a small phone", () => {
     const above = [...screen.getByRole("dialog").querySelectorAll("p")].filter(
       (p) => now.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_PRECEDING,
     );
-    expect(above.map((p) => p.textContent)).toEqual(["This is the emergency stop: new entries are blocked."]);
+    expect(above.map((p) => p.textContent)).toEqual(["New entries are blocked; open positions stay open."]);
     expect(screen.getByText(/Open orders stay open\. It never places an order\./)).toBeInTheDocument();
   });
 
