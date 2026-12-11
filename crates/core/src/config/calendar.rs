@@ -544,6 +544,13 @@ mod tests {
         assert!(!loads(format!("{body}{clearing}")));
     }
 
+    /// SEC-333-1: the shipped calendar passes the special-hours check.
+    #[test]
+    fn shipped_calendar_loads_with_special_hours_check() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+        assert!(load::<CalendarConfig>(&dir).is_ok());
+    }
+
     #[test]
     fn covered_years_is_required_and_unknown_keys_fail() {
         let no_years = "schema_version = 1\nverified_on = \"2026-01-01\"\nsource = \"x\"\n";

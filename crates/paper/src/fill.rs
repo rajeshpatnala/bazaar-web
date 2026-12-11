@@ -607,6 +607,34 @@ pub(crate) mod tests {
         assert_eq!(run(&mut b, &t).len(), 1, "same order fills in session");
     }
 
+    /// RISK-333-1: an exit approved on a special-only day (Saturday 7 November, muhurat
+    /// 18:00-19:00 in the fixture) waits: nothing fills that day, and it fills at the first
+    /// in-session tick of Monday 9 November, at that tick's slipped price.
+    #[test]
+    fn exit_on_special_only_day_fills_at_next_regular_session_first_tick() {
+        let day = |d, h, m| Kolkata.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap();
+        let mut o = order(1, Side::Sell, 5, OrderKind::Market);
+        o.square_off = true;
+        o.accepted_at = day(7, 9, 0);
+        let mut b = book_with(o);
+        for when in [day(7, 11, 0), day(7, 18, 30), day(9, 9, 59)] {
+            let mut t = tick("100", 1000, 0);
+            t.at = when;
+            assert!(run(&mut b, &t).is_empty(), "{when}");
+        }
+        let mut t = tick("100", 1000, 0);
+        t.at = day(9, 10, 0);
+        let fills = run(&mut b, &t);
+        assert_eq!(fills.len(), 1);
+        assert_eq!(fills[0].at, day(9, 10, 0));
+        assert_eq!(fills[0].reason, FillReason::SquareOff);
+        assert!(
+            fills[0].price < d("100") && fills[0].price >= d("99.5"),
+            "{}",
+            fills[0].price
+        );
+    }
+
     #[test]
     fn date_outside_the_calendar_never_fills() {
         let far = |h| Kolkata.with_ymd_and_hms(2030, 1, 7, h, 0, 0).unwrap();
