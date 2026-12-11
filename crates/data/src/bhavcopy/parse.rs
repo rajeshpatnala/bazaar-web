@@ -1,6 +1,7 @@
 //! Strict parse of the CSV. Any doubt refuses the whole file; no row is skipped.
 
 use std::collections::HashSet;
+use std::io::{Cursor, Read};
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -14,6 +15,8 @@ pub const MAX_BYTES: usize = 64 << 20;
 /// Most digits in one price (dot not counted). 9 keeps price times any u64 quantity
 /// under Decimal max (about 7.9e28), so a later multiply cannot panic.
 pub const MAX_PRICE_DIGITS: usize = 9;
+/// Most bytes the one unzipped entry may hold, counted as inflated, never as declared.
+pub const MAX_UNZIPPED_BYTES: u64 = 64 << 20;
 /// Most bytes one field may hold.
 pub const MAX_FIELD_LEN: usize = 256;
 
@@ -254,4 +257,58 @@ fn parse_row(
         return Err(bad("ClsPric"));
     }
     Ok(row)
+}
+
+/// The one entry of the archive, read into memory and never written anywhere. The entry must be
+/// named exactly `entry_name`; its real inflated size is counted, not the size it declares.
+pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyError> {
+    let bad = |reason| BhavcopyError::BadZip { reason };
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(zip)).map_err(|_| bad("not a readable zip"))?;
+    match archive.len() {
+        0 => return Err(bad("no entries")),
+        1 => {}
+        _ => return Err(BhavcopyError::TooManyEntries { max: 1 }),
+    }
+    let entry = archive
+        .by_index(0)
+        .map_err(|_| bad("the entry cannot be opened"))?;
+    // Exact match on the raw name: a path, a backslash or a NUL can never equal a plain file name.
+    if entry.name_raw() != entry_name.as_bytes() || !plain_name(entry_name) {
+        return Err(BhavcopyError::BadEntryName {
+            reason: "the entry is not the expected file name",
+        });
+    }
+    let too_large = BhavcopyError::UncompressedTooLarge {
+        max: MAX_UNZIPPED_BYTES,
+    };
+    if entry.size() > MAX_UNZIPPED_BYTES {
+        return Err(too_large);
+    }
+    let mut out = Vec::new();
+    entry
+        .take(MAX_UNZIPPED_BYTES.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| {
+            // The zip library stops at the size the entry declares; more real bytes than that
+            // is a forged or bomb entry (a bad checksum has another message).
+            if e.to_string().contains("larger than its declared") {
+                BhavcopyError::UncompressedTooLarge {
+                    max: MAX_UNZIPPED_BYTES,
+                }
+            } else {
+                bad("the entry is damaged")
+            }
+        })?;
+    if u64::try_from(out.len()).map_or(true, |n| n > MAX_UNZIPPED_BYTES) {
+        return Err(too_large);
+    }
+    Ok(out)
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
 }

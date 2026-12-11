@@ -368,5 +368,9 @@ fn bhavcopy_url_from_template_only_loopback_door_is_test_only_ac111() {
         on_fn || on_impl,
         "for_loopback_test must sit under #[cfg(test)] (fn or its impl block)"
     );
-    assert_eq!(text.matches("fn for_loopback_test").count(), 1, "one loopback constructor");
+    assert_eq!(
+        text.matches("fn for_loopback_test").count(),
+        1,
+        "one loopback constructor"
+    );
 }
