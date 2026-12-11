@@ -96,11 +96,20 @@ async fn special_session_without_hours_still_refuses_ac506() {
 
 #[test]
 fn special_session_entries_carry_source_and_verified_on_ac506() {
-    // The calendar accepts `verified_on` on a special session.
-    let dated = muhurat_hours_replaced(
-        "start = \"18:00\"\nend = \"19:00\"\nverified_on = \"2026-01-01\"\n",
+    // The calendar accepts `verified_on` on a special session, and refuses one without it.
+    parse_str::<CalendarConfig>(SHORT_DAY).unwrap();
+    let dated = "live_data = true\nsource = \"synthetic fixture\"\nverified_on = \"2026-01-01\"\n";
+    assert_eq!(
+        SHORT_DAY.matches(dated).count(),
+        1,
+        "test bug: fixture row moved"
     );
-    parse_str::<CalendarConfig>(&dated).unwrap();
+    let undated = dated.replace("verified_on = \"2026-01-01\"\n", "");
+    let error = parse_str::<CalendarConfig>(&SHORT_DAY.replacen(dated, &undated, 1))
+        .expect_err("refused")
+        .to_string();
+    assert!(error.contains("special_session[0].verified_on"), "{error}");
+    assert!(error.contains("2026-11-07"), "{error}");
 
     // Every shipped entry has both.
     for block in SHIPPED_CALENDAR.split("\n[[special_session]]").skip(1) {

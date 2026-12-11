@@ -141,7 +141,7 @@ pub struct SpecialSessionRow {
     /// `false` for mock/DR sessions: never feed analytics.
     pub live_data: bool,
     pub source: String,
-    /// When the row was checked against `source`.
+    /// When the row was checked against `source`. A row without it refuses the load.
     #[serde(default)]
     pub verified_on: Option<NaiveDate>,
 }
@@ -256,6 +256,12 @@ impl CalendarConfig {
                 return Err(bad(
                     format!("special_session[{i}].source"),
                     "must not be empty",
+                ));
+            }
+            if s.verified_on.is_none() {
+                return Err(bad(
+                    format!("special_session[{i}].verified_on"),
+                    &format!("is required (session of {})", s.date),
                 ));
             }
             if !self.covered_years.contains(&s.date.year()) {
@@ -432,7 +438,8 @@ mod tests {
         let s = |kind: &str, live: bool, start: &str, end: &str| {
             format!(
                 "[[special_session]]\ndate = \"2026-11-07\"\nsegments = [\"equity\"]\nkind = \"{kind}\"\n\
-                 start = \"{start}\"\nend = \"{end}\"\nlive_data = {live}\nsource = \"s\"\n"
+                 start = \"{start}\"\nend = \"{end}\"\nlive_data = {live}\nsource = \"s\"\n\
+                 verified_on = \"2026-01-01\"\n"
             )
         };
         assert!(
