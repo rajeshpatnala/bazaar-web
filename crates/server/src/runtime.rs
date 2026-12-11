@@ -444,13 +444,17 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    let (specs, warnings) = InstrumentSnapshot::load(store, config_dir, &*clock).await;
-    if !warnings.is_empty() {
-        // Fixed category and a count; the warning texts are not echoed (SEC-152-2).
+    let (specs, warnings) = InstrumentSnapshot::load_typed(store, config_dir, &*clock).await;
+    for w in &warnings {
+        // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
+        let f = w.log_fields();
         tracing::warn!(
-            category = "instrument_master",
-            count = warnings.len(),
-            "instrument master warnings: symbols without specs are refused"
+            category = f.category,
+            reason = f.reason,
+            count = f.count,
+            symbols = %f.symbols,
+            "{}",
+            f.message
         );
     }
     let account = Arc::new(PaperAccount::new(
@@ -1440,9 +1444,10 @@ mod tests {
         drop(store);
         let rt = e.open().await;
         let out = e.approve(&rt, "TESTEQ").await; // asserts Queued first
+        // AC-97: the stored spec loads marked stale, so an entry is refused naming the master.
         assert_eq!(
             out,
-            Outcome::ExecFailed(ExecError::InvalidInput("unknown instrument"))
+            Outcome::ExecFailed(ExecError::InvalidInput("stale instrument master"))
         );
         assert_eq!(rt.paper.working_count(), 0);
     }
@@ -1973,4 +1978,10 @@ mod tests {
             .unwrap();
         assert_eq!(ap, [("approved".to_owned(), "owner".to_owned())]);
     }
+
+    /// AC-97: a start on a stale master, through the wired server.
+    mod stale_master;
+
+    /// RISK-320-3: `Fresh` lasts one IST date without a restart.
+    mod rollover;
 }
