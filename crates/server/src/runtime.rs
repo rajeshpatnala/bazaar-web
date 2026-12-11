@@ -46,7 +46,8 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::state::{
-    KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture, PendingRead, ReadFuture,
+    DecisionReplays, KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture,
+    PendingRead, ReadFuture,
 };
 
 /// No quote feed is wired: every quote read fails, so the re-gate blocks (fail closed).
@@ -216,6 +217,8 @@ pub struct Runtime {
     pub store: SqliteStore,
     /// Orders awaiting a decision (read only).
     pub pending: Arc<dyn PendingRead>,
+    /// How long decision replies are kept: `[hard_limits] max_approval_ttl_secs`.
+    pub replay_retention_secs: u32,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -372,9 +375,25 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         clock: clock.clone(),
         ttl: chrono::Duration::seconds(i64::from(risk.execution.approval_ttl_secs)),
     });
-    let (mut pipe, paper) =
-        build(&store, risk_toml, config_dir, clock, calendar, quotes, base).await?;
+    let replays = DecisionReplays {
+        store: store.clone(),
+        retention_secs: risk.hard_limits.max_approval_ttl_secs,
+    };
+    let (mut pipe, paper) = build(
+        &store,
+        risk_toml,
+        config_dir,
+        clock.clone(),
+        calendar,
+        quotes,
+        base,
+    )
+    .await?;
     let report = pipe.reload().await.map_err(StartError::Reload)?;
+    // Not fatal: replay stays first-wins and the next stored reply purges again.
+    if let Err(e) = replays.purge(clock.as_ref()).await {
+        tracing::warn!(category = %e, "purge of old decision replies failed at start");
+    }
     let handle = pipe.spawn();
     Ok(Runtime {
         kill_switch: Arc::new(StoreKillSwitch {
@@ -386,6 +405,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         paper,
         store,
         pending,
+        replay_retention_secs: replays.retention_secs,
     })
 }
 
@@ -424,13 +444,17 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    let (specs, warnings) = InstrumentSnapshot::load(store, config_dir, &*clock).await;
-    if !warnings.is_empty() {
-        // Fixed category and a count; the warning texts are not echoed (SEC-152-2).
+    let (specs, warnings) = InstrumentSnapshot::load_typed(store, config_dir, &*clock).await;
+    for w in &warnings {
+        // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
+        let f = w.log_fields();
         tracing::warn!(
-            category = "instrument_master",
-            count = warnings.len(),
-            "instrument master warnings: symbols without specs are refused"
+            category = f.category,
+            reason = f.reason,
+            count = f.count,
+            symbols = %f.symbols,
+            "{}",
+            f.message
         );
     }
     let account = Arc::new(PaperAccount::new(
@@ -1419,9 +1443,10 @@ mod tests {
         drop(store);
         let rt = e.open().await;
         let out = e.approve(&rt, "TESTEQ").await; // asserts Queued first
+        // AC-97: the stored spec loads marked stale, so an entry is refused naming the master.
         assert_eq!(
             out,
-            Outcome::ExecFailed(ExecError::InvalidInput("unknown instrument"))
+            Outcome::ExecFailed(ExecError::InvalidInput("stale instrument master"))
         );
         assert_eq!(rt.paper.working_count(), 0);
     }
@@ -1501,7 +1526,8 @@ mod tests {
             std::path::PathBuf::new(),
         )
         .with_pipeline(rt.handle.clone(), rt.kill_switch.clone())
-        .with_pending(rt.pending.clone());
+        .with_pending(rt.pending.clone())
+        .with_decision_replays(rt.store.clone(), rt.replay_retention_secs);
         let router = crate::app::build(state);
         let url = security.launch_url(8787, false).unwrap();
         let path = url.strip_prefix(ORIGIN).unwrap().to_owned();
@@ -1951,4 +1977,10 @@ mod tests {
             .unwrap();
         assert_eq!(ap, [("approved".to_owned(), "owner".to_owned())]);
     }
+
+    /// AC-97: a start on a stale master, through the wired server.
+    mod stale_master;
+
+    /// RISK-320-3: `Fresh` lasts one IST date without a restart.
+    mod rollover;
 }

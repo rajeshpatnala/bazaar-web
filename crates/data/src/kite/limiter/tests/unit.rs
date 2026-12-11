@@ -2,12 +2,17 @@ use super::super::*;
 
 #[tokio::test(start_paused = true)]
 async fn slots_are_spaced_by_the_rate_per_bucket() {
-    let limiter = Limiter::new(2, 10, 8).unwrap();
+    let limiter = Limiter::new(2, 10, 4, 8).unwrap();
     let start = Instant::now();
     for _ in 0..3 {
         limiter.acquire(Bucket::Historical).await.unwrap();
     }
     assert_eq!(start.elapsed(), Duration::from_millis(1002));
+    let start = Instant::now();
+    for _ in 0..5 {
+        limiter.acquire(Bucket::Quote).await.unwrap();
+    }
+    assert_eq!(start.elapsed(), Duration::from_millis(1004));
     let start = Instant::now();
     for _ in 0..11 {
         limiter.acquire(Bucket::Default).await.unwrap();
@@ -17,7 +22,7 @@ async fn slots_are_spaced_by_the_rate_per_bucket() {
 
 #[tokio::test(start_paused = true)]
 async fn the_queue_is_bounded_and_a_dropped_caller_frees_its_place() {
-    let limiter = Limiter::new(1, 1, 2).unwrap();
+    let limiter = Limiter::new(1, 1, 1, 2).unwrap();
     limiter.acquire(Bucket::Default).await.unwrap();
     let waiters: Vec<_> = (0..2)
         .map(|_| {
@@ -36,7 +41,7 @@ async fn the_queue_is_bounded_and_a_dropped_caller_frees_its_place() {
 
 #[tokio::test(start_paused = true)]
 async fn repeated_cancels_do_not_push_the_next_slot_ahead() {
-    let limiter = Limiter::new(1, 1, 8).unwrap();
+    let limiter = Limiter::new(1, 1, 1, 8).unwrap();
     limiter.acquire(Bucket::Default).await.unwrap();
     let start = Instant::now();
     for _ in 0..5 {
@@ -59,9 +64,10 @@ async fn repeated_cancels_do_not_push_the_next_slot_ahead() {
 
 #[test]
 fn zero_rate_or_queue_is_refused() {
-    assert!(Limiter::new(0, 1, 1).is_err());
-    assert!(Limiter::new(1, 0, 1).is_err());
-    assert!(Limiter::new(1, 1, 0).is_err());
+    assert!(Limiter::new(0, 1, 1, 1).is_err());
+    assert!(Limiter::new(1, 0, 1, 1).is_err());
+    assert!(Limiter::new(1, 1, 0, 1).is_err());
+    assert!(Limiter::new(1, 1, 1, 0).is_err());
 }
 
 #[test]
@@ -75,7 +81,7 @@ fn historical_paths_use_their_own_bucket() {
 
 #[tokio::test(start_paused = true)]
 async fn historical_rate_three_never_starts_four_calls_within_one_second() {
-    let limiter = Limiter::new(3, 10, 8).unwrap();
+    let limiter = Limiter::new(3, 10, 1, 8).unwrap();
     let start = Instant::now();
     for _ in 0..4 {
         limiter.acquire(Bucket::Historical).await.unwrap();
@@ -87,7 +93,7 @@ async fn historical_rate_three_never_starts_four_calls_within_one_second() {
 
 #[tokio::test(start_paused = true)]
 async fn default_rate_ten_never_starts_eleven_calls_within_one_second() {
-    let limiter = Limiter::new(3, 10, 16).unwrap();
+    let limiter = Limiter::new(3, 10, 1, 16).unwrap();
     let start = Instant::now();
     for _ in 0..11 {
         limiter.acquire(Bucket::Default).await.unwrap();

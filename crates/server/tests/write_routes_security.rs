@@ -39,6 +39,14 @@ use rust_decimal::Decimal;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
+
+/// The retention the binary would use: the fixture's hard ceiling.
+fn replay_retention() -> u32 {
+    bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK)
+        .unwrap()
+        .hard_limits
+        .max_approval_ttl_secs
+}
 const PHRASE: &str = "RELEASE KILL SWITCH";
 
 struct QuietKill;
@@ -122,6 +130,7 @@ async fn rig() -> Rig {
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
+    let replays = store.clone();
     let pending = Arc::new(StorePending {
         store,
         clock,
@@ -130,6 +139,7 @@ async fn rig() -> Rig {
     let app = TestApp::with_state(false, |s| {
         s.with_pipeline(handle, Arc::new(QuietKill))
             .with_pending(pending)
+            .with_decision_replays(replays, replay_retention())
     });
     let cookie = app.login().await;
     let me = body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
