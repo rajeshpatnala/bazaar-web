@@ -1,0 +1,161 @@
+//! Developer tests for fetch guards the acceptance list does not name: an unreadable store, the
+//! reply size cap, reply text in errors, and which rows count as still forming.
+
+use std::future::ready;
+
+use bazaar_core::config::{CalendarConfig, DataConfig, parse_str};
+use bazaar_core::secret::Secret;
+
+use super::*;
+use crate::kite::client::Scheme;
+use crate::kite::test_server::{Mock, MockServer, ResponseTemplate};
+
+const CALENDAR: &str = include_str!("../../../../../../fixtures/config/calendar.toml");
+const DATA: &str = include_str!("../../../../../../config/data.toml");
+const SENTINEL: &str = "REPLYsentinel0099";
+const ROW: &str = r#"["2026-08-03T00:00:00+0530",100,102,99,101,10]"#;
+
+/// Reads nothing, or fails every read; every write fails.
+struct Store {
+    readable: bool,
+}
+
+impl CandleSource for Store {
+    fn read_candles(
+        &self,
+        _: &CandleRange,
+    ) -> impl Future<Output = Result<Vec<Candle>, RepoError>> + Send {
+        ready(if self.readable {
+            Ok(Vec::new())
+        } else {
+            Err(RepoError::Conflict)
+        })
+    }
+
+    fn last_candle_ts(
+        &self,
+        _: &str,
+        _: Interval,
+        _: bool,
+    ) -> impl Future<Output = Result<Option<DateTime<Tz>>, RepoError>> + Send {
+        ready(Ok(None))
+    }
+}
+
+impl CandleSink for Store {
+    fn write_candles(
+        &self,
+        _: &str,
+        _: &[Candle],
+    ) -> impl Future<Output = Result<u64, RepoError>> + Send {
+        ready(Err(RepoError::Conflict))
+    }
+}
+
+struct Later;
+
+impl Clock for Later {
+    fn now_ist(&self) -> DateTime<Tz> {
+        bar_time("2026-09-01T00:00:00+0530").unwrap()
+    }
+}
+
+/// Fetch one daily bar (3 August 2026) from a mock that answers `row`; also the calls it saw.
+async fn fetch(row: &str, cap: u64, readable: bool) -> (CandleFetchError, usize) {
+    let server = MockServer::start().await;
+    let body = format!(r#"{{"status":"success","data":{{"candles":[{row}]}}}}"#);
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+        .mount(&server)
+        .await;
+    let mut config = parse_str::<DataConfig>(DATA).unwrap().kite.unwrap();
+    config.api_base = server.uri();
+    config.allowed_hosts = vec!["127.0.0.1".to_owned()];
+    config.max_retries = 0;
+    config.max_response_bytes = cap;
+    let secret = Secret::new("x".to_owned());
+    let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+    let error = fetch_candles(
+        &KiteClient::build(&config, Scheme::LoopbackHttp).unwrap(),
+        &config,
+        KiteCredentials {
+            api_key: &secret,
+            access_token: &secret,
+        },
+        &MarketCalendar::from_config(&parse_str::<CalendarConfig>(CALENDAR).unwrap()),
+        &Later,
+        &Store { readable },
+        &CandleRequest {
+            instrument_token: 1,
+            symbol: "TESTSYM".to_owned(),
+            interval: Interval::Day,
+            segment: Segment::Equity,
+            kind: InstrumentKind::CashNonFno,
+            from: day,
+            to: day,
+        },
+    )
+    .await
+    .unwrap_err();
+    (error, server.received_requests().await.unwrap().len())
+}
+
+#[tokio::test]
+async fn candle_unreadable_store_fetches_nothing() {
+    let (error, calls) = fetch(ROW, 1000, false).await;
+    assert!(
+        matches!(error, CandleFetchError::Resume(RepoError::Conflict)),
+        "{error:?}"
+    );
+    assert_eq!(calls, 0);
+}
+
+/// The store refuses writes, so a reply that got that far would show as `Store`, not `TooLarge`.
+#[tokio::test]
+async fn candle_oversized_reply_is_refused() {
+    let (error, _) = fetch(ROW, 40, true).await;
+    assert!(
+        matches!(
+            error,
+            CandleFetchError::Chunk {
+                cause: ChunkCause::Kite(KiteError::TooLarge { limit: 40 }),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn candle_errors_carry_no_reply_text() {
+    for row in [
+        // serde_json's own message would quote this one: invalid type: string "..".
+        ROW.replace(",10]", &format!(r#","{SENTINEL}"]"#)),
+        ROW.replace("2026-08-03T00:00:00+0530", SENTINEL),
+        ROW.replace(",100,", &format!(r#","{SENTINEL}","#)),
+    ] {
+        let (error, _) = fetch(&row, 1000, true).await;
+        for text in [format!("{error}"), format!("{error:?}")] {
+            assert!(!text.contains(SENTINEL), "{text}");
+        }
+    }
+}
+
+/// Hourly bars; `now` is 10:59:59 and the reply arrives at 11:00:05. The 10:00 bar and the 11:00
+/// bar, which opened while we waited, are forming. The closed 09:00 row and the not yet open
+/// 12:00 row are left for `parse` to judge.
+#[test]
+fn candle_only_forming_rows_are_dropped_and_counted() {
+    let at = |time: &str| bar_time(&format!("2026-08-03T{time}+0530")).unwrap();
+    let slots: Slots = [("09", "10"), ("10", "11"), ("11", "12"), ("12", "13")]
+        .map(|(a, b)| (at(&format!("{a}:00:00")), at(&format!("{b}:00:00"))))
+        .into();
+    let rows = ["09:00:00", "10:00:00", "10:30:00", "11:00:00", "12:00:00"]
+        .map(|t| ROW.replace("00:00:00", t))
+        .join(",");
+    let mut reply: Reply = serde_json::from_str(&format!(r#"{{"candles":[{rows}]}}"#)).unwrap();
+    let dropped = drop_forming(&mut reply, &slots, at("10:59:59"), at("11:00:05"));
+    assert_eq!(dropped, 3);
+    let kept: Vec<_> = reply.candles.iter().map(|r| &r.0[11..16]).collect();
+    assert_eq!(kept, ["09:00", "12:00"]);
+}
