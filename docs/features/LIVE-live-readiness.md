@@ -67,6 +67,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   its `start` and `end` in `config/calendar.toml`; a missing bar is a gap. Without hours, or beside regular
   trading, the history fetch refuses naming the date. No real session is listed yet: the owner supplies the
   announced hours. Details: `F3-kite-data.md`.
+- Slice 11a1, bhavcopy parse (BZ-409a part one-a; AC-113, AC-513, AC-514): `data::bhavcopy::parse_bhavcopy`
+  reads one day's NSE price file (CSV) strictly: exactly the 34 known columns, bounded rows and fields, no
+  control characters, symbol and series in printable ASCII, every row dated the asked day. One bad row refuses
+  the whole file; no error repeats a cell value. The parse part is in; the download and unzip are not yet
+  (slice 11a2). Nothing calls it yet. Tests use the synthetic `fixtures/bhavcopy/` only. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
