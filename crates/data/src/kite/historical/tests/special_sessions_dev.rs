@@ -33,8 +33,8 @@ async fn special_session_half_hours_and_holiday_ac506() {
 
     // A Monday listed as a holiday: the special session is its only trading.
     let monday = day(11, 9);
-    let holiday =
-        "\n[[holiday]]\ndate = \"2026-11-09\"\nsegments = [\"equity\"]\nname = \"made up\"\n";
+    let holiday = "\n[[holiday]]\ndate = \"2026-11-09\"\nsegments = [\"equity\"]\n\
+                   kind = \"trading\"\nname = \"made up\"\n";
     let rig = rig_at(
         muhurat_on("2026-11-09", holiday),
         ist(day(11, 20), 12, 0, 0),
