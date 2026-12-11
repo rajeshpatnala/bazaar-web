@@ -7,6 +7,7 @@ metadata:
 
 Seen 2026-12-04 (PR 222): for `feat/F10-slice10-s2b-event-checks`, the pre-PR message was built from `F10-execution-pipeline.md` (criteria 1..9), not `F10-slice10.md` (AC-nn), because `pre_pr_cmd` used `plan_path("F10")`.
 Seen 2026-12-11 (LIVE slice 9a1): the right plan, but the criteria list also carried slice 4's "Slice 4 split" line, AC-41 and AC-46 next to AC-97. Same slice: the tester's agreed tests alone (652 lines, counted at half = 326) put the change at 439 counted, over `envelope_max_lines` 400 and `risky_slice_max_lines` 300, with only ~110 production lines.
+Seen 2026-12-11 (PR 320 round 3): AC-119, deferred by the owner to a follow-up branch of the same slice 9a1, is still in the slice's criteria, so pre-pr gives FIX FIRST "not met". Not the developer's to fix: commit locally, don't push, report to the manager.
 
 **Why:** a run against the wrong criteria can PASS hollow (all "cannot tell") or FIX FIRST on another slice's ACs; a cap breach caused by signed tests is not the developer's to fix.
 
