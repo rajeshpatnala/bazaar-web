@@ -91,14 +91,14 @@ async fn fetch_at(
     cap: u64,
     readable: bool,
 ) -> (CandleFetchError, usize) {
-    let (result, server) = run(now, &request(interval), row, cap, readable).await;
+    let (result, server) = run(&At(now), &request(interval), row, cap, readable).await;
     let calls = server.received_requests().await.unwrap().len();
     (result.unwrap_err(), calls)
 }
 
 /// One fetch against a mock that answers every call with `row`; daily calls span 3 days.
 async fn run(
-    now: DateTime<Tz>,
+    clock: &dyn Clock,
     asked: &CandleRequest,
     row: &str,
     cap: u64,
@@ -125,12 +125,58 @@ async fn run(
             access_token: &secret,
         },
         &calendar(),
-        &At(now),
+        clock,
         &Store { readable },
         asked,
     )
     .await;
     (result, server)
+}
+
+/// The first call is for 3 to 5 August. A row for the 6th is inside the request but not this call.
+#[tokio::test]
+async fn candle_row_from_another_chunk_is_refused() {
+    let mut asked = request(Interval::Day);
+    asked.to = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
+    let later = bar_time("2026-09-01T00:00:00+0530").unwrap();
+    let row = ROW.replace("2026-08-03", "2026-08-06");
+    let (result, _) = run(&At(later), &asked, &row, 1000, true).await;
+    assert!(
+        matches!(
+            result,
+            Err(CandleFetchError::Chunk {
+                cause: ChunkCause::BadResponse(_),
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+/// Gives the first time once, then the second: the reply arrives later than the run started.
+struct Advancing(std::sync::atomic::AtomicBool, [DateTime<Tz>; 2]);
+
+impl Clock for Advancing {
+    fn now_ist(&self) -> DateTime<Tz> {
+        let again = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        self.1[usize::from(again)]
+    }
+}
+
+/// The third hourly bar opens while the reply is on its way: skipped and counted, not refused.
+#[tokio::test]
+async fn candle_bar_opened_while_waiting_is_skipped() {
+    let asked = request(Interval::Min60);
+    let slots = slots(&calendar(), &asked, asked.to).unwrap();
+    let (third_open, _) = slots.into_iter().nth(2).unwrap();
+    let second = TimeDelta::seconds(1);
+    let clock = Advancing(false.into(), [third_open - second, third_open + second]);
+    let row = ROW.replace(
+        "2026-08-03T00:00:00+0530",
+        &third_open.format("%Y-%m-%dT%H:%M:%S%z").to_string(),
+    );
+    let (result, _) = run(&clock, &asked, &row, 1000, true).await;
+    assert_eq!(result.unwrap().skipped_forming, 1);
 }
 
 /// A span of 3 days means 3 dates in a call, both ends included: never 4.
@@ -139,7 +185,7 @@ async fn candle_each_call_covers_no_more_dates_than_the_span() {
     let mut asked = request(Interval::Day);
     asked.to = NaiveDate::from_ymd_opt(2026, 8, 12).unwrap();
     let later = bar_time("2026-09-01T00:00:00+0530").unwrap();
-    let (result, server) = run(later, &asked, "", 1000, true).await;
+    let (result, server) = run(&At(later), &asked, "", 1000, true).await;
     result.unwrap();
     let windows: Vec<Vec<String>> = server
         .received_requests()
