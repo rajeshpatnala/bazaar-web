@@ -12,9 +12,21 @@ use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 
-/// Keeps the ERROR events, the only place the refused field is named.
+/// Keeps the `field` value of each ERROR event, the only place the refused field is named.
 #[derive(Clone, Default)]
 struct Errors(Arc<Mutex<Vec<String>>>);
+
+#[derive(Default)]
+struct FieldValue(String);
+
+impl tracing::field::Visit for FieldValue {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "field" {
+            value.clone_into(&mut self.0);
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
 
 impl tracing::Subscriber for Errors {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -27,7 +39,9 @@ impl tracing::Subscriber for Errors {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
         if *event.metadata().level() == tracing::Level::ERROR {
-            self.0.lock().unwrap().push(format!("{event:?}"));
+            let mut value = FieldValue::default();
+            event.record(&mut value);
+            self.0.lock().unwrap().push(value.0);
         }
     }
     fn enter(&self, _: &tracing::span::Id) {}
@@ -80,8 +94,7 @@ async fn store_read_refuses_a_stored_row_breaking_validate() {
         let got = store.get(&Exchange::Nse, "ABC").await;
         assert_eq!(got, Err(RepoError::Corrupt), "{set}");
         let named: Vec<String> = errors.0.lock().unwrap().drain(..).collect();
-        assert_eq!(named.len(), 1, "{set}: {named:?}");
-        assert!(named[0].contains(field), "{set}: {named:?}");
+        assert_eq!(named, [field], "{set}");
 
         let history = store.snapshots_between(&Exchange::Nse, "ABC", day, day);
         assert_eq!(
