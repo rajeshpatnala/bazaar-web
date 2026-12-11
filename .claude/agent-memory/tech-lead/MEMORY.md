@@ -1,7 +1,20 @@
-- [Findings table pipes](feedback_findings_table_pipes.md) — an unescaped `|` in a findings cell breaks the row (counts as open); use words or `\|`
-- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set blocked; verify-fixes refuses SEC
-- [Verdict gate](feedback_verdict_gate.md) — merge-check needs exact APPROVE/PASS (APPROVE WITH MINORS fails since 12-03); deferring doesn't clear verdicts
+- [Findings table pipes](feedback_findings_table_pipes.md) — stray `|` in a findings cell = open row; missing `|` in a checklist row = "no answer"
+- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set works since 12-07 (bare high|normal|low); verify-fixes refuses SEC
+- [Verdict gate](feedback_verdict_gate.md) — WITH MINORS passes per kind; risk.md WITH MINORS fails unless unfixed rows are backlog+owner Q; reviewer re-saves APPROVE
+- [Worktree kit state](feedback_worktree_kit_state.md) — backlog priorities set in main didn't show in the worktree's merge-check; run kit commands from the manager's cwd
 - [Plan OK hash](feedback_plan_ok_hash.md) — plan OK voided by any plan edit; full plan id for OKs; `LIVE` for checklist B-lines
 - [Inline tests not test paths](feedback_inline_tests_not_test_paths.md) — kit counts tests by path only; move tests into a `tests/` dir module
-- [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines make pending slice checklists fail slice-ready; fixing them voids plan OK
+- [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines: NOTE only for owner-approved plans (since 12-06); unapproved plans must re-write checklist
+- [Round label inflation](project_round_label_inflation.md) — "round 4 > 3" often a skipped-label artefact; check the rounds map
+- [Approve after develop merge](feedback_approve_after_merge.md) — approve needs every review file at head; patch-id proves clean merge, stale reviewer re-saves
+- [Safety defer needs owner](feedback_safety_defer_needs_owner.md) — decide/verify-fixes refuse RISK-/RG-/SEC- (and secrets-topic CR-) ids; fix now + reviewer re-check, or owner Q
+- [Early-check side branch](feedback_early_check_side_branch.md) — "started-early caught up" FAIL from same-slice local branch = kit false alarm
+- [Size cap no waiver](feedback_size_cap_no_waiver.md) — no tech-lead waiver over cap; split inert prod code first (4c pattern), never strip tests
+- [Test list after plan edit](feedback_test_list_after_plan_edit.md) — signers come from the slice row at sign time; open after row/AC edits
+- [Split slice tester branch](feedback_split_slice_tester_branch.md) — one plan slice, two PRs: trim/revert commits on the test/ branch; each voids sign-offs
+- [Pre-pr diff chars](feedback_prepr_diff_chars.md) — 100000-char limit is -U12 vs develop; split by carving inert prerequisites into a new slice
+- [Checklist AC ids](feedback_checklist_ac_ids.md) — AC ids in checklist answers join that slice's pre-pr list; edit plan sections via Edit only
+- [AC ids numeric](feedback_ac_ids_numeric.md) — new ACs get the next number (AC-87), never a letter suffix; slice-ready regex misses AC-56c
+- [Slice-ready dep gap](feedback_slice_ready_dep_gap.md) — "ready" can hide an unmerged dependency (full-id branch); check deps by hand; add B-lines by Edit
 - [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails
+- [Catch-up rebuild](feedback_catchup_rebuild.md) — catch-up conflict after squash-merge: note never clears by hand; rebuild on new -r2 branch + reset tester branch
