@@ -1,14 +1,21 @@
-//! The official NSE cash-market bhavcopy: parse one trading day's CSV.
+//! The official NSE cash-market bhavcopy: download one trading day's zip and parse its CSV.
 //!
-//! The whole typed file comes back or an error does; nothing is stored here. Prices are raw
-//! (not adjusted for corporate actions). An error carries no cell value; the only file text is
-//! an unknown column's name, escaped and cut short.
+//! The whole typed file comes back or an error does; nothing is stored or written here. Prices
+//! are raw (not adjusted for corporate actions). An error carries no cell value; the only file
+//! text is an unknown column's name, escaped and cut short.
 
 mod parse;
 
-use chrono::NaiveDate;
+use std::time::Duration;
 
-pub use parse::{BhavRow, MAX_BYTES, MAX_FIELD_LEN, MAX_PRICE_DIGITS, MAX_ROWS, parse_bhavcopy};
+use bazaar_core::config::NseSection;
+use chrono::NaiveDate;
+use reqwest::Url;
+
+pub use parse::{
+    BhavRow, MAX_BYTES, MAX_FIELD_LEN, MAX_PRICE_DIGITS, MAX_ROWS, MAX_UNZIPPED_BYTES,
+    parse_bhavcopy, unzip_bhavcopy,
+};
 
 /// Why a day's bhavcopy was refused. `line` counts file lines, header = 1.
 #[derive(Debug, thiserror::Error)]
@@ -37,8 +44,152 @@ pub enum BhavcopyError {
     TooLarge,
     #[error("bhavcopy has no rows")]
     NoRows,
+    #[error("bhavcopy address refused: {reason}")]
+    DisallowedUrl { reason: &'static str },
+    #[error("bhavcopy for {date} is not published (yet)")]
+    NotPublished { date: NaiveDate },
+    #[error("bhavcopy server answered with status {0}")]
+    Status(u16),
+    #[error("bhavcopy download is larger than {max} bytes")]
+    DownloadTooLarge { max: u64 },
+    #[error("bhavcopy download took longer than {secs} seconds")]
+    Timeout { secs: u32 },
+    #[error("bhavcopy download failed: {reason}")]
+    Transport { reason: &'static str },
+    #[error("bhavcopy zip refused: {reason}")]
+    BadZip { reason: &'static str },
+    #[error("bhavcopy zip holds more than {max} entry")]
+    TooManyEntries { max: usize },
+    #[error("bhavcopy zip entry refused: {reason}")]
+    BadEntryName { reason: &'static str },
+    #[error("bhavcopy unzips to more than {max} bytes")]
+    UncompressedTooLarge { max: u64 },
+}
+
+/// The file's address: the `data.toml` template with the date filled in, https, no login, no
+/// port, host exactly one of `nse.allowed_hosts`. Nothing else ever builds the address.
+pub fn bhavcopy_url(config: &NseSection, date: NaiveDate) -> Result<Url, BhavcopyError> {
+    build_url(config, date, false)
+}
+
+fn build_url(config: &NseSection, date: NaiveDate, loopback: bool) -> Result<Url, BhavcopyError> {
+    let refuse = |reason| BhavcopyError::DisallowedUrl { reason };
+    let text = config
+        .bhavcopy_url_template
+        .replace("{yyyymmdd}", &date.format("%Y%m%d").to_string());
+    let url = Url::parse(&text).map_err(|_| refuse("not a web address"))?;
+    if url.scheme() != "https" && !(loopback && url.scheme() == "http") {
+        return Err(refuse("only https is allowed"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(refuse("a login in the address is not allowed"));
+    }
+    if url.port().is_some() && !loopback {
+        return Err(refuse("a port in the address is not allowed"));
+    }
+    let host = url.host_str().ok_or_else(|| refuse("no host"))?;
+    if !config
+        .allowed_hosts
+        .iter()
+        .any(|h| h.eq_ignore_ascii_case(host))
+    {
+        return Err(refuse("host is not in nse.allowed_hosts"));
+    }
+    Ok(url)
+}
+
+/// Fetches and reads one day's file: one plain request, no redirect, no retry, no disk.
+#[derive(Debug)]
+pub struct BhavcopyClient {
+    http: reqwest::Client,
+    config: NseSection,
+    loopback: bool,
+}
+
+impl BhavcopyClient {
+    pub fn new(config: &NseSection) -> Result<Self, BhavcopyError> {
+        Self::build(config, false)
+    }
+
+    /// Test door: allows http and a port, for a mock server on 127.0.0.1.
+    #[cfg(test)]
+    pub(crate) fn for_loopback_test(config: &NseSection) -> Result<Self, BhavcopyError> {
+        Self::build(config, true)
+    }
+
+    fn build(config: &NseSection, loopback: bool) -> Result<Self, BhavcopyError> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(config.request_timeout_secs.into()))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .referer(false)
+            .https_only(!loopback)
+            .user_agent("bazaar-data")
+            .build()
+            .map_err(|_| BhavcopyError::Transport {
+                reason: "http client could not be built",
+            })?;
+        Ok(Self {
+            http,
+            config: config.clone(),
+            loopback,
+        })
+    }
+
+    /// Every row of `date`'s file, or an error and no rows. An error never falls back to an
+    /// earlier day's file: the caller sees the failure for exactly the day it asked for.
+    pub async fn download(&self, date: NaiveDate) -> Result<Vec<BhavRow>, BhavcopyError> {
+        let url = build_url(&self.config, date, self.loopback)?;
+        let entry = entry_name(&url);
+        let zip = self.fetch(url, date).await?;
+        parse_bhavcopy(&unzip_bhavcopy(&zip, &entry)?, date)
+    }
+
+    async fn fetch(&self, url: Url, date: NaiveDate) -> Result<Vec<u8>, BhavcopyError> {
+        let max = self.config.max_download_bytes;
+        let secs = self.config.request_timeout_secs;
+        let failure = |e: &reqwest::Error| {
+            if e.is_timeout() {
+                BhavcopyError::Timeout { secs }
+            } else {
+                BhavcopyError::Transport {
+                    reason: "the connection failed",
+                }
+            }
+        };
+        let mut response = self.http.get(url).send().await.map_err(|e| failure(&e))?;
+        match response.status().as_u16() {
+            200 => {}
+            404 => return Err(BhavcopyError::NotPublished { date }),
+            other => return Err(BhavcopyError::Status(other)),
+        }
+        let too_large = BhavcopyError::DownloadTooLarge { max };
+        if response.content_length().is_some_and(|n| n > max) {
+            return Err(too_large);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| failure(&e))? {
+            let total = body.len().saturating_add(chunk.len());
+            if u64::try_from(total).map_or(true, |n| n > max) {
+                return Err(too_large);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+}
+
+/// The csv name inside the archive: the address's file name without `.zip`.
+fn entry_name(url: &Url) -> String {
+    let last = url.path_segments().and_then(Iterator::last).unwrap_or("");
+    last.strip_suffix(".zip").unwrap_or(last).to_owned()
 }
 
 #[cfg(test)]
 #[path = "tests/parse.rs"]
 mod parse_tests;
+
+#[cfg(test)]
+#[path = "tests/download.rs"]
+mod acceptance;

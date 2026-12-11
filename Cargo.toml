@@ -61,6 +61,8 @@ duckdb = { version = "~1.20001.0" }
 # Kite HTTP client (F3 BZ-405a; reqwest and wiremock owner-approved 2026-11-21). rustls only, never native-tls.
 # No default features: no system proxy, no HTTP/2, no cookies, no decompression.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# Official price-file archive only; deflate only, pinned (owner-approved 2026-12-11).
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 
 # Secret files (F3 BZ-406a1): safe geteuid and O_NOFOLLOW/O_NONBLOCK flags; already in Cargo.lock.
 rustix = { version = "1.1", features = ["fs", "process"] }
