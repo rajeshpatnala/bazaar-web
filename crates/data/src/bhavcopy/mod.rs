@@ -8,7 +8,7 @@ mod parse;
 
 use chrono::NaiveDate;
 
-pub use parse::{BhavRow, MAX_FIELD_LEN, MAX_ROWS, parse_bhavcopy};
+pub use parse::{BhavRow, MAX_BYTES, MAX_FIELD_LEN, MAX_PRICE_DIGITS, MAX_ROWS, parse_bhavcopy};
 
 /// Why a day's bhavcopy was refused. `line` counts file lines, header = 1.
 #[derive(Debug, thiserror::Error)]
@@ -32,12 +32,13 @@ pub enum BhavcopyError {
     #[error("bhavcopy line {line} has a field longer than {MAX_FIELD_LEN} bytes")]
     FieldTooLong { line: u64 },
     #[error("bhavcopy has more than {MAX_ROWS} rows")]
-    TooManyRows {},
+    TooManyRows,
+    #[error("bhavcopy is larger than {MAX_BYTES} bytes")]
+    TooLarge,
     #[error("bhavcopy has no rows")]
-    NoRows {},
+    NoRows,
 }
 
 #[cfg(test)]
 #[path = "tests/parse.rs"]
-#[expect(clippy::cmp_owned, reason = "style only, in the agreed test file")]
 mod parse_tests;

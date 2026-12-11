@@ -9,6 +9,10 @@ use super::BhavcopyError;
 
 /// Most data rows one file may hold.
 pub const MAX_ROWS: usize = 50_000;
+/// Most bytes one file may hold (a real day is a few MB); checked before the reader runs.
+pub const MAX_BYTES: usize = 64 << 20;
+/// Most digits in one price (dot not counted).
+pub const MAX_PRICE_DIGITS: usize = 18;
 /// Most bytes one field may hold.
 pub const MAX_FIELD_LEN: usize = 256;
 
@@ -63,8 +67,11 @@ pub struct BhavRow {
     pub volume: u64,
 }
 
-/// Every row of the file, all dated `asked`. The caller bounds the size of `csv`.
+/// Every row of the file, all dated `asked`. A file over `MAX_BYTES` is refused unread.
 pub fn parse_bhavcopy(csv: &[u8], asked: NaiveDate) -> Result<Vec<BhavRow>, BhavcopyError> {
+    if csv.len() > MAX_BYTES {
+        return Err(BhavcopyError::TooLarge);
+    }
     let mut records = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
@@ -77,16 +84,22 @@ pub fn parse_bhavcopy(csv: &[u8], asked: NaiveDate) -> Result<Vec<BhavRow>, Bhav
     };
     let header = records
         .next()
-        .ok_or(BhavcopyError::NoRows {})?
+        .ok_or(BhavcopyError::NoRows)?
         .map_err(unreadable)?;
     let at = column_positions(&header)?;
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
+    if let Some(line) = empty_line_before_end(csv) {
+        return Err(BhavcopyError::BadRow {
+            line,
+            column: "row",
+        });
+    }
     for record in records {
         let record = record.map_err(unreadable)?;
         let line = record.position().map_or(0, csv::Position::line);
         if rows.len() == MAX_ROWS {
-            return Err(BhavcopyError::TooManyRows {});
+            return Err(BhavcopyError::TooManyRows);
         }
         let row = parse_row(&record, &at, line, asked)?;
         if !seen.insert((row.symbol.clone(), row.series.clone())) {
@@ -95,9 +108,23 @@ pub fn parse_bhavcopy(csv: &[u8], asked: NaiveDate) -> Result<Vec<BhavRow>, Bhav
         rows.push(row);
     }
     if rows.is_empty() {
-        return Err(BhavcopyError::NoRows {});
+        return Err(BhavcopyError::NoRows);
     }
     Ok(rows)
+}
+
+/// The csv reader drops empty lines silently, so they are found in the bytes: the line number of
+/// the first empty line that is followed by more text (blank lines at the very end are ignored).
+fn empty_line_before_end(csv: &[u8]) -> Option<u64> {
+    let csv = csv.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(csv);
+    let end = csv.iter().rposition(|b| !matches!(b, b'\n' | b'\r'))? + 1;
+    let body = &csv[..end];
+    let at = (0..body.len()).find(|&i| {
+        let rest = &body[i + 1..];
+        body[i] == b'\n' && (rest.starts_with(b"\n") || rest.starts_with(b"\r\n"))
+    })?;
+    // The slice ends in a newline, so the pieces are the lines before it plus the empty one.
+    u64::try_from(body[..=at].split(|b| *b == b'\n').count()).ok()
 }
 
 /// Where each of [`COLUMNS`] sits: all of them, once each, and nothing else.
@@ -119,6 +146,16 @@ fn column_positions(header: &csv::ByteRecord) -> Result<[usize; 34], BhavcopyErr
         *slot = position.ok_or(BhavcopyError::MissingColumn(name))?;
     }
     Ok(at)
+}
+
+/// ASCII digits with at most one dot, a digit on both sides of it, at most `MAX_PRICE_DIGITS` digits.
+fn plain_price(s: &str) -> bool {
+    let (whole, frac) = s.split_once('.').map_or((s, None), |(w, f)| (w, Some(f)));
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    !whole.is_empty()
+        && digits(whole)
+        && frac.is_none_or(|f| !f.is_empty() && digits(f))
+        && s.len() - usize::from(frac.is_some()) <= MAX_PRICE_DIGITS
 }
 
 fn parse_row(
@@ -157,14 +194,37 @@ fn parse_row(
             .map(str::to_owned)
             .ok_or_else(|| bad(name))
     };
+    // Bytes are checked before parsing, so no sign, underscore, exponent or rounding is read in.
     let price = |name| {
-        Decimal::from_str_exact(get(name))
-            .ok()
-            .filter(|p| *p > Decimal::ZERO && !get(name).contains('_'))
+        Some(get(name))
+            .filter(|s| plain_price(s))
+            .and_then(|s| Decimal::from_str_exact(s).ok())
+            .filter(|p| *p > Decimal::ZERO)
             .ok_or_else(|| bad(name))
     };
-
-    let date = NaiveDate::parse_from_str(get("TradDt"), "%Y-%m-%d").map_err(|_| bad("TradDt"))?;
+    let volume = Some(get("TtlTradgVol"))
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| bad("TtlTradgVol"))?;
+    // Every row is the NSE cash market, like the date.
+    for (name, want) in [("Src", "NSE"), ("Sgmt", "CM")] {
+        if get(name) != want {
+            return Err(bad(name));
+        }
+    }
+    let day = get("TradDt").as_bytes();
+    let padded = day.len() == 10
+        && day.iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    let date = padded
+        .then(|| NaiveDate::parse_from_str(get("TradDt"), "%Y-%m-%d").ok())
+        .flatten()
+        .ok_or_else(|| bad("TradDt"))?;
     if date != asked {
         return Err(BhavcopyError::DateMismatch {
             line,
@@ -180,7 +240,7 @@ fn parse_row(
         high: price("HghPric")?,
         low: price("LwPric")?,
         close: price("ClsPric")?,
-        volume: get("TtlTradgVol").parse().map_err(|_| bad("TtlTradgVol"))?,
+        volume,
     };
     let range = row.low..=row.high;
     if row.low > row.high {

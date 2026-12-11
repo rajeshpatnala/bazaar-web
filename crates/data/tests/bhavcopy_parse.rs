@@ -559,10 +559,7 @@ fn bhavcopy_refuses_blank_rows_and_blank_files_ac113() {
     }
     for empty in ["", "\u{feff}", "\n\n"] {
         let e = refusal(empty);
-        assert!(
-            matches!(e, BhavcopyError::NoRows),
-            "{empty:?}: {e:?}"
-        );
+        assert!(matches!(e, BhavcopyError::NoRows), "{empty:?}: {e:?}");
     }
 }
 
@@ -652,7 +649,12 @@ fn bhavcopy_refuses_file_over_byte_cap_ac513() {
 
 #[test]
 fn bhavcopy_refuses_row_not_nse_cash_market_ac113() {
-    for (column, value) in [("Src", "BSE"), ("Src", "nse"), ("Sgmt", "FO"), ("Sgmt", "cm")] {
+    for (column, value) in [
+        ("Src", "BSE"),
+        ("Src", "nse"),
+        ("Sgmt", "FO"),
+        ("Sgmt", "cm"),
+    ] {
         let e = refusal(&kit::with_cell(3, column, value));
         assert_bad_row(&e, 3, column);
     }
