@@ -54,6 +54,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   its `start` and `end` in `config/calendar.toml`; a missing bar is a gap. Without hours, or beside regular
   trading, the history fetch refuses naming the date. No real session is listed yet: the owner supplies the
   announced hours. Details: `F3-kite-data.md`.
+
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
