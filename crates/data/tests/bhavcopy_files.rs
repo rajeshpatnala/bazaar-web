@@ -231,7 +231,34 @@ fn bhavcopy_unzip_refuses_duplicate_hidden_behind_comment_end_record() {
     let at = crafted.len() - 2;
     crafted[at..].copy_from_slice(&22u16.to_le_bytes());
     crafted.extend_from_slice(&fake);
-    // Refused by the non-empty-comment rule (BadZip), not accepted via the fake record.
+    // Refused by the directory-end rule (BadZip: the end record carries a non-empty comment),
+    // not accepted via the fake record.
+    let got = unzip(&crafted);
+    assert!(
+        matches!(got, Err(BhavcopyError::BadZip { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn bhavcopy_unzip_refuses_fake_end_record_library_would_skip() {
+    // A real two-entry archive whose end record's comment holds a fake end marker. The fake fails
+    // the zip library's own checks ("files on this disk" 1 but total 2), so the library skips it
+    // and reads the real directory. Our directory-end rule must still refuse: the real end record
+    // has a non-empty comment. Expect BadZip, not an accepted archive and not another variant.
+    let real = kit::zip(&[
+        Member::stored(ENTRY, CSV.as_bytes()),
+        Member::stored("other.csv", b"other,content\n"),
+    ]);
+    assert!(unzip(&real).is_err(), "control: two entries are refused anyway");
+    let eocd_at = real.len() - 22;
+    assert_eq!(&real[eocd_at..eocd_at + 4], &[0x50, 0x4b, 0x05, 0x06]);
+    let mut fake = real[eocd_at..].to_vec();
+    fake[8..10].copy_from_slice(&1u16.to_le_bytes()); // files on this disk (wrong: total is 2)
+    let mut crafted = real.clone();
+    let at = crafted.len() - 2;
+    crafted[at..].copy_from_slice(&22u16.to_le_bytes());
+    crafted.extend_from_slice(&fake);
     let got = unzip(&crafted);
     assert!(
         matches!(got, Err(BhavcopyError::BadZip { .. })),
