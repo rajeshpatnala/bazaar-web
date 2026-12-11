@@ -27,6 +27,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   a missing or non-positive circuit limit is `None`. Nothing calls it yet (the gate wiring is slice 18:
   `err_quote_reaches_gate_as_unknown_and_names_g15`). Config key: `[kite] quote_per_sec` (unverified until O13).
   Details and design: `F3-kite-data.md`.
+- Slice 8b, broker margins (BZ-410 part b): `data::kite::KiteMargins` in `crates/data/src/kite/margins.rs` asks
+  Kite what margin one order needs (`POST /margins/orders`, a calculation; no order is placed). A failed, late or
+  incomplete answer, or a total of 0 or below, is unknown with a typed reason, never 0 or an earlier figure.
+  Nothing calls it yet; carrying the reason to the gate is slice 21 (`margin_unknown_reason_reaches_the_gate`).
+  Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
