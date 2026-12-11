@@ -22,6 +22,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
   stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
   `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
+- Slice 5, `set-secret`: the owner types the Kite API key or secret at a hidden prompt and it is saved to a private
+  file under `secrets/`. `.env.example` and the justfile comments no longer mention the Keychain (CR-290-1).
+  New dependency `rpassword` (`cli` only, Q241). Details and design: `F3-kite-data.md`.
 - Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
   finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
   gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the

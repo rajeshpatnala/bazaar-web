@@ -44,6 +44,14 @@ pub enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// HUMAN-ONLY: type a broker credential at a hidden prompt and save it to a private file.
+    SetSecret {
+        /// `kite_api_key` or `kite_api_secret`.
+        name: String,
+        /// Directory holding the secret files.
+        #[arg(long, default_value = "secrets")]
+        secrets_dir: PathBuf,
+    },
     /// The history checkpoint that protects the activity history (ADR 0003).
     #[command(name = "history-checkpoint", subcommand)]
     AuditAnchor(AuditAnchorCommand),
