@@ -24,7 +24,9 @@ async fn restored_off_watchlist_mis_squares_off_on_its_exit_only_spec() {
     driver.on_timer().await;
     assert_eq!(rt.paper.working_count(), 1, "square-off queued at once");
     let (rows, cash) = (env.rows().await.0.len(), env.cash().await);
-    driver.on_tick(&env.next_tick("HELD", "99", 1_000_000)).await;
+    driver
+        .on_tick(&env.next_tick("HELD", "99", 1_000_000))
+        .await;
     assert_eq!(rt.paper.position("HELD", Product::Mis), 0);
     let new = env.rows().await.0;
     assert_eq!(new.len(), rows + 2, "one charge and one sell");
