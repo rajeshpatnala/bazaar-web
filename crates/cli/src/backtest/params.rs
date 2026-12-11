@@ -4,7 +4,7 @@
 //! One set is `key=value` pairs sorted by key and joined by `,`, decimals normalised, no spaces.
 //! Several sets (walk-forward) are their distinct texts, sorted and joined by `;`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bazaar_backtest::provenance::hash_hex;
 use rust_decimal::Decimal;
@@ -14,7 +14,8 @@ use super::error::{AssembleError, ParamRule};
 /// A key or value holding one of these would make the text ambiguous.
 const SEPARATORS: [char; 3] = [',', ';', '='];
 
-fn canonical(set: &[(String, String)]) -> Result<String, AssembleError> {
+/// One set's canonical text and its pairs in that text's order, values normalised.
+fn canonical(set: &[(String, String)]) -> Result<(String, Vec<(String, String)>), AssembleError> {
     let mut pairs = BTreeMap::new();
     for (key, value) in set {
         let refused = |rule| AssembleError::Param {
@@ -48,7 +49,23 @@ fn canonical(set: &[(String, String)]) -> Result<String, AssembleError> {
         }
     }
     let text: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    Ok(text.join(","))
+    let pairs = pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    Ok((text.join(","), pairs))
+}
+
+/// The distinct canonical sets of `sets`, keyed and ordered by their text: 1.5 and 1.50 are one
+/// set. Every set is checked before anything is returned. Private until slice 15a's walk-forward
+/// reads the sets.
+///
+/// # Errors
+/// As [`params_text`].
+fn canonical_sets(
+    sets: &[Vec<(String, String)>],
+) -> Result<BTreeMap<String, Vec<(String, String)>>, AssembleError> {
+    if sets.is_empty() {
+        return Err(AssembleError::InvalidRequest { field: "params" });
+    }
+    sets.iter().map(|s| canonical(s)).collect()
 }
 
 /// The canonical text of the parameter sets a run tried: one set for a plain run, each
@@ -59,14 +76,8 @@ fn canonical(set: &[(String, String)]) -> Result<String, AssembleError> {
 /// a key or value holding `,`, `;` or `=`; `InvalidRequest { field: "params" }` for no sets at
 /// all, so "nothing tried" never shares the hash of one parameterless set.
 pub fn params_text(sets: &[Vec<(String, String)>]) -> Result<String, AssembleError> {
-    if sets.is_empty() {
-        return Err(AssembleError::InvalidRequest { field: "params" });
-    }
-    let texts = sets
-        .iter()
-        .map(|s| canonical(s))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    Ok(texts.into_iter().collect::<Vec<_>>().join(";"))
+    let texts: Vec<String> = canonical_sets(sets)?.into_keys().collect();
+    Ok(texts.join(";"))
 }
 
 /// SHA-256 of the canonical text, 64 lowercase hex digits (the provenance `hash_hex`, CR-309-2).

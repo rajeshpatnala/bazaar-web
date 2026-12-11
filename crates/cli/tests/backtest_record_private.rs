@@ -1,6 +1,8 @@
 //! F9E-evidence 15a5 (AC-92): the record module's helpers stay private and carry the
 //! `expect(dead_code)` attribute, so nothing outside the module can reach them.
 
+#![allow(clippy::unwrap_used, clippy::panic)]
+
 use std::path::Path;
 
 fn record_source() -> String {
@@ -39,7 +41,11 @@ fn definition(code: &str, keyword: &str, name: &str) -> (String, Vec<String>) {
 #[test]
 fn record_helpers_are_private_and_expect_dead_code() {
     let code = record_source();
-    for (keyword, name) in [("struct", "Walked"), ("fn", "fold_row"), ("fn", "table_set")] {
+    for (keyword, name) in [
+        ("struct", "Walked"),
+        ("fn", "fold_row"),
+        ("fn", "table_set"),
+    ] {
         let (line, attrs) = definition(&code, keyword, name);
         assert!(
             !line.contains("pub"),
