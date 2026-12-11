@@ -11,13 +11,15 @@
 # (source/verified_on "owner confirmed 2026-11-22"; see `source`). The file-level `verified_on` is NOT
 # bumped: nse.*, staleness and history are still unverified, and the `unverified` list is the only
 # authority on what is confirmed. nsearchives.nseindia.com, staleness and
-# history still await confirmation. kite.quote_per_sec (added 2026-12-11, after that confirmation)
-# is from memory of the Kite Connect rate limits (https://kite.trade/docs/connect/v3/exceptions/)
-# and stays unverified until the owner confirms it (O13), before first real use.
+# history still await confirmation, as does kite.historical_adjusted (added 2026-12-11, O13).
+# kite.quote_per_sec (added 2026-12-11, after that confirmation) is from memory of the Kite Connect
+# rate limits (https://kite.trade/docs/connect/v3/exceptions/) and stays unverified until the owner
+# confirms it (O13), before first real use.
 schema_version = 1
 verified_on = "2026-11-21"
-source = "kite.*: owner confirmed 2026-11-22 (except kite.quote_per_sec, from memory); nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
+source = "kite.*: owner confirmed 2026-11-22 (not kite.historical_adjusted, added later, see unverified, nor kite.quote_per_sec, from memory); nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
 unverified = [
+  "kite.historical_adjusted",
   "nse.allowed_hosts", "nse.bhavcopy_url_template", "nse.banlist_url_template",
   "nse.max_download_bytes", "staleness", "history", "kite.quote_per_sec",
 ]
@@ -50,6 +52,10 @@ max_queued_requests = 64
 # The access token expires at about 06:00 IST on the next day.
 token_expiry_hour_ist = 6
 token_expiry_minute_ist = 0
+# Kite's historical candles come adjusted for splits and bonuses; every stored bar is flagged with
+# this. source: Kite Connect v3 historical data docs (added after the owner's kite.* check).
+# verified_on: not yet; the day written is 2026-12-11 and it stays in `unverified` until O13.
+historical_adjusted = true
 
 # Largest span (days) one historical call may cover.
 [kite.span_days]

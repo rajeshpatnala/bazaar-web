@@ -27,12 +27,8 @@ use bazaar_execution::{
 };
 use bazaar_risk::types::Side;
 use bazaar_server::{
-    dto::{DecisionOutcomeDto, OutcomeKind},
     runtime::{LedgerPnl, NoBaseline, ProdBase, StorePending, UnavailableQuotes},
-    state::{
-        IDEMPOTENCY_CAP, IdempotencyCache, KillSwitchRead, KillSwitchReading, PendingFuture,
-        PendingRead, ReadFuture,
-    },
+    state::{KillSwitchRead, KillSwitchReading, PendingFuture, PendingRead, ReadFuture},
 };
 use chrono::TimeZone;
 use common::{HOST, ORIGIN, TestApp, body_json};
@@ -40,6 +36,14 @@ use rust_decimal::Decimal;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
+
+/// The retention the binary would use: the fixture's hard ceiling.
+fn replay_retention() -> u32 {
+    bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK)
+        .unwrap()
+        .hard_limits
+        .max_approval_ttl_secs
+}
 const KEY: &str = "key-0000001";
 
 struct QuietKill;
@@ -126,6 +130,7 @@ async fn rig(seed: &[u128]) -> Rig {
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
+    let replays = store.clone();
     let pending = Arc::new(StorePending {
         store,
         clock: clock.clone(),
@@ -134,6 +139,7 @@ async fn rig(seed: &[u128]) -> Rig {
     let app = TestApp::with_state(false, |s| {
         s.with_pipeline(handle, Arc::new(QuietKill))
             .with_pending(pending)
+            .with_decision_replays(replays, replay_retention())
     });
     let cookie = app.login().await;
     let me = body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
@@ -492,31 +498,6 @@ async fn undecodable_pending_row_is_skipped_not_listed() {
         ttl: chrono::Duration::seconds(300),
     };
     assert_eq!(pending.list().await.unwrap().len(), 0);
-}
-
-fn remembered(kind: OutcomeKind) -> DecisionOutcomeDto {
-    DecisionOutcomeDto {
-        outcome: kind,
-        detail: None,
-    }
-}
-
-#[test]
-fn idempotency_cache_keeps_the_first_reply_and_evicts_the_oldest_at_the_cap() {
-    let c = IdempotencyCache::default();
-    c.put("k0".into(), true, Ok(remembered(OutcomeKind::Declined)));
-    c.put("k0".into(), false, Ok(remembered(OutcomeKind::Expired)));
-    assert_eq!(
-        c.get("k0"),
-        Some((true, Ok(remembered(OutcomeKind::Declined))))
-    );
-    for i in 1..IDEMPOTENCY_CAP {
-        c.put(format!("k{i}"), true, Ok(remembered(OutcomeKind::Expired)));
-    }
-    assert!(c.get("k0").is_some(), "full but not over the cap");
-    c.put("extra".into(), true, Ok(remembered(OutcomeKind::Expired)));
-    assert!(c.get("k0").is_none(), "oldest evicted");
-    assert!(c.get("k1").is_some() && c.get("extra").is_some());
 }
 
 /// RISK-131-1 and no-place-order: nothing under `routes/` may touch the approval or order

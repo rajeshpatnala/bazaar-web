@@ -14,6 +14,13 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
+  finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
+  gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
+  bind) and on each write. A failed lookup, or no store wired, is 503 `storage_unavailable` and nothing is decided.
+  Details: `F10-execution-pipeline.md`.
+- Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
+  (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
 - Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
   through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
   price or exchange time, an old or missing last trade, or a failed read, is unknown;
@@ -31,6 +38,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
   Accepted by the owner (Q237).
+- `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`.
+- Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run.
+- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).

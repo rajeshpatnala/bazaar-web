@@ -97,6 +97,8 @@ pub struct KiteSection {
     /// The access token expires at this IST wall-clock time on the next day.
     pub token_expiry_hour_ist: u32,
     pub token_expiry_minute_ist: u32,
+    /// Whether historical candles arrive adjusted for splits and bonuses; stored with every bar.
+    pub historical_adjusted: bool,
     pub span_days: SpanDays,
 }
 
@@ -218,6 +220,7 @@ const KNOWN_KEYS: &[&str] = &[
     "kite.max_quote_batch",
     "kite.token_expiry_hour_ist",
     "kite.token_expiry_minute_ist",
+    "kite.historical_adjusted",
     "kite.span_days",
     "nse.allowed_hosts",
     "nse.bhavcopy_url_template",
@@ -536,6 +539,7 @@ retry_max_ms = 8000
 max_queued_requests = 64
 token_expiry_hour_ist = 6
 token_expiry_minute_ist = 0
+historical_adjusted = true
 [kite.span_days]
 min1 = 60
 min3 = 100

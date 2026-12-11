@@ -203,7 +203,8 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
         PathBuf::from(WEB_DIST),
     )
     .with_pipeline(rt.handle.clone(), rt.kill_switch.clone())
-    .with_pending(rt.pending.clone());
+    .with_pending(rt.pending.clone())
+    .with_decision_replays(rt.store.clone(), rt.replay_retention_secs);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
