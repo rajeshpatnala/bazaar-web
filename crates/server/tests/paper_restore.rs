@@ -1019,7 +1019,7 @@ fn free_fns(source: &str) -> Vec<(String, String)> {
     let code: String = production(source)
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
-        .map(|l| format!("{l}\n"))
+        .flat_map(|l| [l, "\n"])
         .collect();
     let mut out = Vec::new();
     let mut at = 0;
