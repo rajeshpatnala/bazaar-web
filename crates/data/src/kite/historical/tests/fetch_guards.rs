@@ -141,6 +141,22 @@ async fn candle_errors_carry_no_reply_text() {
     }
 }
 
+/// Only 3 August was asked for. A row dated after the clock is not a forming bar to skip.
+#[tokio::test]
+async fn candle_row_not_yet_open_refuses_the_chunk() {
+    let (error, _) = fetch(&ROW.replace("2026-08-03", "2026-09-02"), 1000, true).await;
+    assert!(
+        matches!(
+            error,
+            CandleFetchError::Chunk {
+                cause: ChunkCause::BadResponse(_),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
 /// Hourly bars; `now` is 10:59:59 and the reply arrives at 11:00:05. The 10:00 bar and the 11:00
 /// bar, which opened while we waited, are forming. The closed 09:00 row and the not yet open
 /// 12:00 row are left for `parse` to judge.
