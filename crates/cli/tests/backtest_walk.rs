@@ -725,29 +725,49 @@ fn walk_forward_returns_a_draft_never_a_record() {
         assert!(!src.contains(banned), "found `{banned}`");
     }
 
-    // The draft's own methods: no verdict, no created_at, nothing record, input or store.
-    let imp = block_after(&src, "impl WalkForwardDraft");
-    for banned in [
-        "BacktestRunRecord",
-        "BacktestRunInput",
-        "Verdict",
-        "fn verdict",
-        "fn created_at",
-        "fn into_",
-        "fn seal",
-        "fn to_record",
-        "Store",
-        "insert",
-        "save",
-        "Connection",
-    ] {
-        assert!(!imp.contains(banned), "draft impl has `{banned}`");
+    // The draft's own methods, in EVERY `impl WalkForwardDraft` block: no verdict, no
+    // created_at, nothing record, input or store.
+    let impls: Vec<usize> = src.match_indices("impl WalkForwardDraft").map(|(i, _)| i).collect();
+    assert!(!impls.is_empty(), "no `impl WalkForwardDraft` block");
+    for at in impls {
+        let imp = block_after(&src[at..], "impl WalkForwardDraft");
+        for banned in [
+            "BacktestRunRecord",
+            "BacktestRunInput",
+            "Verdict",
+            "fn verdict",
+            "fn created_at",
+            "fn into_",
+            "fn seal",
+            "fn to_record",
+            "Store",
+            "insert",
+            "save",
+            "Connection",
+        ] {
+            assert!(!imp.contains(banned), "draft impl has `{banned}`");
+        }
     }
 
-    // The draft keeps its input private.
+    // The draft keeps every field private: no `pub` token of any kind in the struct body.
     let decl = block_after(&src, "struct WalkForwardDraft");
-    assert!(!decl.contains("pub input"), "draft input must be private");
-    assert!(!decl.contains("pub(crate) input"), "draft input must be private");
+    assert!(
+        !decl.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "pub"),
+        "a WalkForwardDraft field is pub: {decl}"
+    );
+
+    // The draft is never serialisable: no serde derive in the attributes just above it.
+    let at = src.find("struct WalkForwardDraft").expect("draft struct");
+    let head = &src[..src[..at].rfind('\n').unwrap_or(0)]; // drop the struct's own line
+    let attrs: String = head
+        .lines()
+        .rev()
+        .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for banned in ["Serialize", "Deserialize", "serde"] {
+        assert!(!attrs.contains(banned), "WalkForwardDraft carries `{banned}`: {attrs}");
+    }
 
     // walk_forward builds no record and no verdict.
     let wf = block_after(&src, "fn walk_forward");
