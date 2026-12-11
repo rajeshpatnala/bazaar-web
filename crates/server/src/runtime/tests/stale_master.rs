@@ -4,6 +4,7 @@
 
 use bazaar_cli::commands::{CommandError, DB_FILE, import_instruments};
 use bazaar_core::testutil::fixture_path;
+use bazaar_data::instruments::ParseLimits;
 use bazaar_paper::executor::SpecSource;
 use bazaar_paper::fill::SpecFreshness;
 use bazaar_risk::snapshot::Position;
@@ -202,9 +203,10 @@ async fn ledger(rt: &Runtime) -> Vec<(String, Decimal)> {
 #[tokio::test]
 async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     let mut e = env(&["TESTEQ"]).await;
-    e.db = e._data.path().join(DB_FILE);
+    let data = e.db.parent().unwrap().to_path_buf();
+    e.db = data.join(DB_FILE);
     let good = fixture_path("data/instruments_good.csv");
-    import_instruments(e._data.path(), &good, &*e.clock, &Default::default())
+    import_instruments(&data, &good, &*e.clock, &ParseLimits::default())
         .await
         .unwrap();
     let day_one = e.clock.now_ist().date_naive();
@@ -216,10 +218,10 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     let text = std::fs::read_to_string(&good).unwrap();
     let changed = text.replacen(",0.05,1,EQ,NSE,NSE", ",0.05,7,EQ,NSE,NSE", 1);
     assert_ne!(changed, text, "setup: lot edit was a no-op");
-    let bad = e._data.path().join("bad.csv");
+    let bad = data.join("bad.csv");
     let bad_row = "1099,99,BADROW,BAD,0,,0,0,1,EQ,NSE,NSE";
     std::fs::write(&bad, format!("{}\n{bad_row}\n", changed.trim_end())).unwrap();
-    let refused = import_instruments(e._data.path(), &bad, &*e.clock, &Default::default()).await;
+    let refused = import_instruments(&data, &bad, &*e.clock, &ParseLimits::default()).await;
     let Err(CommandError::InvalidRow { row, reason }) = refused else {
         panic!("the import must be refused for its bad row: {refused:?}");
     };
