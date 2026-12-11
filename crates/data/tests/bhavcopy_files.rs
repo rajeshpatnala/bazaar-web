@@ -233,7 +233,10 @@ fn bhavcopy_unzip_refuses_duplicate_hidden_behind_comment_end_record() {
     crafted.extend_from_slice(&fake);
     // Refused by the non-empty-comment rule (BadZip), not accepted via the fake record.
     let got = unzip(&crafted);
-    assert!(matches!(got, Err(BhavcopyError::BadZip { .. })), "{got:?}");
+    assert!(
+        matches!(got, Err(BhavcopyError::BadZip { .. })),
+        "{got:?}"
+    );
 }
 
 #[test]
@@ -294,3 +297,4 @@ fn bhavcopy_entry_name_error_never_echoes_input_ac112() {
         }
     }
 }
+
