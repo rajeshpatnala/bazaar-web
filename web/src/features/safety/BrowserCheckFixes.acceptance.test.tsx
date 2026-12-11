@@ -573,7 +573,7 @@ describe("AC-127 the dialog opens at its top (TS-s50-3)", () => {
       hotkey(approve);
       const top = engageDialog()!;
       expect(within(top).getByRole("button", { name: "Cancel" })).toHaveFocus();
-      // TEMP expect(top.scrollTop).toBe(0);
+      expect(top.scrollTop).toBe(0);
       await close(top);
       expect(engageDialog()).toBeNull();
       expect(review, "focus is on the review box, never on Approve").toHaveFocus();
