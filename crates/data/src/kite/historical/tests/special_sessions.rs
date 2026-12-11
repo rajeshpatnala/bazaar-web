@@ -3,6 +3,8 @@
 
 use super::*;
 
+const SHIPPED_CALENDAR: &str = include_str!("../../../../../../config/calendar.toml");
+
 fn at(date: NaiveDate, h: u32, mi: u32) -> NaiveDateTime {
     date.and_hms_opt(h, mi, 0).unwrap()
 }
@@ -101,7 +103,6 @@ fn special_session_entries_carry_source_and_verified_on_ac506() {
     parse_str::<CalendarConfig>(&dated).unwrap();
 
     // Every shipped entry has both.
-    const SHIPPED_CALENDAR: &str = include_str!("../../../../../../config/calendar.toml");
     for block in SHIPPED_CALENDAR.split("\n[[special_session]]").skip(1) {
         let block = block.split("\n[").next().unwrap();
         for key in ["\nsource = ", "\nverified_on = "] {

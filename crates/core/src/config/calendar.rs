@@ -92,6 +92,10 @@ mod hhmm {
         }
         Err(D::Error::custom(format!("expected \"HH:MM\", got {s:?}")))
     }
+
+    pub(super) fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NaiveTime>, D::Error> {
+        deserialize(d).map(Some)
+    }
 }
 
 /// One `[[session]]` window, effective-dated.
@@ -129,13 +133,17 @@ pub struct SpecialSessionRow {
     pub date: NaiveDate,
     pub segments: Vec<Segment>,
     pub kind: SpecialKind,
-    #[serde(deserialize_with = "hhmm::deserialize")]
-    pub start: NaiveTime,
-    #[serde(deserialize_with = "hhmm::deserialize")]
-    pub end: NaiveTime,
+    /// `start` and `end` come together; both omitted means the hours are not announced.
+    #[serde(default, deserialize_with = "hhmm::optional")]
+    pub start: Option<NaiveTime>,
+    #[serde(default, deserialize_with = "hhmm::optional")]
+    pub end: Option<NaiveTime>,
     /// `false` for mock/DR sessions: never feed analytics.
     pub live_data: bool,
     pub source: String,
+    /// When the row was checked against `source`.
+    #[serde(default)]
+    pub verified_on: Option<NaiveDate>,
 }
 
 /// `calendar.toml`.
@@ -228,11 +236,15 @@ impl CalendarConfig {
                     "must not be empty",
                 ));
             }
-            if s.start >= s.end {
-                return Err(bad(
-                    format!("special_session[{i}].start"),
-                    "must be before end",
-                ));
+            let wrong = match (s.start, s.end) {
+                (Some(start), Some(end)) if start >= end => Some(("start", "must be before end")),
+                (Some(_), None) => Some(("end", "is required with start")),
+                (None, Some(_)) => Some(("start", "is required with end")),
+                _ => None,
+            };
+            if let Some((key, reason)) = wrong {
+                let reason = format!("{reason} (session of {})", s.date);
+                return Err(bad(format!("special_session[{i}].{key}"), &reason));
             }
             if s.kind == SpecialKind::Mock && s.live_data {
                 return Err(bad(
