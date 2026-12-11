@@ -23,5 +23,9 @@ Hand check while HELD: `rg -c "\|  \|"` on the plan (no output = no empty answer
 inline python on kit.py and `$` in shell patterns are blocked by guards. Read of `crates/data/**` was denied by the
 relative `Read(./data/**)` deny until PR 245 (absolute path) lands; `rg` on those files still worked.
 Pre-pr (merge-check needs its PASS) is one LLM call fed the WHOLE feature's acceptance criteria plus the diff. When a slice is split (3 into 3a/3b/3c), retag the ACs by sub-slice at split time, or the call marks the other sub-slices' ACs "not met" (PR 254, 2026-12-06).
+2026-12-10 (27b2a split, owner Q217): after row/AC/checklist edits, `slice-ready` passed for BOTH `LIVE` and the full
+id with no HELD, so the hash-void may be gone; verify by running slice-ready rather than assuming HELD.
+2026-12-10 (43b): `slice-ready` lists missing B-lines only 12 at a time; after answering a batch, re-run - the next
+batch appears (43b had 24). Count all with `just slice-checklist LIVE --slice <n> | grep -c "^| B-"` and answer all at once.
 **How to apply:** use the full plan id for owner-OK lookups, `LIVE` for checklist lines; batch plan edits, and tell the manager each edit needs a
 fresh owner plan OK. Never record the OK yourself.
