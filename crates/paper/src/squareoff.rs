@@ -222,10 +222,11 @@ impl SquareOff {
                 run.failed.push(symbol);
                 continue;
             };
-            // CR-330-1: queued on a call that is not full (a carried one), the symbol's own working
-            // MIS orders are cancelled first, so they cannot fill beside the square-off.
-            let mine =
-                |o: &WorkingOrder| o.symbol == symbol && o.product == Product::Mis && !o.square_off;
+            // CR-330-1: a carried symbol's own working MIS orders are cancelled before its square-off
+            // is queued, so they cannot fill beside it (a full call has cancelled them already).
+            let mine = |o: &WorkingOrder| {
+                carried && o.symbol == symbol && o.product == Product::Mis && !o.square_off
+            };
             run.cancelled
                 .extend(book.orders.iter().filter(|o| mine(o)).map(|o| o.id));
             book.orders.retain(|o| !mine(o));

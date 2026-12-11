@@ -22,10 +22,10 @@ async fn restored_stale_mis_without_spec_stays_overdue() {
 
 /// CR-330-1, SEC-330-1: a reduce-only MIS sell working on a carried symbol between the seed and
 /// the first clock call (not due, not a new date) is cancelled before its square-off is queued,
-/// so the two cannot sell 15 of the 10 held; another symbol's order stays.
+/// so the two cannot sell 15 of the 10 held; another symbol's order and its own CNC sell stay.
 #[tokio::test]
 async fn restored_carry_cancels_working_mis_before_queuing() {
-    let r = restored_rig(&[("ABC", Product::Mis, 10, 1)]).await;
+    let r = restored_rig(&[("ABC", Product::Cnc, 10, 1), ("ABC", Product::Mis, 10, 1)]).await;
     tick_at(&r, "100", 1000, 0).await;
     let mut xyz = tick("100", 1000, 0);
     xyz.symbol = "XYZ".into();
@@ -40,9 +40,14 @@ async fn restored_carry_cancels_working_mis_before_queuing() {
         ..intent(2, Side::Buy, 5, OrderKind::Market, Product::Mis)
     };
     r.ex.accept(&buy).await.unwrap();
+    let cnc = OrderIntent {
+        reduce_only: true,
+        ..intent(3, Side::Sell, 5, OrderKind::Market, Product::Cnc)
+    };
+    r.ex.accept(&cnc).await.unwrap();
     let run = r.ex.on_clock().await.square_off;
     assert_eq!(run.cancelled, [IntentId(1)], "{run:?}");
     assert_eq!(run.queued, [(run.queued[0].0, "ABC".to_owned(), 10)]);
     let working: Vec<_> = lock(&r.ex.book).orders.iter().map(|o| o.id).collect();
-    assert_eq!(working, [IntentId(2), run.queued[0].0]);
+    assert_eq!(working, [IntentId(2), IntentId(3), run.queued[0].0]);
 }
