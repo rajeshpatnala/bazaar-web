@@ -985,8 +985,12 @@ async fn held_symbols_come_from_the_restored_book() {
 
     let rt = env.start_ok("two held symbols off the watchlist").await;
     let mut desk = env.desk(&rt).await;
-    for (symbol, product, qty) in [("HELDA", Product::Cnc, 10), ("HELDB", Product::Mis, 5)] {
-        assert_eq!(rt.paper.position(symbol, product), qty, "{symbol}");
+    for (symbol, product, qty) in [("HELDA", Product::Cnc, 10_u32), ("HELDB", Product::Mis, 5)] {
+        assert_eq!(
+            rt.paper.position(symbol, product),
+            i64::from(qty),
+            "{symbol}"
+        );
         assert_eq!(
             desk.order(Side::Buy, symbol, product, 1, "100").await,
             Err(EXIT_ONLY),
