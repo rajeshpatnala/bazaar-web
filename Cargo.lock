@@ -663,6 +663,7 @@ dependencies = [
  "bazaar-broker",
  "bazaar-cli",
  "bazaar-core",
+ "bazaar-data",
  "bazaar-execution",
  "bazaar-paper",
  "bazaar-risk",
