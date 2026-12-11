@@ -607,3 +607,42 @@ async fn ac119_held_symbol_names_in_warnings_are_checked_before_they_are_shown()
         }
     }
 }
+
+/// AC-119 (pre-pr): the IST and UTC dates pick different rows. At 00:30 IST on day 7 the IST
+/// row (day 7, lot 2) is used; the UTC date (day 6) would give lot 1.
+#[tokio::test]
+async fn ac119_snapshot_date_is_the_ist_date_not_the_utc_date() {
+    let env = Env::new(
+        &["WATCHED"],
+        &[
+            (6, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 1, "0.05")]),
+            (7, vec![eq("WATCHED", 1, "0.05"), eq("DROPPED", 2, "0.10")]),
+        ],
+    )
+    .await;
+    let clock = clock_at(7, 0, 30);
+    let (snap, _) =
+        InstrumentSnapshot::load_held(&env.store, env.dir.path(), &clock, read(&["DROPPED"])).await;
+    assert_eq!(
+        snap.spec("DROPPED").as_ref().map(figures),
+        Some((2, dec("0.10"), SpecFreshness::ExitOnly))
+    );
+}
+
+/// AC-119 (pre-pr): a held name failing the ledger rule (65 bytes; the rule allows 64) loses even
+/// the spec its watchlist gave, and is counted, not named.
+#[tokio::test]
+async fn ac119_bad_held_name_on_a_watchlist_gets_no_spec() {
+    let long = "L".repeat(65);
+    let rows = vec![eq("WATCHED", 1, "0.05"), eq(&long, 1, "0.05")];
+    let env = Env::new(&["WATCHED", &long], &[(6, rows)]).await;
+    let (snap, _) = env.load(6, &[]).await;
+    assert!(
+        snap.spec(&long).is_some(),
+        "setup: watched and in the master"
+    );
+
+    let (snap, w) = env.load(6, &[&long]).await;
+    assert_eq!(snap.spec(&long), None);
+    assert!(w.contains(&SpecWarning::HeldNoSpec(vec![], 1)), "{w:?}");
+}
