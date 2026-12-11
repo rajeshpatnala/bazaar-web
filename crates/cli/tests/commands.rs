@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bazaar_cli::commands::{CommandError, check_connections, import_instruments};
+use bazaar_cli::commands::{CommandError, ImportSummary, check_connections, import_instruments};
 use bazaar_core::instrument::RejectReason;
 use bazaar_core::testutil::{FakeClock, fixture_path};
 use bazaar_data::instruments::ParseLimits;
@@ -38,8 +38,16 @@ async fn import_twice_is_idempotent_and_counts_rows() {
     let b = import_instruments(tmp.path(), &good(), &c, &ParseLimits::default())
         .await
         .unwrap();
-    assert_eq!(a, b);
-    assert!(a.written > 0 && a.written == a.accepted);
+    assert_eq!((a.written, a.accepted), (5, 5));
+    assert_eq!((a.master_before, a.master_after), (0, 5));
+    // Only the "before" count differs the second time.
+    assert_eq!(
+        b,
+        ImportSummary {
+            master_before: 5,
+            ..a
+        }
+    );
 }
 
 #[tokio::test]

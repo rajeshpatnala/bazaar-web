@@ -288,11 +288,19 @@ async fn ac94_failed_write_changes_nothing() {
             for sql in triggers {
                 sqlx::query(*sql).execute(&e.raw).await.unwrap();
             }
-            let batch = [changed(nse("AAA", 1)), nse("SECOND", 3)];
+            // SECOND comes after a written row. The same-day batch keeps BBB, whose only
+            // snapshot is that day's; the later one drops it.
+            let mut batch = vec![changed(nse("AAA", 1)), nse("SECOND", 3)];
+            let mut after = vec!["NSE:AAA", "NSE:SECOND"];
+            if d == 5 {
+                batch.push(nse("BBB", 2));
+                after.insert(1, "NSE:BBB");
+            }
 
             let got = e.store.upsert_instruments(&batch, day(d)).await;
 
-            assert!(got.is_err(), "{case}");
+            // The trigger's error, not a refusal ahead of the write.
+            assert_eq!(got, Err(RepoError::Other), "{case}");
             assert_eq!(e.dump().await, before, "{case}");
 
             // The trigger was the only cause, and no transaction was left open.
@@ -300,7 +308,7 @@ async fn ac94_failed_write_changes_nothing() {
                 sqlx::query(sql).execute(&e.raw).await.unwrap();
             }
             e.import(&batch, d).await;
-            assert_eq!(e.symbols().await, ["NSE:AAA", "NSE:SECOND"], "{case}");
+            assert_eq!(e.symbols().await, after, "{case}");
         }
     }
 }
@@ -324,12 +332,31 @@ async fn ac96_bad_row_or_oversize_token_deletes_nothing() {
         (huge, RepoError::Other),
     ] {
         for d in [5, 6] {
-            let got = e
-                .store
-                .upsert_instruments(&[nse("NEW", 3), bad.clone()], day(d))
-                .await;
+            // The stored rows stay in the batch, so the same-day case drops nothing.
+            let batch = [nse("AAA", 1), nse("BBB", 2), nse("NEW", 3), bad.clone()];
+            let got = e.store.upsert_instruments(&batch, day(d)).await;
             assert_eq!(got, Err(want), "day {d}");
             assert_eq!(e.dump().await, before, "{want:?}, day {d}");
         }
     }
+}
+
+/// RISK-332-1: the key is (exchange, symbol). The same name on BSE, in the new rows and in an
+/// earlier snapshot, does not stand in for the NSE row first listed today.
+#[tokio::test]
+async fn same_day_reimport_keeping_only_the_other_exchange_is_refused() {
+    let e = env().await;
+    let bse = equity(Exchange::Bse, "NEWCO", 2);
+    e.import(&[nse("AAA", 1), bse.clone()], 4).await;
+    e.import(&[nse("AAA", 1), bse.clone(), nse("NEWCO", 3)], 5)
+        .await;
+    let before = e.dump().await;
+
+    let got = e
+        .store
+        .upsert_instruments(&[nse("AAA", 1), bse], day(5))
+        .await;
+
+    assert_eq!(got, Err(RepoError::InvalidArgument("rows_dropped_today")));
+    assert_eq!(e.dump().await, before);
 }

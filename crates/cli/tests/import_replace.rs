@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use bazaar_cli::commands::{CommandError, DB_FILE, import_instruments};
 use bazaar_core::instrument::RejectReason;
@@ -33,6 +33,28 @@ fn csv(dir: &Path, name: &str, rows: &[&str]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, format!("{HEADER}{}", rows.concat())).unwrap();
     path
+}
+
+/// The real binary's `import-instruments`, dated by the system clock.
+fn run_import(data: &Path, file: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
+        .arg("--config-dir")
+        .arg(fixture_path("config"))
+        .arg("--data-dir")
+        .arg(data)
+        .args(["import-instruments", "--file"])
+        .arg(file)
+        .output()
+        .unwrap()
+}
+
+/// What a refused run printed on stderr, without the final newline and full stop.
+fn refusal(data: &Path, file: &Path) -> String {
+    let out = run_import(data, file);
+    assert!(!out.status.success(), "{file:?} was accepted");
+    assert!(out.stdout.is_empty(), "{file:?}");
+    let text = String::from_utf8(out.stderr).unwrap();
+    text.trim_end().trim_end_matches('.').to_owned()
 }
 
 /// Master symbols, snapshot keys and the import log, read straight from the database.
@@ -79,15 +101,7 @@ async fn import_reports_index_rows_skipped() {
     );
 
     // The printed line lives in main.rs, so run the real binary.
-    let out = Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
-        .arg("--config-dir")
-        .arg(fixture_path("config"))
-        .arg("--data-dir")
-        .arg(tmp.path().join("binary-data"))
-        .args(["import-instruments", "--file"])
-        .arg(&file)
-        .output()
-        .unwrap();
+    let out = run_import(&tmp.path().join("binary-data"), &file);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.starts_with("imported 3 rows"), "{text}");
@@ -158,6 +172,7 @@ async fn ac96_cli_later_import_replaces_and_an_older_one_is_refused() {
         .unwrap();
 
     assert_eq!((s.written, s.index_rows), (1, 0));
+    assert_eq!((s.master_before, s.master_after), (3, 1));
     let after = stored(&data).await;
     assert_eq!(
         after,
@@ -175,4 +190,84 @@ async fn ac96_cli_later_import_replaces_and_an_older_one_is_refused() {
     let got = import_instruments(&data, &all, &clock(5), &limits).await;
     assert_eq!(got.unwrap_err(), CommandError::Store("invalid_argument"));
     assert_eq!(stored(&data).await, after);
+}
+
+/// RISK-332-3, SEC-332-1: the owner sees a shrinking master.
+#[tokio::test]
+async fn import_prints_master_rows_before_and_after() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let mut five = GOOD.to_vec();
+    five.extend([
+        "4,4,DDD,DDD,,0,0.05,1,EQ,NSE,NSE\n",
+        "5,5,EEE,EEE,,0,0.05,1,EQ,NSE,NSE\n",
+    ]);
+    let five = csv(tmp.path(), "five.csv", &five);
+    let s = import_instruments(&data, &five, &clock(6), &ParseLimits::default())
+        .await
+        .unwrap();
+    assert_eq!((s.master_before, s.master_after), (0, 5));
+
+    let out = run_import(&data, &csv(tmp.path(), "three.csv", &GOOD));
+
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("master rows: before 5, after 3"), "{text}");
+}
+
+/// Each refusal says why and that nothing was changed; an unknown store failure does not claim
+/// that. The two same-day runs both use the binary's clock.
+#[tokio::test]
+async fn import_refusals_say_why_and_that_nothing_changed() {
+    const UNCHANGED: &str = "nothing was changed";
+    const DROPPED_TODAY: &str = "earlier import today";
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let all = csv(tmp.path(), "all.csv", &GOOD);
+    assert!(run_import(&data, &all).status.success());
+    let before = stored(&data).await;
+
+    let fewer = refusal(&data, &csv(tmp.path(), "one.csv", &GOOD[..1]));
+    assert!(fewer.contains(DROPPED_TODAY), "{fewer}");
+
+    let bad_last = "4,4,DDD,DDD,,0,0,1,EQ,NSE,NSE\n";
+    let bad = refusal(&data, &csv(tmp.path(), "bad.csv", &[GOOD[0], bad_last]));
+    assert!(bad.contains("row 2"), "{bad}");
+    let none = refusal(&data, &csv(tmp.path(), "header_only.csv", &[]));
+    assert!(none.contains("no valid rows"), "{none}");
+    let missing = refusal(&data, &tmp.path().join("missing.csv"));
+    assert!(missing.contains("unreadable"), "{missing}");
+    assert_eq!(stored(&data).await, before);
+
+    // A store whose last import is dated after the binary's today.
+    let ahead = tmp.path().join("ahead");
+    let later = FakeClock::at(Kolkata.with_ymd_and_hms(2099, 1, 1, 10, 0, 0).unwrap());
+    import_instruments(&ahead, &all, &later, &ParseLimits::default())
+        .await
+        .unwrap();
+    let ahead_before = stored(&ahead).await;
+    let older = refusal(&ahead, &all);
+    assert!(!older.contains(DROPPED_TODAY), "{older}");
+    assert_eq!(stored(&ahead).await, ahead_before);
+
+    for text in [&fewer, &bad, &none, &missing, &older] {
+        assert!(text.ends_with(UNCHANGED), "{text}");
+        assert!(!text.contains("AAA"), "file text echoed: {text}");
+    }
+
+    // A write that fails is `Other`.
+    let opts = SqliteConnectOptions::new().filename(data.join(DB_FILE));
+    let pool = SqlitePool::connect_with(opts).await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER boom BEFORE INSERT ON instruments \
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let other = refusal(&data, &all);
+    assert!(other.contains("import failed"), "{other}");
+    assert!(!other.contains(UNCHANGED), "{other}");
+    assert_eq!(stored(&data).await, before);
 }

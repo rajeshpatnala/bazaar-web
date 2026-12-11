@@ -21,7 +21,7 @@ use chrono::{NaiveDate, TimeZone};
 use chrono_tz::Asia::Kolkata;
 use rust_decimal::Decimal;
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Connection};
+use sqlx::{ConnectOptions, Connection, Row};
 
 fn day(d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 1, d).unwrap()
@@ -116,6 +116,28 @@ impl Env {
             .await
     }
 
+    /// Every stored master row, snapshot row and import log line, with lot and tick.
+    async fn tables(&self) -> Vec<String> {
+        let mut c = SqliteConnectOptions::new()
+            .filename(self.dir.path().join("t.db"))
+            .connect()
+            .await
+            .unwrap();
+        let rows = sqlx::query(
+            "SELECT 'master '||fetched_on||' '||tradingsymbol||' '||lot_size||' '||tick_size \
+                 AS r FROM instruments \
+             UNION ALL SELECT 'snapshot '||fetched_on||' '||tradingsymbol||' '||lot_size||' '\
+                 ||tick_size FROM instrument_snapshots \
+             UNION ALL SELECT 'import '||fetched_on||' '||row_count FROM instrument_imports \
+             ORDER BY r",
+        )
+        .fetch_all(&mut c)
+        .await
+        .unwrap();
+        c.close().await.unwrap();
+        rows.iter().map(|r| r.get("r")).collect()
+    }
+
     /// Damages stored rows: `UPDATE instrument_snapshots SET <set>` for DROPPED on day 5.
     async fn damage_dropped(&self, set: &'static str) {
         let mut c = SqliteConnectOptions::new()
@@ -137,13 +159,15 @@ fn freshness(snap: &InstrumentSnapshot, symbol: &str) -> Option<SpecFreshness> {
     snap.spec(symbol).map(|s| s.freshness)
 }
 
-/// The symbols of every `HeldNoSpec` warning, sorted.
+/// The symbols of every `HeldNoSpec` and `WatchedNoSpec` warning, sorted.
 fn named(w: &[SpecWarning]) -> Vec<String> {
     let mut names = Vec::new();
-    for w in w
-        .iter()
-        .filter(|w| matches!(w, SpecWarning::HeldNoSpec(..)))
-    {
+    for w in w.iter().filter(|w| {
+        matches!(
+            w,
+            SpecWarning::HeldNoSpec(..) | SpecWarning::WatchedNoSpec(..)
+        )
+    }) {
         let symbols = w.log_fields().symbols.clone();
         names.extend(
             symbols
@@ -709,10 +733,15 @@ async fn unreadable_flaky(
     InstrumentSnapshot::load_held(&repo, env.dir.path(), &clock, HeldSymbols::Unreadable).await
 }
 
-/// WATCHED is still exit-only and the unreadable positions are still said.
+/// WATCHED is still exit-only, the unreadable positions are still said, and no watched name is
+/// called held (CR-332-1).
 fn assert_unreadable(snap: &InstrumentSnapshot, w: &[SpecWarning]) {
     assert_eq!(freshness(snap, "WATCHED"), Some(SpecFreshness::ExitOnly));
     assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
+    assert!(
+        !w.iter().any(|w| matches!(w, SpecWarning::HeldNoSpec(..))),
+        "{w:?}"
+    );
 }
 
 /// AC-511: a dropped watched symbol whose latest snapshot is unusable or unreadable gets no spec
@@ -776,6 +805,12 @@ async fn ac511_unreadable_loads_every_dropped_watched_symbol_and_no_other() {
     assert_eq!(snap.spec("OFFLIST"), None);
     assert_eq!(snap.len(), 3);
     assert!(named(&w).is_empty(), "{w:?}");
+    // CR-332-1: both were counted before they got their exit-only spec, so the text may only
+    // say that entries are refused.
+    let unusable = SpecWarning::NoUsableSpec(2);
+    assert!(w.contains(&unusable), "{w:?}");
+    let message = unusable.log_fields().message;
+    assert!(message.contains("refused for entry"), "{message}");
     assert_unreadable(&snap, &w);
 }
 
@@ -834,7 +869,12 @@ async fn ac511_unreadable_missing_names_are_checked_and_bounded() {
     assert_eq!(named(&w), missing, "{w:?}");
     let lines: Vec<(usize, usize)> = (w.iter())
         .filter_map(|w| match w {
-            SpecWarning::HeldNoSpec(names, others) => Some((names.len(), *others)),
+            SpecWarning::WatchedNoSpec(names, others) => {
+                let f = w.log_fields();
+                assert_eq!(f.category, "watched_no_spec");
+                assert!(f.message.contains("refused for entry"), "{}", f.message);
+                Some((names.len(), *others))
+            }
             _ => None,
         })
         .collect();
@@ -875,4 +915,41 @@ async fn ac511_unreadable_with_unavailable_master_loads_nothing() {
     assert!(snap.is_empty());
     assert!(w.contains(&SpecWarning::TooManyWatchlistSymbols), "{w:?}");
     assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
+}
+
+/// RISK-332-1, SEC-332-2: a same-day re-import that would erase a symbol's only snapshot (NEWCO,
+/// first listed today) is refused and changes nothing. One that drops only OLDCO is accepted,
+/// since day 2 still has it, so both can still be sold.
+#[tokio::test]
+async fn same_day_reimport_dropping_symbol_keeps_held_exit_spec() {
+    let watched = || eq("WATCHED", 1, "0.05");
+    let newco = || eq("NEWCO", 5, "0.20");
+    let env = Env::new(
+        &["WATCHED"],
+        &[
+            (2, vec![watched(), eq("OLDCO", 1, "0.05")]),
+            (5, vec![watched(), eq("OLDCO", 2, "0.10"), newco()]),
+        ],
+    )
+    .await;
+    let before = env.tables().await;
+
+    let got = env.store.upsert_instruments(&[watched()], day(5)).await;
+
+    assert_eq!(got, Err(RepoError::InvalidArgument("rows_dropped_today")));
+    assert_eq!(env.tables().await, before);
+
+    let done = env
+        .store
+        .upsert_instruments(&[watched(), newco()], day(5))
+        .await
+        .unwrap();
+    assert_eq!(done.written, 2);
+    assert_eq!(env.store.get(&Exchange::Nse, "OLDCO").await, Ok(None));
+    let (snap, w) = env.load(5, &["OLDCO", "NEWCO"]).await;
+    for (symbol, lot, tick) in [("OLDCO", 1, "0.05"), ("NEWCO", 5, "0.20")] {
+        let want = Some((lot, dec(tick), SpecFreshness::ExitOnly));
+        assert_eq!(snap.spec(symbol).as_ref().map(figures), want, "{symbol}");
+    }
+    assert!(named(&w).is_empty(), "{w:?}");
 }
