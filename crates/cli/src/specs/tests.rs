@@ -86,6 +86,9 @@ mod stale;
 /// RISK-320-2/3: typed warnings and the freshness date.
 mod warnings;
 
+/// RISK-320-1: held symbols off the watchlists.
+mod held;
+
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
     let data = tempfile::tempdir().unwrap();
@@ -231,6 +234,18 @@ impl InstrumentRepo for FlakyGet<'_> {
     }
     async fn ping(&self) -> Result<(), RepoErr> {
         self.0.ping().await
+    }
+}
+
+impl InstrumentHistoryRepo for FlakyGet<'_> {
+    async fn snapshots_between(
+        &self,
+        ex: &Exchange,
+        s: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        self.0.snapshots_between(ex, s, from, to).await
     }
 }
 
