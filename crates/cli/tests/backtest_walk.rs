@@ -1,0 +1,592 @@
+//! F9E slice 15a acceptance tests: walk-forward records (AC-45, AC-58, AC-85, AC-89 and the
+//! shared-list lines SEC-T11, SEC-T12, CR-L5).
+//!
+//! Names assumed (not in the criteria; Q-15a-1 proposal, tech lead ruling 2026-12-12):
+//! - `Assembly::walk_forward(symbol: &str, strategy_id: &str, strategy_version: u32,
+//!   strategy_table: &toml::Table, sets: &[Vec<(String, String)>], capital: Decimal,
+//!   sector: &str, events: &dyn Fn(NaiveDate) -> EventFlags, run: &mut dyn FnMut(Window, usize,
+//!   &[(String, String)], &[Candle], &GateEnv) -> Result<RunOutput, AssembleError>,
+//!   clock: &dyn Clock) -> Result<Assembled, AssembleError>`: the closure gets the canonical
+//!   distinct set for candidate `c` (SEC-T11); `strategy_table` is the whole `[strategy.<id>]`
+//!   table, exactly as `plain_record` takes it.
+//! - `bazaar_cli::backtest::Assembled { record: BacktestRunRecord, snapshot_dates:
+//!   Vec<NaiveDate>, lot_skips: Vec<LotSkip>, tried_params: String }` with `tried_params` the
+//!   joined key=value text of the distinct tried sets (`n=1.5;n=2`), display only.
+//! - A table whose `[params]` equals no tried set, or a table of only `enabled`, is
+//!   `InvalidRequest { field: "params" }` before the closure runs; a universe other than exactly
+//!   `[symbol]` is `InvalidRequest { field: "universe" }` (SEC-T12).
+//! - Extra test `walk_forward_enabled_only_table_is_refused` (AC-89's enabled-only clause).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod backtest_support;
+
+use std::path::Path;
+
+use backtest_support::*;
+use bazaar_backtest::engine::{LotSkip, RunOutput};
+use bazaar_backtest::provenance::hash_hex;
+use bazaar_backtest::types::{ChargeBreakdown, Fill, FillKind, Leg, LegInstrument, LegSide};
+use bazaar_backtest::walkforward::{Fold, Window, split};
+use bazaar_backtest::{BacktestConfig, CostModel, HistoryPolicy, Product, Trade};
+use bazaar_cli::backtest::{AssembleError, Assembled, Assembly};
+use bazaar_core::backtest_run::{ChargesRange, CostBasis, InstrumentBasis, RunKind, Verdict};
+use bazaar_core::candle::Candle;
+use bazaar_core::config::{self, ChargeExchange, ChargesConfig};
+use bazaar_core::money::{Price, Qty};
+use bazaar_core::segment::Segment;
+use bazaar_risk::rules::inputs::EventFlags;
+use bazaar_risk::types::Tri;
+use bazaar_strategies::{canonical_params_text, params_hash};
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use tempfile::TempDir;
+
+const ID: &str = "fire";
+
+fn done<T>(r: Result<T, AssembleError>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("unexpected refusal: {e:?}"),
+    }
+}
+
+fn params(p: &[(&str, &str)]) -> Vec<(String, String)> {
+    p.iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+/// Test-only calendar: weekdays of 2021..=2027 are trading days except the shipped 2026 holidays.
+fn multi_year_config() -> TempDir {
+    let dir = temp_config();
+    edit(
+        dir.path(),
+        "calendar.toml",
+        "covered_years = [2026]",
+        "covered_years = [2021, 2022, 2023, 2024, 2025, 2026, 2027]",
+    );
+    edit(
+        dir.path(),
+        "calendar.toml",
+        "effective_from = \"2026-01-01\"",
+        "effective_from = \"2021-01-01\"",
+    );
+    dir
+}
+
+/// The `[strategy.fire]` table the walk-forward validates: `[params] n = 1.5` plus keys that are
+/// part of the evidence key (penalty weight) and one that is not (`enabled`).
+fn table(penalty: &str) -> toml::Table {
+    format!("enabled = true\npenalty_weight = {penalty}\n\n[params]\nn = 1.5\n")
+        .parse()
+        .unwrap()
+}
+
+fn table_with_n(n: &str) -> toml::Table {
+    format!("[params]\nn = {n}\n").parse().unwrap()
+}
+
+fn gross(t: &[Trade]) -> Decimal {
+    t.iter().map(|t| t.gross_pnl).sum()
+}
+
+fn net(t: &[Trade]) -> Decimal {
+    t.iter().map(|t| t.net_pnl).sum()
+}
+
+fn pairs(l: &[LotSkip]) -> Vec<(NaiveDate, NaiveDate)> {
+    l.iter().map(|s| (s.signal_date, s.fill_date)).collect()
+}
+
+/// Every charge head of every trade, DP included.
+fn all_charges(t: &[Trade]) -> Decimal {
+    t.iter()
+        .map(|t| {
+            let c = &t.charges;
+            c.brokerage + c.stt + c.exchange_txn + c.gst + c.sebi + c.stamp + c.dp
+        })
+        .sum()
+}
+
+fn file_hash(dir: &Path, name: &str) -> String {
+    hash_hex(&std::fs::read(dir.join(name)).unwrap())
+}
+
+fn charges_range(dir: &Path, trades: &[Trade]) -> ChargesRange {
+    let cfg = config::load::<ChargesConfig>(dir).unwrap();
+    let cost = CostModel::new(&cfg, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let legs = trades.iter().flat_map(|t| [&t.entry.leg, &t.exit.leg]);
+    cost.used_verified_range(legs)
+        .unwrap()
+        .map_or(ChargesRange::NoneLevied, |(from, to)| ChargesRange::Range {
+            from,
+            to,
+        })
+}
+
+// ---------------------------------------------------------------- walk-forward
+
+const A: NaiveDate = NaiveDate::from_ymd_opt(2021, 1, 4).unwrap();
+const B: NaiveDate = NaiveDate::from_ymd_opt(2026, 3, 30).unwrap();
+
+/// `ABC` over about five years on the test calendar: four folds.
+async fn long_world(rows: &[(NaiveDate, &str, &str, u32)]) -> (World, Assembly, Vec<Fold>) {
+    let mut w = World::with_config(multi_year_config());
+    w.add_over("ABC", A, B);
+    if !rows.is_empty() {
+        w.rows("ABC", rows);
+    }
+    let a = w.ok(&request_over(&["ABC"], A, B)).await;
+    let cfg = BacktestConfig::load(w.config.path()).unwrap();
+    let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap();
+    assert_eq!(folds.len(), 4, "fixture: four folds");
+    (w, a, folds)
+}
+
+/// A one-share-lot trade on `bars[1]`..`bars[2]` with real charges and the given net P&L.
+fn trade(cost: &CostModel<'_>, bars: &[Candle], net_pnl: &str, r: &str) -> Trade {
+    let price = Price::snap_to_tick(d("100"), d("0.05")).unwrap();
+    let fill = |side, kind, at: &Candle| {
+        let leg = Leg {
+            instrument_token: 7,
+            symbol: "ABC".into(),
+            segment: Segment::Equity,
+            instrument: LegInstrument::Cash,
+            product: Product::Delivery,
+            side,
+            qty: Qty(10),
+            price,
+            trade_date: bar_date(at),
+        };
+        Fill {
+            charges: cost.charges_excl_dp(&leg).unwrap(),
+            leg,
+            kind,
+            bar_time: at.close_time(),
+            reference_price: price,
+            slippage_per_unit: Decimal::ZERO,
+        }
+    };
+    let entry = fill(LegSide::Buy, FillKind::Entry, &bars[1]);
+    let exit = fill(LegSide::Sell, FillKind::TimeExit, &bars[2]);
+    let (x, y) = (&entry.charges, &exit.charges);
+    let charges = ChargeBreakdown {
+        brokerage: x.brokerage + y.brokerage,
+        stt: x.stt + y.stt,
+        exchange_txn: x.exchange_txn + y.exchange_txn,
+        gst: x.gst + y.gst,
+        sebi: x.sebi + y.sebi,
+        stamp: x.stamp + y.stamp,
+        dp: Decimal::ZERO,
+    };
+    let net_pnl = d(net_pnl);
+    Trade {
+        strategy_id: "fire".into(),
+        gross_pnl: net_pnl + charges.total().unwrap(),
+        net_pnl,
+        charges,
+        risk_inr: d("100"),
+        r_multiple: Some(d(r)),
+        regime: None,
+        entry,
+        exit,
+    }
+}
+
+/// What one scripted run adds to its output.
+#[derive(Default)]
+struct Extra {
+    dates: Vec<NaiveDate>,
+    /// Lot skip between window bars 3 and 4.
+    skip: bool,
+}
+
+struct Walk {
+    got: Assembled,
+    /// Pooled OOS trades, in fold order.
+    oos: Vec<Trade>,
+    /// Candidate indexes the closure was asked for.
+    candidates: Vec<usize>,
+    /// The parameter set handed to the closure with each candidate index.
+    sets_seen: Vec<(usize, Vec<(String, String)>)>,
+    /// Lot skips handed out by OOS runs, in fold order.
+    oos_skips: Vec<(NaiveDate, NaiveDate)>,
+}
+
+/// Candidate 0 clears the IS bar (+100, -5) unless its fold is `miss`; every other candidate loses.
+fn walk(
+    w: &World,
+    a: &Assembly,
+    folds: &[Fold],
+    table: &toml::Table,
+    sets: &[&[(&str, &str)]],
+    miss: Option<usize>,
+    extra: impl Fn(Window, usize, usize) -> Extra,
+) -> Walk {
+    let charges = config::load::<ChargesConfig>(w.config.path()).unwrap();
+    let cost = CostModel::new(&charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let all = a.bars("ABC").unwrap().to_vec();
+    let sets: Vec<_> = sets.iter().map(|s| params(s)).collect();
+    let events = |_: NaiveDate| EventFlags {
+        results_window: Tri::Known(false),
+        policy_day: Tri::Known(false),
+        option_on_own_expiry: Tri::Known(false),
+    };
+    let (mut oos, mut candidates, mut oos_skips) = (Vec::new(), Vec::new(), Vec::new());
+    let mut sets_seen = Vec::new();
+    let got = a.walk_forward(
+        "ABC",
+        ID,
+        1,
+        table,
+        &sets,
+        d("500000"),
+        "it",
+        &events,
+        &mut |window, c, set, bars, _env| {
+            candidates.push(c);
+            sets_seen.push((c, set.to_vec()));
+            let first = bar_date(&bars[0]);
+            let k = folds
+                .iter()
+                .position(|f| {
+                    let start = match window {
+                        Window::InSample => f.is.start,
+                        Window::OutOfSample => f.oos.start,
+                    };
+                    bar_date(&all[start]) == first
+                })
+                .expect("a window of one fold");
+            let trades = match window {
+                Window::InSample if c == 0 && miss != Some(k) => vec![
+                    trade(&cost, bars, "100", "1"),
+                    trade(&cost, bars, "-5", "-0.05"),
+                ],
+                Window::InSample => vec![trade(&cost, bars, "-5", "-0.05")],
+                Window::OutOfSample => {
+                    let t = trade(&cost, bars, &format!("{}", 50 + k), "0.5");
+                    oos.push(t.clone());
+                    vec![t]
+                }
+            };
+            let e = extra(window, k, c);
+            let skip = LotSkip {
+                signal_date: bar_date(&bars[3]),
+                fill_date: bar_date(&bars[4]),
+            };
+            let lot_skips = if e.skip { vec![skip] } else { vec![] };
+            if e.skip && window == Window::OutOfSample {
+                oos_skips.push((skip.signal_date, skip.fill_date));
+            }
+            Ok(RunOutput {
+                trades,
+                equity: Vec::new(),
+                skipped: u32::from(e.skip),
+                lot_skips,
+                snapshot_dates: e.dates,
+            })
+        },
+        &w.clock,
+    );
+    Walk {
+        got: done(got),
+        oos,
+        candidates,
+        sets_seen,
+        oos_skips,
+    }
+}
+
+const TWO_SETS: &[&[(&str, &str)]] = &[&[("n", "1.50")], &[("n", "1.5")], &[("n", "2")]];
+
+fn tbl() -> toml::Table {
+    table_with_n("1.5")
+}
+
+#[tokio::test]
+async fn ac45_walk_forward_record_matches_the_out_of_sample_legs() {
+    let (w, a, folds) = long_world(&[]).await;
+    let table = tbl();
+    let run = walk(&w, &a, &folds, &table, TWO_SETS, None, |_, _, _| {
+        Extra::default()
+    });
+    // 1.50 and 1.5 are one set: one trial, one candidate index.
+    assert!(
+        run.candidates.iter().all(|c| *c < 2),
+        "{:?}",
+        run.candidates
+    );
+    assert!(run.candidates.contains(&1));
+
+    let r = &run.got.record;
+    // AC-89: the record is keyed by the table, the tried sets are provenance only.
+    let text = canonical_params_text(ID, &table).unwrap();
+    assert_eq!(r.params_text(), text);
+    assert_eq!(r.params_sha256(), hash_hex(text.as_bytes()));
+    assert_eq!(run.got.tried_params, "n=1.5;n=2");
+    assert_eq!(r.trials(), 2);
+    assert_eq!(r.kind(), RunKind::WalkForward);
+    assert_eq!(r.cost_basis(), CostBasis::Approximate);
+    assert_eq!(r.instrument_basis(), InstrumentBasis::AsOf);
+    assert_eq!(*r.verdict(), Verdict::NotAssessed);
+    assert_eq!((r.data_from(), r.data_to()), (A, B));
+    assert_eq!(r.created_at(), clock_time());
+    assert_eq!(
+        r.charges_config_sha256(),
+        file_hash(w.config.path(), "charges.toml")
+    );
+    assert_eq!(
+        r.backtest_config_sha256(),
+        file_hash(w.config.path(), "backtest.toml")
+    );
+    assert_eq!(r.charges(), charges_range(w.config.path(), &run.oos));
+
+    assert_eq!(run.oos.len(), 4);
+    let p = r.pooled();
+    assert_eq!(p.trades, 4);
+    assert_eq!(p.net_before_charges, gross(&run.oos));
+    assert_eq!(p.net_after_charges, net(&run.oos));
+    assert_eq!(
+        p.net_before_charges - p.net_after_charges,
+        all_charges(&run.oos)
+    );
+
+    let bars = a.bars("ABC").unwrap();
+    for (k, row) in r.folds().iter().enumerate() {
+        let one = std::slice::from_ref(&run.oos[k]);
+        assert_eq!(row.index as usize, k + 1);
+        assert_eq!(row.oos_from, bar_date(&bars[folds[k].oos.start]));
+        assert_eq!(row.oos_to, bar_date(&bars[folds[k].oos.end - 1]));
+        assert_eq!(row.trades, 1);
+        assert_eq!(row.net_before_charges, gross(one));
+        assert_eq!(row.net_after_charges, net(one));
+    }
+    assert_eq!(r.folds().len(), 4);
+}
+
+#[tokio::test]
+async fn walk_forward_skipped_fold_has_no_row_and_keeps_index() {
+    let (w, a, folds) = long_world(&[]).await;
+    // Fold 2 of 4 (index 1 here) has no set clearing the in-sample bar.
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, Some(1), |_, _, _| {
+        Extra::default()
+    });
+    let r = &run.got.record;
+    let rows: Vec<u32> = r.folds().iter().map(|f| f.index).collect();
+    assert_eq!(rows, vec![1, 3, 4]);
+    assert_eq!(r.trials(), 2);
+    assert_eq!(run.oos.len(), 3);
+    assert_eq!(r.pooled().trades, 3);
+    assert_eq!(r.pooled().net_before_charges, gross(&run.oos));
+    assert_eq!(r.pooled().net_after_charges, net(&run.oos));
+}
+
+#[tokio::test]
+async fn walk_forward_provenance_pools_snapshot_dates_and_lot_skips() {
+    let (s0, s1, s2, s3) = (A, date(2021, 3, 1), date(2022, 3, 1), date(2023, 3, 1));
+    let rows = [s0, s1, s2, s3].map(|on| (on, "EQ", "0.05", 1));
+    let (w, a, folds) = long_world(&rows).await;
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |window, k, c| {
+        match (window, k, c) {
+            // A date only a losing in-sample candidate read.
+            (Window::InSample, 0, 1) => Extra {
+                dates: vec![s1],
+                skip: true,
+            },
+            (Window::InSample, _, _) => Extra {
+                dates: vec![s0],
+                skip: true,
+            },
+            (Window::OutOfSample, 0, _) => Extra {
+                dates: vec![s0, s2],
+                skip: true,
+            },
+            (Window::OutOfSample, 2, _) => Extra {
+                dates: vec![s3, s2],
+                skip: true,
+            },
+            _ => Extra::default(),
+        }
+    });
+    assert_eq!(run.got.snapshot_dates, vec![s0, s1, s2, s3]);
+    let bars = a.bars("ABC").unwrap();
+    let skip_of = |k: usize| {
+        let at = folds[k].oos.start;
+        (bar_date(&bars[at + 3]), bar_date(&bars[at + 4]))
+    };
+    assert_eq!(run.oos_skips, vec![skip_of(0), skip_of(2)], "fixture");
+    assert_eq!(pairs(&run.got.lot_skips), vec![skip_of(0), skip_of(2)]);
+}
+
+#[tokio::test]
+async fn cr_l5_walk_forward_on_a_widened_date_is_approximate() {
+    let late = date(2023, 1, 2);
+    let (w, a, folds) = long_world(&[(late, "EQ", "0.05", 1)]).await;
+    assert_eq!(a.history("ABC").unwrap().as_of(A).unwrap().lot_size, 1);
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| {
+        Extra::default()
+    });
+    assert_eq!(
+        run.got.record.instrument_basis(),
+        InstrumentBasis::Approximate
+    );
+}
+
+#[tokio::test]
+async fn walk_forward_closure_gets_the_canonical_set_per_candidate() {
+    let (w, a, folds) = long_world(&[]).await;
+    let sets: &[&[(&str, &str)]] = &[&[("n", "2")], &[("n", "1.50")], &[("n", "1.5")]];
+    let run = walk(&w, &a, &folds, &tbl(), sets, None, |_, _, _| {
+        Extra::default()
+    });
+    let want = [params(&[("n", "1.5")]), params(&[("n", "2")])];
+    for (c, set) in &run.sets_seen {
+        assert_eq!(Some(set), want.get(*c), "candidate {c}");
+    }
+    assert!(run.candidates.contains(&0) && run.candidates.contains(&1));
+    // The display text of the tried sets, not the record key.
+    assert_eq!(run.got.tried_params, "n=1.5;n=2");
+    assert_eq!(run.got.record.trials(), 2);
+}
+
+#[tokio::test]
+async fn walk_forward_widened_dates_are_reported_as_real() {
+    let late = date(2023, 1, 2);
+    let (w, a, folds) = long_world(&[(late, "EQ", "0.05", 1)]).await;
+    // The widened row is dated the request's `from`.
+    let history = a.history("ABC").unwrap();
+    assert!(history.as_of(A).is_ok());
+    assert!(history.as_of(A.pred_opt().unwrap()).is_err());
+    // The engine runs inside the closure, so its output carries the widened date.
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| Extra {
+        dates: vec![A],
+        skip: false,
+    });
+    assert_eq!(run.got.snapshot_dates, vec![late]);
+}
+
+/// A walk-forward of `table` over `sets` that must be refused before the closure runs.
+/// Returns the refused field.
+fn refused_walk(
+    w: &World,
+    a: &Assembly,
+    symbol: &str,
+    table: &toml::Table,
+    sets: &[&[(&str, &str)]],
+) -> &'static str {
+    let events = |_: NaiveDate| EventFlags {
+        results_window: Tri::Known(false),
+        policy_day: Tri::Known(false),
+        option_on_own_expiry: Tri::Known(false),
+    };
+    let sets: Vec<_> = sets.iter().map(|s| params(s)).collect();
+    let mut calls = 0;
+    let e = err(a.walk_forward(
+        symbol,
+        ID,
+        1,
+        table,
+        &sets,
+        d("500000"),
+        "it",
+        &events,
+        &mut |_window, _c, _set, _bars, _env| {
+            calls += 1;
+            Ok(RunOutput {
+                trades: Vec::new(),
+                equity: Vec::new(),
+                skipped: 0,
+                lot_skips: Vec::new(),
+                snapshot_dates: Vec::new(),
+            })
+        },
+        &w.clock,
+    ));
+    assert_eq!(calls, 0, "refused before any engine run: {e:?}");
+    match e {
+        AssembleError::InvalidRequest { field } => field,
+        other => panic!("expected InvalidRequest: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn sec_t12_walk_forward_on_one_symbol_of_two_is_refused() {
+    let mut w = World::with_config(multi_year_config());
+    w.add_over("ABC", A, B);
+    w.add_over("XYZ", A, B);
+    let a = w.ok(&request_over(&["ABC", "XYZ"], A, B)).await;
+    assert_eq!(refused_walk(&w, &a, "ABC", &tbl(), TWO_SETS), "universe");
+}
+
+#[tokio::test]
+async fn sec_t12_walk_forward_symbol_outside_the_assembly_is_refused() {
+    let (w, a, _) = long_world(&[]).await;
+    assert_eq!(refused_walk(&w, &a, "XYZ", &tbl(), TWO_SETS), "universe");
+}
+
+// ---------------------------------------------------------------- AC-89 (Q-15a-1)
+
+#[tokio::test]
+async fn walk_forward_record_keys_by_table_and_keeps_tried_sets() {
+    let (w, a, folds) = long_world(&[]).await;
+    let shipped = table("0.25");
+    let run = |t: &toml::Table| {
+        walk(&w, &a, &folds, t, TWO_SETS, None, |_, _, _| {
+            Extra::default()
+        })
+    };
+    let first = run(&shipped);
+    let r = &first.got.record;
+
+    // The record key is the table's canonical text and hash, exactly as a plain record's.
+    let text = canonical_params_text(ID, &shipped).unwrap();
+    assert_eq!(r.params_text(), text);
+    assert_eq!(r.params_sha256(), hash_hex(text.as_bytes()));
+    assert_eq!(r.params_sha256(), params_hash(ID, &shipped).unwrap());
+    assert_ne!(r.params_text(), "n=1.5;n=2");
+    assert_ne!(r.params_sha256(), hash_hex(b"n=1.5;n=2"));
+    // Tried sets stay in provenance, never the key; trials count the distinct sets.
+    assert_eq!(first.got.tried_params, "n=1.5;n=2");
+    assert_eq!(r.trials(), 2);
+
+    // `enabled` is not part of the key.
+    let mut off = shipped.clone();
+    off.insert("enabled".into(), toml::Value::Boolean(false));
+    let same = run(&off);
+    assert_eq!(same.got.record.params_text(), r.params_text());
+    assert_eq!(same.got.record.params_sha256(), r.params_sha256());
+
+    // A changed penalty weight (same params, same tried sets) is another key.
+    let mut changed = shipped.clone();
+    changed["penalty_weight"] = toml::Value::Float(0.4);
+    let other = run(&changed);
+    assert_ne!(other.got.record.params_sha256(), r.params_sha256());
+    assert_eq!(
+        other.got.record.params_sha256(),
+        params_hash(ID, &changed).unwrap()
+    );
+    assert_eq!(other.got.tried_params, first.got.tried_params);
+}
+
+#[tokio::test]
+async fn walk_forward_refuses_table_params_not_tried() {
+    let (w, a, _) = long_world(&[]).await;
+    // The table's n = 3 was never tried (n=1.5 and n=2 were): the refusal is the params rule.
+    assert_eq!(
+        refused_walk(&w, &a, "ABC", &table_with_n("3"), TWO_SETS),
+        "params"
+    );
+    // A table holding one more key than the tried set is not that set either.
+    let wider: toml::Table = "[params]\nn = 1.5\nm = 1\n".parse().unwrap();
+    assert_eq!(refused_walk(&w, &a, "ABC", &wider, TWO_SETS), "params");
+}
+
+#[tokio::test]
+async fn walk_forward_enabled_only_table_is_refused() {
+    let (w, a, _) = long_world(&[]).await;
+    let only_enabled: toml::Table = "enabled = true\n".parse().unwrap();
+    assert_eq!(
+        refused_walk(&w, &a, "ABC", &only_enabled, TWO_SETS),
+        "params"
+    );
+}
