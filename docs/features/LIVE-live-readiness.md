@@ -27,11 +27,21 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   a missing or non-positive circuit limit is `None`. Nothing calls it yet (the gate wiring is slice 18:
   `err_quote_reaches_gate_as_unknown_and_names_g15`). Config key: `[kite] quote_per_sec` (unverified until O13).
   Details and design: `F3-kite-data.md`.
+- Slice 8b, broker margins (BZ-410 part b): `data::kite::KiteMargins` in `crates/data/src/kite/margins.rs` asks
+  Kite what margin one order needs (`POST /margins/orders`, a calculation; no order is placed). A failed, late or
+  incomplete answer, or a total of 0 or below, is unknown with a typed reason, never 0 or an earlier figure.
+  Nothing calls it yet; carrying the reason to the gate is slice 21 (`margin_unknown_reason_reaches_the_gate`).
+  Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
+  - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
+  - RISK-323-1: a reduce-only exit approves while the margin source answers Unknown (it is never asked); the approval
+    re-run asks again with the order's own quantity.
+  - SEC-323-1: each read takes the current login's token, so a read after logout sends nothing.
 - SEC-319-1: the `QuoteSource` that reads the token from the login, and a test that a read after logout sends nothing:
   `defer: slice 18a (quote_source_reads_current_login_token, quote_read_after_logout_sends_nothing)`
 - RISK-307-1: `complete` runs in a spawned task so a client disconnect cannot cancel it: defer: slice 7
