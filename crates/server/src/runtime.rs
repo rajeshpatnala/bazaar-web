@@ -442,7 +442,12 @@ async fn held_symbols_within(store: &SqliteStore, bound: usize) -> HeldSymbols {
     let Ok(restored) = restore(&lines, active, NaiveDate::MAX) else {
         return HeldSymbols::Unreadable;
     };
-    // One entry per symbol: `held` is per symbol and product, sorted by symbol.
+    held_of(&restored)
+}
+
+/// AC-63: the held symbols of one restore result, each once (`held` is per symbol and product,
+/// sorted by symbol).
+fn held_of(restored: &Restored) -> HeldSymbols {
     let mut symbols: Vec<String> = restored.held().iter().map(|h| h.0.clone()).collect();
     symbols.dedup();
     HeldSymbols::Read(symbols)
@@ -460,21 +465,6 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
-    // AC-119, RISK-320-1: held stocks keep a spec, so their exits work after a restart.
-    let held = held_symbols(store).await;
-    let (specs, warnings) = InstrumentSnapshot::load_held(store, config_dir, &*clock, held).await;
-    for w in &warnings {
-        // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
-        let f = w.log_fields();
-        tracing::warn!(
-            category = f.category,
-            reason = f.reason,
-            count = f.count,
-            symbols = %f.symbols,
-            "{}",
-            f.message
-        );
-    }
     let account = Arc::new(PaperAccount::new(
         store.clone(),
         charges,
@@ -500,6 +490,22 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     }
     let today = clock.now_ist().date_naive();
     let restored = restore_book(store, today).await?;
+    // AC-119, RISK-320-1: held stocks keep a spec, so their exits work after a restart. AC-63:
+    // the symbols come from the restore above (one ledger read), never a second read.
+    let held = held_of(&restored);
+    let (specs, warnings) = InstrumentSnapshot::load_held(store, config_dir, &*clock, held).await;
+    for w in &warnings {
+        // RISK-320-2, SEC-320-1: fixed texts, a count and symbol names; no store error or path.
+        let f = w.log_fields();
+        tracing::warn!(
+            category = f.category,
+            reason = f.reason,
+            count = f.count,
+            symbols = %f.symbols,
+            "{}",
+            f.message
+        );
+    }
     let cal = Arc::new(calendar.clone());
     let segs = [(Segment::Equity, InstrumentKind::CashNonFno)];
     // RISK-138-5: validate on the latest trading day (today when it is one), so a start on a
