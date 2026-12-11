@@ -1,7 +1,7 @@
 //! AC-65 (slice 3g, PR 330): a restored carry without a spec, and a carried symbol's own working
 //! MIS orders when its square-off is queued on a call that is not full.
 
-use super::{intent, restored_rig, tick_at};
+use super::{intent, restored_ledger, restored_rig, tick_at};
 use crate::executor::*;
 use crate::fill::tests::{at, tick};
 
@@ -50,4 +50,18 @@ async fn restored_carry_cancels_working_mis_before_queuing() {
     assert_eq!(run.queued, [(run.queued[0].0, "ABC".to_owned(), 10)]);
     let working: Vec<_> = lock(&r.ex.book).orders.iter().map(|o| o.id).collect();
     assert_eq!(working, [IntentId(2), IntentId(3), run.queued[0].0]);
+}
+
+/// TS-330-1: a refused second seed (an empty restore) keeps the first seed's carry: the
+/// earlier-day MIS is still overdue and queued on the next clock call, never wiped.
+#[tokio::test]
+async fn refused_seed_keeps_the_seeded_carry() {
+    let r = restored_rig(&[("ABC", Product::Mis, 5, 1)]).await;
+    let (_, empty) = restored_ledger(&[]).await;
+    let refused = Err(ExecError::InvalidInput(SEED_AFTER_START));
+    assert_eq!(r.ex.seed_positions(&empty), refused);
+    let run = r.ex.on_clock().await.square_off;
+    assert!(run.overdue, "{run:?}");
+    assert_eq!(run.queued, [(run.queued[0].0, "ABC".to_owned(), 5)]);
+    assert_eq!(r.ex.position("ABC", Product::Mis), 5);
 }
