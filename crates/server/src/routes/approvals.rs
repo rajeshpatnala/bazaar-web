@@ -4,7 +4,11 @@
 //! body's (SEC-132-1).
 
 use axum::{Extension, Json, extract::State, http::HeaderMap};
-use bazaar_core::ports::ApprovalDecision;
+use bazaar_core::{
+    clock::Clock,
+    decision_replay::{DecisionReplayRepo, KEY_MAX, KEY_MIN, ReplayOutcome, StoredReply},
+    ports::ApprovalDecision,
+};
 use bazaar_execution::{
     approval::{Outcome, error_category},
     executor::ExecError,
@@ -20,12 +24,14 @@ use crate::{
     },
     error::{ApiError, ApiJson, ApiPath, FieldError, Problem, reject_repeat},
     security::Session,
-    state::{AppState, DecisionReply},
+    state::{AppState, DecisionReplays},
 };
+
+/// One decision reply as sent: the outcome, or the Problem (`decision_unconfirmed`).
+type DecisionReply = Result<DecisionOutcomeDto, ApiError>;
 
 /// Header that makes a retried decision return the first reply.
 pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
-use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN};
 
 fn bad(field: &str, message: &str) -> ApiError {
     ApiError::Validation(vec![FieldError {
@@ -53,11 +59,6 @@ fn idempotency_key(h: &HeaderMap) -> Result<String, ApiError> {
         return Err(bad("Idempotency-Key", msg));
     }
     Ok(k.to_owned())
-}
-
-/// Idempotency cache key: one entry per actor, order and header value.
-fn cache_key(actor: &str, id: IntentId, key: &str) -> String {
-    format!("{actor}:{id}:{key}")
 }
 
 fn reply(outcome: OutcomeKind, detail: Option<String>) -> DecisionOutcomeDto {
@@ -92,11 +93,89 @@ fn outcome_dto(o: Outcome) -> DecisionOutcomeDto {
     }
 }
 
+/// What is stored for a reply: its outcome and the wire detail (already escaped, never raw
+/// executor text). `None` for a reply that is never stored.
+fn storable(reply: &DecisionReply) -> Option<(ReplayOutcome, Option<&str>)> {
+    let dto = match reply {
+        Ok(dto) => dto,
+        Err(ApiError::DecisionUnconfirmed) => {
+            return Some((ReplayOutcome::DecisionUnconfirmed, None));
+        }
+        Err(_) => return None,
+    };
+    let outcome = match dto.outcome {
+        OutcomeKind::Declined => ReplayOutcome::Declined,
+        OutcomeKind::Expired => ReplayOutcome::Expired,
+        OutcomeKind::Blocked => ReplayOutcome::Blocked,
+        OutcomeKind::QuoteDrifted => ReplayOutcome::QuoteDrifted,
+        OutcomeKind::GuardBlocked => ReplayOutcome::GuardBlocked,
+        OutcomeKind::Placed => ReplayOutcome::Placed,
+        OutcomeKind::PlacedUnrecorded => ReplayOutcome::PlacedUnrecorded,
+        OutcomeKind::ExecFailed => ReplayOutcome::ExecFailed,
+        OutcomeKind::Queued | OutcomeKind::Error => return None,
+    };
+    Some((outcome, dto.detail.as_deref()))
+}
+
+/// The reply a stored row stands for, byte for byte as first sent.
+fn replayed(row: &StoredReply) -> DecisionReply {
+    let outcome = match row.outcome() {
+        ReplayOutcome::Declined => OutcomeKind::Declined,
+        ReplayOutcome::Expired => OutcomeKind::Expired,
+        ReplayOutcome::Blocked => OutcomeKind::Blocked,
+        ReplayOutcome::QuoteDrifted => OutcomeKind::QuoteDrifted,
+        ReplayOutcome::GuardBlocked => OutcomeKind::GuardBlocked,
+        ReplayOutcome::Placed => OutcomeKind::Placed,
+        ReplayOutcome::PlacedUnrecorded => OutcomeKind::PlacedUnrecorded,
+        ReplayOutcome::ExecFailed => OutcomeKind::ExecFailed,
+        ReplayOutcome::DecisionUnconfirmed => return Err(ApiError::DecisionUnconfirmed),
+    };
+    Ok(DecisionOutcomeDto {
+        outcome,
+        detail: row.detail().map(str::to_owned),
+    })
+}
+
+/// Store a finished reply, then purge aged ones. A failure is logged (intent id and category
+/// only) and never changes the reply: the pipeline still refuses a second decision.
+async fn remember(
+    replays: &DecisionReplays,
+    clock: &dyn Clock,
+    (actor, id, key): (&str, IntentId, &str),
+    decision: ApprovalDecision,
+    reply: &DecisionReply,
+) {
+    let Some((outcome, detail)) = storable(reply) else {
+        return;
+    };
+    let intent = id.to_string();
+    match StoredReply::new(
+        actor,
+        &intent,
+        key,
+        decision,
+        outcome,
+        detail,
+        clock.now_ist(),
+    ) {
+        Ok(row) => {
+            if let Err(e) = replays.store.put_first(row).await {
+                tracing::error!(intent = %id, category = %e, "decision reply not stored");
+            }
+        }
+        Err(e) => tracing::warn!(intent = %id, category = %e, "decision reply cannot be stored"),
+    }
+    if let Err(e) = replays.purge(clock).await {
+        tracing::warn!(category = %e, "purge of old decision replies failed");
+    }
+}
+
 /// The reply for a decision, and whether it is remembered under the `Idempotency-Key`. Every
 /// outcome that finished the intent is (declined, expired, placed, `placed_unrecorded`, blocked,
 /// `quote_drifted`, `guard_blocked`, `exec_failed` and the 500 `decision_unconfirmed`). Not remembered,
 /// so a retry runs again: a storage failure while still pending (503, the intent is re-queued) and
-/// an unknown intent (404). A repeat decision (409) is not remembered either.
+/// an unknown intent (404). A repeat decision (409) is not remembered either. A remembered reply
+/// is stored before it is sent and survives a restart for `[hard_limits] max_approval_ttl_secs`.
 fn finish(o: Outcome) -> (DecisionReply, bool) {
     match reject_repeat(o) {
         Err(e) => (Err(e), false),
@@ -144,12 +223,13 @@ async fn list_approvals(State(s): State<AppState>) -> Result<Json<ApprovalListDt
 /// fresh quote; with no quote source every approve ends `blocked` and nothing is sent. A second
 /// decision is 409. The same `Idempotency-Key` returns the first reply (status and body) for every
 /// outcome that finished the order, including 500 `decision_unconfirmed`. A 503
-/// `storage_unavailable` (order still pending) and a 404 are not remembered: retry them. The cache
-/// is in memory: after an eviction at 256 keys a retry gets 409, as may the second of two
-/// simultaneous requests; after a restart a finished order is 404, except one that ended
-/// `decision_unconfirmed` while still `approved`: the restart resumes it and may send it if the
-/// TTL, gate and guard checks pass. Nothing is sent twice (persisted keys: slice 27b). A decision
-/// that timed out (408) may still be carried out.
+/// `storage_unavailable` (order still pending) and a 404 are not remembered: retry them. Replies
+/// are stored and survive a restart for `max_approval_ttl_secs` (`risk.toml` hard limit); after
+/// that, or if a reply could not be stored, a retry gets 409 or 404, as may the second of two
+/// simultaneous requests. A stored reply that cannot be read is 503 `storage_unavailable` and
+/// nothing is decided. An order that ended `decision_unconfirmed` while still `approved` is
+/// resumed by a restart and may be sent if the TTL, gate and guard checks pass. Nothing is sent
+/// twice. A decision that timed out (408) may still be carried out.
 #[utoipa::path(post, path = "/approvals/{id}/decision", tag = "approvals",
     params(("id" = String, Path, description = "Intent id, 32 hex digits"),
            ("Idempotency-Key" = String, Header, description = "8 to 64 printable characters")),
@@ -171,37 +251,44 @@ async fn decide(
     ApiJson(body): ApiJson<DecisionRequestDto>,
 ) -> Result<Json<DecisionOutcomeDto>, ApiError> {
     let id = parse_id(&id)?;
-    let key = cache_key(&sess.actor, id, &idempotency_key(&headers)?);
+    let key = idempotency_key(&headers)?;
     let decision = ApprovalDecision::from(body.decision);
-    let approve = decision == ApprovalDecision::Approve;
-    if let Some((first_approve, first)) = s.idempotency().get(&key) {
-        if first_approve != approve {
+    let pipeline = s.pipeline()?.clone();
+    let replays = s.replays()?.clone();
+    // A failed or unreadable lookup is never "no reply": nothing reaches the pipeline.
+    let first = replays
+        .store
+        .get(&sess.actor, &id.to_string(), &key)
+        .await
+        .map_err(|e| {
+            tracing::error!(intent = %id, category = %e, "stored decision reply not read");
+            ApiError::StorageUnavailable
+        })?;
+    if let Some(first) = first {
+        if first.decision() != decision {
             return Err(bad(
                 "Idempotency-Key",
                 "Already used with a different decision.",
             ));
         }
-        return first.map(Json);
+        return replayed(&first).map(Json);
     }
-    let pipeline = s.pipeline()?.clone();
-    let cache = s.idempotency().clone();
+    let clock = s.clock.clone();
     // Its own task: a dropped request (client gone, timeout layer) must not lose the reply.
     let task = tokio::spawn(async move {
-        let out = match pipeline.decide(id, decision, &sess.actor).await {
-            Ok(out) => out,
+        let (reply, keep) = match pipeline.decide(id, decision, &sess.actor).await {
+            Ok(out) => finish(out),
             // The actor took the decision, then died: it may have been sent. Never "nothing was
             // done"; remembered so a retry with the key does not look like a fresh decision.
             Err(PipelineError::ReplyLost) => {
                 tracing::error!(intent = %id, "pipeline stopped after it took the decision");
-                let reply = Err(ApiError::DecisionUnconfirmed);
-                cache.put(key, approve, reply.clone());
-                return reply;
+                (Err(ApiError::DecisionUnconfirmed), true)
             }
             Err(e) => return Err(e.into()),
         };
-        let (reply, remember) = finish(out);
-        if remember {
-            cache.put(key, approve, reply.clone());
+        if keep {
+            let who = (sess.actor.as_str(), id, key.as_str());
+            remember(&replays, clock.as_ref(), who, decision, &reply).await;
         }
         reply
     });
@@ -224,6 +311,8 @@ pub fn router() -> OpenApiRouter<AppState> {
 mod tests {
     use super::*;
     use crate::error::FirstOutcome;
+
+    mod replay;
 
     #[test]
     fn storage_failure_is_retryable_503_and_unknown_intent_is_404() {
@@ -250,17 +339,6 @@ mod tests {
             finish(Outcome::Unconfirmed(ExecError::Storage)),
             (Err(ApiError::DecisionUnconfirmed), true)
         );
-    }
-
-    #[test]
-    fn cache_key_is_scoped_to_actor() {
-        let id = parse_id(&"a".repeat(32)).unwrap();
-        let k = cache_key("owner", id, "key-0001");
-        assert_ne!(k, cache_key("other", id, "key-0001"));
-        assert_ne!(k, cache_key("owner", id, "key-0002"));
-        let other = parse_id(&"b".repeat(32)).unwrap();
-        assert_ne!(k, cache_key("owner", other, "key-0001"));
-        assert_eq!(k, cache_key("owner", id, "key-0001"));
     }
 
     #[test]

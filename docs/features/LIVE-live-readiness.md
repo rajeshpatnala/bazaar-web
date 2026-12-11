@@ -17,6 +17,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
   and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Replacing the
   stored list with a newer file is the second half (not merged yet). Details: `F3-kite-data.md`.
+- Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
+  finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
+  gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
+  bind) and on each write. A failed lookup, or no store wired, is 503 `storage_unavailable` and nothing is decided.
+  Details: `F10-execution-pipeline.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
