@@ -54,6 +54,7 @@ pub async fn import_instruments(
     let bytes = read_bounded(file, limits.max_bytes)?;
     let parsed = parse_instruments(&bytes, limits).map_err(|e| match e {
         ParseError::TooLarge { .. } => CommandError::TooLarge,
+        ParseError::InvalidRow { row, reason } => CommandError::InvalidRow { row, reason },
         _ => CommandError::Parse,
     })?;
     if parsed.instruments.is_empty() {

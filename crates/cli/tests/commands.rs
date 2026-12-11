@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use bazaar_cli::commands::{CommandError, check_connections, import_instruments};
+use bazaar_core::instrument::RejectReason;
 use bazaar_core::testutil::{FakeClock, fixture_path};
 use bazaar_data::instruments::ParseLimits;
 use chrono::TimeZone;
@@ -42,13 +43,21 @@ async fn import_twice_is_idempotent_and_counts_rows() {
 }
 
 #[tokio::test]
-async fn bad_rows_are_counted_not_fatal() {
+async fn one_bad_row_refuses_the_whole_import_and_names_it() {
     let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
     let f = fixture_path("data/instruments_bad_rows.csv");
-    let s = import_instruments(tmp.path(), &f, &clock(2026, 1, 6), &ParseLimits::default())
+    let e = import_instruments(&data, &f, &clock(2026, 1, 6), &ParseLimits::default())
         .await
-        .unwrap();
-    assert!(s.rejected > 0);
+        .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::InvalidRow {
+            row: 2,
+            reason: RejectReason::NonPositiveTick
+        }
+    );
+    assert!(!data.exists(), "a refused file writes nothing");
 }
 
 #[tokio::test]
