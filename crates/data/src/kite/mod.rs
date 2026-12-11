@@ -19,7 +19,9 @@ mod test_server;
 
 pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
-pub use historical::{CandleRequest, ChunkCause};
+pub use historical::{
+    CandleFetchError, CandleGap, CandleReport, CandleRequest, ChunkCause, fetch_candles,
+};
 pub use login::{KiteLogin, LoginError, LoginStatus, MAX_REQUEST_TOKEN_LEN};
 pub use margins::{KiteMargins, MarginUnknown};
 pub use quote::KiteQuotes;

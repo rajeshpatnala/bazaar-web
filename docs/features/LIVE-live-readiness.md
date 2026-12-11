@@ -31,6 +31,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
   (`crates/data/src/kite/historical.rs`). Special-session days are refused until slice 10b. Nothing calls it yet.
   Details: `F3-kite-data.md`.
+- Slice 10a, step 3 of 3: `data::kite::fetch_candles` downloads past bars into the candle store, stores only closed
+  ones and reports every missing range. Nothing calls it until slice 10b. Details: `F3-kite-data.md`.
 - Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
   through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
   price or exchange time, an old or missing last trade, or a failed read, is unknown;
@@ -63,5 +65,6 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
+- 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
