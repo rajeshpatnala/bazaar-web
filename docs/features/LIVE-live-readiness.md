@@ -17,6 +17,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
   Nothing calls it yet. Details and design: `F3-kite-data.md`.
+- Slice 5, `set-secret`: the owner types the Kite API key or secret at a hidden prompt and it is saved to a private
+  file under `secrets/`. `.env.example` and the justfile comments no longer mention the Keychain (CR-290-1).
+  New dependency `rpassword` (`cli` only, Q241). Details and design: `F3-kite-data.md`.
 - Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
   finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
   gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the

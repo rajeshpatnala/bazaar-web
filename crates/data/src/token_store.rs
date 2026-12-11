@@ -21,9 +21,9 @@ pub const TEMP_FILE: &str = "kite_token.tmp";
 const TOKEN_FILE: &str = "kite_token";
 const VERSION: u64 = 1;
 
-/// One process-wide lock for `save` and `clear`. The blocking work owns the guard, so a dropped
-/// future cannot let a later call overtake a write that is still running.
-static WRITE_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
+/// One process-wide lock for `save`, `clear` and `set_secret`. The blocking work owns the guard,
+/// so a dropped future cannot let a later call overtake a write that is still running.
+pub(super) static WRITE_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
 
 /// Why the token was refused: a file check, or the content of a file that passed them.
 #[derive(Debug, Clone, Copy)]
@@ -184,9 +184,9 @@ impl TokenStore for FileTokenStore {
 
 /// A failed save: the first rule, and a second one when the temp file could not be removed.
 #[derive(Debug)]
-struct SaveFailure {
-    rule: Rule,
-    cleanup: Option<Rule>,
+pub(super) struct SaveFailure {
+    pub(super) rule: Rule,
+    pub(super) cleanup: Option<Rule>,
 }
 
 impl From<Rule> for SaveFailure {
@@ -199,7 +199,7 @@ impl From<Rule> for SaveFailure {
 }
 
 #[cfg(unix)]
-mod disk {
+pub(super) mod disk {
     use std::fs::{self, DirBuilder, File, OpenOptions};
     use std::io::{self, Write};
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -210,7 +210,7 @@ mod disk {
     use super::{Rule, SaveFailure, TEMP_FILE, TOKEN_FILE, sys};
 
     /// The file system steps of `save` and `clear`, replaceable by tests to fail one of them.
-    pub(super) trait Ops: Send + Sync {
+    pub(in crate::secrets) trait Ops: Send + Sync {
         /// A new file, 0600 from its first instant; never an existing file or a link.
         fn create(&self, path: &Path) -> io::Result<File> {
             OpenOptions::new()
@@ -241,11 +241,32 @@ mod disk {
         }
     }
 
-    pub(super) struct RealOps;
+    pub(in crate::secrets) struct RealOps;
     impl Ops for RealOps {}
 
-    /// Temp file born 0600, write, fsync, rename over the token, fsync the directory.
+    /// [`save_as`] the token file.
     pub(super) fn save(dir: &Path, body: &[u8], ops: &dyn Ops) -> Result<(), SaveFailure> {
+        save_as(dir, TOKEN_FILE, TEMP_FILE, body, ops)
+    }
+
+    /// A target that is absent or a regular file; a link or anything else is refused.
+    pub(in crate::secrets) fn check_target(path: &Path) -> Result<(), Rule> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(Rule::Symlink),
+            Ok(meta) if !meta.is_file() => Err(Rule::NotRegular),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Rule::Io),
+            _ => Ok(()),
+        }
+    }
+
+    /// Temp file born 0600, write, fsync, rename over `name`, fsync the directory.
+    pub(in crate::secrets) fn save_as(
+        dir: &Path,
+        name: &str,
+        temp: &str,
+        body: &[u8],
+        ops: &dyn Ops,
+    ) -> Result<(), SaveFailure> {
         let full = std::path::absolute(dir).map_err(|_| Rule::Io)?;
         match sys::check_dir(dir) {
             Err(Rule::Missing) => {
@@ -257,21 +278,21 @@ mod disk {
             }
             other => other?,
         }
-        let temp = dir.join(TEMP_FILE);
+        let temp = dir.join(temp);
         // A leftover temp is never reused: its mode or link target is not ours to trust.
         ops.remove(&temp).map_err(|_| Rule::Io)?;
         let mut file = ops.create(&temp).map_err(|_| Rule::Io)?;
         let moved = ops
             .write(&mut file, body)
             .and_then(|()| ops.sync(&file))
-            .and_then(|()| ops.rename(&temp, &dir.join(TOKEN_FILE)));
+            .and_then(|()| ops.rename(&temp, &dir.join(name)));
         if moved.is_err() {
             return Err(SaveFailure {
                 rule: Rule::Io,
                 cleanup: ops.remove(&temp).err().map(|_| Rule::Io),
             });
         }
-        // The token is in place, but a failed sync of its directory or the parent is "not saved".
+        // The file is in place, but a failed sync of its directory or the parent is "not saved".
         for synced in full.ancestors().take(2) {
             ops.sync_dir(synced).map_err(|_| Rule::Io)?;
         }
@@ -296,14 +317,27 @@ mod disk {
 
 /// No permission checks exist here, so every call is refused.
 #[cfg(not(unix))]
-mod disk {
+pub(super) mod disk {
     use std::path::Path;
 
     use super::{Rule, SaveFailure};
 
-    pub(super) trait Ops: Send + Sync {}
-    pub(super) struct RealOps;
+    pub(in crate::secrets) trait Ops: Send + Sync {}
+    pub(in crate::secrets) struct RealOps;
     impl Ops for RealOps {}
+
+    pub(in crate::secrets) fn check_target(_: &Path) -> Result<(), Rule> {
+        Err(Rule::Io)
+    }
+    pub(in crate::secrets) fn save_as(
+        _: &Path,
+        _: &str,
+        _: &str,
+        _: &[u8],
+        _: &dyn Ops,
+    ) -> Result<(), SaveFailure> {
+        Err(Rule::Io.into())
+    }
 
     pub(super) fn save(_: &Path, _: &[u8], _: &dyn Ops) -> Result<(), SaveFailure> {
         Err(Rule::Io.into())
@@ -324,3 +358,9 @@ mod disk_tests;
 #[cfg(test)]
 #[path = "tests/token_store.rs"]
 mod tests;
+
+#[cfg(unix)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[cfg(test)]
+#[path = "tests/secret_write.rs"]
+mod write_tests;
