@@ -223,7 +223,10 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
     let Err(CommandError::InvalidRow { row, reason }) = refused else {
         panic!("the import must be refused for its bad row: {refused:?}");
     };
-    assert_eq!((row, format!("{reason:?}").as_str()), (6, "NonPositiveTick"));
+    assert_eq!(
+        (row, format!("{reason:?}").as_str()),
+        (6, "NonPositiveTick")
+    );
     assert_eq!(rt.store.last_fetched_on().await, Ok(Some(day_one)));
 
     // What the next start would load from that store: the old row, marked stale.
