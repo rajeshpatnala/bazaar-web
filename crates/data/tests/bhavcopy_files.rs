@@ -239,10 +239,10 @@ fn bhavcopy_unzip_refuses_duplicate_hidden_behind_comment_end_record() {
 
 #[test]
 fn bhavcopy_unzip_refuses_fake_end_record_library_would_skip() {
-    // A real two-entry archive whose end record's comment holds a fake end marker. The fake fails
-    // the zip library's own checks ("files on this disk" 1 but total 2), so the library skips it
-    // and reads the real directory. Our directory-end rule must still refuse: the real end record
-    // has a non-empty comment. Expect BadZip, not an accepted archive and not another variant.
+    // A real two-entry archive whose end record's comment holds a fake end marker copied from the
+    // real one ("files on this disk" 1 but total 2). Our own scan believes the fake and refuses
+    // it first (the real end record is not the last 22 bytes): BadZip. This test does NOT reach
+    // the library-view checks; the duplicate-behind-fake test below does.
     let real = kit::zip(&[
         Member::stored(ENTRY, CSV.as_bytes()),
         Member::stored("other.csv", b"other,content\n"),
@@ -255,6 +255,41 @@ fn bhavcopy_unzip_refuses_fake_end_record_library_would_skip() {
     assert_eq!(&real[eocd_at..eocd_at + 4], &[0x50, 0x4b, 0x05, 0x06]);
     let mut fake = real[eocd_at..].to_vec();
     fake[8..10].copy_from_slice(&1u16.to_le_bytes()); // files on this disk (wrong: total is 2)
+    let mut crafted = real.clone();
+    let at = crafted.len() - 2;
+    crafted[at..].copy_from_slice(&22u16.to_le_bytes());
+    crafted.extend_from_slice(&fake);
+    let got = unzip(&crafted);
+    assert!(matches!(got, Err(BhavcopyError::BadZip { .. })), "{got:?}");
+}
+
+#[test]
+fn bhavcopy_unzip_refuses_duplicate_behind_fake_end_record_library_skips() {
+    // Two entries with the SAME name. The real end record's comment holds a fake end record that
+    // passes our own scan (total 1, the directory from the second record to the fake, comment 0)
+    // but fails the zip library's checks (files on this disk 2, total 1), so the library skips it
+    // and reads the real two-entry directory. Only the checks on the end record the library
+    // settled on (non-empty comment, or a directory start that differs from our scan) refuse this:
+    // BadZip, not accepted, not another variant.
+    let real = kit::zip(&[
+        Member::stored(ENTRY, CSV.as_bytes()),
+        Member::stored(ENTRY, b"other,content\n"),
+    ]);
+    let eocd_at = real.len() - 22;
+    assert_eq!(&real[eocd_at..eocd_at + 4], &[0x50, 0x4b, 0x05, 0x06]);
+    let rec = 46 + ENTRY.len();
+    let cd_off = usize::try_from(u32::from_le_bytes(
+        real[eocd_at + 16..eocd_at + 20].try_into().unwrap(),
+    ))
+    .unwrap();
+    let second = cd_off + rec;
+    let fake_at = eocd_at + 22;
+    let mut fake = real[eocd_at..].to_vec();
+    fake[8..10].copy_from_slice(&2u16.to_le_bytes()); // files on this disk: library skips
+    fake[10..12].copy_from_slice(&1u16.to_le_bytes()); // total
+    fake[12..16].copy_from_slice(&u32::try_from(fake_at - second).unwrap().to_le_bytes());
+    fake[16..20].copy_from_slice(&u32::try_from(second).unwrap().to_le_bytes());
+    fake[20..22].copy_from_slice(&0u16.to_le_bytes());
     let mut crafted = real.clone();
     let at = crafted.len() - 2;
     crafted[at..].copy_from_slice(&22u16.to_le_bytes());
