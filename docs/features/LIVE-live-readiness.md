@@ -69,7 +69,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   special session, the market now shows closed in regular hours and the day ends when that session ends. The server
   still starts on and after such a day (the paper square-off time is checked on the latest regular day), so the kill
   switch stays reachable. There are no paper fills on such a day.
-  Entries and exits both wait: an exit or square-off approved on a special-only day fills at the next regular session's first in-session tick, at that price.
+  An entry waits; an exit approved on a special-only day does not fill that day. Like every paper order it has DAY validity, so it expires at the first clock pass on the next date and must be approved again in the next regular session (keeping exits alive across days is an owner decision, not made here).
   A calendar that lists a special session overlapping that day's regular hours is refused at load, naming the date.
 
 ## Decisions
