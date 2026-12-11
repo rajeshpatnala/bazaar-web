@@ -115,3 +115,4 @@ Owner area: `web/` (nothing in `crates/`). Plan: `.agents/plans/F13-ui-slice1.md
 - 2026-12-07: LIVE plan slice 43a (server kill-switch engage count, SEC-208-1 log line).
 - 2026-12-10: LIVE plan slice 43c (lost kill switch reply is an unknown result; release-body helper and 409 key ahead of 43b, for the review size cap).
 - 2026-12-10: LIVE plan slice 43b (release checks the engage count). Done: RISK-231-3, RISK-231-5 (never on the Deferred list). Its Deferred lines (slice 43, 43b) close in a docs follow-up: the review size cap.
+- 2026-12-11: LIVE plan slice 51 (browser-check fixes TS-s50-1..4): kill switch warnings have reserved space, dialogs open at the top, Engage now sits near the top of its dialog, and the Home figures stack at 400 px and below. The browser re-check at 320x568 and 720x800 is T2.

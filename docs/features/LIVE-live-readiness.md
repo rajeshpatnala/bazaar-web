@@ -25,11 +25,17 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 9a1, exits on a stale master (AC-97): a stale stock list still loads the stored specs marked stale; paper
   then accepts only a `reduce_only` sell of what is held and refuses entries naming the stale master.
   Details: `F10-execution-pipeline.md`.
+- Slice 9a1h, held stocks after a restart (AC-119, RISK-320-1): every stock held in paper gets a spec at start,
+  even off every watchlist or dropped from the stock list, taken from its latest stored row and marked exit-only;
+  paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read leave every watchlist spec exit-only, with a start-up warning.
+  Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
 - Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
   (`crates/data/src/kite/historical.rs`). Special-session days are refused until slice 10b. Nothing calls it yet.
   Details: `F3-kite-data.md`.
+- Slice 10a, step 3 of 3: `data::kite::fetch_candles` downloads past bars into the candle store, stores only closed
+  ones and reports every missing range. Nothing calls it until slice 10b. Details: `F3-kite-data.md`.
 - Slice 8a, broker quotes (BZ-410 part a): `data::kite::KiteQuotes` in `crates/data/src/kite/quote.rs` reads quotes
   through its own rate-limited queue; the caller passes the access token on each read, so none is kept. A missing
   price or exchange time, an old or missing last trade, or a failed read, is unknown;
@@ -41,6 +47,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   incomplete answer, or a total of 0 or below, is unknown with a typed reason, never 0 or an earlier figure.
   Nothing calls it yet; carrying the reason to the gate is slice 21 (`margin_unknown_reason_reaches_the_gate`).
   Details: `F3-kite-data.md`.
+- Slice 10b1, special trading sessions (AC-506): a special session on a weekend or holiday gives price bars from
+  its `start` and `end` in `config/calendar.toml`; a missing bar is a gap. Without hours, or beside regular
+  trading, the history fetch refuses naming the date. No real session is listed yet: the owner supplies the
+  announced hours. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
@@ -58,10 +68,12 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
   Accepted by the owner (Q237).
 - `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`.
-- Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run.
+- Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run. Closed in slice 10b1 for the rule and the config fields; no real entry is listed.
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
 - 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
+- 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
+- 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
