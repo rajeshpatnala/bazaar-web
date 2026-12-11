@@ -101,6 +101,18 @@ async fn record_refuses_legs_not_priced_by_this_assembly() {
     refused(other);
 }
 
+/// CR-338-1: the record's universe is the symbols joined with `,`, so a symbol holding a comma is
+/// refused before any record exists.
+#[tokio::test]
+async fn universe_symbol_with_a_comma_is_refused() {
+    let w = World::one();
+    let e = w.refused(&request(&["AB,C"])).await;
+    assert!(
+        matches!(e, AssembleError::InvalidRequest { field: "universe" }),
+        "{e:?}"
+    );
+}
+
 #[tokio::test]
 async fn pooled_totals_overflowing_build_no_record() {
     let (w, a, runs) = runs().await;
@@ -138,7 +150,11 @@ fn config_fifo_is_refused_not_hung() {
         let got = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap_or_else(|_| panic!("{file}: assemble hung on a FIFO"));
-        assert_eq!(got, format!("config: {file}: not a regular file"), "{file}");
+        assert_eq!(
+            got,
+            format!("config: {file}: cannot read file (invalid input parameter)"),
+            "{file}"
+        );
     }
 }
 
@@ -163,7 +179,7 @@ async fn config_files_are_read_once_from_regular_files_within_the_cap() {
         text.push_str(&"#".repeat(cap));
         std::fs::write(&path, text).unwrap();
         let e = w.refused(&request(&["ABC"])).await;
-        let want = format!("{file}: larger than the size cap");
+        let want = format!("{file}: file: larger than the size cap");
         assert!(
             matches!(&e, AssembleError::Config(m) if *m == want),
             "{file}: {e:?}"
