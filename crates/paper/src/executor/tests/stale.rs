@@ -34,6 +34,14 @@ impl SpecSource for Master {
             },
         })
     }
+    /// Checked on the rig's start date, as `InstrumentSnapshot` does: fresh only on that date.
+    fn spec_on(&self, s: &str, today: chrono::NaiveDate) -> Option<InstrumentSpec> {
+        let mut spec = self.spec(s)?;
+        if today != at(10, 0, 0).date_naive() {
+            spec.freshness = SpecFreshness::Stale;
+        }
+        Some(spec)
+    }
 }
 
 struct Rig {
@@ -191,6 +199,39 @@ async fn exit_of_held_symbol_allowed_when_master_import_refused() {
         lines.iter().filter(|l| l.0 == kind).map(|l| l.1).collect()
     };
     assert_eq!(of("buy"), [d("-25000")], "{lines:?}");
+    assert_eq!(of("sell"), [d("24000")], "{lines:?}");
+    assert_eq!(of("charge"), [d("-1"), d("-1")], "{lines:?}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
+}
+
+/// RISK-320-5: 250 bought on the checked date at Rs 100; the next trading day, with no new
+/// import or restart, an entry is refused naming the stale master and the exit still fills.
+#[tokio::test]
+async fn exit_fills_after_session_rollover_without_new_import() {
+    let r = rig().await;
+    r.hold(250, Product::Cnc).await;
+    let next_day = |price, s| Tick {
+        at: at(10, 0, s) + chrono::Duration::days(1),
+        ..tick(price, 100_000, s)
+    };
+    r.feed(next_day("96", 0)).await;
+    let buy = intent(2, Side::Buy, 5, OrderKind::Limit(d("100")), Product::Cnc);
+    r.refused(&buy, STALE).await;
+
+    let sell = exit(3, 250, OrderKind::Limit(d("96")), Product::Cnc);
+    r.ex.accept(&sell).await.unwrap();
+    assert_eq!(r.ex.working_count(), 1);
+    r.feed(next_day("96", 1)).await;
+    let out = r.feed(next_day("96.05", 2)).await;
+    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    assert_eq!(r.ex.position("ABC", Product::Cnc), 0);
+    assert_eq!(r.ex.working_count(), 0);
+    // 1,00,000 - 25,000 - 1 + 24,000 - 1.
+    assert_eq!(r.cash().await, d("98998"));
+    let lines = r.lines();
+    let of = |kind: &str| -> Vec<Decimal> {
+        lines.iter().filter(|l| l.0 == kind).map(|l| l.1).collect()
+    };
     assert_eq!(of("sell"), [d("24000")], "{lines:?}");
     assert_eq!(of("charge"), [d("-1"), d("-1")], "{lines:?}");
     assert_eq!(lines.len(), 5, "{lines:?}");

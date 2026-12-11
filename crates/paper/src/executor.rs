@@ -35,12 +35,9 @@ use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 pub trait SpecSource: Send + Sync {
     fn spec(&self, symbol: &str) -> Option<InstrumentSpec>;
 
-    /// The spec as it stands on `today` (IST). A source whose freshness was judged on one date
-    /// must override this and mark its specs stale on any other date (RISK-320-3).
-    fn spec_on(&self, symbol: &str, today: NaiveDate) -> Option<InstrumentSpec> {
-        let _ = today;
-        self.spec(symbol)
-    }
+    /// The spec as it stands on `today` (IST). No default: every source says how a date it did
+    /// not check affects freshness, so none can serve a stale spec as fresh (RISK-320-3/4).
+    fn spec_on(&self, symbol: &str, today: NaiveDate) -> Option<InstrumentSpec>;
 }
 
 /// What one tick did.
@@ -638,6 +635,10 @@ mod tests {
                 freeze_qty: Some(100),
                 freshness: crate::fill::SpecFreshness::Fresh,
             })
+        }
+        /// A fixed test master: the date does not change its freshness.
+        fn spec_on(&self, s: &str, _today: NaiveDate) -> Option<InstrumentSpec> {
+            self.spec(s)
         }
     }
 

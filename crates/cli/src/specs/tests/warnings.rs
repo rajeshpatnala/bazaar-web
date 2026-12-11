@@ -8,8 +8,8 @@ async fn log_fields_name_the_symbol_never_the_store_error_or_a_path() {
     let (d, cfg, store) = setup(&["TESTEQ", "BROKEN"]).await;
     let repo = FlakyGet(&store, "BROKEN");
     let (_, w) = InstrumentSnapshot::load_typed(&repo, cfg.path(), &clock(6)).await;
-    let f = w[0].log_fields();
     assert_eq!(w.len(), 1, "{w:?}");
+    let f = w[0].log_fields();
     assert_eq!(
         (f.category, f.count, f.symbols.as_str()),
         ("store_read_failed", 1, "BROKEN")
