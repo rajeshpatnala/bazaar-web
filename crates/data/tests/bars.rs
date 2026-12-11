@@ -7,10 +7,10 @@ use std::path::Path;
 
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
-use bazaar_core::config::{CalendarConfig, load};
+use bazaar_core::config::{CalendarConfig, load, parse_str};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_data::bars::{BarBuilder, BarError, BarStats, MAX_INPUT_BARS, aggregate};
-use chrono::{DateTime, Duration, TimeZone, Timelike};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Timelike};
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
 
@@ -143,18 +143,79 @@ fn daily_bar_spans_session() {
     assert_eq!(bars[0].close_time().hour(), 14);
 }
 
+/// The fixture session's minutes moved to another date.
+fn session_on(date: &str) -> Vec<Candle> {
+    let date: NaiveDate = date.parse().unwrap();
+    let moved: Vec<Row> = rows()
+        .into_iter()
+        .map(|r| (r.0 + (date - r.0.date_naive()), r.1, r.2))
+        .collect();
+    candles(&moved)
+}
+
+#[test]
+fn bar_builder_daily_close_equals_calendar_close_time() {
+    // The last case adds a later special session to a weekday, so the day's close (19:00) is not
+    // the end of the normal session (14:00).
+    let text = include_str!("../../../fixtures/config/calendar.toml")
+        .replace("date = \"2026-11-07\"", "date = \"2026-11-06\"");
+    let late = MarketCalendar::from_config(&parse_str::<CalendarConfig>(&text).unwrap());
+    for (cal, date, close) in [(cal(), "2026-08-03", 14), (late, "2026-11-06", 19)] {
+        let input = session_on(date);
+        let want = cal.close_time(date.parse().unwrap(), SEG, KIND).unwrap();
+        let want = want.with_timezone(&Kolkata);
+        assert_eq!(want.hour(), close);
+
+        let (bars, _) = aggregate(&cal, SEG, KIND, Interval::Day, &input).unwrap();
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].close_time(), want);
+
+        let mut b = BarBuilder::new(&cal, SEG, KIND, Interval::Day).unwrap();
+        let built: Vec<_> = input.iter().filter_map(|c| b.push(c).unwrap()).collect();
+        assert_eq!(built, bars);
+
+        // Intraday bars still stop at the end of the normal session.
+        let (bars, _) = aggregate(&cal, SEG, KIND, Interval::Min60, &input).unwrap();
+        assert_eq!(bars.last().unwrap().close_time().hour(), 14);
+    }
+}
+
+#[test]
+fn bar_builder_refuses_daily_bar_on_a_closing_auction_day() {
+    let cal = cal();
+    let fno = InstrumentKind::CashFno;
+    for date in ["2026-03-02", "2026-08-03"] {
+        let input = session_on(date);
+        let refused = BarError::ClosingAuctionDay(date.parse().unwrap());
+        let mut b = BarBuilder::new(&cal, SEG, fno, Interval::Day).unwrap();
+        for c in &input {
+            assert_eq!(b.push(c), Err(refused.clone()));
+        }
+        assert_eq!(b.stats().emitted, 0);
+        assert_eq!(
+            aggregate(&cal, SEG, fno, Interval::Day, &input),
+            Err(refused)
+        );
+
+        // Intraday bars on the same day are built, up to the end of the normal session.
+        let (bars, _) = aggregate(&cal, SEG, fno, Interval::Min60, &input).unwrap();
+        assert_eq!(bars.len(), 4);
+        assert_eq!(bars[3].close_time().hour(), 14);
+    }
+}
+
 #[test]
 fn forming_bucket_is_never_emitted() {
     let all = candles(&rows());
     let cal = cal();
     let mut b = BarBuilder::new(&cal, SEG, KIND, Interval::Min5).unwrap();
-    let emitted: Vec<_> = all[..7].iter().filter_map(|c| b.push(c)).collect();
+    let emitted: Vec<_> = all[..7].iter().filter_map(|c| b.push(c).unwrap()).collect();
     assert_eq!(emitted.len(), 1);
     assert_eq!(b.stats().accepted, 7);
     // Day bar: nothing until the final minute.
     let mut b = BarBuilder::new(&cal, SEG, KIND, Interval::Day).unwrap();
-    assert!(all[..239].iter().all(|c| b.push(c).is_none()));
-    assert!(b.push(&all[239]).is_some());
+    assert!(all[..239].iter().all(|c| b.push(c) == Ok(None)));
+    assert!(b.push(&all[239]).unwrap().is_some());
 }
 
 #[test]
