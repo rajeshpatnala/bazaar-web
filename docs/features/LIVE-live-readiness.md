@@ -22,6 +22,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 9a1, exits on a stale master (AC-97): a stale stock list still loads the stored specs marked stale; paper
   then accepts only a `reduce_only` sell of what is held and refuses entries naming the stale master.
   Details: `F10-execution-pipeline.md`.
+- Slice 9a1h, held stocks after a restart (AC-119, RISK-320-1): every stock held in paper gets a spec at start,
+  even off every watchlist or dropped from the stock list, taken from its latest stored row and marked exit-only;
+  paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read load none and say so.
+  Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
 - Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
