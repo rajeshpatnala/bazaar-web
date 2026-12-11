@@ -6,7 +6,9 @@
 use std::fmt::Write as _;
 
 use bazaar_cli::compose::open_store;
-use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot, MAX_HELD, MAX_SPECS, SpecWarning};
+use bazaar_cli::specs::{
+    HELD_NAMES_PER_LINE, HeldSymbols, InstrumentSnapshot, MAX_HELD, MAX_SPECS, SpecWarning,
+};
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::{
     InstrumentHistoryRepo, InstrumentRepo, InstrumentSnapshot as DatedRow, RepoError, UpsertSummary,
@@ -567,10 +569,12 @@ async fn ac119_held_symbol_does_not_count_against_the_watchlist_cap() {
 }
 
 /// AC-119: past `MAX_HELD` the first `MAX_HELD` in symbol order load and the rest are named,
-/// never all dropped. The list is handed over in reverse order.
+/// never all dropped. The list is handed over in reverse order. SEC-327-1: the names come in
+/// several log lines of at most `HELD_NAMES_PER_LINE` each, so no line grows without limit.
 #[tokio::test]
 async fn ac119_held_symbols_past_the_bound_are_named_and_the_first_load() {
-    let symbols: Vec<String> = (0..MAX_HELD + 2).map(|i| format!("H{i:06}")).collect();
+    let n = MAX_HELD + HELD_NAMES_PER_LINE + 1;
+    let symbols: Vec<String> = (0..n).map(|i| format!("H{i:06}")).collect();
     let mut rows: Vec<Instrument> = symbols.iter().map(|s| eq(s, 1, "0.05")).collect();
     rows.push(eq("WATCHED", 1, "0.05"));
     let env = Env::new(&["WATCHED"], &[(6, rows)]).await;
@@ -585,6 +589,14 @@ async fn ac119_held_symbols_past_the_bound_are_named_and_the_first_load() {
     }
     assert_eq!(named(&w), rest, "{w:?}");
     assert_eq!(freshness(&snap, "WATCHED"), Some(SpecFreshness::Fresh));
+    let lines: Vec<_> = (w.iter())
+        .filter(|w| matches!(w, SpecWarning::HeldNoSpec(..)))
+        .map(SpecWarning::log_fields)
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for f in &lines {
+        assert!(f.symbols.split(',').count() <= HELD_NAMES_PER_LINE, "{f:?}");
+    }
 }
 
 /// AC-119: a never-fetched master, or no calendar, still gives no specs at all (no snapshot

@@ -38,6 +38,10 @@ pub const MAX_SPECS: usize = MAX_SYMBOLS_PER_WATCHLIST;
 /// Most held symbols loaded: the first ones in symbol order; the rest are named (AC-119).
 pub const MAX_HELD: usize = MAX_SYMBOLS_PER_WATCHLIST;
 
+/// Most names in one `held_no_spec` warning (one log line); more names give more lines
+/// (SEC-327-1).
+pub const HELD_NAMES_PER_LINE: usize = 20;
+
 /// Longest held symbol named in a warning, as the paper ledger stores it.
 const MAX_HELD_NAME: usize = 64;
 
@@ -205,7 +209,11 @@ impl InstrumentSnapshot {
             }
         }
         if !missed.is_empty() || !bad.is_empty() {
-            warnings.push(SpecWarning::HeldNoSpec(missed, bad.len()));
+            // SEC-327-1: every name is logged, at most HELD_NAMES_PER_LINE per line.
+            let mut lines = missed.chunks(HELD_NAMES_PER_LINE);
+            let first = lines.next().unwrap_or_default().to_vec();
+            warnings.push(SpecWarning::HeldNoSpec(first, bad.len()));
+            warnings.extend(lines.map(|c| SpecWarning::HeldNoSpec(c.to_vec(), 0)));
         }
         (snap, warnings)
     }
