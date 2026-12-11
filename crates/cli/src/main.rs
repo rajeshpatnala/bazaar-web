@@ -165,8 +165,6 @@ fn accept_success_lines(o: &AdoptOutcome) -> [String; 5] {
     ]
 }
 
-/// Only a refusal raised before any write may say "Not changed": an unavailable or other store
-/// error can arrive after the checkpoint was written (late write, or the read for the report).
 /// "Nothing was changed" is said only for refusals made before any write is committed.
 fn import_failure_text(e: CommandError) -> String {
     use CommandError::{
@@ -187,6 +185,8 @@ fn import_failure_text(e: CommandError) -> String {
     }
 }
 
+/// Only a refusal raised before any write may say "Not changed": an unavailable or other store
+/// error can arrive after the checkpoint was written (late write, or the read for the report).
 fn accept_failure_text(e: CommandError) -> String {
     match e {
         CommandError::Store("conflict") => format!(
