@@ -335,55 +335,105 @@ async fn lookahead_lab_ignores_future_bars() {
     );
 }
 
-/// AC-13 and the slice's no-path guard: the library never touches orders, the gate, the scanner,
-/// a store, the network, secrets or the environment, and never parses money through f64.
+/// AC-13 and the slice's no-path guard: the library never touches orders, approvals, the gate, the
+/// scanner, a store, the network, processes, secrets or the environment, never writes a file, and
+/// never parses money through f64. Scans `cli/src/lab.rs` and every `.rs` under `cli/src/lab/`
+/// recursively, comments excluded, case-insensitive.
 #[test]
 fn lab_source_has_no_forbidden_path() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![root.join("lab.rs")];
-    if let Ok(dir) = std::fs::read_dir(root.join("lab")) {
-        files.extend(
-            dir.map(|e| e.unwrap().path())
-                .filter(|p| p.extension().is_some_and(|x| x == "rs")),
-        );
-    }
+    rs_files(&root.join("lab"), &mut files);
     assert!(files[0].exists(), "cli/src/lab.rs is missing");
     let forbidden = [
         "DecisionGate",
         "GatedIntent",
         "ApprovedOrder",
+        "approv",
         "bazaar_execution",
         "bazaar_paper",
         "bazaar_scanner",
         "bazaar_store",
         "bazaar_broker",
+        "bazaar_kite",
+        "bazaar_decision",
+        "bazaar_orders",
+        "sqlx",
+        "rusqlite",
         "reqwest",
         "hyper",
+        "TcpStream",
+        "std::net",
+        "tokio::net",
+        "std::process",
+        "Command",
         "std::env",
         "env::var",
+        "option_env",
         "secret",
-        "Secret",
         "f64",
         "f32",
         "from_f64",
         "to_f64",
-        "std::fs::write",
+        "fs::write",
+        "OpenOptions",
         "File::create",
+        "remove_file",
+        "create_dir",
         "Utc::now",
         "Local::now",
         "SystemTime",
         "Instant::now",
     ];
     for f in files {
-        let text = std::fs::read_to_string(&f).unwrap();
-        // Doc and line comments may mention the words; code may not.
-        let code: String = text
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let code = code_only(&std::fs::read_to_string(&f).unwrap()).to_lowercase();
         for word in forbidden {
-            assert!(!code.contains(word), "{} uses `{word}`", f.display());
+            assert!(
+                !code.contains(&word.to_lowercase()),
+                "{} uses `{word}`",
+                f.display()
+            );
         }
     }
+}
+
+/// Every `.rs` file under `dir`, recursively.
+fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The text without block comments (nested) and line comments: code only.
+fn code_only(text: &str) -> String {
+    let b: Vec<char> = text.chars().collect();
+    let (mut out, mut depth, mut i) = (String::new(), 0_u32, 0);
+    while i < b.len() {
+        let two = (b[i], b.get(i + 1).copied().unwrap_or(' '));
+        if two == ('/', '*') {
+            depth += 1;
+            i += 2;
+        } else if depth > 0 && two == ('*', '/') {
+            depth -= 1;
+            i += 2;
+        } else if depth == 0 && two == ('/', '/') {
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+        } else {
+            if depth == 0 {
+                out.push(b[i]);
+            }
+            i += 1;
+        }
+    }
+    out
 }
