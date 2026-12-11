@@ -79,7 +79,7 @@ pub struct ParsedInstruments {
 
 type Columns = HashMap<&'static str, usize>;
 
-/// Parse and clean `bytes`: the whole file or nothing.
+/// Parse and clean `bytes`: the whole file or nothing, since the result replaces the master.
 /// Extra columns are ignored; `INDICES` rows are only counted in `index_rows`. A row repeating
 /// an earlier `(exchange, tradingsymbol)` or instrument token is `Duplicate`. If the input
 /// does not end in a newline the last record is `Truncated`, since it may be cut inside any

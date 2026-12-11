@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::InstrumentRepo;
+use bazaar_core::ports::{InstrumentRepo, RepoError};
 use bazaar_data::instruments::{ParseError, ParseLimits, parse_instruments};
 use bazaar_store::SqliteStore;
 
@@ -15,8 +15,12 @@ use super::{CommandError, DB_FILE, ensure_data_dir, repo_label};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportSummary {
     pub accepted: u64,
-    pub rejected: u64,
     pub written: u64,
+    /// Rows of segment `INDICES`, skipped as not tradable.
+    pub index_rows: u64,
+    /// Rows in the master before this import, so a shrinking master is seen.
+    pub master_before: u64,
+    pub master_after: u64,
 }
 
 /// Read `path` without ever holding more than `max_bytes + 1` bytes: the metadata length is
@@ -72,10 +76,15 @@ pub async fn import_instruments(
     let summary = store
         .upsert_instruments(&parsed.instruments, fetched_on)
         .await
-        .map_err(repo_label)?;
+        .map_err(|e| match e {
+            RepoError::InvalidArgument("rows_dropped_today") => CommandError::RowsDroppedToday,
+            e => repo_label(e),
+        })?;
     Ok(ImportSummary {
         accepted: parsed.report.accepted,
-        rejected: parsed.report.rejected,
         written: summary.written,
+        index_rows: parsed.index_rows,
+        master_before: summary.master_before,
+        master_after: summary.master_after,
     })
 }
