@@ -8,7 +8,10 @@ mod backtest_support;
 mod run_support;
 
 use backtest_support::*;
+use bazaar_backtest::ChargeBreakdown;
 use bazaar_backtest::engine::RunOutput;
+use bazaar_core::segment::Segment;
+use chrono::NaiveDate;
 use bazaar_cli::backtest::{AssembleError, Assembly};
 use bazaar_core::backtest_run::BacktestRunRecord;
 use bazaar_core::config::{self, StrategiesConfig};
@@ -55,6 +58,47 @@ async fn a_trade_net_that_disagrees_with_its_legs_builds_no_record() {
     let mut leg = runs.clone();
     leg[0].1.trades[0].exit.charges.stt += Decimal::ONE;
     refused_as_trades(&try_record(&w, &a, &leg));
+}
+
+/// RISK-338-1: legs this assembly did not price are refused, even when each trade's net agrees
+/// with the charges it carries.
+#[tokio::test]
+async fn record_refuses_legs_not_priced_by_this_assembly() {
+    let (w, a, runs) = runs().await;
+    let refused = |mut bad: Vec<(String, RunOutput)>| {
+        for t in &mut bad[0].1.trades {
+            let charges = t.entry.charges.total().unwrap() + t.exit.charges.total().unwrap();
+            t.net_pnl = t.gross_pnl - charges;
+        }
+        refused_as_trades(&try_record(&w, &a, &bad));
+    };
+    // Charged nothing (another charges.toml), net kept consistent.
+    let mut zero = runs.clone();
+    zero[0].1.trades[0].entry.charges = ChargeBreakdown::default();
+    refused(zero);
+    // One rupee less brokerage on the exit.
+    let mut less = runs.clone();
+    less[0].1.trades[1].exit.charges.brokerage -= Decimal::ONE;
+    refused(less);
+    // A leg dated after the assembled range.
+    let mut late = runs.clone();
+    late[0].1.trades[1].exit.leg.trade_date = NaiveDate::from_ymd_opt(2099, 1, 1).unwrap();
+    refused(late);
+    // A leg dated on a closed day inside the range.
+    let first = runs[0].1.trades[0].entry.leg.trade_date;
+    let last = runs[0].1.trades[1].exit.leg.trade_date;
+    let closed = first
+        .iter_days()
+        .take_while(|d| *d <= last)
+        .find(|d| !w.cal.is_trading_day(*d, Segment::Equity).unwrap())
+        .expect("fixture: a closed day between the legs");
+    let mut shut = runs.clone();
+    shut[0].1.trades[0].exit.leg.trade_date = closed;
+    refused(shut);
+    // A leg of another symbol inside this symbol's run.
+    let mut other = runs.clone();
+    other[0].1.trades[0].exit.leg.symbol = "XYZ".into();
+    refused(other);
 }
 
 #[tokio::test]

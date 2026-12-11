@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 
 use bazaar_backtest::engine::RunOutput;
 use bazaar_backtest::metrics::Metrics;
-use bazaar_backtest::{CostModel, Leg, Trade};
+use bazaar_backtest::{CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, Pooled, RunInterval, RunKind,
     Verdict,
 };
 use bazaar_core::clock::Clock;
+use bazaar_core::segment::Segment;
 use bazaar_strategies::canonical_params_text;
 use rust_decimal::Decimal;
 
@@ -29,8 +30,9 @@ impl Assembly {
     /// # Errors
     /// `InvalidRequest { field: "params" }` for a table with nothing but `enabled`;
     /// `UnknownRun`, `DuplicateRun` or `MissingRun` naming the symbol when the runs do not match
-    /// the universe; `InvalidRequest { field: "trades" }` when a trade's net is not its gross
-    /// less its legs' charges, or a sum overflows; `Backtest` when a leg has no rate row;
+    /// the universe; `InvalidRequest { field: "trades" }` when a leg is another symbol's, off
+    /// the range or a trading day, or not charged by this assembly's cost model (RISK-338-1), when
+    /// a trade's net is not its gross less its legs' charges, or a sum overflows; `Backtest` when a leg has no rate row;
     /// `Record` naming the field `BacktestRunRecord::new` refused. No record on any error.
     pub fn plain_record(
         &self,
@@ -98,6 +100,7 @@ impl Assembly {
                     symbol: symbol.clone(),
                 });
             }
+            self.check_legs(symbol, out)?;
         }
         let mut trades = Vec::new();
         for symbol in self.symbols.keys() {
@@ -109,6 +112,26 @@ impl Assembly {
             trades.extend(out.trades.iter().cloned());
         }
         Ok(trades)
+    }
+
+    /// RISK-338-1: every leg of `symbol`'s run is that symbol's, dated on a trading day of the
+    /// assembled range, and carries exactly what this assembly's cost model charges it (the
+    /// depository charge once per scrip-day, in run order, as the engine's ledger books it).
+    fn check_legs(&self, symbol: &str, out: &RunOutput) -> Result<(), AssembleError> {
+        let bad = || AssembleError::InvalidRequest { field: "trades" };
+        let cost = self.cost_model();
+        let mut dp = DpLedger::new();
+        for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
+            let day = fill.leg.trade_date;
+            if fill.leg.symbol != symbol
+                || !(self.from..=self.to).contains(&day)
+                || !self.calendar.is_trading_day(day, Segment::Equity)?
+                || cost.charges_with_dp(&mut dp, &fill.leg)? != fill.charges
+            {
+                return Err(bad());
+            }
+        }
+        Ok(())
     }
 }
 
