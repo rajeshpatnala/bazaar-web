@@ -70,3 +70,28 @@ fn failed_replacement_is_retried_on_every_call_until_queued() {
     assert_eq!(run.queued, vec![(run.queued[0].0, "ABC".into(), 4)]);
     assert_eq!(so.on_clock(at(13, 34, 0), &mut b), SquareOffRun::default());
 }
+
+/// TS-330-2: on a call that is not full (before the square-off time) a symbol queued again only
+/// because its square-off went stale is not carried, so its user's working MIS order stays: the
+/// replacement is queued for the full net and nothing is cancelled.
+#[test]
+fn requeued_stale_square_off_keeps_the_users_working_mis_order() {
+    let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
+    mis_long(&mut b, 3);
+    let stale = WorkingOrder {
+        product: Product::Mis,
+        square_off: true,
+        ..order(8, Side::Sell, 2, OrderKind::Market)
+    };
+    let user = WorkingOrder {
+        product: Product::Mis,
+        ..order(9, Side::Sell, 1, OrderKind::Limit(d("110")))
+    };
+    b.orders.extend([stale, user]);
+    let run = so.on_clock(at(10, 1, 0), &mut b);
+    assert_eq!(run.replaced, [IntentId(8)], "{run:?}");
+    assert!(run.cancelled.is_empty() && !run.overdue, "{run:?}");
+    assert_eq!(run.queued, [(run.queued[0].0, "ABC".to_owned(), 3)]);
+    let working: Vec<_> = b.orders.iter().map(|o| o.id).collect();
+    assert_eq!(working, [IntentId(9), run.queued[0].0]);
+}
