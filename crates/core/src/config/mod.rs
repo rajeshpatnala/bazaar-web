@@ -135,14 +135,19 @@ pub fn parse_str<T: ConfigFile>(text: &str) -> Result<T, ConfigError> {
 
 /// Read, parse and validate `dir/<T::FILE>`.
 pub fn load<T: ConfigFile>(dir: &Path) -> Result<T, ConfigError> {
-    let text = read_capped(&dir.join(T::FILE), MAX_CONFIG_BYTES).map_err(|e| match e {
-        ReadError::Io(source) => ConfigError::Io {
-            file: T::FILE,
-            source,
-        },
-        ReadError::TooLarge => ConfigError::invalid(T::FILE, "file", "larger than the size cap"),
-    })?;
-    parse_str(&text)
+    parse_str(&read_text(dir, T::FILE)?)
+}
+
+/// The text of `dir/<file>`, read exactly as [`load`] reads it (a regular file of at most
+/// [`MAX_CONFIG_BYTES`], UTF-8), for a caller that hashes the very text it parses (RISK-338-2).
+///
+/// # Errors
+/// `Io` for a missing, unreadable or non-regular file; `Invalid` over the size cap.
+pub fn read_text(dir: &Path, file: &'static str) -> Result<String, ConfigError> {
+    read_capped(&dir.join(file), MAX_CONFIG_BYTES).map_err(|e| match e {
+        ReadError::Io(source) => ConfigError::Io { file, source },
+        ReadError::TooLarge => ConfigError::invalid(file, "file", "larger than the size cap"),
+    })
 }
 
 /// Largest config file the loader reads (1 MiB).
@@ -157,6 +162,10 @@ enum ReadError {
 /// or a device file).
 fn read_capped(path: &Path, max: u64) -> Result<String, ReadError> {
     use std::io::Read;
+    // Stat before opening (SEC-338-1): opening a FIFO blocks until a writer appears.
+    if !std::fs::metadata(path).map_err(ReadError::Io)?.is_file() {
+        return Err(ReadError::Io(std::io::ErrorKind::InvalidInput.into()));
+    }
     let file = std::fs::File::open(path).map_err(ReadError::Io)?;
     if !file.metadata().map_err(ReadError::Io)?.is_file() {
         return Err(ReadError::Io(std::io::ErrorKind::InvalidInput.into()));
