@@ -1,6 +1,8 @@
 //! `bazaar-cli` binary: parses the arguments and runs the offline subcommands.
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a CLI: stdout/stderr are its interface
 
+use std::io::{self, IsTerminal};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bazaar_cli::commands::{
@@ -10,14 +12,33 @@ use bazaar_cli::commands::{
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
 use bazaar_data::instruments::ParseLimits;
+use bazaar_data::secrets::{HiddenInput, SecretName, SetSecretError, set_secret};
 use bazaar_store::AnchorFault;
 use clap::Parser;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // clap repeats a bad argument back, and here it may be the secret itself.
+        Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "set-secret") => {
+            eprintln!("{BAD_SECRET_ARGS}");
+            return ExitCode::FAILURE;
+        }
+        Err(e) => e.exit(),
+    };
     match cli.command {
         None => ExitCode::SUCCESS,
+        Some(Command::SetSecret { name, secrets_dir }) => match save_secret(&secrets_dir, &name) {
+            Ok(name) => {
+                println!("Saved the secrets file {}.", name.file());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
         Some(Command::CheckConnections) => {
             let report = check_connections(&cli.config_dir, &cli.data_dir, &SystemClock).await;
             for line in &report.lines {
@@ -73,6 +94,29 @@ async fn main() -> ExitCode {
             }
         }
     }
+}
+
+const BAD_SECRET_ARGS: &str = "not saved: missing or unexpected argument. Usage: set-secret \
+     <kite_api_key|kite_api_secret>. The value is typed at the prompt, never on the command line.";
+
+/// The real terminal: stdin must be one, and the value is read without echo.
+struct Terminal(SecretName);
+
+impl HiddenInput for Terminal {
+    fn is_terminal(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    fn read_hidden(&mut self) -> io::Result<String> {
+        rpassword::prompt_password(format!("Value for {} (hidden): ", self.0.file()))
+    }
+}
+
+/// The name is checked before anything is asked.
+fn save_secret(dir: &Path, name: &str) -> Result<SecretName, SetSecretError> {
+    let name = SecretName::parse(name)?;
+    set_secret(dir, name, &mut Terminal(name))?;
+    Ok(name)
 }
 
 /// Claims only what a refusal guarantees: opening the store may still migrate the database.

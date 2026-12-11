@@ -18,7 +18,7 @@ use bazaar_core::{
 use bazaar_execution::pipeline::PipelineHandle;
 use bazaar_store::SqliteStore;
 
-use crate::{error::ApiError, security::Security};
+use crate::{error::ApiError, kite::KiteAuth, security::Security};
 
 /// What the kill-switch read port reports. An unreadable state is reported as engaged (fail closed).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +183,8 @@ pub struct AppState {
     pending: Option<Arc<dyn PendingRead>>,
     /// Stored decision replies; `None` until wired (the decision route then answers 503).
     replays: Option<DecisionReplays>,
+    /// The Kite login; `None` without key files (the Kite routes then say not configured).
+    kite: Option<Arc<dyn KiteAuth>>,
     /// Alarms for `GET /status`.
     pub alarms: AlarmBoard,
 }
@@ -217,6 +219,7 @@ impl AppState {
             kill_switch: None,
             pending: None,
             replays: None,
+            kite: None,
             alarms: AlarmBoard::new(),
         }
     }
@@ -235,6 +238,19 @@ impl AppState {
     /// retry after a restart could not be told from a new decision.
     pub fn replays(&self) -> Result<&DecisionReplays, ApiError> {
         self.replays.as_ref().ok_or(ApiError::StorageUnavailable)
+    }
+
+    /// Wire the Kite login.
+    #[must_use]
+    pub fn with_kite(mut self, kite: Arc<dyn KiteAuth>) -> Self {
+        self.kite = Some(kite);
+        self
+    }
+
+    /// The Kite login, when one is configured.
+    #[must_use]
+    pub fn kite(&self) -> Option<&Arc<dyn KiteAuth>> {
+        self.kite.as_ref()
     }
 
     /// Wire the running pipeline and the kill-switch read port.

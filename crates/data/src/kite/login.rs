@@ -200,6 +200,14 @@ impl<S: TokenStore> KiteLogin<S> {
         }
     }
 
+    /// When the held token expires, only while it is valid now. Never the token itself.
+    pub fn expires_at(&self) -> Option<DateTime<Tz>> {
+        let now = self.clock.now_ist();
+        let state = self.state();
+        let token = state.token.as_ref().filter(|t| t.is_valid_at(now))?;
+        Some(token.expires_at())
+    }
+
     /// Pick up the stored token. An unreadable store, an expired token, or one that claims to
     /// outlive the next cutoff is `LoggedOut`; the store is not changed.
     pub async fn restore(&self) -> Result<LoginStatus, LoginError> {

@@ -9,7 +9,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   over-long, control and hidden characters, and non-ASCII names; `core::field` holds `Field<T>` and `UnknownReason`.
   Moved from PR 310 (95bbb66, with fixes SEC-310-1 and SEC-310-3). Nothing calls them yet (slice 0b).
 - Slice 6, Kite login (BZ-406a2): `data::kite::KiteLogin` in `crates/data/src/kite/login.rs` builds the login link
-  and exchanges the reply for the daily access token through the `TokenStore` port. No route calls it yet (slice 7).
+  and exchanges the reply for the daily access token through the `TokenStore` port.
+- Slice 7, Kite login routes (BZ-406b): `GET /api/v1/kite/login-url` and `/status` (session) and the exempt
+  `/api/v1/kite/callback`. The server does not wire a real login at startup yet (`AppState::with_kite` has no
+  production caller), so the running app answers "not configured". Details: `F3-kite-data.md`.
   Config keys: `[kite] login_url`, `allowed_hosts`, `token_expiry_hour_ist`, `token_expiry_minute_ist`.
   Details and design: `F3-kite-data.md`.
 - Slice 4b, token store (BZ-406a1 part two): `data::secrets::FileTokenStore` keeps the daily token in a protected file.
@@ -17,6 +20,9 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
   and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Replacing the
   stored list with a newer file is the second half (not merged yet). Details: `F3-kite-data.md`.
+- Slice 5, `set-secret`: the owner types the Kite API key or secret at a hidden prompt and it is saved to a private
+  file under `secrets/`. `.env.example` and the justfile comments no longer mention the Keychain (CR-290-1).
+  New dependency `rpassword` (`cli` only, Q241). Details and design: `F3-kite-data.md`.
 - Slice 27b2, saved decision replies: the approval decision route (`server/src/routes/approvals.rs`) stores each
   finished reply in SQLite (per actor, order and `Idempotency-Key`) before sending it, so a retry after a restart
   gets the same answer. Kept for `[hard_limits] max_approval_ttl_secs`; purged at start (after reload, before the
@@ -67,12 +73,14 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   (callback_disconnect_mid_exchange_still_saves_and_logs_in). Accepted by the owner (Q237).
 - SEC-307-3: never log the login link or callback query, keep the callback strict: defer: slice 7 (slice 7 review).
   Accepted by the owner (Q237).
+- RISK-307-2 (slice 7 part): the callback answer and the UI read `status()` after `complete`, never `Ok` alone: defer: slice 7 (callback_reply_after_cutoff_says_login_required). Accepted by the owner (Q237).
 - `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`.
 - Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run. Closed in slice 10b1 for the rule and the config fields; no real entry is listed.
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
 - 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
+- 2026-12-11: Kite login routes (slice 7).
 - 2026-12-11: slice 10b1 (AC-506): special-session hours in the calendar and the history fetch.
 - 2026-12-11: slice 51 (AC-127, TS-s50-1..4): kill switch warnings show in reserved space so buttons stay put, dialogs open scrolled to the top, most engage text sits under the buttons, the idea figures stack at 400 px and below. Browser re-check is T2.
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
