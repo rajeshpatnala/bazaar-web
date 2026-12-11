@@ -20,9 +20,12 @@ use bazaar_cli::costs::{F9Charges, GateCost};
 use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{ChargesConfig, RiskConfig, parse_str};
+use bazaar_core::config::{ChargesConfig, KiteSection, RiskConfig, parse_str};
 use bazaar_core::ports::{OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError};
+use bazaar_core::secret::Secret;
 use bazaar_core::segment::{InstrumentKind, Segment};
+use bazaar_data::kite::{KiteClient, KiteLogin};
+use bazaar_data::secrets::{FileTokenStore, read_credentials};
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
 use bazaar_execution::pipeline::{PipelineHandle, ReloadReport};
@@ -44,6 +47,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::kite::KiteAuth;
 use crate::state::{
     DecisionReplays, KillSwitchRead, KillSwitchReading, PendingApproval, PendingFuture,
     PendingRead, ReadFuture,
@@ -111,6 +115,34 @@ fn cost_adapters(
         "charges unavailable: every paper fill and approve is refused"
     );
     (RuntimeCharges::Unavailable, Arc::new(UnknownCost))
+}
+
+/// The Kite login from the key files in `secrets_dir`, with any stored token restored. `None` is
+/// "not configured": the server still starts and the Kite routes say so. It only reads files;
+/// nothing is sent to Kite or written. Logs name the file and rule, never a value.
+pub async fn kite_login(
+    secrets_dir: &Path,
+    config: &KiteSection,
+    clock: Arc<dyn Clock>,
+) -> Option<Arc<dyn KiteAuth>> {
+    let keys = read_credentials(secrets_dir)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    let store = FileTokenStore::new(secrets_dir.to_path_buf(), clock.clone());
+    let client = KiteClient::new(config)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    // `Secret` is not `Clone` and `Credentials` only lends its values.
+    let own = |value: &Secret| Secret::new(value.expose().to_owned());
+    let (key, secret) = (own(keys.api_key()), own(keys.api_secret()));
+    let login = KiteLogin::new(client, config, key, secret, store, clock)
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    // A failed restore leaves it logged out, and the owner can log in again.
+    if let Err(error) = login.restore().await {
+        tracing::warn!(%error, "stored kite login not restored");
+    }
+    Some(Arc::new(login))
 }
 
 /// No broker baseline: `Baseline::none()`.
