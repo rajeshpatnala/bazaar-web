@@ -138,7 +138,7 @@ pub struct SpecialSessionRow {
     pub start: Option<NaiveTime>,
     #[serde(default, deserialize_with = "hhmm::optional")]
     pub end: Option<NaiveTime>,
-    /// `false` for mock/DR sessions: never feed analytics.
+    /// `false` only for `kind = "mock"` (never feeds analytics); a DR drill is a mock.
     pub live_data: bool,
     pub source: String,
     /// When the row was checked against `source`. A row without it refuses the load.
@@ -229,12 +229,22 @@ impl CalendarConfig {
                 }
             }
         }
+        let mut special_days = HashSet::new();
         for (i, s) in self.special_session.iter().enumerate() {
             if s.segments.is_empty() {
                 return Err(bad(
                     format!("special_session[{i}].segments"),
                     "must not be empty",
                 ));
+            }
+            // The calendar holds one session per date and segment: a second would replace it.
+            for seg in &s.segments {
+                if !special_days.insert((s.date, *seg)) {
+                    return Err(bad(
+                        format!("special_session[{i}].date"),
+                        &format!("duplicate date for a segment (session of {})", s.date),
+                    ));
+                }
             }
             let wrong = match (s.start, s.end) {
                 (Some(start), Some(end)) if start >= end => Some(("start", "must be before end")),
@@ -246,10 +256,17 @@ impl CalendarConfig {
                 let reason = format!("{reason} (session of {})", s.date);
                 return Err(bad(format!("special_session[{i}].{key}"), &reason));
             }
-            if s.kind == SpecialKind::Mock && s.live_data {
+            // Only `kind` is read when fetching, so `live_data` has to agree with it.
+            let mock = s.kind == SpecialKind::Mock;
+            if s.live_data == mock {
+                let reason = if mock {
+                    "a mock session must not carry live data"
+                } else {
+                    "only a mock session may be without live data"
+                };
                 return Err(bad(
                     format!("special_session[{i}].live_data"),
-                    "a mock session must not carry live data",
+                    &format!("{reason} (session of {})", s.date),
                 ));
             }
             if s.source.trim().is_empty() {

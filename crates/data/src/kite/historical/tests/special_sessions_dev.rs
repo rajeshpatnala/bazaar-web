@@ -61,6 +61,38 @@ async fn special_session_daily_bar_closes_at_early_special_end_ac506() {
     assert_eq!(report.gaps, Vec::new());
 }
 
+/// A second row for a date and segment would silently replace the first one's hours.
+#[test]
+fn special_session_duplicate_date_refuses_load_ac506() {
+    let second = "\n[[special_session]]\ndate = \"2026-11-07\"\nsegments = [\"equity\"]\n\
+                  kind = \"other\"\nstart = \"09:00\"\nend = \"10:00\"\nlive_data = true\n\
+                  source = \"synthetic\"\nverified_on = \"2026-01-01\"\n";
+    let error = parse_str::<CalendarConfig>(&format!("{SHORT_DAY}{second}"))
+        .expect_err("refused")
+        .to_string();
+    assert!(error.contains("special_session[2].date"), "{error}");
+    assert!(error.contains("duplicate"), "{error}");
+    assert!(error.contains("2026-11-07"), "{error}");
+}
+
+/// Only a mock may lack live data; any other such session would be stored as real bars, so the
+/// calendar does not load and nothing can be fetched from it.
+#[test]
+fn special_session_not_live_data_gives_no_bars() {
+    let live = "kind = \"muhurat\"\nstart = \"18:00\"\nend = \"19:00\"\nlive_data = true\n";
+    assert_eq!(SHORT_DAY.matches(live).count(), 1);
+    for kind in ["muhurat", "budget", "other"] {
+        let dead = live
+            .replace("muhurat", kind)
+            .replace("live_data = true", "live_data = false");
+        let error = parse_str::<CalendarConfig>(&SHORT_DAY.replacen(live, &dead, 1))
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains("special_session[0].live_data"), "{error}");
+        assert!(error.contains("2026-11-07"), "{error}");
+    }
+}
+
 /// On a day that also has regular trading, how the two combine is unknown.
 #[tokio::test]
 async fn special_session_beside_regular_trading_refuses_ac506() {
