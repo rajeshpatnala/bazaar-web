@@ -92,6 +92,10 @@ mod hhmm {
         }
         Err(D::Error::custom(format!("expected \"HH:MM\", got {s:?}")))
     }
+
+    pub(super) fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NaiveTime>, D::Error> {
+        deserialize(d).map(Some)
+    }
 }
 
 /// One `[[session]]` window, effective-dated.
@@ -129,13 +133,17 @@ pub struct SpecialSessionRow {
     pub date: NaiveDate,
     pub segments: Vec<Segment>,
     pub kind: SpecialKind,
-    #[serde(deserialize_with = "hhmm::deserialize")]
-    pub start: NaiveTime,
-    #[serde(deserialize_with = "hhmm::deserialize")]
-    pub end: NaiveTime,
-    /// `false` for mock/DR sessions: never feed analytics.
+    /// `start` and `end` come together; both omitted means the hours are not announced.
+    #[serde(default, deserialize_with = "hhmm::optional")]
+    pub start: Option<NaiveTime>,
+    #[serde(default, deserialize_with = "hhmm::optional")]
+    pub end: Option<NaiveTime>,
+    /// `false` only for `kind = "mock"` (never feeds analytics); a DR drill is a mock.
     pub live_data: bool,
     pub source: String,
+    /// When the row was checked against `source`. A row without it refuses the load.
+    #[serde(default)]
+    pub verified_on: Option<NaiveDate>,
 }
 
 /// `calendar.toml`.
@@ -221,6 +229,7 @@ impl CalendarConfig {
                 }
             }
         }
+        let mut special_days = HashSet::new();
         for (i, s) in self.special_session.iter().enumerate() {
             if s.segments.is_empty() {
                 return Err(bad(
@@ -228,22 +237,48 @@ impl CalendarConfig {
                     "must not be empty",
                 ));
             }
-            if s.start >= s.end {
-                return Err(bad(
-                    format!("special_session[{i}].start"),
-                    "must be before end",
-                ));
+            // The calendar holds one session per date and segment: a second would replace it.
+            for seg in &s.segments {
+                if !special_days.insert((s.date, *seg)) {
+                    return Err(bad(
+                        format!("special_session[{i}].date"),
+                        &format!("duplicate date for a segment (session of {})", s.date),
+                    ));
+                }
             }
-            if s.kind == SpecialKind::Mock && s.live_data {
+            let wrong = match (s.start, s.end) {
+                (Some(start), Some(end)) if start >= end => Some(("start", "must be before end")),
+                (Some(_), None) => Some(("end", "is required with start")),
+                (None, Some(_)) => Some(("start", "is required with end")),
+                _ => None,
+            };
+            if let Some((key, reason)) = wrong {
+                let reason = format!("{reason} (session of {})", s.date);
+                return Err(bad(format!("special_session[{i}].{key}"), &reason));
+            }
+            // Only `kind` is read when fetching, so `live_data` has to agree with it.
+            let mock = s.kind == SpecialKind::Mock;
+            if s.live_data == mock {
+                let reason = if mock {
+                    "a mock session must not carry live data"
+                } else {
+                    "only a mock session may be without live data"
+                };
                 return Err(bad(
                     format!("special_session[{i}].live_data"),
-                    "a mock session must not carry live data",
+                    &format!("{reason} (session of {})", s.date),
                 ));
             }
             if s.source.trim().is_empty() {
                 return Err(bad(
                     format!("special_session[{i}].source"),
                     "must not be empty",
+                ));
+            }
+            if s.verified_on.is_none() {
+                return Err(bad(
+                    format!("special_session[{i}].verified_on"),
+                    &format!("is required (session of {})", s.date),
                 ));
             }
             if !self.covered_years.contains(&s.date.year()) {
@@ -420,7 +455,8 @@ mod tests {
         let s = |kind: &str, live: bool, start: &str, end: &str| {
             format!(
                 "[[special_session]]\ndate = \"2026-11-07\"\nsegments = [\"equity\"]\nkind = \"{kind}\"\n\
-                 start = \"{start}\"\nend = \"{end}\"\nlive_data = {live}\nsource = \"s\"\n"
+                 start = \"{start}\"\nend = \"{end}\"\nlive_data = {live}\nsource = \"s\"\n\
+                 verified_on = \"2026-01-01\"\n"
             )
         };
         assert!(

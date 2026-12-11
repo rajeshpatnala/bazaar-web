@@ -46,6 +46,21 @@ pub enum SpecFreshness {
     /// The last valid stored row of a master whose newer import was refused or skipped: it
     /// serves only `reduce_only` sells of what is held, never an entry.
     Stale,
+    /// A held symbol on no watchlist or gone from the master (AC-119, RISK-320-1): loaded so it
+    /// can be exited, never entered.
+    ExitOnly,
+}
+
+impl SpecFreshness {
+    /// The rule that refuses an entry on this spec; `None` when entries are allowed.
+    #[must_use]
+    pub fn entry_refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Fresh => None,
+            Self::Stale => Some("stale instrument master"),
+            Self::ExitOnly => Some("exit-only held symbol"),
+        }
+    }
 }
 
 /// Simulator settings, all from `[execution]`.
