@@ -1062,3 +1062,14 @@ fn g01_approximate_paper_pass_text_and_boundary() {
     let e = rig.eval(&i, &snap());
     assert_eq!(override_for(&e, &i, &snap()), Ok(()));
 }
+
+/// LIVE AC-83: a quote that could not be read leaves no quote time, and G15 refuses the entry.
+#[test]
+fn unknown_kite_quote_blocks_gate_g15_ac83() {
+    let mut rig = Rig::new(TEXT);
+    rig.data.quote_at = Tri::Unknown;
+    let e = rig.eval(&intent(Side::Buy, 10), &snap());
+    assert_eq!(failed(&e), vec![RuleId::G15], "{:?}", e.verdict().results());
+    assert!(!e.verdict().passed());
+    assert!(!e.verdict().overridable());
+}
