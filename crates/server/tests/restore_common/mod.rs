@@ -138,6 +138,20 @@ impl Env {
         env
     }
 
+    /// Re-imports today's instrument master with these NSE equities. The watchlist stays ABC and
+    /// XYZ, so any other symbol is in the master but on no watchlist.
+    pub async fn import_master(&self, symbols: &[&str]) {
+        let rows: Vec<Instrument> = (1001..)
+            .zip(symbols)
+            .map(|(token, symbol)| instrument(token, symbol))
+            .collect();
+        self.store()
+            .await
+            .upsert_instruments(&rows, self.clock.now_ist().date_naive())
+            .await
+            .unwrap();
+    }
+
     pub fn set_time(&mut self, (month, day): (u32, u32), h: u32, m: u32) {
         let at = Kolkata.with_ymd_and_hms(2026, month, day, h, m, 0).unwrap();
         self.clock = Arc::new(FakeClock::at(at));
