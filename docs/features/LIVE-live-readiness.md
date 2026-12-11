@@ -82,6 +82,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- defer: slice 21a (missing_source_asof_blocks_entry_naming_rule); 11b bhavcopy_cli_exit_codes covers exit non-zero, nothing written
 - Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
   - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
   - RISK-323-1: a reduce-only exit approves while the margin source answers Unknown (it is never asked); the approval

@@ -265,6 +265,11 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     let bad = |reason| BhavcopyError::BadZip { reason };
     let mut archive =
         zip::ZipArchive::new(Cursor::new(zip)).map_err(|_| bad("not a readable zip"))?;
+    // The library skips an end marker that fails its own checks and uses an earlier one, so the
+    // end record it settled on must be plain: no comment, no bytes before the archive.
+    if !archive.comment().is_empty() || archive.offset() != 0 {
+        return Err(bad("an archive comment or bytes before the archive"));
+    }
     // The library folds duplicate names into one entry, so count the raw central-directory
     // records too: exactly one, and the two counts must agree.
     if archive.is_empty() {
@@ -273,8 +278,13 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
     if archive.len() != 1 {
         return Err(BhavcopyError::TooManyEntries { max: 1 });
     }
-    if central_records(zip)? != 1 {
+    let (records, dir_start) = central_records(zip)?;
+    if records != 1 {
         return Err(BhavcopyError::TooManyEntries { max: 1 });
+    }
+    // The library and this scan must have found the same directory.
+    if u64::try_from(dir_start).ok() != Some(archive.central_directory_start()) {
+        return Err(bad("the library and the scan disagree on the directory"));
     }
     let entry = archive
         .by_index(0)
@@ -316,7 +326,7 @@ pub fn unzip_bhavcopy(zip: &[u8], entry_name: &str) -> Result<Vec<u8>, BhavcopyE
 /// Central-directory records of a zip: the end-of-archive total. The end record must be the very
 /// last 22 bytes (no comment, no trailing bytes) and the directory must end exactly where it
 /// starts; otherwise a second record could hide behind a fake end marker.
-fn central_records(zip: &[u8]) -> Result<usize, BhavcopyError> {
+fn central_records(zip: &[u8]) -> Result<(usize, usize), BhavcopyError> {
     let bad = |reason| BhavcopyError::BadZip { reason };
     let eocd = zip
         .windows(4)
@@ -345,7 +355,7 @@ fn central_records(zip: &[u8]) -> Result<usize, BhavcopyError> {
     if start.checked_add(size) != Some(eocd) {
         return Err(bad("the directory does not end at the end record"));
     }
-    Ok(headers)
+    Ok((headers, start))
 }
 
 fn plain_name(name: &str) -> bool {
