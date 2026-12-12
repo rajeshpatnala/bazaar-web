@@ -104,12 +104,75 @@ fn data_errors_point_at_the_price_fetch_and_others_do_not() {
 
 #[test]
 fn a_config_load_failure_is_the_config_refusal_not_a_data_gap() {
-    let e = config_error("strategies.toml: bad key");
+    let e = config_error(&bazaar_core::config::ConfigError::Invalid {
+        file: "strategies.toml",
+        key: "bad".to_owned(),
+        reason: "out of range".to_owned(),
+    });
     assert!(
-        matches!(&e, BacktestCmdError::Run(AssembleError::Config(t)) if t == "strategies.toml: bad key"),
+        matches!(&e, BacktestCmdError::Run(AssembleError::Config(t))
+            if t == "strategies.toml: a value is out of range or inconsistent"),
         "{e:?}"
     );
     assert!(!e.to_string().contains("price fetch"), "{e}");
+}
+
+#[test]
+fn config_load_failure_text_has_no_path() {
+    use bazaar_core::config::ConfigError;
+    let leak = "/Users/someone/secret/config/risk.toml: token = \"abc\"";
+    let errors = [
+        ConfigError::Io {
+            file: "risk.toml",
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, leak),
+        },
+        ConfigError::Parse {
+            file: "risk.toml",
+            line: Some(3),
+            message: leak.to_owned(),
+        },
+        ConfigError::Invalid {
+            file: "risk.toml",
+            key: leak.to_owned(),
+            reason: leak.to_owned(),
+        },
+    ];
+    let expected = [
+        "config: risk.toml: cannot read the file",
+        "config: risk.toml: not valid for its schema (line 3)",
+        "config: risk.toml: a value is out of range or inconsistent",
+    ];
+    for (e, want) in errors.iter().zip(expected) {
+        let text = config_error(e).to_string();
+        assert_eq!(text, want);
+        for part in ["/Users", "secret", "token", "abc"] {
+            assert!(!text.contains(part), "{part} leaked: {text}");
+        }
+    }
+}
+
+#[test]
+fn report_refuses_totals_that_would_overflow() {
+    let run = RunOutput {
+        trades: Vec::new(),
+        equity: Vec::new(),
+        skipped: u32::MAX,
+        order_cap_skips: 0,
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
+    };
+    let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let runs = [("ABC", run.clone()), ("XYZ", run)];
+    let err = report("x", (day, day), Decimal::ONE, false, &runs).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Overflow(
+                "partial-run totals"
+            )))
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]

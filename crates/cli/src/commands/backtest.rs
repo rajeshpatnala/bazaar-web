@@ -10,6 +10,7 @@
     reason = "inert until the backtest command is wired in slice 15b0"
 )]
 
+use std::any::TypeId;
 use std::path::Path;
 
 use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput};
@@ -18,7 +19,7 @@ use bazaar_core::backtest_run::MAX_LABEL_LEN;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Interval;
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{self, RiskConfig, StrategiesConfig};
+use bazaar_core::config::{self, ConfigError, RiskConfig, StrategiesConfig};
 use bazaar_core::dataview::DataView;
 use bazaar_core::disclaimer::DISCLAIMER;
 use bazaar_core::instrument::{Exchange, Instrument};
@@ -203,20 +204,37 @@ async fn probe_no_bars<C: CandleSource>(
     plain.into()
 }
 
-/// A config file that failed to load, as the assembler's config refusal.
-fn config_error(e: impl std::fmt::Display) -> BacktestCmdError {
-    AssembleError::Config(e.to_string()).into()
+/// A config file that failed to load, as the assembler's config refusal: the file name and a
+/// category only, never the loader's text (it may hold a path or a config fragment).
+fn config_error(e: &ConfigError) -> BacktestCmdError {
+    let text = match e {
+        ConfigError::Io { file, .. } => format!("{file}: cannot read the file"),
+        ConfigError::Parse {
+            file,
+            line: Some(line),
+            ..
+        } => format!("{file}: not valid for its schema (line {line})"),
+        ConfigError::Parse { file, .. } => format!("{file}: not valid for its schema"),
+        ConfigError::Invalid { file, .. } => {
+            format!("{file}: a value is out of range or inconsistent")
+        }
+    };
+    AssembleError::Config(text).into()
 }
 
+/// Why a partial run shows no figures: an entry got through the policy it was given.
+pub(crate) const ENTRY_LET_THROUGH: &str =
+    "partial run: an entry was let through, so no figures are shown";
+
 /// The print-only partial run with its regime source and entry policy given: the lines to print,
-/// banner first. The store is opened read-only and never created; nothing is written. With every
-/// entry refused it shows only what the data and today's charges allow; it is never evidence.
-async fn partial_run(
+/// banner first. The store is opened read-only and never created; nothing is written. Fails
+/// closed: if the policy lets any entry through, it is a `Run` error, never a figure.
+async fn partial_run<R: RegimeProvider + 'static>(
     config_dir: &Path,
     data_dir: &Path,
     args: BacktestArgs<'_>,
     clock: &(dyn Clock + Sync),
-    regimes: &dyn RegimeProvider,
+    regimes: &R,
     policy: &mut dyn EntryPolicy,
 ) -> Result<Vec<String>, BacktestCmdError> {
     let id = check_strategy(args.strategy)?;
@@ -227,9 +245,9 @@ async fn partial_run(
     if from > to {
         return Err(BacktestCmdError::From("is after --to"));
     }
-    let strategies = config::load::<StrategiesConfig>(config_dir).map_err(config_error)?;
+    let strategies = config::load::<StrategiesConfig>(config_dir).map_err(|e| config_error(&e))?;
     build_strategy(&strategies, id)?;
-    let risk = config::load::<RiskConfig>(config_dir).map_err(config_error)?;
+    let risk = config::load::<RiskConfig>(config_dir).map_err(|e| config_error(&e))?;
     let cash = risk.execution.paper_starting_cash_inr;
     let path = data_dir.join(DB_FILE);
     if !path.is_file() {
@@ -266,7 +284,8 @@ async fn partial_run(
         )?;
         runs.push((symbol.as_str(), out));
     }
-    report(id, from, to, cash, &runs)
+    let wired = TypeId::of::<R>() != TypeId::of::<UnknownRegimes>();
+    report(id, (from, to), cash, wired, &runs)
 }
 
 /// Before charges, charges and after charges of `trades`, summed with overflow checks.
@@ -316,18 +335,31 @@ impl Totals {
     }
 }
 
-/// The printed result: banner, the unwired-regimes line, the range and basis, one line per
-/// symbol and their sum, the verdict and the disclaimer. No metric is shown: none is assessed.
+/// The printed result: banner, the regimes line, the range and basis, one line per symbol and
+/// their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any trade or
+/// approved-but-unfilled entry in a run is [`ENTRY_LET_THROUGH`], never a figure.
 fn report(
     id: &str,
-    from: NaiveDate,
-    to: NaiveDate,
+    (from, to): (NaiveDate, NaiveDate),
     cash: Decimal,
+    regimes_wired: bool,
     runs: &[(&str, RunOutput)],
 ) -> Result<Vec<String>, BacktestCmdError> {
+    if runs
+        .iter()
+        .any(|(_, out)| !out.trades.is_empty() || !out.lot_skips.is_empty())
+    {
+        let let_through = BacktestError::Invalid(ENTRY_LET_THROUGH.to_owned());
+        return Err(BacktestCmdError::Run(let_through.into()));
+    }
+    let regimes = if regimes_wired {
+        "regimes from the given source; every entry refused"
+    } else {
+        "regimes not wired: no entries"
+    };
     let mut lines = vec![
         PARTIAL_BANNER.to_owned(),
-        "regimes not wired: no entries".to_owned(),
+        regimes.to_owned(),
         format!("strategy {id}, data {from} to {to} (NSE, daily)"),
         format!(
             "basis: capital {cash} INR per symbol (risk.toml paper_starting_cash_inr), product \
@@ -340,7 +372,8 @@ fn report(
         all = all.add(t).ok_or_else(totals_overflow)?;
         lines.push(t.line(symbol));
     }
-    lines.push(all.line("all symbols"));
+    // Each symbol ran alone on the full capital: the total is a sum of separate accounts.
+    lines.push(all.line("all symbols (sum of separate per-symbol runs)"));
     lines.push("verdict: not assessed".to_owned());
     lines.push(DISCLAIMER.to_owned());
     Ok(lines)

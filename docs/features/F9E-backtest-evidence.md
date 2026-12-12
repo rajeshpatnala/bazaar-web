@@ -26,6 +26,7 @@ Summary: stored, provenance-carrying backtest runs and verdicts that feed G01 (p
 
 ## Known limits
 Charges before 2026-11-20 are today's rates (approximate); daily bars only.
+The partial run's "all symbols" line is a sum of separate per-symbol runs, each on the full `paper_starting_cash_inr` (RISK-343-4); the slice that lets entries through must replace it with one portfolio run under G04a/G04b/G14 or keep that label. Until then `partial_run` fails closed: any trade or approved entry is a `Run` error, never a figure (RISK-343-1).
 
 ## Deferred
 - 15-minute candidate view (defer: F17).
