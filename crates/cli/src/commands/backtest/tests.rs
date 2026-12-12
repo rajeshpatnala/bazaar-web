@@ -112,4 +112,58 @@ fn a_config_load_failure_is_the_config_refusal_not_a_data_gap() {
     assert!(!e.to_string().contains("price fetch"), "{e}");
 }
 
+#[test]
+fn a_symbol_with_no_snapshot_at_all_is_unknown_but_one_too_early_is_a_run_error() {
+    let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let snap = |first| {
+        AssembleError::Backtest(BacktestError::NoInstrumentSnapshot {
+            symbol: "ABC".to_owned(),
+            on: day,
+            first,
+        })
+    };
+    let none: BacktestCmdError = snap(None).into();
+    assert!(matches!(none, BacktestCmdError::UnknownSymbol), "{none:?}");
+    let later: BacktestCmdError = snap(Some(day.succ_opt().unwrap())).into();
+    assert!(
+        matches!(
+            later,
+            BacktestCmdError::Run(AssembleError::Backtest(
+                BacktestError::NoInstrumentSnapshot { first: Some(_), .. }
+            ))
+        ),
+        "{later:?}"
+    );
+}
+
+#[test]
+fn totals_that_would_overflow_are_none_never_wrapped() {
+    let one = Totals {
+        trades: 1,
+        gross: Decimal::ONE,
+        charges: Decimal::ONE,
+        net: Decimal::ONE,
+        skipped: 1,
+    };
+    let sum = one.add(one).unwrap();
+    assert_eq!(
+        (sum.trades, sum.gross, sum.charges, sum.net, sum.skipped),
+        (2, Decimal::TWO, Decimal::TWO, Decimal::TWO, 2)
+    );
+    let max = |f: fn(&mut Totals)| {
+        let mut t = one;
+        f(&mut t);
+        t
+    };
+    assert!(one.add(max(|t| t.trades = usize::MAX)).is_none());
+    assert!(one.add(max(|t| t.gross = Decimal::MAX)).is_none());
+    assert!(one.add(max(|t| t.charges = Decimal::MAX)).is_none());
+    assert!(one.add(max(|t| t.net = Decimal::MAX)).is_none());
+    assert!(one.add(max(|t| t.skipped = u32::MAX)).is_none());
+    assert!(matches!(
+        totals_overflow(),
+        BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Overflow(_)))
+    ));
+}
+
 mod run;
