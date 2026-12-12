@@ -413,8 +413,8 @@ fn ac109_the_entry_policy_refuses_every_entry() {
         let sig = signal_at(testkit::session_time(i), entry, stop);
         let v = p.decide(&sig, &sized(qty), equity.parse().unwrap());
         assert!(
-            matches!(v, EntryVerdict::Reject(_)),
-            "entry {i} must be refused, got {v:?}"
+            matches!(&v, EntryVerdict::Reject(r) if r == "partial run: no entry gate"),
+            "entry {i} must be refused by the no-entry-gate rule, got {v:?}"
         );
     }
     // still refusing after many calls (no counter that lets one through)
@@ -422,8 +422,39 @@ fn ac109_the_entry_policy_refuses_every_entry() {
         let sig = signal_at(testkit::session_time(i % 5), "100", "95");
         assert!(matches!(
             p.decide(&sig, &sized(1), Decimal::from(100_000)),
-            EntryVerdict::Reject(_)
+            EntryVerdict::Reject(r) if r == "partial run: no entry gate"
         ));
+    }
+}
+
+#[test]
+fn built_strategy_signals_carry_the_live_params_hash() {
+    use bazaar_regime::{Trend as T, VolState as V};
+    use bazaar_strategies::params_hash;
+    use bazaar_strategies::testkit::{DRow, World, bars_dec};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/strategies/donchian_entry.csv");
+    let d = |s: &str| -> Decimal { s.parse().unwrap() };
+    let rows: Vec<DRow> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').collect();
+            ([d(f[0]), d(f[1]), d(f[2]), d(f[3])], f[4].parse().unwrap())
+        })
+        .collect();
+    let b = bars_dec(&rows, true);
+    for enabled in [true, false] {
+        let mut t = table();
+        donchian(&mut t).insert("enabled".into(), enabled.into());
+        let want = params_hash("donchian_breakout", donchian(&mut t)).unwrap();
+        let mut s = build_strategy(&cfg_from(t), "donchian_breakout").unwrap();
+        let w = World::new(T::Up, V::Normal, T::Up, V::Normal).at(30);
+        let sig = s
+            .on_bar(&DataView::ending_at(&b, 30).unwrap(), &w.ctx())
+            .unwrap_or_else(|| panic!("enabled={enabled}: fixture must fire on bar 30"));
+        assert_eq!(sig.params_hash, want, "enabled={enabled}");
     }
 }
 

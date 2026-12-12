@@ -36,7 +36,7 @@ pub mod trend_pullback;
 
 pub use context::{ContextError, PortfolioView, StrategyContext};
 pub use exit::{ExitAction, ExitError, OpenPosition};
-pub use factory::{BuildInput, StrategyFactory, build_enabled, meta_from};
+pub use factory::{BuildInput, StrategyFactory, build_enabled, build_one, meta_from};
 pub use params::{
     ParamError, ParamSet, RegimeFitConfig, StrategyConfig, canonical_params_text, params_hash,
     parse_params,

@@ -33,6 +33,8 @@ Charges before 2026-11-20 are today's rates (approximate); daily bars only.
 - RISK-309-1 (second half): defer: slice 15a4 (plain_run_is_recorded_not_assessed)
 - SEC-297-1: defer: slice 15b1 (check_request_refuses_bidi_and_overlong_symbol), owner Q229 - done in slice 15b0a
 - SEC-297-2: defer: slice 15a2 (read_history_refuses_rows_for_another_symbol), owner Q229
+- RISK-342-2: defer: 15b0 (partial_run_refuses_entries_and_is_not_stored)
+- QUAN-342-4: defer: 15b0 (test name not given in the brief; tech lead to confirm)
 - CR-297-5: defer: next slice (nit; team.md nit_policy = defer)
 - CR-297-6: defer: next slice (nit; team.md nit_policy = defer)
 - SEC-273-2: defer: slice 17a part 2 (cost_basis_scan_trips_on_planted_field_assignment)

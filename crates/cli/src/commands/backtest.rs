@@ -18,15 +18,12 @@ use bazaar_core::instrument::Instrument;
 use bazaar_core::ports::{CandleRange, CandleSource};
 use bazaar_risk::sizing::Sized;
 use bazaar_strategies::registry::factories;
-use bazaar_strategies::{
-    BuildInput, PortfolioView, Signal, Strategy, StrategyConfig, StrategyContext, params_hash,
-};
-use chrono::{NaiveDate, NaiveTime, TimeZone};
-use chrono_tz::Asia::Kolkata;
+use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext, build_one};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::backtest::{AssembleError, symbol_allowed};
+use crate::backtest::{AssembleError, daily_window, symbol_allowed, trade_date};
 
 /// The first line of every successful run.
 pub(crate) const PARTIAL_BANNER: &str = "PARTIAL RUN - not stored, not evidence";
@@ -152,20 +149,13 @@ fn build_strategy(cfg: &StrategiesConfig, id: &str) -> Result<Box<dyn Strategy>,
         .into_iter()
         .find(|f| f.id() == id)
         .ok_or(BacktestCmdError::Strategy("unknown strategy id"))?;
-    let table = cfg
-        .strategy
-        .get(factory.id())
-        .ok_or(BacktestCmdError::Strategy(
+    if !cfg.strategy.contains_key(factory.id()) {
+        return Err(BacktestCmdError::Strategy(
             "its strategies.toml table is missing",
-        ))?;
-    let bad = |_| BacktestCmdError::Strategy("its strategies.toml table is invalid");
-    let config = StrategyConfig::from_table(factory.id(), table).map_err(bad)?;
-    let input = BuildInput {
-        params: &config.params,
-        params_hash: params_hash(factory.id(), table).map_err(bad)?,
-        config: &config,
-    };
-    factory.build(&input).map_err(bad)
+        ));
+    }
+    build_one(cfg, factory)
+        .map_err(|_| BacktestCmdError::Strategy("its strategies.toml table is invalid"))
 }
 
 /// The assembler refuses a symbol with no adjusted daily bar in `from..=to` without naming it:
@@ -178,16 +168,20 @@ async fn probe_no_bars<C: CandleSource>(
     to: NaiveDate,
     plain: AssembleError,
 ) -> BacktestCmdError {
-    let ist = |d: NaiveDate, t: NaiveTime| Kolkata.from_local_datetime(&d.and_time(t)).single();
-    let end = NaiveTime::from_hms_opt(23, 59, 59);
-    let (Some(start), Some(end)) = (ist(from, NaiveTime::MIN), end.and_then(|e| ist(to, e))) else {
-        return plain.into();
+    let (start, end) = match daily_window(from, to) {
+        Ok(w) => w,
+        Err(e) => return e.into(),
     };
     for s in universe {
         let range = CandleRange::new(s, Interval::Day, start, end, true);
         match source.read_candles(&range).await {
-            Ok(bars) if bars.is_empty() => return BacktestCmdError::NoBars(s.clone()),
-            Ok(_) => {}
+            // The same trade-date filter as the assembler: a bar outside the range is none.
+            Ok(mut bars) => {
+                bars.retain(|c| (from..=to).contains(&trade_date(c)));
+                if bars.is_empty() {
+                    return BacktestCmdError::NoBars(s.clone());
+                }
+            }
             Err(e) => return BacktestCmdError::Store(e.safe_reason()),
         }
     }
