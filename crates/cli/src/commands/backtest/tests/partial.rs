@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider};
+use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Candle;
 use bazaar_core::dataview::DataView;
@@ -40,18 +40,20 @@ fn repo(rel: &str) -> PathBuf {
         .join(rel)
 }
 
-fn fixture_bars() -> Vec<Candle> {
+fn fixture_rows() -> Vec<DRow> {
     let text = std::fs::read_to_string(repo("fixtures/strategies/donchian_entry.csv")).unwrap();
-    let rows: Vec<DRow> = text
-        .lines()
+    text.lines()
         .skip(1)
         .map(|line| {
             let c: Vec<&str> = line.split(',').collect();
             let d = |i: usize| -> Decimal { c[i].parse().unwrap() };
             ([d(0), d(1), d(2), d(3)], c[4].parse().unwrap())
         })
-        .collect();
-    testkit::bars_dec(&rows, true)
+        .collect()
+}
+
+fn fixture_bars() -> Vec<Candle> {
+    testkit::bars_dec(&fixture_rows(), true)
 }
 
 /// Settled up-trend regimes for every bar, so the strategy's entry reaches the policy.
@@ -127,9 +129,12 @@ struct Seeded {
 }
 
 async fn seed(symbols: &[&str]) -> Seeded {
+    seed_bars(symbols, fixture_bars()).await
+}
+
+async fn seed_bars(symbols: &[&str], bars: Vec<Candle>) -> Seeded {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join(DB_FILE);
-    let bars = fixture_bars();
     let (first, last) = (bars[0].close_time(), bars[bars.len() - 1].close_time());
     let store = crate::compose::open_store(&db).await.unwrap();
     let mut master = Vec::new();
@@ -188,6 +193,56 @@ impl Seeded {
         )
         .await
     }
+
+    /// The engine run of ABC with `policy`, outside `partial_run`: what the policy let happen.
+    async fn engine_run(&self, policy: &mut dyn EntryPolicy) -> RunOutput {
+        let store = crate::compose::open_store(&self.db).await.unwrap();
+        let day = |t: &str| t.parse::<NaiveDate>().unwrap();
+        let req = AssembleRequest {
+            exchange: Exchange::Nse,
+            universe: vec!["ABC".to_owned()],
+            interval: Interval::Day,
+            from: day(&self.from),
+            to: day(&self.to),
+        };
+        let clock = FakeClock::at(self.last);
+        let assembly = assemble(&req, &repo("config"), &store, &store, &clock)
+            .await
+            .unwrap();
+        let cfg = config::load::<StrategiesConfig>(&repo("config")).unwrap();
+        let mut strategy = build_strategy(&cfg, "donchian_breakout").unwrap();
+        let cash = Decimal::new(100_000, 0);
+        let (s, r) = (strategy.as_mut(), &self.regimes);
+        assembly
+            .run("ABC", Product::Delivery, cash, s, r, policy)
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn partial_run_refuses_an_approved_entry_that_gaps_past_its_zone() {
+    // where the fixture's first approved entry fills
+    let fill = seed(&["ABC"]).await.engine_run(&mut ApproveAll).await;
+    let at = fill.trades[0].entry.bar_time;
+    let k = fixture_bars().iter().position(|b| b.close_time() == at);
+    let k = k.unwrap();
+    // that bar opens far above the zone, and the bars end there: no later entry can fill
+    let mut rows = fixture_rows();
+    rows.truncate(k + 1);
+    let gap = rows[k].0[1] * Decimal::TWO;
+    (rows[k].0[0], rows[k].0[1]) = (gap, gap);
+    let s = seed_bars(&["ABC"], testkit::bars_dec(&rows, true)).await;
+    let out = s.engine_run(&mut ApproveAll).await;
+    assert!(out.trades.is_empty() && out.lot_skips.is_empty(), "{out:?}");
+    assert!(out.skipped > 0, "the approved entry must be dropped");
+    let before = contents(&s.db).await;
+    let err = s.run("abc", &mut ApproveAll).await.unwrap_err();
+    assert!(
+        matches!(&err, BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Invalid(r)))
+            if r == ENTRY_LET_THROUGH),
+        "{err:?}"
+    );
+    assert_eq!(contents(&s.db).await, before, "a stored row changed");
 }
 
 #[tokio::test]

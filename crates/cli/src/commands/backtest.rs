@@ -14,7 +14,7 @@ use std::any::TypeId;
 use std::path::Path;
 
 use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput};
-use bazaar_backtest::{BacktestError, Product};
+use bazaar_backtest::{BacktestError, Product, Trade};
 use bazaar_core::backtest_run::MAX_LABEL_LEN;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Interval;
@@ -270,6 +270,9 @@ async fn partial_run<R: RegimeProvider + 'static>(
         }
         Err(e) => return Err(e.into()),
     };
+    // Every verdict passes through here: an approval that the engine later drops (stale, gapped
+    // past its zone, lot changed) leaves no trade, but it still was let through.
+    let mut policy = NoteApprovals(policy, false);
     let mut runs = Vec::with_capacity(req.universe.len());
     for symbol in &req.universe {
         // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
@@ -280,12 +283,34 @@ async fn partial_run<R: RegimeProvider + 'static>(
             cash,
             strategy.as_mut(),
             regimes,
-            policy,
+            &mut policy,
         )?;
         runs.push((symbol.as_str(), out));
     }
+    if policy.1 {
+        return Err(entry_let_through());
+    }
     let wired = TypeId::of::<R>() != TypeId::of::<UnknownRegimes>();
     report(id, (from, to), cash, wired, &runs)
+}
+
+/// The given policy, noting whether it approved any entry.
+struct NoteApprovals<'a>(&'a mut dyn EntryPolicy, bool);
+
+impl EntryPolicy for NoteApprovals<'_> {
+    fn observe(&mut self, closed: &[Trade]) {
+        self.0.observe(closed);
+    }
+
+    fn decide(&mut self, signal: &Signal, sized: &Sized, equity: Decimal) -> EntryVerdict {
+        let verdict = self.0.decide(signal, sized, equity);
+        self.1 |= verdict == EntryVerdict::Approve;
+        verdict
+    }
+}
+
+fn entry_let_through() -> BacktestCmdError {
+    BacktestCmdError::Run(BacktestError::Invalid(ENTRY_LET_THROUGH.to_owned()).into())
 }
 
 /// Before charges, charges and after charges of `trades`, summed with overflow checks.
@@ -337,7 +362,8 @@ impl Totals {
 
 /// The printed result: banner, the regimes line, the range and basis, one line per symbol and
 /// their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any trade or
-/// approved-but-unfilled entry in a run is [`ENTRY_LET_THROUGH`], never a figure.
+/// lot-skipped entry in a run is [`ENTRY_LET_THROUGH`], never a figure (`partial_run` also
+/// refuses any approval, filled or not).
 fn report(
     id: &str,
     (from, to): (NaiveDate, NaiveDate),
@@ -349,8 +375,7 @@ fn report(
         .iter()
         .any(|(_, out)| !out.trades.is_empty() || !out.lot_skips.is_empty())
     {
-        let let_through = BacktestError::Invalid(ENTRY_LET_THROUGH.to_owned());
-        return Err(BacktestCmdError::Run(let_through.into()));
+        return Err(entry_let_through());
     }
     let regimes = if regimes_wired {
         "regimes from the given source; every entry refused"
