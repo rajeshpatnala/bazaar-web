@@ -10,21 +10,19 @@ fn strategy_id_allow_list() {
     );
     for bad in [
         "",
-        "Donchian",
-        "a-b",
-        "a b",
-        "a\u{7}",
-        "a\n",
-        "a\u{202e}",
-        "é",
+        "Zqjx",
+        "zqj-x",
+        "zqj x",
+        "zqj\u{7}",
+        "zqj\n",
+        "zqj\u{202e}",
+        "zqjé",
     ] {
         let e = check_strategy(bad).unwrap_err();
         assert!(matches!(e, BacktestCmdError::Strategy(_)), "{bad:?}");
         let shown = format!("{e} | {e:?}");
         assert!(shown.starts_with("--strategy: "), "{shown}");
-        if !bad.is_empty() {
-            assert!(!shown.contains(bad), "echoed: {shown}");
-        }
+        assert!(!shown.to_lowercase().contains("zqj"), "echoed: {shown}");
     }
     let long = "a".repeat(MAX_LABEL_LEN + 1);
     assert!(matches!(
