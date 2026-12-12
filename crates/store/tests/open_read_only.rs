@@ -19,6 +19,23 @@ async fn reads_work_and_every_write_fails() {
         .await
         .unwrap();
     drop(rw);
+    // `drop` does not wait for the writer's pool to close, and the closing connection may still
+    // checkpoint the WAL into s.db. SqliteStore has no close(), so settle the file explicitly:
+    // a TRUNCATE checkpoint from our own connection waits (busy timeout) for the writer and
+    // leaves an empty WAL, so nothing is left for the late close to write. No sleeps.
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&path)
+            .busy_timeout(std::time::Duration::from_secs(10)),
+    )
+    .await
+    .unwrap();
+    let row: (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.0, 0, "checkpoint was blocked");
+    pool.close().await;
     let before = std::fs::read(&path).unwrap();
     let ro = SqliteStore::open_read_only(&path).await.unwrap();
     let r = range("ABC", at(9, 0), at(15, 30), false);
