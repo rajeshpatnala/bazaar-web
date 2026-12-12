@@ -321,25 +321,7 @@ impl SqliteStore {
             .connect_with(opts)
             .await
             .map_err(|e| map_err(&e))?;
-        let applied: Vec<(i64, Vec<u8>)> = sqlx::query_as(
-            "SELECT version, checksum FROM _sqlx_migrations WHERE success = 1 ORDER BY version",
-        )
-        .fetch_all(&pool)
-        .await
-        .map_err(|_| RepoError::Schema)?;
-        let failed: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success != 1")
-                .fetch_one(&pool)
-                .await
-                .map_err(|_| RepoError::Schema)?;
-        let want = migrations();
-        let same = failed == 0
-            && applied.len() == want.len()
-            && applied
-                .iter()
-                .zip(&want)
-                .all(|((v, sum), m)| *v == m.version && sum.as_slice() == &*m.checksum);
-        if !same {
+        if !schema_is_this_builds(&pool).await {
             pool.close().await;
             return Err(RepoError::Schema);
         }
@@ -620,9 +602,51 @@ impl InstrumentRepo for SqliteStore {
     }
 }
 
+/// The applied migrations are exactly this build's: same versions and checksums, none failed.
+/// A query that fails (no migration table) counts as a mismatch.
+async fn schema_is_this_builds(pool: &SqlitePool) -> bool {
+    let applied: Result<Vec<(i64, Vec<u8>)>, _> =
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(pool)
+            .await;
+    let failed: Result<i64, _> =
+        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success IS NOT 1")
+            .fetch_one(pool)
+            .await;
+    let (Ok(applied), Ok(0)) = (applied, failed) else {
+        return false;
+    };
+    let want = migrations();
+    applied.len() == want.len()
+        && applied
+            .iter()
+            .zip(&want)
+            .all(|((v, sum), m)| *v == m.version && sum.as_slice() == &*m.checksum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_only_open_refuses_a_changed_migration_checksum() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join("c.db");
+        let rw = SqliteStore::open(&path).await.expect("open");
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum = x'00' \
+             WHERE version = (SELECT MIN(version) FROM _sqlx_migrations)",
+        )
+        .execute(&rw.pool)
+        .await
+        .expect("update");
+        rw.pool.close().await;
+        assert_eq!(
+            SqliteStore::open_read_only(&path).await.err(),
+            Some(RepoError::Schema)
+        );
+    }
+
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).expect("decimal")
     }

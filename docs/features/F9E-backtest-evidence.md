@@ -30,7 +30,7 @@ Charges before 2026-11-20 are today's rates (approximate); daily bars only.
 - CR-264-1: defer: slice 15a (run_assembler_hashes_params_text); helpers done in 15a3, the only-builder part is AC-79 (15a4)
 - defer: slice 15a (later_non_equity_snapshot_refused)
 - RISK-309-1 (second half): defer: slice 15a4 (plain_run_is_recorded_not_assessed)
-- SEC-297-1: defer: slice 15b1 (check_request_refuses_bidi_and_overlong_symbol), owner Q229
+- SEC-297-1: defer: slice 15b1 (check_request_refuses_bidi_and_overlong_symbol), owner Q229 - done in slice 15b0a
 - SEC-297-2: defer: slice 15a2 (read_history_refuses_rows_for_another_symbol), owner Q229
 - CR-297-5: defer: next slice (nit; team.md nit_policy = defer)
 - CR-297-6: defer: next slice (nit; team.md nit_policy = defer)
