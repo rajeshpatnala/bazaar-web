@@ -101,3 +101,5 @@ fn data_errors_point_at_the_price_fetch_and_others_do_not() {
     assert_eq!(parse_day("23-11-2026"), None);
     assert!(PARTIAL_BANNER.contains("not evidence"));
 }
+
+mod run;
