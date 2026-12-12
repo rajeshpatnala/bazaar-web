@@ -303,6 +303,49 @@ impl SqliteStore {
         Ok(store)
     }
 
+    /// Open an existing database for reading only (F9E 15b0a, AC-102): never created and never
+    /// migrated, so every write through it fails. Applied migrations (version and checksum) that
+    /// are not exactly this build's are `Schema`.
+    ///
+    /// # Errors
+    /// `Schema` on a schema mismatch; the mapped store error when the file cannot be opened.
+    pub async fn open_read_only(path: &Path) -> Result<Self, RepoError> {
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .create_if_missing(false)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(opts)
+            .await
+            .map_err(|e| map_err(&e))?;
+        let applied: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE success = 1 ORDER BY version",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(|_| RepoError::Schema)?;
+        let failed: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success != 1")
+                .fetch_one(&pool)
+                .await
+                .map_err(|_| RepoError::Schema)?;
+        let want = migrations();
+        let same = failed == 0
+            && applied.len() == want.len()
+            && applied
+                .iter()
+                .zip(&want)
+                .all(|((v, sum), m)| *v == m.version && sum.as_slice() == &*m.checksum);
+        if !same {
+            pool.close().await;
+            return Err(RepoError::Schema);
+        }
+        Ok(Self { pool, anchor: None })
+    }
+
     /// Open a private in-memory database (tests, dry runs) and run migrations.
     pub async fn open_in_memory() -> Result<Self, RepoError> {
         let opts = SqliteConnectOptions::from_str("sqlite::memory:")

@@ -157,14 +157,20 @@ fn plain_open_guard_catches_spacing_aliases_and_variants() {
     assert!(!plain_open_violation("SqliteStore::open_read_only(p)"));
     assert!(!plain_open_violation("SqliteStore :: open_read_only (p)"));
     // Variants that only start like the two allowed ones are flagged.
-    assert!(plain_open_violation("SqliteStore::open_read_only_or_create(p)"));
-    assert!(plain_open_violation("SqliteStore::open_anchored_unchecked(p, h)"));
+    assert!(plain_open_violation(
+        "SqliteStore::open_read_only_or_create(p)"
+    ));
+    assert!(plain_open_violation(
+        "SqliteStore::open_anchored_unchecked(p, h)"
+    ));
     assert!(plain_open_violation("SqliteStore::open_read_onlyx(p)"));
     // One allowed open does not excuse a later plain one in the same code.
     assert!(plain_open_violation(
         "SqliteStore::open_read_only(p); SqliteStore::open_with(q)"
     ));
-    assert!(plain_open_violation("SqliteStore::open_anchored(p, h); S::open(q)"));
+    assert!(plain_open_violation(
+        "SqliteStore::open_anchored(p, h); S::open(q)"
+    ));
     assert!(!plain_open_violation("fn open_store() {}"));
 }
 

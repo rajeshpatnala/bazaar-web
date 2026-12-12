@@ -40,7 +40,11 @@ async fn check_request_refuses_bidi_and_overlong_symbol() {
     for s in &bad {
         let mut w = World::one();
         w.add(s);
-        let marker = if s.starts_with("QZX") { "QZX" } else { s.as_str() };
+        let marker = if s.starts_with("QZX") {
+            "QZX"
+        } else {
+            s.as_str()
+        };
         let e = w.refused(&request(&[s.as_str()])).await;
         assert_universe_refusal(&e, marker);
         nothing_read(&w);
@@ -54,7 +58,13 @@ async fn check_request_refuses_bidi_and_overlong_symbol() {
         nothing_read(&w);
     }
     // Exactly the cap, and `&`, `-`, `_` and an inner space, are accepted.
-    for ok in ["M&M", "BAJAJ-AUTO", "A_B", "A B", &"A".repeat(MAX_SYMBOL_LEN)] {
+    for ok in [
+        "M&M",
+        "BAJAJ-AUTO",
+        "A_B",
+        "A B",
+        &"A".repeat(MAX_SYMBOL_LEN),
+    ] {
         let mut w = World::one();
         w.add(ok);
         w.ok(&request(&[ok])).await;

@@ -84,7 +84,10 @@ async fn an_unmigrated_database_is_a_schema_error() {
             "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
              VALUES (999999999, 'future', 1, x'00', 0)",
         ),
-        ("failed", "UPDATE _sqlx_migrations SET success = 0 WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)"),
+        (
+            "failed",
+            "UPDATE _sqlx_migrations SET success = 0 WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
+        ),
     ] {
         let p = dir.path().join(format!("{name}.db"));
         drop(SqliteStore::open(&p).await.unwrap());
