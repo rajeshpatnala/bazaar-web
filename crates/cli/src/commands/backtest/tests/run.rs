@@ -434,25 +434,28 @@ fn built_strategy_signals_carry_the_live_params_hash() {
     use bazaar_strategies::testkit::{DRow, World, bars_dec};
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/strategies/donchian_entry.csv");
-    let d = |s: &str| -> Decimal { s.parse().unwrap() };
+    let dec = |text: &str| -> Decimal { text.parse().unwrap() };
     let rows: Vec<DRow> = std::fs::read_to_string(path)
         .unwrap()
         .lines()
         .skip(1)
-        .map(|l| {
-            let f: Vec<&str> = l.split(',').collect();
-            ([d(f[0]), d(f[1]), d(f[2]), d(f[3])], f[4].parse().unwrap())
+        .map(|line| {
+            let col: Vec<&str> = line.split(',').collect();
+            (
+                [dec(col[0]), dec(col[1]), dec(col[2]), dec(col[3])],
+                col[4].parse().unwrap(),
+            )
         })
         .collect();
-    let b = bars_dec(&rows, true);
+    let candles = bars_dec(&rows, true);
     for enabled in [true, false] {
-        let mut t = table();
-        donchian(&mut t).insert("enabled".into(), enabled.into());
-        let want = params_hash("donchian_breakout", donchian(&mut t)).unwrap();
-        let mut s = build_strategy(&cfg_from(t), "donchian_breakout").unwrap();
-        let w = World::new(T::Up, V::Normal, T::Up, V::Normal).at(30);
-        let sig = s
-            .on_bar(&DataView::ending_at(&b, 30).unwrap(), &w.ctx())
+        let mut tbl = table();
+        donchian(&mut tbl).insert("enabled".into(), enabled.into());
+        let want = params_hash("donchian_breakout", donchian(&mut tbl)).unwrap();
+        let mut strat = build_strategy(&cfg_from(tbl), "donchian_breakout").unwrap();
+        let world = World::new(T::Up, V::Normal, T::Up, V::Normal).at(30);
+        let sig = strat
+            .on_bar(&DataView::ending_at(&candles, 30).unwrap(), &world.ctx())
             .unwrap_or_else(|| panic!("enabled={enabled}: fixture must fire on bar 30"));
         assert_eq!(sig.params_hash, want, "enabled={enabled}");
     }
