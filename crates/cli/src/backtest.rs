@@ -187,6 +187,18 @@ fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
     Ok(gate.effective(&Baseline::none()))
 }
 
+/// Longest trading symbol a request accepts (AC-82).
+pub const MAX_SYMBOL_LEN: usize = 32;
+
+/// A symbol as `check_request` accepts it (AC-82, AC-86): 1 to [`MAX_SYMBOL_LEN`] characters,
+/// each an ASCII upper-case letter, a digit, `&`, `-`, `_` or a space, and not padded. A comma
+/// would make the joined universe label ambiguous; anything else could spoof the terminal.
+#[must_use]
+pub fn symbol_allowed(s: &str) -> bool {
+    let ok = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || "&-_ ".contains(c);
+    (1..=MAX_SYMBOL_LEN).contains(&s.len()) && s.trim() == s && s.chars().all(ok)
+}
+
 fn check_request(req: &AssembleRequest) -> Result<BTreeSet<&str>, AssembleError> {
     let invalid = |field| AssembleError::InvalidRequest { field };
     if req.interval != Interval::Day {
@@ -201,9 +213,7 @@ fn check_request(req: &AssembleRequest) -> Result<BTreeSet<&str>, AssembleError>
     }
     let mut universe = BTreeSet::new();
     for s in &req.universe {
-        // A comma would make the joined universe label ambiguous.
-        let bad = s.trim().is_empty() || s.chars().any(|c| c.is_control() || c == ',');
-        if bad || !universe.insert(s.as_str()) {
+        if !symbol_allowed(s) || !universe.insert(s.as_str()) {
             return Err(invalid("universe"));
         }
     }

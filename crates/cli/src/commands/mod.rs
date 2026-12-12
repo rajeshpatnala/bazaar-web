@@ -4,6 +4,7 @@
 //! paths, SQL or file contents). Time comes from the `Clock` passed in.
 
 mod audit_anchor;
+mod backtest;
 mod check_connections;
 mod import_instruments;
 
