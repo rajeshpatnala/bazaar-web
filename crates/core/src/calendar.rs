@@ -125,9 +125,18 @@ impl MarketCalendar {
         Ok(self.is_regular_day(d, seg))
     }
 
+    /// Does `d` run the regular session hours for `seg`? `false` on a weekend or holiday, even
+    /// one that a special session opens for trading.
+    ///
+    /// # Errors
+    /// `OutOfRange` when the year is not in calendar.toml.
+    pub fn has_regular_session(&self, d: NaiveDate, seg: Segment) -> Result<bool, CalendarError> {
+        self.ensure_covered(d)?;
+        Ok(self.is_regular_day(d, seg))
+    }
+
     fn is_regular_day(&self, d: NaiveDate, seg: Segment) -> bool {
-        let weekend = matches!(d.weekday(), Weekday::Sat | Weekday::Sun);
-        !weekend && !self.holidays.contains(&(d, seg))
+        !is_weekend(d) && !self.holidays.contains(&(d, seg))
     }
 
     /// The window of a special session that is all the trading on `d` (a weekend or holiday).
@@ -192,11 +201,8 @@ impl MarketCalendar {
         {
             return Ok(Session::Special(special_name(sp.kind).to_owned()));
         }
-        // A weekend or holiday opened by a session with no listed hours is never reported open.
-        let hours_unknown = self
-            .tradable_special(d, seg)
-            .is_some_and(|s| s.hours.is_none());
-        if !self.is_trading_day(d, seg)? || (hours_unknown && !self.is_regular_day(d, seg)) {
+        // Outside its special window a weekend or holiday is shut, listed hours or not.
+        if !self.is_regular_day(d, seg) {
             return Ok(Session::Closed);
         }
         let hit = self
@@ -211,7 +217,8 @@ impl MarketCalendar {
     }
 
     /// End of the last session of the day for the segment and kind: option expiry time and
-    /// bar cut-off. A special session extends the day if it ends later.
+    /// bar cut-off. A special session extends a regular day if it ends later; on a weekend or
+    /// holiday it is the only session, so its end is the close.
     ///
     /// # Errors
     /// `OutOfRange`, `NotTradingDay`, or `NoSession` when no window applies or a special session
@@ -225,9 +232,10 @@ impl MarketCalendar {
         if !self.is_trading_day(d, seg)? {
             return Err(CalendarError::NotTradingDay(d));
         }
+        let on_regular_day = self.is_regular_day(d, seg);
         let regular = self
             .windows(d, seg, kind)
-            .filter(|w| w.phase != Phase::PostClose)
+            .filter(|w| on_regular_day && w.phase != Phase::PostClose)
             .map(|w| w.end)
             .max();
         let no_session = CalendarError::NoSession {
@@ -287,6 +295,10 @@ impl MarketCalendar {
         }
         Ok(d)
     }
+}
+
+pub(crate) fn is_weekend(d: NaiveDate) -> bool {
+    matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 fn instant(d: NaiveDate, time: NaiveTime) -> Result<DateTime<Utc>, CalendarError> {

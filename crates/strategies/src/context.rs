@@ -207,6 +207,42 @@ mod tests {
         assert_eq!(ctx.next_session_close(&v, kind), Ok(ist(5)));
     }
 
+    /// RISK-333-2: Saturday 7 March opens only for 11:00-12:00, before any regular close.
+    #[test]
+    fn valid_until_ends_at_special_end_on_special_only_next_day() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+        let mut cfg = config::load::<CalendarConfig>(&dir).unwrap();
+        cfg.special_session
+            .push(bazaar_core::config::SpecialSessionRow {
+                date: ist(7).date_naive(),
+                segments: vec![Segment::Equity],
+                kind: bazaar_core::config::SpecialKind::Other,
+                start: chrono::NaiveTime::from_hms_opt(11, 0, 0),
+                end: chrono::NaiveTime::from_hms_opt(12, 0, 0),
+                live_data: true,
+                source: "synthetic".into(),
+                verified_on: None,
+            });
+        let cal = MarketCalendar::from_config(&cfg);
+        let (i, p) = (inst(), PortfolioView::default());
+        let price = Decimal::from(100);
+        let friday = [Candle::new(ist(6), Interval::Day, [price; 4], 1, true).unwrap()];
+        let r = RegimeState::unknown(ist(6), Fact::new("t", "v", "m"));
+        let ctx = StrategyContext {
+            instrument: &i,
+            market_regime: &r,
+            stock_regime: &r,
+            portfolio: &p,
+            calendar: &cal,
+        };
+        let view = DataView::ending_at(&friday, 0).unwrap();
+        let noon = ist(7) - chrono::Duration::minutes(3 * 60 + 30);
+        assert_eq!(
+            ctx.next_session_close(&view, InstrumentKind::CashNonFno),
+            Ok(noon)
+        );
+    }
+
     #[test]
     fn holds_matches_by_token() {
         let p = PortfolioView {

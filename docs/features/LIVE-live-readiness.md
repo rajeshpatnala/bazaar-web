@@ -67,6 +67,12 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   its `start` and `end` in `config/calendar.toml`; a missing bar is a gap. Without hours, or beside regular
   trading, the history fetch refuses naming the date. No real session is listed yet: the owner supplies the
   announced hours. Details: `F3-kite-data.md`.
+- Slice 10b4, a day with only a special session (AC-510, AC-512): on a weekend or holiday that opens only for a
+  special session, the market now shows closed in regular hours and the day ends when that session ends. The server
+  still starts on and after such a day (the paper square-off time is checked on the latest regular day), so the kill
+  switch stays reachable. There are no paper fills on such a day.
+  An entry waits; an exit approved on a special-only day does not fill that day. Like every paper order it has DAY validity, so it expires at the first clock pass on the next date and must be approved again in the next regular session (keeping exits alive across days is an owner decision, not made here).
+  A calendar that lists a special session overlapping that day's regular hours is refused at load, naming the date.
 - Slice 11a1, bhavcopy parse (BZ-409a part one-a; AC-113, AC-513, AC-514): `data::bhavcopy::parse_bhavcopy`
   reads one day's NSE price file (CSV) strictly: exactly the 34 known columns, bounded rows and fields, no
   control characters, symbol and series in printable ASCII, every row dated the asked day. One bad row refuses
@@ -100,6 +106,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
+- 2026-12-11: slice 10b4 (AC-510, AC-512): no regular hours on a special-only day; server start on such a day.
 - 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
 - 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
 - 2026-12-11: Kite login routes (slice 7).

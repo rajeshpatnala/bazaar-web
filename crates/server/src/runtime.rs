@@ -18,7 +18,7 @@ use std::sync::Arc;
 use bazaar_cli::compose::{BuiltPipeline, ComposeError, Ports, UnknownCost, build_pipeline};
 use bazaar_cli::costs::{F9Charges, GateCost};
 use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot};
-use bazaar_core::calendar::MarketCalendar;
+use bazaar_core::calendar::{CalendarError, MarketCalendar};
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{ChargesConfig, KiteSection, RiskConfig, parse_str};
 use bazaar_core::ports::{OrderRepo, QuoteSnapshot, QuoteSource, RepoError, SourceError};
@@ -540,18 +540,20 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     }
     let cal = Arc::new(calendar.clone());
     let segs = [(Segment::Equity, InstrumentKind::CashNonFno)];
-    // RISK-138-5: validate on the latest trading day (today when it is one), so a start on a
-    // weekend or holiday still works and the kill-switch route stays reachable. Covered:
-    // Equity / CashNonFno only (the segments the paper executor accepts today).
-    let on = if cal
-        .is_trading_day(today, Segment::Equity)
+    // RISK-138-5, AC-512: validate on the latest day with a regular session (today when it has
+    // one), so a start on a weekend, holiday or special-only day still works and the kill-switch
+    // route stays reachable. Covered: Equity / CashNonFno only (the segments the paper executor
+    // accepts today).
+    let mut on = today;
+    // Terminates: `has_regular_session` returns OutOfRange once `on` leaves the covered years.
+    while !cal
+        .has_regular_session(on, Segment::Equity)
         .map_err(|e| StartError::Paper(e.to_string()))?
     {
-        today
-    } else {
-        cal.prev_trading_day(today, Segment::Equity)
-            .map_err(|e| StartError::Paper(e.to_string()))?
-    };
+        on = on
+            .pred_opt()
+            .ok_or_else(|| StartError::Paper(CalendarError::OutOfRange(on).to_string()))?;
+    }
     let square_off = ValidatedSquareOffTime::new(&cal, on, ex.paper_mis_square_off_ist, &segs)
         .map_err(|e| StartError::Paper(e.to_string()))?;
     let paper = Arc::new(PaperExecutor::new(

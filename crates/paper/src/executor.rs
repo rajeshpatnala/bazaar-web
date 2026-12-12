@@ -1644,6 +1644,56 @@ mod tests {
         assert_eq!(r.ex.working_count(), 1);
     }
 
+    /// RISK-333-5: an exit approved on a special-only day (Saturday 7 November, muhurat only)
+    /// does not fill that day. Like every paper order it is valid for one day, so the first
+    /// clock pass on the next date expires it (audited) and Monday's ticks find nothing to fill.
+    /// It must be approved again in the next regular session.
+    #[tokio::test]
+    async fn exit_on_special_only_day_expires_at_next_date_not_filled() {
+        use chrono::TimeZone;
+        let day = |d, h, m| {
+            chrono_tz::Asia::Kolkata
+                .with_ymd_and_hms(2026, 11, d, h, m, 0)
+                .unwrap()
+        };
+        let (r, restored) = restored_ledger(&[("ABC", Product::Cnc, 10, 1)]).await;
+        r.ex.seed_positions(&restored).unwrap();
+        let mut reference = tick("100", 1000, 0);
+        reference.at = day(7, 9, 0);
+        r.clock.set(reference.at);
+        r.ex.on_tick(&reference).await; // reference price only
+        let sell = OrderIntent {
+            reduce_only: true,
+            ..intent(7, Side::Sell, 10, OrderKind::Market, Product::Cnc)
+        };
+        r.ex.accept(&sell).await.unwrap();
+        for when in [day(7, 11, 0), day(7, 18, 30)] {
+            let mut t = tick("100", 10_000, 0);
+            t.at = when;
+            r.clock.set(when);
+            assert_eq!(r.ex.on_tick(&t).await.fills.len(), 0, "{when}");
+            assert!(r.ex.on_clock().await.expired.is_empty(), "{when}");
+        }
+        assert_eq!(
+            r.ex.working_count(),
+            1,
+            "still working on the special-only day"
+        );
+        r.clock.set(day(9, 9, 15));
+        assert_eq!(r.ex.on_clock().await.expired, vec![IntentId(7)]);
+        assert_eq!(r.ex.working_count(), 0);
+        let mut t = tick("100", 10_000, 0);
+        t.at = day(9, 10, 0);
+        r.clock.set(t.at);
+        assert_eq!(
+            r.ex.on_tick(&t).await.fills.len(),
+            0,
+            "nothing left to fill"
+        );
+        assert_eq!(r.ex.position("ABC", Product::Cnc), 10, "still held");
+        assert_eq!(audited(&r, "paper_order_expired").len(), 1);
+    }
+
     #[tokio::test]
     async fn clock_audits_mis_cancellation_and_day_expiry() {
         let r = rig("100000").await;
