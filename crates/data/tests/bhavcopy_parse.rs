@@ -8,7 +8,9 @@
     // Names in errors are compared through `to_string`, so any bounded text type works.
     clippy::cmp_owned,
     clippy::implicit_clone,
-    unreachable_pub
+    unreachable_pub,
+    // The shared kit also holds the zip helpers of the download tests.
+    dead_code
 )]
 
 #[path = "common/bhavcopy_kit.rs"]
