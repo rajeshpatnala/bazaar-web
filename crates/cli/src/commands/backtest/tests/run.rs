@@ -3,6 +3,12 @@
 //! &str)`, `probe_no_bars(&source, &[String], from, to, plain: AssembleError) -> BacktestCmdError`
 //! (async), `RefuseAllEntries`, `UnknownRegimes` (unit structs), `NoStore` and `UnknownSymbol`
 //! unit variants, `NoBars(String)`, `Store(&'static str)`.
+#![allow(
+    clippy::panic,
+    clippy::unused_async_trait_impl,
+    clippy::map_unwrap_or,
+    clippy::assert_is_empty
+)]
 
 use std::collections::HashMap;
 
@@ -105,7 +111,10 @@ fn strategy_is_built_from_its_table_and_refused_otherwise() {
         .unwrap()
         .remove("trend_pullback");
     let missing = refused(&cfg_from(t), "trend_pullback");
-    assert!(missing.contains("missing"), "missing-table reason: {missing}");
+    assert!(
+        missing.contains("missing"),
+        "missing-table reason: {missing}"
+    );
 
     // invalid: out of range, wrong type and an unknown key all name the invalid table
     let mut t = table();
@@ -152,7 +161,14 @@ fn day(i: usize) -> NaiveDate {
 
 fn bar(i: usize, adjusted: bool) -> Candle {
     let p = Decimal::from(100);
-    Candle::new(testkit::session_time(i), Interval::Day, [p; 4], 10, adjusted).unwrap()
+    Candle::new(
+        testkit::session_time(i),
+        Interval::Day,
+        [p; 4],
+        10,
+        adjusted,
+    )
+    .unwrap()
 }
 
 #[derive(Default)]
@@ -451,7 +467,14 @@ fn ac109_helpers_are_not_wired_and_stay_dead_code() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(code.contains("expect(\n    dead_code") || code.contains("expect(dead_code"));
-    for banned in ["std::env", "reqwest", "hyper", "TcpStream", "secret", ".env"] {
+    for banned in [
+        "std::env",
+        "reqwest",
+        "hyper",
+        "TcpStream",
+        "secret",
+        ".env",
+    ] {
         assert!(!code.contains(banned), "backtest.rs uses {banned}");
     }
 }

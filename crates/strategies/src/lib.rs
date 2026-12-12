@@ -30,7 +30,7 @@ pub mod params;
 pub mod registry;
 pub mod signal;
 pub mod strategy;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub mod testkit;
 pub mod trend_pullback;
 
