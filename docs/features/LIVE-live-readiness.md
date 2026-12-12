@@ -73,11 +73,22 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   switch stays reachable. There are no paper fills on such a day.
   An entry waits; an exit approved on a special-only day does not fill that day. Like every paper order it has DAY validity, so it expires at the first clock pass on the next date and must be approved again in the next regular session (keeping exits alive across days is an owner decision, not made here).
   A calendar that lists a special session overlapping that day's regular hours is refused at load, naming the date.
+- Slice 11a1, bhavcopy parse (BZ-409a part one-a; AC-113, AC-513, AC-514): `data::bhavcopy::parse_bhavcopy`
+  reads one day's NSE price file (CSV) strictly: exactly the 34 known columns, bounded rows and fields, no
+  control characters, symbol and series in printable ASCII, every row dated the asked day. One bad row refuses
+  the whole file; no error repeats a cell value. The parse part is in; the download and unzip are not yet
+  (slice 11a2). Nothing calls it yet. Tests use the synthetic `fixtures/bhavcopy/` only. Details: `F3-kite-data.md`.
+- Slice 11a2, price-file download and unzip (BZ-409a part one-b; AC-111, AC-112, AC-114, AC-115):
+  `BhavcopyClient::download` fetches one day's official zip from the configured NSE address only (https, allowed
+  host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
+  in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
+  (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- defer: slice 21a (missing_source_asof_blocks_entry_naming_rule); 11b bhavcopy_cli_exit_codes covers exit non-zero, nothing written
 - Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
   - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
   - RISK-323-1: a reduce-only exit approves while the margin source answers Unknown (it is never asked); the approval

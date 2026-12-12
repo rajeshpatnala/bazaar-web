@@ -7,14 +7,17 @@
 //! `InstrumentHistory::as_of` stays strict. Any failure fails the whole run; nothing is written.
 //! [`Assembly::run`] runs the engine on one symbol with the limits of `risk.toml` (G16 included)
 //! and today's charge rates (`LatestForAll`, labelled approximate; owner's O2 = B).
+//! [`Assembly::plain_record`] (slice 15a4) turns the runs into the run record.
 
 mod error;
 mod params;
+mod record;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bazaar_backtest::engine::{EntryPolicy, RegimeProvider, RunOutput, RunSpec};
+use bazaar_backtest::provenance::hash_hex;
 use bazaar_backtest::{
     BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
 };
@@ -67,6 +70,13 @@ pub struct Assembly {
     exchange: ChargeExchange,
     /// From `risk.toml`, no baseline: the G16 per-order cap holds in every run (AC-17).
     limits: EffectiveLimits,
+    /// The requested range, inclusive: the record's data range.
+    from: NaiveDate,
+    to: NaiveDate,
+    /// SHA-256 of the very `charges.toml` and `backtest.toml` bytes parsed above, taken once at
+    /// load: the record never re-reads a path.
+    charges_sha256: String,
+    backtest_sha256: String,
 }
 
 #[derive(Debug)]
@@ -137,7 +147,7 @@ impl Assembly {
             history: &inputs.history,
             calendar: &self.calendar,
             config: &self.config,
-            cost: CostModel::new(&self.charges, HistoryPolicy::LatestForAll, self.exchange),
+            cost: self.cost_model(),
             limits: &self.limits,
             product,
             capital,
@@ -148,17 +158,31 @@ impl Assembly {
             &spec, strategy, regimes, policy,
         )?)
     }
+
+    /// The one cost model of every run and of the record: today's rates for every date (O2 = B).
+    fn cost_model(&self) -> CostModel<'_> {
+        CostModel::new(&self.charges, HistoryPolicy::LatestForAll, self.exchange)
+    }
 }
 
 fn config_error(file: &str, e: impl std::fmt::Display) -> AssembleError {
     AssembleError::Config(format!("{file}: {e}"))
 }
 
-/// The limits a run sizes with: `risk.toml` as written, no baseline.
+/// `dir/<file>` read as every config load reads it (core `config::read_text`) and the SHA-256 of
+/// those bytes, so the hash in the record is of exactly the text that is parsed.
+fn read_hashed(dir: &Path, file: &'static str) -> Result<(String, String), AssembleError> {
+    let text = config::read_text(dir, file).map_err(|e| AssembleError::Config(e.to_string()))?;
+    let sha = hash_hex(text.as_bytes());
+    Ok((text, sha))
+}
+
+/// The limits a run sizes with: `risk.toml` as written, no baseline. Read through the capped
+/// config read, so a FIFO in its place is refused, not waited on (SEC-338-1).
 fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
     let file = "risk.toml";
     let text =
-        std::fs::read_to_string(config_dir.join(file)).map_err(|e| config_error(file, e.kind()))?;
+        config::read_text(config_dir, file).map_err(|e| AssembleError::Config(e.to_string()))?;
     let gate = GateConfig::from_toml_str(&text).map_err(|e| config_error(file, e))?;
     Ok(gate.effective(&Baseline::none()))
 }
@@ -387,10 +411,12 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     let config = config::load::<CalendarConfig>(config_dir)
         .map_err(|e| AssembleError::Config(e.to_string()))?;
     let calendar = MarketCalendar::from_config(&config);
+    let (text, charges_sha256) = read_hashed(config_dir, "charges.toml")?;
     let charges =
-        config::load::<ChargesConfig>(config_dir).map_err(|e| config_error("charges.toml", e))?;
+        config::parse_str::<ChargesConfig>(&text).map_err(|e| config_error("charges.toml", e))?;
+    let (text, backtest_sha256) = read_hashed(config_dir, "backtest.toml")?;
     let backtest =
-        BacktestConfig::load(config_dir).map_err(|e| config_error("backtest.toml", e))?;
+        BacktestConfig::parse_str(&text).map_err(|e| config_error("backtest.toml", e))?;
     let limits = read_limits(config_dir)?;
     let exchange = match req.exchange {
         Exchange::Nse => ChargeExchange::Nse,
@@ -416,5 +442,9 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
         charges,
         exchange,
         limits,
+        from: req.from,
+        to: req.to,
+        charges_sha256,
+        backtest_sha256,
     })
 }
