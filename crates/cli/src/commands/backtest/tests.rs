@@ -101,3 +101,15 @@ fn data_errors_point_at_the_price_fetch_and_others_do_not() {
     assert_eq!(parse_day("23-11-2026"), None);
     assert!(PARTIAL_BANNER.contains("not evidence"));
 }
+
+#[test]
+fn a_config_load_failure_is_the_config_refusal_not_a_data_gap() {
+    let e = config_error("strategies.toml: bad key");
+    assert!(
+        matches!(&e, BacktestCmdError::Run(AssembleError::Config(t)) if t == "strategies.toml: bad key"),
+        "{e:?}"
+    );
+    assert!(!e.to_string().contains("price fetch"), "{e}");
+}
+
+mod run;

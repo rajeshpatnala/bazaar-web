@@ -1,5 +1,6 @@
-//! `backtest` argument helpers (F9E slice 15b0a): the checks the print-only command of slice
-//! 15b0 runs before it touches any file. Not wired into `main.rs` yet, hence `dead_code`.
+//! `backtest` helpers (F9E slices 15b0a and 15b0c): the flag checks the print-only command of
+//! slice 15b0 runs before it touches any file, and its run helpers (strategy from its table,
+//! the no-bars probe, the partial-run policies). Not wired into `main.rs` yet, hence `dead_code`.
 //!
 //! Flag values are checked against allow-lists and never echoed back.
 #![expect(
@@ -7,11 +8,22 @@
     reason = "inert until the backtest command is wired in slice 15b0"
 )]
 
+use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider};
 use bazaar_core::backtest_run::MAX_LABEL_LEN;
+use bazaar_core::calendar::MarketCalendar;
+use bazaar_core::candle::Interval;
+use bazaar_core::config::StrategiesConfig;
+use bazaar_core::dataview::DataView;
+use bazaar_core::instrument::Instrument;
+use bazaar_core::ports::{CandleRange, CandleSource};
+use bazaar_risk::sizing::Sized;
+use bazaar_strategies::registry::factories;
+use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext, build_one};
 use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::backtest::{AssembleError, symbol_allowed};
+use crate::backtest::{AssembleError, daily_window, symbol_allowed, trade_date};
 
 /// The first line of every successful run.
 pub(crate) const PARTIAL_BANNER: &str = "PARTIAL RUN - not stored, not evidence";
@@ -25,20 +37,33 @@ pub(crate) struct BacktestArgs<'a> {
     pub(crate) symbols: &'a str,
 }
 
-/// Why nothing ran. The text names the flag, never the raw value typed.
+/// Why nothing ran. The text names the flag, never the raw value typed; a symbol is named only
+/// once it has passed the allow-list.
 #[derive(Debug, Error)]
 pub(crate) enum BacktestCmdError {
     #[error("--strategy: {0}")]
     Strategy(&'static str),
     #[error("--symbols: {0}")]
     Symbols(&'static str),
+    /// A symbol is not in the NSE instrument master.
+    #[error("--symbols: a symbol is not in the instrument master (NSE); import the instruments")]
+    UnknownSymbol,
     #[error("--from: {0}")]
     From(&'static str),
     #[error("--to: {0}")]
     To(&'static str),
+    /// No database file in `--data-dir`; nothing is created.
+    #[error("--data-dir: no price store (database file) there; nothing was created")]
+    NoStore,
+    /// A store read failed; the label is the `RepoError` category only.
+    #[error("store read failed ({0}); check --data-dir and that nothing else holds the store")]
+    Store(&'static str),
     /// A stored bar is missing or unadjusted: the price fetch is the fix.
     #[error("{0}; run the price fetch first")]
     Data(AssembleError),
+    /// No adjusted daily bar of the symbol in the range (none stored, or only unadjusted ones).
+    #[error("{0}: no adjusted daily candles stored in the range; run the price fetch first")]
+    NoBars(String),
     #[error("{0}")]
     Run(AssembleError),
 }
@@ -90,6 +115,82 @@ pub(crate) fn canonical_symbols(raw: &str) -> Result<Vec<String>, BacktestCmdErr
 /// A `YYYY-MM-DD` day, or `None`.
 pub(crate) fn parse_day(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+}
+
+/// The placeholder regime source until slice 15b0b: no bar gets a context, so no entry is
+/// evaluated (the engine skips a bar without one).
+struct UnknownRegimes;
+
+impl RegimeProvider for UnknownRegimes {
+    fn context<'a>(
+        &'a self,
+        _: &DataView<'_>,
+        _: &'a Instrument,
+        _: &'a PortfolioView,
+        _: &'a MarketCalendar,
+    ) -> Option<StrategyContext<'a>> {
+        None
+    }
+}
+
+/// Fails closed: a partial run has no entry gate, so any entry that reached it is refused.
+struct RefuseAllEntries;
+
+impl EntryPolicy for RefuseAllEntries {
+    fn decide(&mut self, _: &Signal, _: &Sized, _: Decimal) -> EntryVerdict {
+        EntryVerdict::Reject("partial run: no entry gate".into())
+    }
+}
+
+/// The strategy `id` built from its own `[strategy.<id>]` table (enabled or not: a backtest may
+/// try a strategy before it is turned on). Only ids in the factory list are built.
+fn build_strategy(cfg: &StrategiesConfig, id: &str) -> Result<Box<dyn Strategy>, BacktestCmdError> {
+    let factory = factories()
+        .into_iter()
+        .find(|f| f.id() == id)
+        .ok_or(BacktestCmdError::Strategy("unknown strategy id"))?;
+    if !cfg.strategy.contains_key(factory.id()) {
+        return Err(BacktestCmdError::Strategy(
+            "its strategies.toml table is missing",
+        ));
+    }
+    build_one(cfg, factory)
+        .map_err(|_| BacktestCmdError::Strategy("its strategies.toml table is invalid"))
+}
+
+/// The assembler refuses a symbol with no adjusted daily bar in `from..=to` without naming it:
+/// name the first such symbol of `universe` (request order) so the owner knows what to fetch.
+/// A read error is `Store(<category>)`; with no culprit found, `plain` is kept.
+async fn probe_no_bars<C: CandleSource>(
+    source: &C,
+    universe: &[String],
+    from: NaiveDate,
+    to: NaiveDate,
+    plain: AssembleError,
+) -> BacktestCmdError {
+    let (start, end) = match daily_window(from, to) {
+        Ok(w) => w,
+        Err(e) => return e.into(),
+    };
+    for s in universe {
+        let range = CandleRange::new(s, Interval::Day, start, end, true);
+        match source.read_candles(&range).await {
+            // The same trade-date filter as the assembler: a bar outside the range is none.
+            Ok(mut bars) => {
+                bars.retain(|c| (from..=to).contains(&trade_date(c)));
+                if bars.is_empty() {
+                    return BacktestCmdError::NoBars(s.clone());
+                }
+            }
+            Err(e) => return BacktestCmdError::Store(e.safe_reason()),
+        }
+    }
+    plain.into()
+}
+
+/// A config file that failed to load, as the assembler's config refusal.
+fn config_error(e: impl std::fmt::Display) -> BacktestCmdError {
+    AssembleError::Config(e.to_string()).into()
 }
 
 #[cfg(test)]

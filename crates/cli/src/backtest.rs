@@ -230,8 +230,18 @@ fn ist(day: NaiveDate, at: NaiveTime, field: &'static str) -> Result<DateTime<Tz
         .ok_or(AssembleError::InvalidRequest { field })
 }
 
-fn trade_date(c: &Candle) -> NaiveDate {
+pub(crate) fn trade_date(c: &Candle) -> NaiveDate {
     c.close_time().with_timezone(&Kolkata).date_naive()
+}
+
+/// The IST read window of the daily bars of `from..=to`: start of `from` to the last second of `to`.
+pub(crate) fn daily_window(
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<(DateTime<Tz>, DateTime<Tz>), AssembleError> {
+    let end =
+        NaiveTime::from_hms_opt(23, 59, 59).ok_or(AssembleError::InvalidRequest { field: "to" })?;
+    Ok((ist(from, NaiveTime::MIN, "from")?, ist(to, end, "to")?))
 }
 
 /// Adjusted daily bars of `symbol`, one on every trading day of the range and none outside it.
@@ -246,15 +256,8 @@ async fn read_bars<C: CandleSource>(
         symbol: symbol.to_owned(),
         cause,
     };
-    let end =
-        NaiveTime::from_hms_opt(23, 59, 59).ok_or(AssembleError::InvalidRequest { field: "to" })?;
-    let range = CandleRange::new(
-        symbol,
-        Interval::Day,
-        ist(req.from, NaiveTime::MIN, "from")?,
-        ist(req.to, end, "to")?,
-        true,
-    );
+    let (start, end) = daily_window(req.from, req.to)?;
+    let range = CandleRange::new(symbol, Interval::Day, start, end, true);
     let mut bars = source.read_candles(&range).await.map_err(failed)?;
     // The source is not trusted with the range: nothing after `to` may reach the run.
     bars.retain(|c| (req.from..=req.to).contains(&trade_date(c)));
