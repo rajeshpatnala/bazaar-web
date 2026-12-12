@@ -174,6 +174,67 @@ fn plain_open_guard_catches_spacing_aliases_and_variants() {
     assert!(!plain_open_violation("fn open_store() {}"));
 }
 
+/// The one cli file that may open the store read-only (RISK-341-1).
+const READ_ONLY_OPENER: &str = "src/commands/backtest.rs";
+
+/// `plain_open_violation`, plus: `open_read_only` named anywhere outside [`READ_ONLY_OPENER`]
+/// (`rel` is the path below the crate root, `/`-separated).
+fn open_violation(rel: &str, code: &str) -> bool {
+    let c: String = code.chars().filter(|ch| !ch.is_whitespace()).collect();
+    plain_open_violation(code) || (rel != READ_ONLY_OPENER && c.contains("open_read_only"))
+}
+
+#[test]
+fn no_cli_code_outside_the_backtest_command_opens_read_only() {
+    let ro = "SqliteStore::open_read_only(p)";
+    assert!(!open_violation(READ_ONLY_OPENER, ro));
+    assert!(!open_violation(
+        READ_ONLY_OPENER,
+        "SqliteStore :: open_read_only (p)"
+    ));
+    // Same file name elsewhere, other cli files, spacing and a function pointer are flagged.
+    for rel in [
+        "src/backtest.rs",
+        "src/compose.rs",
+        "src/main.rs",
+        "src/x/commands/backtest.rs",
+    ] {
+        assert!(open_violation(rel, ro), "{rel}");
+        assert!(
+            open_violation(rel, "SqliteStore :: open_read_only (p)"),
+            "{rel}"
+        );
+        assert!(
+            open_violation(rel, "let f = SqliteStore::open_read_only;"),
+            "{rel}"
+        );
+    }
+    // The backtest command gets no other exception.
+    assert!(open_violation(READ_ONLY_OPENER, "SqliteStore::open(p)"));
+    assert!(open_violation(
+        READ_ONLY_OPENER,
+        "SqliteStore::open_read_only_or_create(p)"
+    ));
+    // The real tree: only the backtest command may name `open_read_only`.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rs_files(&root.join("src"), &mut files);
+    for f in files {
+        let rel = f
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let code = code_only(&std::fs::read_to_string(&f).unwrap());
+        if code.contains("open_read_only") {
+            assert!(
+                !open_violation(&rel, &code),
+                "{rel} opens the store read-only"
+            );
+        }
+    }
+}
+
 #[test]
 fn no_cli_code_outside_the_instrument_commands_opens_a_plain_store() {
     // The instrument commands own their own file handling and never touch execution tables;
@@ -184,14 +245,20 @@ fn no_cli_code_outside_the_instrument_commands_opens_a_plain_store() {
         &mut files,
     );
     assert!(files.len() >= 3, "scan found no cli sources");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         if name == "check_connections.rs" || name == "import_instruments.rs" {
             continue;
         }
+        let rel = f
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         let code = code_only(&std::fs::read_to_string(&f).unwrap());
         assert!(
-            !plain_open_violation(&code),
+            !open_violation(&rel, &code),
             "{} opens the store without audit verification; use compose::open_store",
             f.display()
         );

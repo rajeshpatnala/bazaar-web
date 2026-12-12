@@ -313,6 +313,8 @@ impl SqliteStore {
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .read_only(true)
+            // Defence in depth (SEC-341-1): SQLite itself refuses every write statement.
+            .pragma("query_only", "ON")
             .create_if_missing(false)
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
@@ -627,6 +629,21 @@ async fn schema_is_this_builds(pool: &SqlitePool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_only_open_sets_query_only() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join("q.db");
+        let rw = SqliteStore::open(&path).await.expect("open");
+        rw.pool.close().await;
+        let ro = SqliteStore::open_read_only(&path).await.expect("ro");
+        let on: i64 = sqlx::query_scalar("PRAGMA query_only")
+            .fetch_one(&ro.pool)
+            .await
+            .expect("pragma");
+        assert_eq!(on, 1, "query_only is off on the read-only open");
+        ro.pool.close().await;
+    }
 
     #[tokio::test]
     async fn read_only_open_refuses_a_changed_migration_checksum() {
