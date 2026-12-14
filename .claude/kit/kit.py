@@ -2937,18 +2937,23 @@ def backlog_checks(feature: str, head: str) -> list:
     return res
 
 
+def backlog_known(fid: str) -> bool:
+    """Backlog ids: any known feature, plus the "agents" records group (owner Q271, 2026-12-15); only for `backlog`."""
+    return fid == "agents" or known_feature(fid)
+
+
 def backlog_cmd(argv: list) -> int:
     """The minor-points backlog. No args: every feature's open points. `<F>`: that feature's list by priority.
     Tech lead: `<F> --set <id> high|normal|low|"won't fix: reason"`; after the batch PR merged:
     `<F> --done <id> [<id> ...] --pr <n>`."""
-    feats = [a for a in argv if known_feature(a)]
+    feats = [a for a in argv if backlog_known(a)]
     if "--set" in argv:
         i = argv.index("--set")
         if len(argv) < i + 3 or not feats:
             sys.exit('usage: kit.py backlog <F> --set <id> high|normal|low|"won\'t fix: <reason>"')
         return backlog_edit(feats[0], [argv[i + 1]], priority=argv[i + 2])
     if "--done" in argv:
-        if not feats or "--pr" not in argv:
+        if not feats or "--pr" not in argv or "agents" in feats:  # the agents group: listing and --set only
             sys.exit("usage: kit.py backlog <F> --done <id> [<id> ...] --pr <n>")
         pr = argv[argv.index("--pr") + 1]
         ids = [a for a in argv[argv.index("--done") + 1:] if re.match(r"^[A-Z]+-[\w]+-\d+$", a)]
@@ -2960,7 +2965,7 @@ def backlog_cmd(argv: list) -> int:
         return backlog_edit(feats[0], ids, done_pr=pr.lstrip("#"))
     if not feats:
         base = shared("reviews")
-        feats = sorted(d.name for d in base.glob("*") if d.is_dir() and known_feature(d.name)) if base.exists() else []
+        feats = sorted(d.name for d in base.glob("*") if d.is_dir() and backlog_known(d.name)) if base.exists() else []
     total = 0
     order = {"high": 0, "normal": 1, "low": 2, "": 3}
     for fid in feats:
