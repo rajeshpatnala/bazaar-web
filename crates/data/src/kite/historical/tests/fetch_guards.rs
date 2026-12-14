@@ -281,7 +281,14 @@ async fn candle_row_later_today_not_yet_open_is_never_stored() {
         "2026-08-03T00:00:00+0530",
         &third_open.format("%Y-%m-%dT%H:%M:%S%z").to_string(),
     );
-    let (error, _) = fetch_at(first_close + chrono::TimeDelta::minutes(2), Interval::Min60, &row, 1000, true).await;
+    let (error, _) = fetch_at(
+        first_close + chrono::TimeDelta::minutes(2),
+        Interval::Min60,
+        &row,
+        1000,
+        true,
+    )
+    .await;
     assert!(
         matches!(
             error,

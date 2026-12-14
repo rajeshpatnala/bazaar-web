@@ -180,20 +180,22 @@ async fn intraday_auction_window_candle_skipped_and_counted() {
     assert_eq!(result.unwrap().skipped_auction, 1);
 }
 
+type Case<'a> = (
+    &'a str,
+    Hours,
+    InstrumentKind,
+    Interval,
+    NaiveDate,
+    &'a [(u32, u32)],
+);
+
 #[tokio::test]
 async fn intraday_auction_skip_is_narrow_ac124() {
     use InstrumentKind::{CashFno, CashNonFno};
     let cas = auction_from_august();
     let (after, before) = (day(8, 3), day(7, 31));
     let min15 = Interval::Min15;
-    let cases: [(
-        &str,
-        Hours,
-        InstrumentKind,
-        Interval,
-        NaiveDate,
-        &[(u32, u32)],
-    ); 7] = [
+    let cases: [Case; 7] = [
         (
             "at the auction end",
             cas,
@@ -312,11 +314,11 @@ fn history_default_start_comes_from_config_ac507() {
         history.min15_years = min15_years;
         assert_eq!(
             default_from(Interval::Day, &history, today),
-            date(2026 - daily_years as i32)
+            date(2026 - daily_years.cast_signed())
         );
         assert_eq!(
             default_from(Interval::Min15, &history, today),
-            date(2026 - min15_years as i32)
+            date(2026 - min15_years.cast_signed())
         );
     }
 }

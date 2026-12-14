@@ -199,7 +199,10 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
         next = to.succ_opt();
     }
 
-    let due: Vec<_> = slots.into_values().filter(|close| settled(*close)).collect();
+    let due: Vec<_> = slots
+        .into_values()
+        .filter(|close| settled(*close))
+        .collect();
     let gaps = due
         .split(|close| have.contains(close))
         .filter_map(|run| {
@@ -239,7 +242,9 @@ fn drop_forming(
             slots
                 .range(..=at)
                 .next_back()
-                .is_some_and(|(start, close)| at < *close && !is_settled(*close, settle, now) && *start <= received)
+                .is_some_and(|(start, close)| {
+                    at < *close && !is_settled(*close, settle, now) && *start <= received
+                })
         });
         dropped += u64::from(forming);
         !forming

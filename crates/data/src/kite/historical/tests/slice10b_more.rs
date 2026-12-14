@@ -56,9 +56,7 @@ async fn intraday_auction_same_stamp_twice_is_refused_not_counted_twice() {
         script.extra_rows.push((0, stamp(day(8, 3), 14, 0)));
         script.extra_rows.push((0, stamp(day(8, 3), 14, 0)));
     }
-    let result = rig
-        .fetch(&fno(Interval::Min15, day(8, 3), day(8, 3)))
-        .await;
+    let result = rig.fetch(&fno(Interval::Min15, day(8, 3), day(8, 3))).await;
     let (_, _, cause) = chunk_error(result);
     assert!(matches!(cause, ChunkCause::BadResponse(_)), "{cause:?}");
     assert!(rig.store.closes().is_empty(), "nothing stored");
@@ -69,10 +67,7 @@ async fn history_range_edges_ac507() {
     // `to` in a year the calendar lacks, `from` inside: refused naming it, no request.
     let rig = rig().await;
     let to = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
-    let error = rig
-        .fetch(&daily(day(1, 5), to))
-        .await
-        .expect_err("refused");
+    let error = rig.fetch(&daily(day(1, 5), to)).await.expect_err("refused");
     assert!(
         matches!(&error, CandleFetchError::Calendar(CalendarError::OutOfRange(d)) if *d == to),
         "{error:?}"

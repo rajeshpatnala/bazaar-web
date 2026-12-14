@@ -100,7 +100,7 @@ fn settle_daily<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error>
 impl BarSettleSecs {
     /// Settle seconds for `interval`.
     #[must_use]
-    pub const fn for_interval(&self, interval: Interval) -> u32 {
+    pub const fn for_interval(self, interval: Interval) -> u32 {
         match interval {
             Interval::Day => self.daily,
             _ => self.intraday,
@@ -281,7 +281,10 @@ const KNOWN_KEYS: &[&str] = &[
 
 fn known_key(k: &str) -> bool {
     KNOWN_KEYS.contains(&k)
-        || matches!(k, "kite.bar_settle_secs.intraday" | "kite.bar_settle_secs.daily")
+        || matches!(
+            k,
+            "kite.bar_settle_secs.intraday" | "kite.bar_settle_secs.daily"
+        )
         || k.strip_prefix("kite.span_days.").is_some_and(|d| {
             [
                 "min1", "min3", "min5", "min10", "min15", "min30", "min60", "day",
