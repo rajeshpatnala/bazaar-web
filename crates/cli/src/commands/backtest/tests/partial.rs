@@ -424,7 +424,8 @@ fn short_regime_config() -> tempfile::TempDir {
         let new = short
             .split(' ')
             .find(|kv| section == "[regime]" && kv.split('=').next() == key);
-        out.push_str(&format!("{}\n", new.unwrap_or(line)));
+        out.push_str(new.unwrap_or(line));
+        out.push('\n');
     }
     std::fs::write(&p, out).unwrap();
     dir
