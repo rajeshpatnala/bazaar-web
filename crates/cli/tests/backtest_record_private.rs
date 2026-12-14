@@ -52,9 +52,9 @@ fn record_helpers_are_private_and_expect_dead_code() {
             "{name} must be private (no pub), found: {line}"
         );
         assert!(
-            // `fold_row` has a unit test, so its expectation holds outside test builds only.
+            // `fold_row` alone has a unit test, so its expectation holds outside test builds only.
             attrs.iter().any(|a| a.starts_with("#[expect(dead_code")
-                || a.starts_with("#[cfg_attr(not(test), expect(dead_code")),
+                || (name == "fold_row" && a.starts_with("#[cfg_attr(not(test), expect(dead_code"))),
             "{name} must carry #[expect(dead_code)], attributes found: {attrs:?}"
         );
     }
