@@ -1,6 +1,8 @@
 //! `backtest` helpers (F9E slices 15b0a and 15b0c): the flag checks the print-only command of
 //! slice 15b0 runs before it touches any file, and its run helpers (strategy from its table,
-//! the no-bars probe, the partial-run policies). Not wired into `main.rs` yet, hence `dead_code`.
+//! the no-bars probe, the partial-run policies) and the partial run itself (slice 15b0d: it opens
+//! the store read-only, refuses every entry and prints totals, never a metric or a verdict).
+//! Not wired into `main.rs` yet, hence `dead_code`.
 //!
 //! Flag values are checked against allow-lists and never echoed back.
 #![expect(
@@ -8,22 +10,32 @@
     reason = "inert until the backtest command is wired in slice 15b0"
 )]
 
-use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider};
+use std::any::TypeId;
+use std::path::Path;
+
+use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput};
+use bazaar_backtest::{BacktestError, Product, Trade};
 use bazaar_core::backtest_run::MAX_LABEL_LEN;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Interval;
-use bazaar_core::config::StrategiesConfig;
+use bazaar_core::clock::Clock;
+use bazaar_core::config::{self, ConfigError, RiskConfig, StrategiesConfig};
 use bazaar_core::dataview::DataView;
-use bazaar_core::instrument::Instrument;
+use bazaar_core::disclaimer::DISCLAIMER;
+use bazaar_core::instrument::{Exchange, Instrument};
 use bazaar_core::ports::{CandleRange, CandleSource};
 use bazaar_risk::sizing::Sized;
+use bazaar_store::SqliteStore;
 use bazaar_strategies::registry::factories;
 use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext, build_one};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::backtest::{AssembleError, daily_window, symbol_allowed, trade_date};
+use super::DB_FILE;
+use crate::backtest::{
+    AssembleError, AssembleRequest, assemble, daily_window, symbol_allowed, trade_date,
+};
 
 /// The first line of every successful run.
 pub(crate) const PARTIAL_BANNER: &str = "PARTIAL RUN - not stored, not evidence";
@@ -74,6 +86,10 @@ impl From<AssembleError> for BacktestCmdError {
             AssembleError::UnadjustedCandle { .. } | AssembleError::MissingTradingDay { .. } => {
                 Self::Data(e)
             }
+            // No snapshot at all: the symbol is not in the instrument master.
+            AssembleError::Backtest(BacktestError::NoInstrumentSnapshot {
+                first: None, ..
+            }) => Self::UnknownSymbol,
             other => Self::Run(other),
         }
     }
@@ -188,10 +204,214 @@ async fn probe_no_bars<C: CandleSource>(
     plain.into()
 }
 
-/// A config file that failed to load, as the assembler's config refusal.
-fn config_error(e: impl std::fmt::Display) -> BacktestCmdError {
-    AssembleError::Config(e.to_string()).into()
+/// A config file that failed to load, as the assembler's config refusal: the file name and a
+/// category only, never the loader's text (it may hold a path or a config fragment).
+fn config_error(e: &ConfigError) -> BacktestCmdError {
+    let text = match e {
+        ConfigError::Io { file, .. } => format!("{file}: cannot read the file"),
+        ConfigError::Parse {
+            file,
+            line: Some(line),
+            ..
+        } => format!("{file}: not valid for its schema (line {line})"),
+        ConfigError::Parse { file, .. } => format!("{file}: not valid for its schema"),
+        ConfigError::Invalid { file, .. } => {
+            format!("{file}: a value is out of range or inconsistent")
+        }
+    };
+    AssembleError::Config(text).into()
+}
+
+/// Why a partial run shows no figures: an entry got through the policy it was given.
+pub(crate) const ENTRY_LET_THROUGH: &str =
+    "partial run: an entry was let through, so no figures are shown";
+
+/// The print-only partial run with its regime source and entry policy given: the lines to print,
+/// banner first. The store is opened read-only and never created; nothing is written. Fails
+/// closed: if the policy lets any entry through, it is a `Run` error, never a figure.
+async fn partial_run<R: RegimeProvider + 'static>(
+    config_dir: &Path,
+    data_dir: &Path,
+    args: BacktestArgs<'_>,
+    clock: &(dyn Clock + Sync),
+    regimes: &R,
+    policy: &mut dyn EntryPolicy,
+) -> Result<Vec<String>, BacktestCmdError> {
+    let id = check_strategy(args.strategy)?;
+    let universe = canonical_symbols(args.symbols)?;
+    let day = "must be a YYYY-MM-DD day";
+    let from = parse_day(args.from).ok_or(BacktestCmdError::From(day))?;
+    let to = parse_day(args.to).ok_or(BacktestCmdError::To(day))?;
+    if from > to {
+        return Err(BacktestCmdError::From("is after --to"));
+    }
+    let strategies = config::load::<StrategiesConfig>(config_dir).map_err(|e| config_error(&e))?;
+    build_strategy(&strategies, id)?;
+    let risk = config::load::<RiskConfig>(config_dir).map_err(|e| config_error(&e))?;
+    let cash = risk.execution.paper_starting_cash_inr;
+    let path = data_dir.join(DB_FILE);
+    if !path.is_file() {
+        return Err(BacktestCmdError::NoStore);
+    }
+    let store = SqliteStore::open_read_only(&path)
+        .await
+        .map_err(|e| BacktestCmdError::Store(e.safe_reason()))?;
+    let req = AssembleRequest {
+        exchange: Exchange::Nse,
+        universe,
+        interval: Interval::Day,
+        from,
+        to,
+    };
+    let assembly = match assemble(&req, config_dir, &store, &store, clock).await {
+        Ok(a) => a,
+        Err(plain @ AssembleError::InvalidRequest { field: "candles" }) => {
+            return Err(probe_no_bars(&store, &req.universe, from, to, plain).await);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // Every verdict passes through here: an approval that the engine later drops (stale, gapped
+    // past its zone, lot changed) leaves no trade, but it still was let through.
+    let mut policy = NoteApprovals(policy, false);
+    let mut runs = Vec::with_capacity(req.universe.len());
+    for symbol in &req.universe {
+        // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
+        let mut strategy = build_strategy(&strategies, id)?;
+        let out = assembly.run(
+            symbol,
+            Product::Delivery,
+            cash,
+            strategy.as_mut(),
+            regimes,
+            &mut policy,
+        )?;
+        runs.push((symbol.as_str(), out));
+    }
+    if policy.1 {
+        return Err(entry_let_through());
+    }
+    let wired = TypeId::of::<R>() != TypeId::of::<UnknownRegimes>();
+    report(id, (from, to), cash, wired, &runs)
+}
+
+/// The given policy, noting whether it approved any entry.
+struct NoteApprovals<'a>(&'a mut dyn EntryPolicy, bool);
+
+impl EntryPolicy for NoteApprovals<'_> {
+    fn observe(&mut self, closed: &[Trade]) {
+        self.0.observe(closed);
+    }
+
+    fn decide(&mut self, signal: &Signal, sized: &Sized, equity: Decimal) -> EntryVerdict {
+        let verdict = self.0.decide(signal, sized, equity);
+        self.1 |= verdict == EntryVerdict::Approve;
+        verdict
+    }
+}
+
+fn entry_let_through() -> BacktestCmdError {
+    BacktestCmdError::Run(BacktestError::Invalid(ENTRY_LET_THROUGH.to_owned()).into())
+}
+
+/// Before charges, charges and after charges of `trades`, summed with overflow checks.
+#[derive(Debug, Default, Clone, Copy)]
+struct Totals {
+    trades: usize,
+    gross: Decimal,
+    charges: Decimal,
+    net: Decimal,
+    skipped: u32,
+}
+
+impl Totals {
+    /// The field-by-field sum; `None` when any field would overflow.
+    fn add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            trades: self.trades.checked_add(other.trades)?,
+            gross: self.gross.checked_add(other.gross)?,
+            charges: self.charges.checked_add(other.charges)?,
+            net: self.net.checked_add(other.net)?,
+            skipped: self.skipped.checked_add(other.skipped)?,
+        })
+    }
+
+    fn of(out: &RunOutput) -> Option<Self> {
+        let start = Self {
+            skipped: out.skipped,
+            ..Self::default()
+        };
+        out.trades.iter().try_fold(start, |t, trade| {
+            t.add(Self {
+                trades: 1,
+                gross: trade.gross_pnl,
+                charges: trade.charges.total()?,
+                net: trade.net_pnl,
+                skipped: 0,
+            })
+        })
+    }
+
+    fn line(&self, name: &str) -> String {
+        format!(
+            "{name}: trades {}, before charges {} INR, charges {} INR, after charges {} INR, \
+             signals refused or skipped {}",
+            self.trades, self.gross, self.charges, self.net, self.skipped
+        )
+    }
+}
+
+/// The printed result: banner, the regimes line, the range and basis, one line per symbol and
+/// their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any trade or
+/// lot-skipped entry in a run is [`ENTRY_LET_THROUGH`], never a figure (`partial_run` also
+/// refuses any approval, filled or not).
+fn report(
+    id: &str,
+    (from, to): (NaiveDate, NaiveDate),
+    cash: Decimal,
+    regimes_wired: bool,
+    runs: &[(&str, RunOutput)],
+) -> Result<Vec<String>, BacktestCmdError> {
+    if runs
+        .iter()
+        .any(|(_, out)| !out.trades.is_empty() || !out.lot_skips.is_empty())
+    {
+        return Err(entry_let_through());
+    }
+    let regimes = if regimes_wired {
+        "regimes from the given source; every entry refused"
+    } else {
+        "regimes not wired: no entries"
+    };
+    let mut lines = vec![
+        PARTIAL_BANNER.to_owned(),
+        regimes.to_owned(),
+        format!("strategy {id}, data {from} to {to} (NSE, daily)"),
+        format!(
+            "basis: capital {cash} INR per symbol (risk.toml paper_starting_cash_inr), product \
+             Delivery; approximate charges, today's rates"
+        ),
+    ];
+    let mut all = Totals::default();
+    for (symbol, out) in runs {
+        let t = Totals::of(out).ok_or_else(totals_overflow)?;
+        all = all.add(t).ok_or_else(totals_overflow)?;
+        lines.push(t.line(symbol));
+    }
+    // Each symbol ran alone on the full capital: the total is a sum of separate accounts.
+    lines.push(all.line("all symbols (sum of separate per-symbol runs)"));
+    lines.push("verdict: not assessed".to_owned());
+    lines.push(DISCLAIMER.to_owned());
+    Ok(lines)
+}
+
+/// Totals that would overflow: refused as a run error, never wrapped or panicked.
+fn totals_overflow() -> BacktestCmdError {
+    BacktestCmdError::Run(BacktestError::Overflow("partial-run totals").into())
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "backtest/tests/partial.rs"]
+mod partial_tests;

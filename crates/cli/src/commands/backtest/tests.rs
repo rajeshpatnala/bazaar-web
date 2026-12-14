@@ -104,12 +104,142 @@ fn data_errors_point_at_the_price_fetch_and_others_do_not() {
 
 #[test]
 fn a_config_load_failure_is_the_config_refusal_not_a_data_gap() {
-    let e = config_error("strategies.toml: bad key");
+    let e = config_error(&bazaar_core::config::ConfigError::Invalid {
+        file: "strategies.toml",
+        key: "bad".to_owned(),
+        reason: "out of range".to_owned(),
+    });
     assert!(
-        matches!(&e, BacktestCmdError::Run(AssembleError::Config(t)) if t == "strategies.toml: bad key"),
+        matches!(&e, BacktestCmdError::Run(AssembleError::Config(t))
+            if t == "strategies.toml: a value is out of range or inconsistent"),
         "{e:?}"
     );
     assert!(!e.to_string().contains("price fetch"), "{e}");
+}
+
+#[test]
+fn config_load_failure_text_has_no_path() {
+    use bazaar_core::config::ConfigError;
+    let leak = "/Users/someone/secret/config/risk.toml: token = \"abc\"";
+    let errors = [
+        ConfigError::Io {
+            file: "risk.toml",
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, leak),
+        },
+        ConfigError::Parse {
+            file: "risk.toml",
+            line: Some(3),
+            message: leak.to_owned(),
+        },
+        ConfigError::Invalid {
+            file: "risk.toml",
+            key: leak.to_owned(),
+            reason: leak.to_owned(),
+        },
+    ];
+    let expected = [
+        "config: risk.toml: cannot read the file",
+        "config: risk.toml: not valid for its schema (line 3)",
+        "config: risk.toml: a value is out of range or inconsistent",
+    ];
+    for (e, want) in errors.iter().zip(expected) {
+        let text = config_error(e).to_string();
+        assert_eq!(text, want);
+        for part in ["/Users", "secret", "token", "abc"] {
+            assert!(!text.contains(part), "{part} leaked: {text}");
+        }
+    }
+}
+
+#[test]
+fn report_refuses_totals_that_would_overflow() {
+    let run = RunOutput {
+        trades: Vec::new(),
+        equity: Vec::new(),
+        skipped: u32::MAX,
+        order_cap_skips: 0,
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
+    };
+    let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let runs = [("ABC", run.clone()), ("XYZ", run.clone())];
+    let err = report("x", (day, day), Decimal::ONE, false, &runs).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Overflow(
+                "partial-run totals"
+            )))
+        ),
+        "{err:?}"
+    );
+    // an approved entry that never filled (lot changed) is still an entry let through
+    let mut unfilled = run;
+    unfilled.skipped = 1;
+    unfilled.lot_skips = vec![bazaar_backtest::engine::LotSkip {
+        signal_date: day,
+        fill_date: day,
+    }];
+    let err = report("x", (day, day), Decimal::ONE, false, &[("ABC", unfilled)]).unwrap_err();
+    assert!(
+        matches!(&err, BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Invalid(r)))
+            if r == ENTRY_LET_THROUGH),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_symbol_with_no_snapshot_at_all_is_unknown_but_one_too_early_is_a_run_error() {
+    let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let snap = |first| {
+        AssembleError::Backtest(BacktestError::NoInstrumentSnapshot {
+            symbol: "ABC".to_owned(),
+            on: day,
+            first,
+        })
+    };
+    let none: BacktestCmdError = snap(None).into();
+    assert!(matches!(none, BacktestCmdError::UnknownSymbol), "{none:?}");
+    let later: BacktestCmdError = snap(Some(day.succ_opt().unwrap())).into();
+    assert!(
+        matches!(
+            later,
+            BacktestCmdError::Run(AssembleError::Backtest(
+                BacktestError::NoInstrumentSnapshot { first: Some(_), .. }
+            ))
+        ),
+        "{later:?}"
+    );
+}
+
+#[test]
+fn totals_that_would_overflow_are_none_never_wrapped() {
+    let one = Totals {
+        trades: 1,
+        gross: Decimal::ONE,
+        charges: Decimal::ONE,
+        net: Decimal::ONE,
+        skipped: 1,
+    };
+    let sum = one.add(one).unwrap();
+    assert_eq!(
+        (sum.trades, sum.gross, sum.charges, sum.net, sum.skipped),
+        (2, Decimal::TWO, Decimal::TWO, Decimal::TWO, 2)
+    );
+    let max = |f: fn(&mut Totals)| {
+        let mut t = one;
+        f(&mut t);
+        t
+    };
+    assert!(one.add(max(|t| t.trades = usize::MAX)).is_none());
+    assert!(one.add(max(|t| t.gross = Decimal::MAX)).is_none());
+    assert!(one.add(max(|t| t.charges = Decimal::MAX)).is_none());
+    assert!(one.add(max(|t| t.net = Decimal::MAX)).is_none());
+    assert!(one.add(max(|t| t.skipped = u32::MAX)).is_none());
+    assert!(matches!(
+        totals_overflow(),
+        BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Overflow(_)))
+    ));
 }
 
 mod run;
