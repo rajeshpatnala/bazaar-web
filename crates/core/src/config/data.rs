@@ -66,6 +66,48 @@ impl SpanDays {
     }
 }
 
+/// `[kite.bar_settle_secs]`: seconds after a bar's close before Kite's row for it is final.
+/// No default in code: the values are unverified until the owner confirms them.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarSettleSecs {
+    #[serde(deserialize_with = "settle_intraday")]
+    pub intraday: u32,
+    #[serde(deserialize_with = "settle_daily")]
+    pub daily: u32,
+}
+
+/// Whole seconds, zero or more, that fit a `u32`; the error names the key.
+fn settle<'de, D: serde::Deserializer<'de>>(d: D, key: &'static str) -> Result<u32, D::Error> {
+    i64::deserialize(d)
+        .ok()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "kite.bar_settle_secs.{key} must be whole seconds from 0 to 4294967295"
+            ))
+        })
+}
+
+fn settle_intraday<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    settle(d, "intraday")
+}
+
+fn settle_daily<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    settle(d, "daily")
+}
+
+impl BarSettleSecs {
+    /// Settle seconds for `interval`.
+    #[must_use]
+    pub const fn for_interval(&self, interval: Interval) -> u32 {
+        match interval {
+            Interval::Day => self.daily,
+            _ => self.intraday,
+        }
+    }
+}
+
 /// `[kite]`: the broker's read-only API.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +142,8 @@ pub struct KiteSection {
     /// Whether historical candles arrive adjusted for splits and bonuses; stored with every bar.
     pub historical_adjusted: bool,
     pub span_days: SpanDays,
+    /// A bar is stored only once its close plus this much time has passed.
+    pub bar_settle_secs: BarSettleSecs,
 }
 
 /// `[nse]`: exchange archive downloads. Templates hold `{yyyymmdd}` or `{ddmmyyyy}`.
@@ -222,6 +266,7 @@ const KNOWN_KEYS: &[&str] = &[
     "kite.token_expiry_minute_ist",
     "kite.historical_adjusted",
     "kite.span_days",
+    "kite.bar_settle_secs",
     "nse.allowed_hosts",
     "nse.bhavcopy_url_template",
     "nse.banlist_url_template",
@@ -236,6 +281,7 @@ const KNOWN_KEYS: &[&str] = &[
 
 fn known_key(k: &str) -> bool {
     KNOWN_KEYS.contains(&k)
+        || matches!(k, "kite.bar_settle_secs.intraday" | "kite.bar_settle_secs.daily")
         || k.strip_prefix("kite.span_days.").is_some_and(|d| {
             [
                 "min1", "min3", "min5", "min10", "min15", "min30", "min60", "day",
@@ -549,6 +595,9 @@ min15 = 200
 min30 = 200
 min60 = 400
 day = 2000
+[kite.bar_settle_secs]
+intraday = 60
+daily = 10800
 [nse]
 allowed_hosts = ["nsearchives.nseindia.com"]
 bhavcopy_url_template = "https://nsearchives.nseindia.com/content/cm/x_{yyyymmdd}.zip"

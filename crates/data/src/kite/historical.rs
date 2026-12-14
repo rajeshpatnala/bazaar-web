@@ -16,13 +16,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::successors;
 
-use bazaar_core::calendar::{CalendarError, MarketCalendar};
+use bazaar_core::calendar::{CalendarError, MarketCalendar, Session};
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
-use bazaar_core::config::KiteSection;
+use bazaar_core::config::{HistorySection, KiteSection};
 use bazaar_core::ports::{CandleRange, CandleSink, CandleSource, RepoError};
 use bazaar_core::segment::{InstrumentKind, Segment};
-use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, TimeZone};
+use chrono::{DateTime, Days, Months, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
@@ -60,6 +60,8 @@ pub struct CandleReport {
     pub stored: u64,
     /// Rows left out because their bar was still forming.
     pub skipped_forming: u64,
+    /// Rows left out because they are stamped inside the closing auction (F&O stock, intraday).
+    pub skipped_auction: u64,
     /// Oldest first. Empty means every closed bar of the range is stored.
     pub gaps: Vec<CandleGap>,
 }
@@ -131,10 +133,16 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
     if request.from > request.to {
         return Err(CandleFetchError::InvalidRange);
     }
+    // Both ends must lie in calendar years the calendar covers: never clipped to them.
+    for date in [request.from, request.to] {
+        calendar.is_trading_day(date, request.segment)?;
+    }
     // Read once: a bar that closes during the run may be half formed in a reply already sent.
     let now = clock.now_ist();
     let last_day = request.to.min(now.date_naive());
     let slots = slots(calendar, request, last_day)?;
+    let settle = i64::from(config.bar_settle_secs.for_interval(request.interval));
+    let settled = |close: DateTime<Tz>| is_settled(close, settle, now);
     let adjusted = config.historical_adjusted;
     let range = CandleRange::new(
         &request.symbol,
@@ -154,9 +162,9 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
     let span = Days::new(span.saturating_sub(1).into());
     let mut next = slots
         .iter()
-        .find(|(_, close)| **close <= now && !have.contains(*close))
+        .find(|(_, close)| settled(**close) && !have.contains(*close))
         .map(|(start, _)| start.date_naive());
-    let (mut stored, mut skipped_forming) = (0, 0);
+    let (mut stored, mut skipped_forming, mut skipped_auction) = (0, 0, 0);
     while let Some(from) = next.filter(|day| *day <= last_day) {
         let to = from
             .checked_add_days(span)
@@ -173,10 +181,11 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
             .await
             .map_err(|e| failed(e.into()))?;
         // A bar that opened while we waited for the reply is forming too, so look again.
-        skipped_forming += drop_forming(&mut reply, &slots, now, clock.now_ist());
+        skipped_forming += drop_forming(&mut reply, &slots, (now, settle), clock.now_ist());
+        skipped_auction += drop_auction(&mut reply, calendar, request).map_err(failed)?;
         let asked = slots
             .iter()
-            .filter(|(start, close)| (from..=to).contains(&start.date_naive()) && **close <= now)
+            .filter(|(start, close)| (from..=to).contains(&start.date_naive()) && settled(**close))
             .map(|(start, close)| (*start, *close))
             .collect();
         let bars = parse(reply, asked, request.interval, adjusted).map_err(failed)?;
@@ -190,7 +199,7 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
         next = to.succ_opt();
     }
 
-    let due: Vec<_> = slots.into_values().filter(|close| *close <= now).collect();
+    let due: Vec<_> = slots.into_values().filter(|close| settled(*close)).collect();
     let gaps = due
         .split(|close| have.contains(close))
         .filter_map(|run| {
@@ -203,16 +212,25 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
     Ok(CandleReport {
         stored,
         skipped_forming,
+        skipped_auction,
         gaps,
     })
 }
 
-/// Remove and count the rows stamped inside a bar that had not closed at `now` but had opened by
-/// `received`. A row for a bar further ahead stays, and `parse` refuses it.
+/// A bar is final once `settle` seconds have passed since its close. Overflow means never.
+fn is_settled(close: DateTime<Tz>, settle: i64, now: DateTime<Tz>) -> bool {
+    TimeDelta::try_seconds(settle)
+        .and_then(|d| close.checked_add_signed(d))
+        .is_some_and(|t| t <= now)
+}
+
+/// Remove and count the rows stamped inside a bar that was not settled at `now` (the clock and
+/// settle seconds) but had opened by `received`. A row for a bar further ahead stays, and `parse`
+/// refuses it.
 fn drop_forming(
     reply: &mut Reply,
     slots: &Slots,
-    now: DateTime<Tz>,
+    (now, settle): (DateTime<Tz>, i64),
     received: DateTime<Tz>,
 ) -> u64 {
     let mut dropped = 0;
@@ -221,12 +239,58 @@ fn drop_forming(
             slots
                 .range(..=at)
                 .next_back()
-                .is_some_and(|(start, close)| at < *close && *close > now && *start <= received)
+                .is_some_and(|(start, close)| at < *close && !is_settled(*close, settle, now) && *start <= received)
         });
         dropped += u64::from(forming);
         !forming
     });
     dropped
+}
+
+/// Remove and count intraday rows of an F&O stock stamped inside the closing auction, whose
+/// window the calendar gives for that date. Each stamp may appear once: a repeat refuses the
+/// chunk. Any other unexpected row stays for `parse` to refuse.
+fn drop_auction(
+    reply: &mut Reply,
+    calendar: &MarketCalendar,
+    request: &CandleRequest,
+) -> Result<u64, ChunkCause> {
+    if request.interval.minutes().is_none() || request.kind != InstrumentKind::CashFno {
+        return Ok(0);
+    }
+    let (mut seen, mut repeated) = (BTreeSet::new(), false);
+    let mut dropped = 0;
+    reply.candles.retain(|row| {
+        let stamp = bar_time(&row.0).filter(|at| {
+            calendar
+                .session_at(at.with_timezone(&Utc), request.segment, request.kind)
+                .is_ok_and(|s| s == Session::ClosingAuction)
+        });
+        let in_auction = stamp.is_some();
+        if let Some(at) = stamp {
+            repeated |= !seen.insert(at);
+        }
+        dropped += u64::from(in_auction);
+        !in_auction
+    });
+    if repeated {
+        return Err(bad("the same closing-auction bar was sent twice"));
+    }
+    Ok(dropped)
+}
+
+/// First day of a default backfill: `today` less the configured years for the interval, or the
+/// day before in a shorter month (29 February). Not a market fact; the years are in `[history]`.
+#[must_use]
+pub fn default_from(interval: Interval, history: &HistorySection, today: NaiveDate) -> NaiveDate {
+    let years = match interval {
+        Interval::Day => history.daily_years,
+        _ => history.min15_years,
+    };
+    years
+        .checked_mul(12)
+        .and_then(|months| today.checked_sub_months(Months::new(months)))
+        .unwrap_or(NaiveDate::MIN)
 }
 
 fn bar_time(text: &str) -> Option<DateTime<Tz>> {

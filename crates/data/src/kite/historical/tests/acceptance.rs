@@ -52,6 +52,7 @@ const ACCESS: &str = "ACCESSsentinel0042";
 // ---------------------------------------------------------------- calendar, clock
 
 mod slice10b;
+mod slice10b_more;
 
 const SHORT_DAY: &str = include_str!("../../../../../../fixtures/config/calendar.toml");
 const REAL_HOURS: &str = include_str!("../../../../../../fixtures/config_real_hours/calendar.toml");
@@ -154,6 +155,8 @@ struct Script {
     /// Fault for the n-th distinct `from` asked for (0 = first chunk), retries included.
     fault: Option<(usize, Fault)>,
     chunks_seen: Vec<String>,
+    /// Rows added to the n-th chunk's answer, after the good rows.
+    extra_rows: Vec<(usize, Value)>,
 }
 
 #[derive(Clone)]
@@ -248,6 +251,13 @@ impl Respond for FakeKite {
                 }
             }
         }
+        rows.extend(
+            script
+                .extra_rows
+                .iter()
+                .filter(|(n, _)| Some(*n) == chunk)
+                .map(|(_, r)| r.clone()),
+        );
         match &script.fault {
             Some((n, fault)) if Some(*n) == chunk => match fault {
                 Fault::Reply(reply) => reply.clone(),

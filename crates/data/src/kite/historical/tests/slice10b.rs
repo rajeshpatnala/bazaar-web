@@ -110,7 +110,7 @@ async fn candle_bar_settle_largest_value_stores_nothing_ac504() {
 // ---------------------------------------------------------------- AC-124
 
 /// The fixture calendar with the closing auction (14:00-14:30) starting on 3 August 2026.
-fn auction_from_august() -> Hours {
+pub(super) fn auction_from_august() -> Hours {
     let old = "[[session]]\nsegment = \"equity\"\napplies_to = \"cash_fno\"\n\
                phase = \"closing_auction\"\nstart = \"14:00\"\nend = \"14:20\"\n\
                effective_from = \"2020-01-01\"\neffective_to = \"2026-06-30\"\n\
