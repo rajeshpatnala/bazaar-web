@@ -210,22 +210,32 @@ impl Walked {
     }
 }
 
-/// One out-of-sample run's row: its window's dates and the sums over its trades.
-#[expect(dead_code, reason = "slice 15a's walk-forward calls it")]
+/// One out-of-sample run's row: its window's dates and the sums over its trades, each of which
+/// must open and close inside the window (AC-93), so no other window's P&L joins the fold.
+#[cfg_attr(not(test), expect(dead_code, reason = "15a's walk-forward calls it"))]
 fn fold_row(index: u32, bars: &[Candle], trades: &[Trade]) -> Result<FoldRow, BacktestError> {
     let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
         return Err(BacktestError::Invalid("empty out-of-sample window".into()));
     };
+    let window = trade_date(first)..=trade_date(last);
     let overflow = || BacktestError::Overflow("fold totals");
     let (mut before, mut after) = (Decimal::ZERO, Decimal::ZERO);
     for t in trades {
+        if ![t.entry.leg.trade_date, t.exit.leg.trade_date]
+            .iter()
+            .all(|d| window.contains(d))
+        {
+            return Err(BacktestError::Invalid(
+                "trade outside the out-of-sample window".into(),
+            ));
+        }
         before = before.checked_add(t.gross_pnl).ok_or_else(overflow)?;
         after = after.checked_add(t.net_pnl).ok_or_else(overflow)?;
     }
     Ok(FoldRow {
         index,
-        oos_from: trade_date(first),
-        oos_to: trade_date(last),
+        oos_from: *window.start(),
+        oos_to: *window.end(),
         trades: u32::try_from(trades.len()).map_err(|_| overflow())?,
         net_before_charges: before,
         net_after_charges: after,
@@ -270,3 +280,6 @@ fn pooled(trades: &[Trade]) -> Result<Pooled, AssembleError> {
         expectancy_r: m.expectancy_r,
     })
 }
+
+#[cfg(test)]
+mod tests;
