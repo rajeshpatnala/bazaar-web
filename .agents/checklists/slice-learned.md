@@ -1,16 +1,3 @@
 # Learned slice-checklist lines (added by `just checklist-learn`; every new slice checklist gets them)
 - A fake or demo handler's AC is checked against the real route's codes, fields and repeat behaviour, and against the current UI types, before the slice starts
 - A demo scenario that rewrites times or freshness keeps a stored row's expiry fixed across reads and turns a stale preview's gate verdict to block (never an approvable stale preview)
-- A record or verdict contract writes its cross-field rules as ACs with refusal tests: the verdict agrees with the figures it rests on, totals equal the sum of their parts (counts and money), windows are ordered and disjoint, and any field a later rule branches on is a typed enum, not text [SEC-264-1]
-- Free text that is stored or shown later (ids, labels, reasons, params text) refuses control characters and newlines, with a refusal test per field [SEC-264-3]
-- Agreed tests compute any derived value an AC names (hash, sum, count) from the input with a known vector, never a dummy, and refusal tests match the exact variant, never a catch-all like Invalid(_) [SEC-264-4]
-- A method that is only safe inside the actor or a transaction is pub(crate), and the older unchecked path it replaces has an AC plus a source-scan test that no library caller remains [SEC-262-1]
-- A type carrying lot, tick or price rules validates them in its own constructor, not only in the store that loads it, and a by-date lookup's AC says which date the caller passes (signal bar or fill bar) [QUAN-265-3]
-- An outbound client slice lists each endpoint group with its own published rate limit in config (source, verified_on), and the pacing test asserts the minimum elapsed time, not an exact or rounded interval [QUAN-254-2]
-- A purge or cleanup over stored rows says what one unreadable row does (kept and counted, never deleted, never stops the rest) and has a test for it [SEC-279-1]
-- A bound checked in two layers (route header and store constructor) is one pub constant imported by both, with a test that they match [RG-279-2]
-- A slice touching a live path (server start-up, broker wiring, main.rs) plans its first push under 300 counted lines including tests; if the estimate is higher, split it before the developer starts [RISK-331-1]
-- When an AC needs a loader or store to report a new fact (for example 'absent from the master'), the size estimate counts the plumbing through every caller, not only the new branch [RISK-332-2]
-- Tester: for every input the slice accepts, the first test list covers every class (missing, malformed, out of range, duplicate, hostile) and what must never appear in errors or logs; cases are derived from the rule, not from examples
-- Developer: for each finding, state the rule it breaks, fix every place that rule applies, prefer allowing only what is valid over listing what is bad, and update any text the change makes outdated
-- Reviewer: report every point in one pass, state each finding as the rule broken rather than one instance, and check a fix against the whole rule
