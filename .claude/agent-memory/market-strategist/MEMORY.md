@@ -1,1 +1,2 @@
+- [Strategy lab and more strategies](project_strategy_lab.md) — single-stock lab stance, 9-set grids, 10-strategy expansion, first 4
 - [Daily strategist direction](project_daily_strategist.md) — everyday rule-based strategist; design in daily-strategist.md, re-ranked test order in trader-playbook.md

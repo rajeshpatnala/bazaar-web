@@ -4,7 +4,7 @@ Status: owner-policy defaults, UNVERIFIED conventions, not market facts. They go
 Tightening is always allowed; loosening needs a `DECISIONS.md` entry and the owner. A backtest is evidence, not a promise: no result here means a trade will make money.
 
 ## Decisions on the plan's open questions (one line each)
-- **Q1 costs before 2026-11-20: CONFIRM.** `latest_for_all` is per-run opt-in, stamps `costs_approximate = true`, and such runs can never reach the evidence bar (label "exploratory").
+- **Q1 costs before 2026-11-20: CONFIRM.** `latest_for_all` is per-run opt-in, stamps `costs_approximate = true`, and such runs can never reach the evidence bar (label "exploratory"). **Amended 2026-12-07 (owner Q136, ADR 0004):** an approximate-cost run that meets every other part of the bar counts as paper evidence only (basis Approximate); live G01 stays strict (dated rates only).
 - **Q2 slippage: AMEND** (table below): add a 1-tick floor, a harsher stop-exit figure, and a 2x stress test.
 - **Q3 walk-forward: AMEND.** Rolling 24m in-sample / 6m out-of-sample, step 6m; trade minimum is pooled, not per fold (section 3).
 - **Q4 lot/tick history: CONFIRM.** Latest snapshot at or before the trade date; none = typed error. Equity-only runs are unaffected (lot = 1); F&O runs outside the snapshot range need owner-supplied snapshots.
