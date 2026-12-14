@@ -281,7 +281,14 @@ async fn candle_row_later_today_not_yet_open_is_never_stored() {
         "2026-08-03T00:00:00+0530",
         &third_open.format("%Y-%m-%dT%H:%M:%S%z").to_string(),
     );
-    let (error, _) = fetch_at(first_close, Interval::Min60, &row, 1000, true).await;
+    let (error, _) = fetch_at(
+        first_close + chrono::TimeDelta::minutes(2),
+        Interval::Min60,
+        &row,
+        1000,
+        true,
+    )
+    .await;
     assert!(
         matches!(
             error,
@@ -307,7 +314,7 @@ fn candle_only_forming_rows_are_dropped_and_counted() {
         .map(|t| ROW.replace("00:00:00", t))
         .join(",");
     let mut reply: Reply = serde_json::from_str(&format!(r#"{{"candles":[{rows}]}}"#)).unwrap();
-    let dropped = drop_forming(&mut reply, &slots, at("10:59:59"), at("11:00:05"));
+    let dropped = drop_forming(&mut reply, &slots, (at("10:59:59"), 0), at("11:00:05"));
     assert_eq!(dropped, 3);
     let kept: Vec<_> = reply.candles.iter().map(|r| &r.0[11..16]).collect();
     assert_eq!(kept, ["09:00", "12:00"]);
