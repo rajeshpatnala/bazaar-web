@@ -83,6 +83,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
+- Slice 11b0, keep the price files (BZ-409a part two-a; AC-129): library `bhavcopy_fetch` downloads each missing
+  trading day's zip and keeps it byte for byte under `<data_dir>/bhavcopy/<yyyy>/` (written to a temp name, then
+  linked to the real name; a kept file is never overwritten or fetched again; a stray temp file is left alone).
+  No command yet (slice 11b). Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
