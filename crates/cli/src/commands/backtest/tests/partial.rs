@@ -479,6 +479,35 @@ async fn partial_run_with_stored_regimes_refuses_every_entry() {
 }
 
 #[tokio::test]
+async fn partial_run_short_range_notes_regime_warm_up() {
+    // Shipped [regime] over fewer bars than it needs: every bar Unknown, said so (QUAN-349-7).
+    let s = seed_bars(&["ABC", "NIFTY 50"], fixture_bars()).await;
+    let args = BacktestArgs {
+        strategy: "donchian_breakout",
+        from: &s.from,
+        to: &s.to,
+        symbols: "abc",
+    };
+    let (cfg, clock) = (repo("config"), FakeClock::at(s.last));
+    let strategies = config::load::<StrategiesConfig>(&cfg).unwrap();
+    let need = super::regime_params(&strategies).unwrap().min_history_bars();
+    let n = fixture_rows().len();
+    assert!(n < need, "fixture must be shorter than the warm-up");
+    let mut policy = Recording(RefuseAllEntries, Vec::new());
+    let lines = partial_run(&cfg, s.dir.path(), args, &clock, None, &mut policy)
+        .await
+        .unwrap();
+    let warm = format!(
+        "ABC regime warm-up: market Unknown on {n} of {n} bars, stock Unknown on {n} of {n} \
+         bars; first settled never"
+    );
+    let note = format!("note: regimes need {need} stored bars to settle; no entry on an Unknown bar");
+    let at = lines.iter().position(|l| *l == warm).expect("no warm-up line");
+    assert_eq!(lines.get(at + 1), Some(&note), "{lines:#?}");
+    assert_eq!(lines.get(at + 2).map(String::as_str), Some("verdict: not assessed"));
+}
+
+#[tokio::test]
 async fn partial_run_without_stored_index_bars_refuses_and_evaluates_no_entry() {
     // ABC is stored, the market index is not: the stored regime source refuses, no fallback.
     let s = seed(&["ABC"]).await;
