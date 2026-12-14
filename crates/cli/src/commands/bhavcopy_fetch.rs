@@ -111,10 +111,7 @@ async fn fetch_day(
         }
         return Ok(());
     }
-    // Refuse the address (host, https, login) before any folder is made.
-    client
-        .zip_file_name(day)
-        .map_err(|e| fail("download", Some(day), e))?;
+    // The address was refused above (host, https, login) before any folder is made.
     check_year_dir(data_dir, day)?;
     let zip = client
         .download_zip(day)
