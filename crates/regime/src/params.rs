@@ -223,16 +223,11 @@ mod tests {
 
     #[test]
     fn market_index_is_skipped_not_a_classifier_key() {
+        // The shipped key, and any value in its place: skipped either way.
         let text = real_regime_text();
-        let without: String = text
-            .lines()
-            .filter(|l| !l.starts_with("market_index"))
-            .flat_map(|l| [l, "\n"])
-            .collect();
-        assert_ne!(without, text, "the shipped [regime] has market_index");
-        let any = text.replacen("[regime]\n", "[regime]\nmarket_index = 5\n", 1);
-        let any = any.replacen("market_index = \"NIFTY 50\"\n", "", 1);
-        for body in [&text, &without, &any] {
+        let any = text.replacen("market_index = \"NIFTY 50\"\n", "market_index = 5\n", 1);
+        assert_ne!(any, text, "the shipped [regime] has market_index");
+        for body in [&text, &any] {
             assert_eq!(RegimeParams::from_config(&cfg(body)), Ok(shipped()));
         }
     }

@@ -118,12 +118,8 @@ impl Assembly {
         self.symbols.get(symbol).and_then(|s| s.widened_from)
     }
 
-    /// Daily bars of another series (the regime's market index) over the assembled range, held
-    /// to the run's own bar rules: adjusted, one on every trading day, none outside the range.
-    ///
-    /// # Errors
-    /// As the run's own bars: `InvalidRequest { field: "candles" }` when there is none,
-    /// `UnadjustedCandle`, `MissingTradingDay`, or a `Source` read failure.
+    /// Daily bars of another series (the market index) over the assembled range, held to the
+    /// run's own bar rules (adjusted, every trading day, in range), with the same errors.
     pub(crate) async fn read_series<C: CandleSource>(
         &self,
         symbol: &str,

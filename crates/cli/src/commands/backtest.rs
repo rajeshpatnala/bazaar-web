@@ -276,10 +276,10 @@ pub async fn backtest(
     partial_run(config_dir, data_dir, args, clock, None, &mut policy).await
 }
 
-/// [`backtest`] with its entry policy given, and its regime source when `given` (unit tests
-/// only; `None` is the command's stored regimes): the lines to print, banner first. The store is
-/// opened read-only and never created; nothing is written. Fails closed: if the policy lets any
-/// entry through, it is a `Run` error, never a figure.
+/// [`backtest`] with its regime source (`given`: tests only; `None` = the stored regimes) and
+/// entry policy given: the lines to print, banner first. The store is opened read-only and
+/// never created; nothing is written. Fails closed: if the policy lets any entry through, it is
+/// a `Run` error, never a figure.
 async fn partial_run(
     config_dir: &Path,
     data_dir: &Path,
@@ -357,15 +357,11 @@ async fn partial_run(
     if policy.1 {
         return Err(entry_let_through());
     }
-    let regimes = given.map_or_else(
-        || {
-            format!(
-                "regimes: market from {index} ([regime] market_index), stock from its own bars; \
-                 every entry refused"
-            )
-        },
-        |_| "regimes from the given source; every entry refused".to_owned(),
-    );
+    let regimes = if given.is_some() {
+        "regimes from the given source; every entry refused".to_owned()
+    } else {
+        format!("regimes: market from {index}, stock from its bars; every entry refused")
+    };
     report(id, (from, to), cash, &regimes, &runs)
 }
 

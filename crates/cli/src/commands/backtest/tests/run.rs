@@ -473,23 +473,16 @@ fn stored_regimes_need_the_index_day_and_answer_only_for_their_own_bars() {
     // The index lacks the stock's last day: refused, naming the day.
     let err = CliRegimes::new(&p, &bars[..4], &bars).unwrap_err();
     let last = crate::backtest::trade_date(&bars[4]);
-    assert!(
-        matches!(err, RegimesError::NoIndexBar(d) if d == last),
-        "{err:?}"
-    );
+    assert!(matches!(err, RegimesError::NoIndexBar(d) if d == last));
     let r = CliRegimes::new(&p, &bars, &bars).unwrap();
-    let other = &bars[1..];
     for end in 0..4 {
         let own = DataView::ending_at(&bars, end).unwrap();
-        assert!(
-            r.context(&own, &inst, &portfolio, &cal).is_some(),
-            "bar {end}"
-        );
+        assert!(r.context(&own, &inst, &portfolio, &cal).is_some());
         // A view over other bars (its last bar is not the one at that position): no regime.
-        let view = DataView::ending_at(other, end).unwrap();
+        let view = DataView::ending_at(&bars[1..], end).unwrap();
         assert!(
             r.context(&view, &inst, &portfolio, &cal).is_none(),
-            "other {end}"
+            "decision bar {end}"
         );
     }
 }
