@@ -480,7 +480,7 @@ fn ac109_the_placeholder_regime_source_gives_no_context() {
 // ---------- inert ----------
 
 #[test]
-fn ac109_helpers_are_not_wired_and_stay_dead_code() {
+fn ac109_backtest_helpers_stay_private_and_offline() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for f in ["main.rs", "lib.rs", "commands/mod.rs"] {
         let text = std::fs::read_to_string(src.join(f)).unwrap();

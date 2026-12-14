@@ -303,15 +303,46 @@ fn backtest_cmd_partial_creates_no_store() {
 
 #[test]
 fn backtest_cmd_partial_has_no_write_path() {
-    let src = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/backtest.rs"),
-    )
-    .expect("cli/src/commands/backtest.rs exists");
-    let code: String = src
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // The command, plus the backtest module and its files up to their test modules.
+    let mut files = vec![
+        (root.join("commands/backtest.rs"), false),
+        (root.join("backtest.rs"), true),
+    ];
+    let mut inner: Vec<_> = std::fs::read_dir(root.join("backtest"))
+        .expect("cli/src/backtest/ exists")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+        .collect();
+    inner.sort();
+    assert!(!inner.is_empty(), "no files under cli/src/backtest/");
+    files.extend(inner.into_iter().map(|p| (p, true)));
+    for (path, cut_tests) in files {
+        let src = std::fs::read_to_string(&path).expect("source file is readable");
+        let body = if cut_tests {
+            src.split("#[cfg(test)]").next().unwrap_or_default()
+        } else {
+            &src
+        };
+        let code: String = body
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_no_write_path(&path, &code);
+    }
+    // No --universe flag: an unknown flag exits non-zero.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = args(STRATEGY, FROM, TO, "TCS");
+    a.extend(["--universe", "NIFTY50"]);
+    let o = cli(tmp.path(), &a);
+    assert!(!o.status.success());
+    assert!(!text(&o).0.contains(BANNER));
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+/// RISK-344-2: no store write, network client, order, approval or execution name in the code.
+fn assert_no_write_path(path: &Path, code: &str) {
     for banned in [
         "insert_run",
         "RunRepo",
@@ -325,21 +356,18 @@ fn backtest_cmd_partial_has_no_write_path() {
         "ApprovalRepo",
         "DecisionGate",
         "KillSwitch",
+        "compose::",
+        "Executor",
+        "Pipeline",
+        "ApprovedOrder",
+        "GatedIntent",
         "INSERT",
         "UPDATE ",
         "DELETE",
         "--universe",
     ] {
-        assert!(!code.contains(banned), "backtest.rs mentions {banned}");
+        assert!(!code.contains(banned), "{} mentions {banned}", path.display());
     }
-    // No --universe flag: an unknown flag exits non-zero.
-    let tmp = tempfile::tempdir().unwrap();
-    let mut a = args(STRATEGY, FROM, TO, "TCS");
-    a.extend(["--universe", "NIFTY50"]);
-    let o = cli(tmp.path(), &a);
-    assert!(!o.status.success());
-    assert!(!text(&o).0.contains(BANNER));
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
 /// The code of `commands/backtest.rs` with comment lines dropped.
