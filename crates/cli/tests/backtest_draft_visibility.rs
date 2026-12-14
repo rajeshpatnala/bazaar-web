@@ -35,9 +35,29 @@ fn walk_forward_draft_visibility_scan() {
     let files = src();
     let mut declared = 0;
     for (p, text) in &files {
-        for line in text.lines().map(str::trim) {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (n, &line) in lines.iter().enumerate() {
+            // RISK-351-4: no trait impl on the draft (From, Into, Deref, AsRef, ...), only its own.
+            if line.starts_with("impl") && line.contains("WalkForwardDraft") {
+                assert_eq!(
+                    line,
+                    "impl WalkForwardDraft {",
+                    "{}: trait impl",
+                    p.display()
+                );
+            }
             if line.contains("struct WalkForwardDraft") {
                 declared += 1;
+                // RISK-351-4: the derives above the struct copy or serialize nothing.
+                let attrs = lines[..n]
+                    .iter()
+                    .rev()
+                    .take_while(|l| l.starts_with("#["))
+                    .copied();
+                for a in attrs.filter(|a| a.starts_with("#[derive")) {
+                    let bad = ["Clone", "Copy", "Serialize", "Deserialize"];
+                    assert!(!bad.iter().any(|b| a.contains(b)), "{}: {a}", p.display());
+                }
                 assert!(
                     line.starts_with("pub(super) struct") || line.starts_with("struct"),
                     "{}: WalkForwardDraft must be pub(super) or private: {line}",
