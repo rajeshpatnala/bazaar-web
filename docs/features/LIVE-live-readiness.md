@@ -106,6 +106,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
 
 ## History
+- 2026-12-15: slice 10b (AC-504, AC-124, AC-507): the candle fetch stores a bar only once its close plus `kite.bar_settle_secs` (new, unverified until O13: intraday 60, daily 10800) has passed; intraday rows of an F&O stock inside the closing auction are skipped and counted (`skipped_auction`, a repeated stamp refuses the chunk); both ends of a range must lie in covered calendar years; `default_from` gives the default start from `[history]`. Closes `history_range_inside_calendar_years`.
 - 2026-12-11: slice 10b4 (AC-510, AC-512): no regular hours on a special-only day; server start on such a day.
 - 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
 - 2026-12-11: slice 9a first half: checked instrument rows and whole-file refusal.
