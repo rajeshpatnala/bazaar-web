@@ -86,6 +86,10 @@ tick_size,lot_size,instrument_type,segment,exchange\n";
             store.write_candles(s, &bars).await.unwrap();
         }
     }
+    // Slice 15b0b: the regimes need the market index named by `[regime] market_index`
+    // (shipped value "NIFTY 50"), adjusted, on every day of the range.
+    let bars: Vec<_> = days.iter().map(|d| candle(&cal, *d, FLAT, true)).collect();
+    store.write_candles("NIFTY 50", &bars).await.unwrap();
 }
 
 /// Row count of every table in the store, read straight from the file.
@@ -409,7 +413,7 @@ fn backtest_cmd_opens_the_store_read_only() {
 }
 
 #[tokio::test]
-async fn backtest_cmd_partial_says_regimes_not_wired() {
+async fn backtest_cmd_partial_no_longer_says_regimes_not_wired() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path(), &["TCS"], &[]).await;
     let o = cli(tmp.path(), &args(STRATEGY, FROM, TO, "TCS"));
@@ -417,10 +421,9 @@ async fn backtest_cmd_partial_says_regimes_not_wired() {
     assert_eq!(o.status.code(), Some(0), "stderr: {err}");
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.first().copied(), Some(BANNER));
-    assert_eq!(
-        lines.get(1).copied(),
-        Some("regimes not wired: no entries"),
-        "second line must say regimes are not wired:\n{out}"
+    assert!(
+        !out.to_lowercase().contains("not wired"),
+        "the regimes-not-wired line is gone (AC-106):\n{out}"
     );
 }
 
