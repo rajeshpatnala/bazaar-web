@@ -243,22 +243,18 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
             tree(data.path()),
             [format!("bhavcopy/2026/{}", zip_name(d))]
         );
-        let text = match outcome {
-            Ok(report) => {
-                assert!(!report.from_disk.contains(&d)); // a refused file is not "read from disk"
-                assert!(
-                    report.downloaded.is_empty(),
-                    "damaged file kept, not downloaded: {report:?}"
-                );
-                assert_eq!(report.refused_kept.len(), 1, "{report:?}");
-                report
-                    .refused_kept // assumed
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<String>()
-            }
-            Err(e) => e.to_string(),
-        };
+        let report = outcome.unwrap_or_else(|e| panic!("status {status}: expected Ok, got {e}"));
+        assert!(!report.from_disk.contains(&d)); // a refused file is not "read from disk"
+        assert!(
+            report.downloaded.is_empty(),
+            "damaged file kept, not downloaded: {report:?}"
+        );
+        assert_eq!(report.refused_kept.len(), 1, "{report:?}");
+        let text = report
+            .refused_kept // assumed
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<String>();
         assert!(text.contains(&zip_name(d)), "names the file: {text}");
     }
 }
@@ -412,16 +408,13 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     let tmp = real.with_extension("zip.tmp");
     std::fs::write(&tmp, b"someone else's temp file").unwrap();
     let outcome = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
-    if let Ok(r) = &outcome {
-        // The stray temp file is never counted as a kept day.
-        assert!(r.from_disk.is_empty(), "{r:?}");
-        assert!(r.refused_kept.is_empty(), "{r:?}");
-        assert_eq!(r.downloaded, [d], "{r:?}");
-    }
+    let r = outcome.as_ref().unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+    // The stray temp file is never counted as a kept day.
+    assert!(r.from_disk.is_empty(), "{r:?}");
+    assert!(r.refused_kept.is_empty(), "{r:?}");
+    assert_eq!(r.downloaded, [d], "{r:?}");
     assert_eq!(std::fs::read(&tmp).unwrap(), b"someone else's temp file");
-    if real.exists() {
-        assert_eq!(std::fs::read(&real).unwrap(), day_zip(d)); // whole file or none
-    }
+    assert_eq!(std::fs::read(&real).unwrap(), day_zip(d)); // whole file, next to the stray temp
 
     // A symlink at the target: the file it points at is never written through or replaced.
     let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
@@ -433,13 +426,12 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&precious, &real).unwrap();
     let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
-    if let Ok(r) = &outcome {
-        // The symlinked file is not read as 5 March prices; it is named as refused.
-        assert!(!r.from_disk.contains(&d), "{r:?}");
-        assert!(r.downloaded.is_empty(), "{r:?}");
-        assert_eq!(r.refused_kept.len(), 1, "{r:?}");
-        assert!(refused_names(r).contains(&zip_name(d)), "{r:?}");
-    }
+    let r = outcome.as_ref().unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+    // The symlinked file is not read as 5 March prices; it is named as refused.
+    assert!(!r.from_disk.contains(&d), "{r:?}");
+    assert!(r.downloaded.is_empty(), "{r:?}");
+    assert_eq!(r.refused_kept.len(), 1, "{r:?}");
+    assert!(refused_names(r).contains(&zip_name(d)), "{r:?}");
     assert_eq!(std::fs::read(&precious).unwrap(), b"precious");
     assert!(
         std::fs::symlink_metadata(&real)
@@ -684,21 +676,17 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
     serve(&server, d, 200, day_zip(d)).await;
     let outcome = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
     assert_eq!(std::fs::read(&file).unwrap(), wrong, "never overwritten");
-    match outcome {
-        Ok(r) => {
-            assert!(!r.from_disk.contains(&d), "4 March prices read as 5 March");
-            assert!(
-                r.downloaded.is_empty(),
-                "the day counts as missing, not downloaded over it"
-            );
-            assert!(
-                refused_names(&r).contains(&zip_name(d)),
-                "named in refused_kept: {r:?}"
-            );
-            assert_eq!(r.refused_kept.len(), 1);
-        }
-        Err(e) => assert!(e.to_string().contains(&zip_name(d)), "names the file: {e}"),
-    }
+    let r = outcome.unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+    assert!(!r.from_disk.contains(&d), "4 March prices read as 5 March");
+    assert!(
+        r.downloaded.is_empty(),
+        "the day counts as missing, not downloaded over it"
+    );
+    assert!(
+        refused_names(&r).contains(&zip_name(d)),
+        "named in refused_kept: {r:?}"
+    );
+    assert_eq!(r.refused_kept.len(), 1);
 
     // (b) a symlink at the 5 March name pointing at a valid zip of 4 March.
     #[cfg(unix)]
@@ -719,18 +707,14 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
                 .file_type()
                 .is_symlink()
         );
-        match outcome {
-            Ok(r) => {
-                assert!(!r.from_disk.contains(&d));
-                assert!(r.downloaded.is_empty());
-                assert_eq!(r.refused_kept.len(), 1, "{r:?}");
-                assert!(
-                    refused_names(&r).contains(&zip_name(d)),
-                    "named in refused_kept: {r:?}"
-                );
-            }
-            Err(e) => assert!(e.to_string().contains(&zip_name(d)), "names the file: {e}"),
-        }
+        let r = outcome.unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+        assert!(!r.from_disk.contains(&d));
+        assert!(r.downloaded.is_empty());
+        assert_eq!(r.refused_kept.len(), 1, "{r:?}");
+        assert!(
+            refused_names(&r).contains(&zip_name(d)),
+            "named in refused_kept: {r:?}"
+        );
     }
 }
 

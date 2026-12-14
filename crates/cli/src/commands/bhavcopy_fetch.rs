@@ -210,3 +210,39 @@ fn keep(real: &Path, bytes: &[u8]) -> Result<(), String> {
         (Err(e), Err(_)) => Err(format!("{e}; the temp file could not be removed")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::keep;
+
+    #[test]
+    fn keep_refuses_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("kept.zip");
+        std::fs::write(&real, b"already here").unwrap();
+
+        let err = keep(&real, b"new bytes").unwrap_err();
+
+        assert!(err.contains("already taken"), "names the rule: {err}");
+        assert_eq!(
+            std::fs::read(&real).unwrap(),
+            b"already here",
+            "never replaced"
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["kept.zip"], "our temp file is removed");
+    }
+
+    #[test]
+    fn keep_writes_whole_file_when_name_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("kept.zip");
+        keep(&real, b"new bytes").unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"new bytes");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
