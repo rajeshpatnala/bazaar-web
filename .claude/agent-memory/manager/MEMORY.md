@@ -1,3 +1,4 @@
+- [Check before suggesting /clear](feedback_check_before_suggesting_clear.md) — only when no agents or background tasks are running (owner, 2026-12-10)
 - [New branch per feature](feedback_new_branch_per_feature.md) — always a fresh branch per feature; no branch protection available (free plan)
 - [Keep merged branches](feedback_keep_merged_branches.md) — owner: never delete branches after merge; kit ship now honours delete_merged_branches: no (fixed, verified 2026-11-20)
 - [Paper and live both supported](project_paper_and_live_both.md) — owner wants both modes always, switched in UI; paper default, live chosen server-side
@@ -9,6 +10,7 @@
 - [First-pass quality](feedback_first_pass_quality.md) — checklist-first, failure modes in plans, self-review gate, 400-line stop; baseline 72% round-2
 - [T2 only when complete](feedback_t2_only_when_complete.md) — never offer/launch T2 while slices remain; check plan + record first (owner, 2026-11-25)
 - [Limit parallel builds](feedback_limit_parallel_builds.md) — the build queue runs one heavy build at a time; the one-building-agent rule was retired by the owner (2026-11-29), agents may work in parallel
+- [Keep paper board current](feedback_keep_paper_board_current.md) — update .agents/paper-board.md after every merge/start (owner, 2026-12-10)
 - [Single roadmap](feedback_single_roadmap.md) — only .agents/plans/ROADMAP.md; manager keeps it current (2026-11-26)
 - [No recommendation notes](feedback_no_recommendation_notes.md) — don't load .agents recommendation notes into memory/context (2026-11-27)
 - [Kit edits stay on develop](project_kit_edits_stay_on_develop.md) — owner dropped syncing kit source (2026-11-28); warn before any kit install
@@ -16,4 +18,14 @@
 - [F16 after M1](project_f16_after_m1.md) — owner agreed 2026-12-06: roadmap first; F16 planned during the 40 paper days, daily review first
 - [Lean-review trial](project_lean_review_trial.md) — write recommendation with numbers AFTER SLICE 3b (owner). MUST READ before any slice: testers+reviewers build tests together, then developer, same agents on call; slice 4 restart pending; .agents/handoffs/review-lean-trial.md
 - [No report re-asks](feedback_no_report_reask.md) — agent ends without report: read its saved files, don't ask again (owner, 2026-12-04)
+- [Only my PRs](feedback_only_my_prs.md) — track/work only PRs this session creates (F9E); skip other sessions' PRs (owner, 2026-12-07)
+- [Questions friction](feedback_questions_friction.md) — owner always picks recommended; fewer questions, batch plan edits, never block other work (2026-12-11)
 - [Keep working when owner offline](feedback_keep_working_offline.md) — owner logs off: keep pulling roadmap items, don't stop for input (2026-12-06)
+- [Only own-session PRs](feedback_only_own_session_prs.md) — review/ship only PRs this session created; leave other sessions' PRs alone (owner, 2026-12-07)
+- [Offline stays on](feedback_offline_stays_on.md) — owner replying doesn't end offline mode; keep it until the time they set (2026-12-10)
+- [Track review rounds](project_review_round_tracking.md) — add a row after each merge; owner wants avg since 400/3 (2026-12-10)
+- [Answer with Q number](feedback_answer_with_q_number.md) — owner replies "Q<n>: 1"; show Q id when asking, record with just answered (2026-12-09)
+- [Consult before serious fixes](feedback_consult_before_serious_fix.md) — trial: developer fix plan checked by reviewer before coding (owner agreed 2026-12-11)
+- [Merge first, clean worktrees](feedback_merge_first_clean_worktrees.md) — open PRs are top priority; remove worktree right after merge (owner, 2026-12-10)
+- [No budget limit](project_no_budget_limit.md) — owner: don't stop on budget; no real credentials yet (2026-12-10)
+- [Paper board drives work](feedback_paper_board_drives_work.md) — pick work from paper-board; new tasks go to tech lead to prioritise there (2026-12-10)
