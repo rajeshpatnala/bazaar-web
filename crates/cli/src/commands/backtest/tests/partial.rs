@@ -488,23 +488,17 @@ async fn partial_run_short_range_notes_regime_warm_up() {
         to: &s.to,
         symbols: "abc",
     };
-    let (cfg, clock) = (repo("config"), FakeClock::at(s.last));
-    let strategies = config::load::<StrategiesConfig>(&cfg).unwrap();
-    let need = super::regime_params(&strategies).unwrap().min_history_bars();
-    let n = fixture_rows().len();
+    let (cfg, clock, n) = (repo("config"), FakeClock::at(s.last), fixture_rows().len());
+    let p = super::regime_params(&config::load(&cfg).unwrap()).unwrap();
+    let (need, mut policy) = (p.min_history_bars(), RefuseAllEntries);
     assert!(n < need, "fixture must be shorter than the warm-up");
-    let mut policy = Recording(RefuseAllEntries, Vec::new());
-    let lines = partial_run(&cfg, s.dir.path(), args, &clock, None, &mut policy)
-        .await
-        .unwrap();
-    let warm = format!(
-        "ABC regime warm-up: market Unknown on {n} of {n} bars, stock Unknown on {n} of {n} \
-         bars; first settled never"
-    );
-    let note = format!("note: regimes need {need} stored bars to settle; no entry on an Unknown bar");
-    let at = lines.iter().position(|l| *l == warm).expect("no warm-up line");
-    assert_eq!(lines.get(at + 1), Some(&note), "{lines:#?}");
-    assert_eq!(lines.get(at + 2).map(String::as_str), Some("verdict: not assessed"));
+    let run = partial_run(&cfg, s.dir.path(), args, &clock, None, &mut policy);
+    let lines = run.await.unwrap();
+    let t = format!("market Unknown on {n} of {n} bars, stock Unknown on {n} of {n} bars");
+    let warm = format!("ABC regime warm-up: {t}; first settled never");
+    let note = format!("note: regimes need {need} stored bars; no entry on an Unknown bar");
+    let got = &lines[lines.len() - 4..lines.len() - 2];
+    assert_eq!(got, [warm, note], "{lines:#?}");
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ use bazaar_core::candle::Candle;
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::Instrument;
 use bazaar_regime::{ClassifyError, Extras, RegimeParams, RegimeState, Series, classify};
+use bazaar_regime::{Trend, VolState};
 use bazaar_strategies::{PortfolioView, StrategyContext};
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
@@ -57,6 +58,18 @@ impl CliRegimes {
             ));
         }
         Ok(Self(out))
+    }
+
+    /// `<symbol> regime warm-up` line (QUAN-349-7); `true` when a bar's trend or vol is Unknown.
+    pub fn warm_up(&self, symbol: &str) -> (String, bool) {
+        let unk = |s: &RegimeState| s.trend == Trend::Unknown || s.vol == VolState::Unknown;
+        let (m, n) = (self.0.iter().filter(|b| unk(&b.1)).count(), self.0.len());
+        let s = self.0.iter().filter(|b| unk(&b.2)).count();
+        let first = self.0.iter().find(|b| !unk(&b.1) && !unk(&b.2));
+        let first = first.map_or("never".into(), |b| b.0.date_naive().to_string());
+        let t = format!("market Unknown on {m} of {n} bars, stock Unknown on {s} of {n} bars");
+        let line = format!("{symbol} regime warm-up: {t}; first settled {first}");
+        (line, m + s > 0)
     }
 }
 

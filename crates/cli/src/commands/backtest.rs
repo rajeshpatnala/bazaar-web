@@ -333,7 +333,7 @@ async fn partial_run(
     // Every verdict passes through here: an approval that the engine later drops (stale, gapped
     // past its zone, lot changed) leaves no trade, but it still was let through.
     let mut policy = NoteApprovals(policy, false);
-    let mut runs = Vec::with_capacity(req.universe.len());
+    let (mut runs, mut warm) = (Vec::with_capacity(req.universe.len()), Vec::new());
     for symbol in &req.universe {
         let bars = assembly
             .bars(symbol)
@@ -343,6 +343,7 @@ async fn partial_run(
             r
         } else {
             stored = CliRegimes::new(&params, &index_bars, bars)?;
+            warm.push(stored.warm_up(symbol));
             &stored
         };
         // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
@@ -368,7 +369,15 @@ async fn partial_run(
              (no India VIX, no breadth); every entry refused"
         )
     };
-    report(id, (from, to), cash, &regimes, &runs)
+    let mut lines = report(id, (from, to), cash, &regimes, &runs)?;
+    if warm.iter().any(|w| w.1) {
+        let need = params.min_history_bars();
+        let note = format!("note: regimes need {need} stored bars; no entry on an Unknown bar");
+        warm.push((note, true));
+    }
+    let at = lines.len().saturating_sub(2); // before the verdict and the disclaimer (QUAN-349-7)
+    lines.splice(at..at, warm.into_iter().map(|w| w.0));
+    Ok(lines)
 }
 
 /// The market index bars of the run's range, held to the same rules as a symbol's; any gap or
