@@ -232,7 +232,10 @@ pub(crate) const ENTRY_LET_THROUGH: &str =
 
 /// The print-only partial run: the lines to print, banner first. The store is opened read-only
 /// and never created; nothing is written. With no regime source and every entry refused, it
-/// shows only totals at today's charges; it is never evidence.
+/// shows only totals at today's charges; it is never evidence. The lines come from `report`
+/// (slice 15b0d): `PARTIAL_BANNER`, then `regimes not wired: no entries` (the regime source is
+/// `UnknownRegimes`), then the basis line with capital `paper_starting_cash_inr` and product
+/// `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer.
 ///
 /// # Errors
 /// A [`BacktestCmdError`] naming the flag, symbol or file to fix.
