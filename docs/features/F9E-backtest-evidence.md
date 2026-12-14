@@ -44,4 +44,7 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 - CR-297-6: defer: next slice (nit; team.md nit_policy = defer)
 - SEC-273-2: defer: slice 17a part 2 (cost_basis_scan_trips_on_planted_field_assignment)
 - CR-280-2: defer: slice 14b (reviewer suggested)
+- RISK-351-1: `fold_row` sees fill dates only; the OOS run starts signals only from bars inside the window (warm-up bars feed indicators, never a signal): defer: slice 15a (walk_forward_oos_fold_never_counts_a_signal_from_an_in_sample_bar)
+- RISK-351-3: a trade still open at the window's end refuses the whole fold; the runner closes open positions at the last OOS bar with full charges, never filtering or clipping trades: defer: slice 15a (walk_forward_closes_open_positions_at_oos_window_end)
+- TS-351-1: `crates/cli/tests/backtest_walk.rs` (AC-89, SEC-T13) restored from `test/F9E-evidence-s15a-acceptance`: defer: slice 15a (backtest_walk.rs, every test in it passing unedited)
 - 64-lowercase-hex rule written twice (core/src/backtest_run.rs:214 `is_sha256`, store/src/backtest_runs.rs:62 `is_hash`): one pub fn in core used by store, with a test (defer: backlog, normal, tech lead 2026-12-10).
