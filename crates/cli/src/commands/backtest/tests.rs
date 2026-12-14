@@ -66,6 +66,18 @@ fn symbols_are_trimmed_uppercased_and_checked() {
 }
 
 #[test]
+fn symbol_count_is_capped() {
+    let list = |n: usize| (0..n).map(|i| format!("S{i}")).collect::<Vec<_>>().join(",");
+    assert_eq!(canonical_symbols(&list(MAX_SYMBOLS)).unwrap().len(), MAX_SYMBOLS);
+    let e = canonical_symbols(&list(MAX_SYMBOLS + 1)).unwrap_err();
+    assert!(
+        matches!(e, BacktestCmdError::Symbols("too many symbols")),
+        "{e:?}"
+    );
+    assert_eq!(e.to_string(), "--symbols: too many symbols");
+}
+
+#[test]
 fn data_errors_point_at_the_price_fetch_and_others_do_not() {
     let date = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
     for e in [

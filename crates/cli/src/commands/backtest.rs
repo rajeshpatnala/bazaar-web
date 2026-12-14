@@ -113,11 +113,17 @@ pub(crate) fn check_strategy(s: &str) -> Result<&str, BacktestCmdError> {
     Ok(s)
 }
 
+/// Most symbols one `--symbols` list may hold (each one is a separate store read and run).
+pub(crate) const MAX_SYMBOLS: usize = 100;
+
 /// `--symbols` split on commas, each item trimmed of spaces and upper-cased, then held to the
-/// request's allow-list ([`symbol_allowed`]); no empty item, no repeat.
+/// request's allow-list ([`symbol_allowed`]); no empty item, no repeat, at most [`MAX_SYMBOLS`].
 pub(crate) fn canonical_symbols(raw: &str) -> Result<Vec<String>, BacktestCmdError> {
     let mut out: Vec<String> = Vec::new();
     for item in raw.split(',') {
+        if out.len() == MAX_SYMBOLS {
+            return Err(BacktestCmdError::Symbols("too many symbols"));
+        }
         let s = item.trim_matches(' ').to_ascii_uppercase();
         if !symbol_allowed(&s) {
             return Err(BacktestCmdError::Symbols(
