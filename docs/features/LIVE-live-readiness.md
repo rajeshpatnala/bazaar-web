@@ -103,9 +103,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - RISK-307-2 (slice 7 part): the callback answer and the UI read `status()` after `complete`, never `Ok` alone: defer: slice 7 (callback_reply_after_cutoff_says_login_required). Accepted by the owner (Q237).
 - `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`. Closed in slice 10b.
 - Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run. Closed in slice 10b1 for the rule and the config fields; no real entry is listed.
-- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
+- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`. The overlap check is closed in slice 10b2a; the replace follows in slice 10b2b.
 
 ## History
+- 2026-12-15: slice 10b2a (AC-508): a resume re-fetches the last stored bar; if open/high/low/close differ, that symbol and interval is refused with `CandleFetchError::BasisMismatch` (date and both closes), nothing is written, other series go on; a failed overlap fetch is never a match; an empty series skips the check. The whole-series replace is 10b2b (AC-516), so a refused series cannot be repaired until then (fails closed).
 - 2026-12-15: slice 10b (AC-504, AC-124, AC-507): the candle fetch stores a bar only once its close plus `kite.bar_settle_secs` (new, unverified until O13: intraday 60, daily 10800) has passed; intraday rows of an F&O stock inside the closing auction are skipped and counted (`skipped_auction`, a repeated stamp refuses the chunk); both ends of a range must lie in covered calendar years; `default_from` gives the default start from `[history]`. Closes `history_range_inside_calendar_years`.
 - 2026-12-11: slice 10b4 (AC-510, AC-512): no regular hours on a special-only day; server start on such a day.
 - 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
