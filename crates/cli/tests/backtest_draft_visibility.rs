@@ -56,13 +56,19 @@ fn walk_forward_draft_visibility_scan() {
             let body = &text[i..];
             let end = body.find('}').unwrap_or(body.len());
             assert!(
-                !body[..end].lines().skip(1).any(|l| l.trim_start().starts_with("pub ")),
+                !body[..end]
+                    .lines()
+                    .skip(1)
+                    .any(|l| l.trim_start().starts_with("pub ")),
                 "{}: draft has a public field",
                 p.display()
             );
         }
     }
-    assert_eq!(declared, 1, "WalkForwardDraft must be declared exactly once");
+    assert_eq!(
+        declared, 1,
+        "WalkForwardDraft must be declared exactly once"
+    );
 }
 
 #[test]
@@ -84,7 +90,11 @@ fn params_helpers_are_pub_super_only() {
         );
     }
     for (p, t) in &files {
-        for l in t.lines().map(str::trim).filter(|l| l.starts_with("pub") && l.contains("use ")) {
+        for l in t
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("pub") && l.contains("use "))
+        {
             assert!(
                 !l.contains("canonical_sets") && !l.contains("params::canonical"),
                 "{}: params helper re-exported: {l}",

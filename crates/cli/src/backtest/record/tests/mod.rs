@@ -10,8 +10,8 @@ use chrono_tz::Asia::Kolkata;
 
 use bazaar_backtest::{Leg, Trade};
 use bazaar_core::backtest_run::FoldRow;
-use bazaar_core::segment::Segment;
 use bazaar_core::candle::Candle;
+use bazaar_core::segment::Segment;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
@@ -116,5 +116,8 @@ fn fold_row_plain_fold_figures_are_unchanged() {
     let none = fold_row(3, &bars, &[]).unwrap();
     assert_eq!((none.trades, none.net_before_charges), (0, Decimal::ZERO));
     let empty = fold_row(3, &[], &good);
-    assert!(matches!(&empty, Err(BacktestError::Invalid(m)) if m.contains("empty")), "{empty:?}");
+    assert!(
+        matches!(&empty, Err(BacktestError::Invalid(m)) if m.contains("empty")),
+        "{empty:?}"
+    );
 }
