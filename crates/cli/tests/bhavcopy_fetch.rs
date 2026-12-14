@@ -340,3 +340,137 @@ fn bhavcopy_cli_exit_codes_names_the_arguments_step_for_a_range_in_the_wrong_ord
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("arguments"), "step not named: {err}"); // assumed step label
 }
+
+// ---- security: paths, hosts, no overwrite (added after the security reviewer's list) -----------
+
+#[tokio::test]
+async fn bhavcopy_kept_path_no_traversal() {
+    // The kept path comes only from data_dir, the asked year and a name built from the date:
+    // never from the server's zip entry name or Content-Disposition. Nothing lands outside
+    // data_dir/bhavcopy/<yyyy>/, and a symlinked year folder is refused.
+    let d = day(2026, 3, 5);
+    for name in ["../evil.csv", "/tmp/evil.csv", "..\\evil.csv"] {
+        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        let (data, outside) = (root.path().join("data"), root.path().join("outside"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let body = zip(&[Member::stored(name, CSV.as_bytes())]);
+        Mock::given(method("GET"))
+            .and(path(format!("/{}", zip_name(d))))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Disposition", "attachment; filename=\"../../evil.zip\"")
+                    .set_body_bytes(body),
+            )
+            .mount(&server)
+            .await;
+        let _ = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+        assert!(tree(&outside).is_empty(), "{name}: wrote outside");
+        let files = tree(root.path());
+        assert!(files.iter().all(|f| f.starts_with("data/bhavcopy/2026/")), "{name}: {files:?}");
+    }
+    #[cfg(unix)]
+    {
+        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        let (data, outside) = (root.path().join("data"), root.path().join("outside"));
+        std::fs::create_dir_all(data.join("bhavcopy")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join("bhavcopy").join("2026")).unwrap();
+        serve(&server, d, 200, day_zip(d)).await;
+        let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+        assert!(tree(&outside).is_empty(), "wrote through the symlinked year folder");
+        let err = outcome.unwrap_err();
+        assert_eq!(err.step(), "keep"); // assumed label
+        assert!(err.to_string().contains("path"), "names the path rule: {err}"); // assumed wording
+    }
+}
+
+#[tokio::test]
+async fn bhavcopy_cli_host_allow_list() {
+    // Each case: a refusal that names the rule, 0 requests reach the mock, nothing is kept.
+    let d = day(2026, 3, 5);
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    serve(&server, d, 200, day_zip(d)).await;
+    let uri = server.uri(); // http://127.0.0.1:PORT
+    let file = "BhavCopy_NSE_CM_0_0_0_{yyyymmdd}_F_0000.csv.zip";
+    let cases = [
+        ("off-list host", "archive.example.test", uri.replace("http://", "https://"), "nse.allowed_hosts"),
+        ("plain http", "127.0.0.1", uri.clone(), "https"),
+        ("user info", "127.0.0.1", uri.replace("http://", "https://user:pw@"), "login"),
+    ];
+    for (label, host, base, rule) in cases {
+        let mut cfg = nse(&server);
+        cfg.allowed_hosts = vec![host.to_owned()];
+        cfg.bhavcopy_url_template = format!("{base}/{file}");
+        // The public client (https only, no port), as the real command builds it.
+        let strict = BhavcopyClient::new(&cfg).unwrap();
+        let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d).await.unwrap_err();
+        assert!(err.to_string().contains(rule), "{label}: {err}");
+        assert!(requests(&server).await.is_empty(), "{label}: a request went out");
+        assert!(tree(data.path()).is_empty(), "{label}");
+    }
+}
+
+#[tokio::test]
+async fn bhavcopy_cli_host_allow_list_redirect_off_the_list_is_not_followed() {
+    let d = day(2026, 3, 5);
+    let (server, other) = (MockServer::start().await, MockServer::start().await);
+    let data = tempfile::tempdir().unwrap();
+    serve(&other, d, 200, day_zip(d)).await;
+    let target = format!("{}/{}", other.uri(), zip_name(d));
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", target))
+        .mount(&server)
+        .await;
+    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
+        .await
+        .unwrap_err();
+    assert_eq!(err.step(), "download");
+    assert!(requests(&other).await.is_empty(), "the redirect target was contacted");
+    assert!(tree(data.path()).is_empty());
+}
+
+#[tokio::test]
+async fn bhavcopy_kept_file_is_atomic_failure_between_write_and_rename_leaves_no_real_name() {
+    // Make the rename fail: a directory already sits under the real name. The tmp file must be
+    // cleaned up, the directory untouched, and no file appears under the real name.
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let d = day(2026, 3, 5);
+    serve(&server, d, 200, day_zip(d)).await;
+    let real = kept_path(data.path(), d);
+    std::fs::create_dir_all(&real).unwrap();
+    let _ = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
+    assert!(real.is_dir());
+    assert!(tree(data.path()).is_empty(), "left: {:?}", tree(data.path()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_target() {
+    let d = day(2026, 3, 5);
+    // A pre-existing temp file is not overwritten (the command uses another temp name or stops).
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    serve(&server, d, 200, day_zip(d)).await;
+    let real = kept_path(data.path(), d);
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    let tmp = real.with_extension("zip.tmp");
+    std::fs::write(&tmp, b"someone else's temp file").unwrap();
+    let _ = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
+    assert_eq!(std::fs::read(&tmp).unwrap(), b"someone else's temp file");
+    if real.exists() {
+        assert_eq!(std::fs::read(&real).unwrap(), day_zip(d)); // whole file or none
+    }
+
+    // A symlink at the target: the file it points at is never written through or replaced.
+    let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let data = root.path().join("data");
+    serve(&server, d, 200, day_zip(d)).await;
+    let precious = root.path().join("precious.txt");
+    std::fs::write(&precious, b"precious").unwrap();
+    let real = kept_path(&data, d);
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&precious, &real).unwrap();
+    let _ = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+    assert_eq!(std::fs::read(&precious).unwrap(), b"precious");
+    assert!(std::fs::symlink_metadata(&real).unwrap().file_type().is_symlink(), "target replaced");
+}
