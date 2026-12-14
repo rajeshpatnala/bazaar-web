@@ -210,13 +210,23 @@ impl Walked {
     }
 }
 
-/// One out-of-sample run's row: its window's dates and the sums over its trades, each of which
-/// must open and close inside the window (AC-93), so no other window's P&L joins the fold.
+/// One out-of-sample run's row: its window's dates and the sums over its trades, each of whose
+/// entry and exit fills must be dated inside the window (AC-93), so no other window's P&L joins
+/// the fold. The bars must be in strictly ascending date order. Where a fill's signal came from
+/// is not visible here: the 15a runner starts signals only inside the window (RISK-351-1).
 #[cfg_attr(not(test), expect(dead_code, reason = "15a's walk-forward calls it"))]
 fn fold_row(index: u32, bars: &[Candle], trades: &[Trade]) -> Result<FoldRow, BacktestError> {
     let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
         return Err(BacktestError::Invalid("empty out-of-sample window".into()));
     };
+    if bars
+        .windows(2)
+        .any(|w| matches!(w, [a, b] if trade_date(a) >= trade_date(b)))
+    {
+        return Err(BacktestError::Invalid(
+            "out-of-sample bars out of order".into(),
+        ));
+    }
     let window = trade_date(first)..=trade_date(last);
     let overflow = || BacktestError::Overflow("fold totals");
     let (mut before, mut after) = (Decimal::ZERO, Decimal::ZERO);

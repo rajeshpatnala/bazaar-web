@@ -24,6 +24,8 @@ fn bar(day: u32) -> Candle {
     Candle::new(at, Interval::Day, [p; 4], 1, true).unwrap()
 }
 
+/// For `fold_row` only, which sums gross and net as given: net 2 is not gross 10 minus the
+/// (empty) charges, so this trade would fail any check of that rule (QR-351-2).
 fn trade(entry_day: u32, exit_day: u32) -> Trade {
     let price = Price::snap_to_tick(Decimal::ONE_HUNDRED, Decimal::ONE).unwrap();
     let fill = |side, kind, day| Fill {
@@ -95,6 +97,23 @@ fn fold_row_one_bad_trade_among_valid_ones_refuses_the_whole_fold() {
         let got = fold_row(1, &bars, set);
         assert!(
             matches!(&got, Err(BacktestError::Invalid(m)) if m.contains("out-of-sample window")),
+            "{got:?}"
+        );
+    }
+}
+
+/// QR-351-1: the window is first..=last bar, so bars out of date order (or a repeated date)
+/// are refused, never read as an empty or wrong window.
+#[test]
+fn fold_row_refuses_unordered_bars() {
+    for bars in [
+        vec![bar(8), bar(7), bar(6)],
+        vec![bar(6), bar(8), bar(7)],
+        vec![bar(6), bar(6)],
+    ] {
+        let got = fold_row(0, &bars, &[]);
+        assert!(
+            matches!(&got, Err(BacktestError::Invalid(m)) if m == "out-of-sample bars out of order"),
             "{got:?}"
         );
     }
