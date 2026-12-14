@@ -1,6 +1,7 @@
 //! `bazaar-cli` binary: parses the arguments and runs the offline subcommands.
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a CLI: stdout/stderr are its interface
 
+use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
@@ -14,7 +15,7 @@ use bazaar_core::clock::SystemClock;
 use bazaar_data::instruments::ParseLimits;
 use bazaar_data::secrets::{HiddenInput, SecretName, SetSecretError, set_secret};
 use bazaar_store::AnchorFault;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -26,7 +27,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         // clap repeats an unexpected argument back: never echo what was typed to `backtest`.
-        Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "backtest") => {
+        Err(e) if e.use_stderr() && typed_backtest(&std::env::args_os().collect::<Vec<_>>()) => {
             eprintln!("{}", backtest_args_text(&e));
             return ExitCode::FAILURE;
         }
@@ -133,6 +134,19 @@ fn print_backtest(result: Result<Vec<String>, BacktestCmdError>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether clap reads `backtest` as the subcommand: the arguments parsed again with errors
+/// ignored, so `import-instruments backtest` does not count. If even that parse fails, any
+/// `backtest` argument counts (fail closed: the fixed usage line, never the typed text).
+fn typed_backtest(args: &[OsString]) -> bool {
+    Cli::command()
+        .ignore_errors(true)
+        .try_get_matches_from(args)
+        .map_or_else(
+            |_| args.iter().any(|a| a == "backtest"),
+            |m| m.subcommand_name() == Some("backtest"),
+        )
 }
 
 const BAD_BACKTEST_ARGS: &str = "not run: unknown or repeated flag. Usage: backtest --strategy \
@@ -320,6 +334,28 @@ mod tests {
         for extra in ["ZZMARK", "--universe=ZZMARK", "--ZZMARK"] {
             let bad = text(&["bazaar-cli", "backtest", extra, "--strategy", "s"]);
             assert_eq!(bad, BAD_BACKTEST_ARGS, "{extra}");
+        }
+    }
+
+    #[test]
+    fn backtest_guard_matches_the_parsed_subcommand_not_any_argument() {
+        let is_backtest = |args: &[&str]| typed_backtest(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        for args in [
+            &["bazaar-cli", "backtest", "ZZMARK", "--strategy", "s"][..],
+            &["bazaar-cli", "backtest", "--universe=ZZMARK"],
+            &["bazaar-cli", "backtest", "--ZZMARK"],
+            &["bazaar-cli", "backtest", "--strategy"],
+            &["bazaar-cli", "--data-dir", "d", "backtest", "--strategy", "s"],
+        ] {
+            assert!(is_backtest(args), "{args:?}");
+        }
+        for args in [
+            &["bazaar-cli", "import-instruments", "backtest"][..],
+            &["bazaar-cli", "import-instruments", "--file", "backtest", "--x"],
+            &["bazaar-cli", "--data-dir", "backtest", "check-connections", "--x"],
+            &["bazaar-cli", "history-checkpoint", "backtest"],
+        ] {
+            assert!(!is_backtest(args), "{args:?}");
         }
     }
 
