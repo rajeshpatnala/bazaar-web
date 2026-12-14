@@ -29,7 +29,7 @@ use chrono::NaiveDate;
 
 use super::{
     BacktestArgs, BacktestCmdError, ENTRY_LET_THROUGH, PARTIAL_BANNER, RefuseAllEntries, Totals,
-    build_strategy, partial_run, report,
+    UnknownRegimes, build_strategy, partial_run, report,
 };
 use crate::backtest::{AssembleError, AssembleRequest, assemble};
 use crate::commands::DB_FILE;
@@ -401,4 +401,31 @@ async fn partial_run_refuses_entries_and_is_not_stored() {
         assert!(line.starts_with(prefix), "{line:?} is not {prefix:?}");
     }
     assert_eq!(lines[7], "verdict: not assessed");
+}
+
+#[tokio::test]
+async fn partial_run_with_unknown_regimes_says_not_wired_and_evaluates_no_entry() {
+    let s = seed(&["ABC"]).await;
+    let before = contents(&s.db).await;
+    let mut policy = Recording(RefuseAllEntries, Vec::new());
+    let args = BacktestArgs {
+        strategy: "donchian_breakout",
+        from: &s.from,
+        to: &s.to,
+        symbols: "abc",
+    };
+    let clock = FakeClock::at(s.last);
+    let (cfg, dir) = (repo("config"), s.dir.path());
+    let lines = partial_run(&cfg, dir, args, &clock, &UnknownRegimes, &mut policy)
+        .await
+        .unwrap();
+    assert!(
+        policy.1.is_empty(),
+        "an entry was evaluated: {:?}",
+        policy.1
+    );
+    assert_eq!(lines[0], PARTIAL_BANNER);
+    assert_eq!(lines[1], "regimes not wired: no entries", "{lines:#?}");
+    assert!(lines[4].starts_with("ABC: trades 0, "), "{lines:#?}");
+    assert_eq!(contents(&s.db).await, before, "a stored row changed");
 }
