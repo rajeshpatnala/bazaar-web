@@ -288,12 +288,16 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
         run.adjusted,
     );
     let stored = store.read_candles(&range).await?;
-    // Newest stored bar on or before the request's end: a later one is not part of this run.
+    // Newest stored bar on or before the request's end; with none (a backfill before every
+    // stored bar) the oldest stored bar, so new bars never sit next to an old basis.
     let inside = stored
         .iter()
         .filter(|c| c.close_time().date_naive() <= request.to);
-    if let Some(last) = inside.max_by_key(|c| c.close_time()) {
-        run.overlap(last).await?;
+    let check = inside
+        .max_by_key(|c| c.close_time())
+        .or_else(|| stored.iter().min_by_key(|c| c.close_time()));
+    if let Some(bar) = check {
+        run.overlap(bar).await?;
     }
     let mut have: BTreeSet<_> = stored.iter().map(Candle::close_time).collect();
 

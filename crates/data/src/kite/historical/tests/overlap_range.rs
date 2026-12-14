@@ -6,8 +6,12 @@ use super::*;
 
 /// Stored 3 to 5 Aug whose closes differ from what Kite says now (101.05).
 async fn old_basis_rig() -> Rig {
+    old_basis_rig_for(day(8, 3), day(8, 5)).await
+}
+
+async fn old_basis_rig_for(from: NaiveDate, to: NaiveDate) -> Rig {
     let rig = rig().await;
-    rig.fetch(&daily(day(8, 3), day(8, 5))).await.unwrap();
+    rig.fetch(&daily(from, to)).await.unwrap();
     {
         let mut rows = rig.store.rows.lock().unwrap();
         for c in rows.values_mut() {
@@ -44,6 +48,19 @@ async fn resume_with_a_range_after_the_stored_bars_checks_the_last_stored_bar() 
         other => panic!("expected BasisMismatch for 5 Aug, got {other:?}"),
     }
     assert_eq!(rig.store.write_count(), writes, "nothing written");
+}
+
+#[tokio::test]
+async fn backfill_before_stored_bars_checks_the_oldest_stored_bar() {
+    // Stored 5 to 7 Aug (old basis); a backfill of 3 to 4 Aug must not sit next to them.
+    let rig = old_basis_rig_for(day(8, 5), day(8, 7)).await;
+    let (before, writes) = (rig.store.candles(), rig.store.write_count());
+    match rig.fetch(&daily(day(8, 3), day(8, 4))).await {
+        Err(CandleFetchError::BasisMismatch { date, .. }) => assert_eq!(date, day(8, 5)),
+        other => panic!("expected BasisMismatch for 5 Aug, got {other:?}"),
+    }
+    assert_eq!(rig.store.write_count(), writes, "nothing written");
+    assert_eq!(rig.store.candles(), before);
 }
 
 #[tokio::test]
