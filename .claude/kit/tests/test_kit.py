@@ -2643,6 +2643,18 @@ class BacklogTests(Base):
         rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "soon")
         self.assertNotEqual(rc, 0)
 
+    def test_agents_group_accepts_backlog_list_and_set_only(self):
+        dec = "defer: backlog (minor, 2026-01-01; team.md minor_policy = backlog)"
+        self.r.write(".agents/reviews/agents/x/code-review.md", "# agents - review\n\nVerdict: APPROVE\n\n" + FINDINGS_HEAD
+                     + "| " + " | ".join(row("CR-9-1", "minor", dec=dec)) + " |\n")
+        rc, out = self.r.kit("backlog", "agents")
+        self.assertIn("CR-9-1", out)
+        rc, out = self.r.kit("backlog", "agents", "--set", "CR-9-1", "low")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.r.kit("backlog", "agents")[1], r"CR-9-1\s+low")
+        rc, out = self.r.kit("backlog", "nonsense", "--set", "CR-9-1", "low")
+        self.assertNotEqual(rc, 0)
+
     def test_last_slice_needs_the_backlog_closed(self):
         self.r.write(".agents/plans/F1.md", PLAN_AC)
         self.write_backlog(since=str(__import__("datetime").date.today()))
