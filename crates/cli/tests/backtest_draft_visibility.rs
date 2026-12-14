@@ -59,8 +59,21 @@ fn walk_forward_draft_visibility_scan() {
                 !body[..end]
                     .lines()
                     .skip(1)
-                    .any(|l| l.trim_start().starts_with("pub ")),
-                "{}: draft has a public field",
+                    .any(|l| l.trim_start().starts_with("pub")),
+                "{}: draft has a pub or pub(..) field (CR-351-2, RISK-351-2)",
+                p.display()
+            );
+        }
+        // RISK-351-2: no method on the draft hands out its input, by type or by value.
+        for (i, _) in text.match_indices("impl WalkForwardDraft") {
+            let body = &text[i..];
+            let body = &body[..body.find("\n}").unwrap_or(body.len())];
+            let leaks = body.lines().map(str::trim).find(|l| {
+                l.contains("BacktestRunInput") || ["self.input", "self.input.clone()"].contains(l)
+            });
+            assert!(
+                leaks.is_none(),
+                "{}: draft method yields its input: {leaks:?}",
                 p.display()
             );
         }
