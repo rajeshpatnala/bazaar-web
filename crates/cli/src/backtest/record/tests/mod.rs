@@ -79,3 +79,41 @@ fn fold_row_refuses_trade_outside_oos_window() {
     };
     assert_eq!(row, want);
 }
+
+/// AC-93: one bad trade among valid ones refuses the whole fold, wherever it sits in the list.
+#[test]
+fn fold_row_one_bad_trade_among_valid_ones_refuses_the_whole_fold() {
+    let bars = [bar(6), bar(7), bar(8)];
+    let bad = trade(5, 7);
+    let sets = [
+        vec![bad.clone(), trade(6, 7), trade(7, 8)],
+        vec![trade(6, 7), bad.clone(), trade(7, 8)],
+        vec![trade(6, 7), trade(7, 8), bad.clone()],
+    ];
+    for set in &sets {
+        let got = fold_row(1, &bars, set);
+        assert!(
+            matches!(&got, Err(BacktestError::Invalid(m)) if m.contains("out-of-sample window")),
+            "{got:?}"
+        );
+    }
+}
+
+/// AC-93: a plain in-window fold keeps its exact figures, and a refused call leaves the next
+/// call on the same inputs unchanged.
+#[test]
+fn fold_row_plain_fold_figures_are_unchanged() {
+    let bars = [bar(6), bar(7), bar(8)];
+    let good = [trade(6, 7), trade(7, 8)];
+    let first = fold_row(0, &bars, &good).unwrap();
+    assert!(fold_row(0, &bars, &[trade(6, 7), trade(5, 7)]).is_err());
+    let second = fold_row(0, &bars, &good).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.trades, 2);
+    assert_eq!(first.net_before_charges, Decimal::from(20));
+    assert_eq!(first.net_after_charges, Decimal::from(4));
+    let none = fold_row(3, &bars, &[]).unwrap();
+    assert_eq!((none.trades, none.net_before_charges), (0, Decimal::ZERO));
+    let empty = fold_row(3, &[], &good);
+    assert!(matches!(&empty, Err(BacktestError::Invalid(m)) if m.contains("empty")), "{empty:?}");
+}

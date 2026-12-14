@@ -1,0 +1,95 @@
+//! F9E slice 15a6: the walk-forward draft type and the params helpers stay inside
+//! `cli::backtest` (AC-90, security review): `pub(super)` or private, never re-exported.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            sources(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+fn src() -> Vec<(PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    files
+        .into_iter()
+        .map(|p| {
+            let t = fs::read_to_string(&p).unwrap();
+            (p, t)
+        })
+        .collect()
+}
+
+#[test]
+fn walk_forward_draft_visibility_scan() {
+    let files = src();
+    let mut declared = 0;
+    for (p, text) in &files {
+        for line in text.lines().map(str::trim) {
+            if line.contains("struct WalkForwardDraft") {
+                declared += 1;
+                assert!(
+                    line.starts_with("pub(super) struct") || line.starts_with("struct"),
+                    "{}: WalkForwardDraft must be pub(super) or private: {line}",
+                    p.display()
+                );
+            }
+            if line.starts_with("pub use") || line.starts_with("pub(crate) use") {
+                assert!(
+                    !line.contains("WalkForwardDraft"),
+                    "{}: draft must not be re-exported: {line}",
+                    p.display()
+                );
+            }
+        }
+        if let Some(i) = text.find("struct WalkForwardDraft") {
+            let body = &text[i..];
+            let end = body.find('}').unwrap_or(body.len());
+            assert!(
+                !body[..end].lines().skip(1).any(|l| l.trim_start().starts_with("pub ")),
+                "{}: draft has a public field",
+                p.display()
+            );
+        }
+    }
+    assert_eq!(declared, 1, "WalkForwardDraft must be declared exactly once");
+}
+
+#[test]
+fn params_helpers_are_pub_super_only() {
+    let files = src();
+    let (_, text) = files
+        .iter()
+        .find(|(p, _)| p.ends_with("backtest/params.rs"))
+        .expect("params.rs");
+    for name in ["canonical", "canonical_sets"] {
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|l| l.contains(&format!("fn {name}(")))
+            .unwrap_or_else(|| panic!("{name} not found"));
+        assert!(
+            line.starts_with("pub(super) fn") || line.starts_with("fn"),
+            "{name} must be pub(super) or private: {line}"
+        );
+    }
+    for (p, t) in &files {
+        for l in t.lines().map(str::trim).filter(|l| l.starts_with("pub") && l.contains("use ")) {
+            assert!(
+                !l.contains("canonical_sets") && !l.contains("params::canonical"),
+                "{}: params helper re-exported: {l}",
+                p.display()
+            );
+        }
+    }
+}
