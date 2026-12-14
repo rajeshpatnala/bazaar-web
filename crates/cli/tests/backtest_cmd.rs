@@ -3,7 +3,13 @@
 //! are slice 15b0a's and tested there. Temp dirs, fixture candles and the real binary only;
 //! nothing reads `data/`. AC-40 and AC-63 (stores of 14b/14d) only supply `MAX_LABEL_LEN`, the
 //! `--strategy` cap (AC-99).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::format_push_string,
+    clippy::assert_is_empty
+)]
 
 mod backtest_support;
 
@@ -102,10 +108,10 @@ async fn counts(data: &Path) -> BTreeMap<String, i64> {
         let c: i64 = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) AS c FROM \"{n}\""
         )))
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            .get("c");
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("c");
         out.insert(n, c);
     }
     pool.close().await;
@@ -146,7 +152,10 @@ async fn backtest_cmd_partial_run_prints_and_writes_nothing() {
         FROM,
         TO,
     ] {
-        assert!(low.contains(&want.to_lowercase()), "missing {want:?} in:\n{out}");
+        assert!(
+            low.contains(&want.to_lowercase()),
+            "missing {want:?} in:\n{out}"
+        );
     }
     assert!(out.contains(DISCLAIMER), "disclaimer missing");
     assert_eq!(counts(tmp.path()).await, before, "a table changed");
@@ -177,7 +186,15 @@ async fn backtest_cmd_partial_refuses_bad_args() {
         ),
         (
             "missing --symbols",
-            vec!["backtest", "--strategy", STRATEGY, "--from", FROM, "--to", TO],
+            vec![
+                "backtest",
+                "--strategy",
+                STRATEGY,
+                "--from",
+                FROM,
+                "--to",
+                TO,
+            ],
             "--symbols",
         ),
     ];
@@ -185,7 +202,10 @@ async fn backtest_cmd_partial_refuses_bad_args() {
         let o = cli(tmp.path(), &a);
         let (out, err) = text(&o);
         assert!(!o.status.success(), "{name}: exit was 0");
-        assert!(err.contains(names), "{name}: stderr should name {names}: {err}");
+        assert!(
+            err.contains(names),
+            "{name}: stderr should name {names}: {err}"
+        );
         assert!(!out.contains(BANNER), "{name}: printed a run: {out}");
         assert_eq!(counts(tmp.path()).await, before, "{name}: a table changed");
     }
@@ -349,7 +369,10 @@ fn backtest_cmd_opens_the_store_read_only() {
         "open_read_only_or_create",
         "open_store(",
     ] {
-        assert!(!code.contains(other), "backtest.rs also opens the store with {other}");
+        assert!(
+            !code.contains(other),
+            "backtest.rs also opens the store with {other}"
+        );
     }
 }
 
@@ -389,9 +412,19 @@ async fn backtest_cmd_partial_uses_paper_cash_and_delivery() {
         .lines()
         .filter(|l| l.to_lowercase().contains("capital"))
         .collect();
-    assert_eq!(basis.len(), 1, "exactly one basis line names the capital:\n{out}");
+    assert_eq!(
+        basis.len(),
+        1,
+        "exactly one basis line names the capital:\n{out}"
+    );
     let line = basis[0].to_lowercase();
-    assert!(line.contains(&cash), "capital {cash} not on the basis line: {line}");
-    assert!(line.contains("delivery"), "product not on the basis line: {line}");
+    assert!(
+        line.contains(&cash),
+        "capital {cash} not on the basis line: {line}"
+    );
+    assert!(
+        line.contains("delivery"),
+        "product not on the basis line: {line}"
+    );
     assert!(!line.contains("intraday"), "wrong product: {line}");
 }

@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use bazaar_cli::commands::{
-    AdoptOutcome, AnchorReport, CommandError, audit_anchor_adopt, audit_anchor_status,
-    check_connections, import_instruments,
+    AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CommandError, audit_anchor_adopt,
+    audit_anchor_status, backtest, check_connections, import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
@@ -23,6 +23,11 @@ async fn main() -> ExitCode {
         // clap repeats a bad argument back, and here it may be the secret itself.
         Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "set-secret") => {
             eprintln!("{BAD_SECRET_ARGS}");
+            return ExitCode::FAILURE;
+        }
+        // clap repeats an unexpected argument back: never echo what was typed to `backtest`.
+        Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "backtest") => {
+            eprintln!("{}", backtest_args_text(&e));
             return ExitCode::FAILURE;
         }
         Err(e) => e.exit(),
@@ -97,6 +102,49 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Some(Command::Backtest {
+            strategy,
+            from,
+            to,
+            symbols,
+        }) => {
+            let args = BacktestArgs {
+                strategy: &strategy,
+                from: &from,
+                to: &to,
+                symbols: &symbols,
+            };
+            print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
+        }
+    }
+}
+
+/// The partial run's lines on stdout, or why it did not run on stderr.
+fn print_backtest(result: Result<Vec<String>, BacktestCmdError>) -> ExitCode {
+    match result {
+        Ok(lines) => {
+            for line in &lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("not run: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+const BAD_BACKTEST_ARGS: &str = "not run: unknown or repeated flag. Usage: backtest --strategy \
+     <id> --from <YYYY-MM-DD> --to <YYYY-MM-DD> --symbols <A,B>";
+
+/// A missing flag is named by clap from our own flag names; any other parse error may hold
+/// typed text, so it gets the fixed usage line instead.
+fn backtest_args_text(e: &clap::Error) -> String {
+    if e.kind() == clap::error::ErrorKind::MissingRequiredArgument {
+        e.render().to_string()
+    } else {
+        BAD_BACKTEST_ARGS.to_owned()
     }
 }
 
@@ -251,6 +299,29 @@ mod tests {
     use bazaar_store::AdoptReport;
 
     use super::*;
+
+    #[test]
+    fn backtest_parse_errors_never_echo_typed_text() {
+        let text = |args: &[&str]| {
+            Cli::try_parse_from(args).map_or_else(|e| backtest_args_text(&e), |_| String::new())
+        };
+        let missing = text(&[
+            "bazaar-cli",
+            "backtest",
+            "--strategy",
+            "ZZMARK",
+            "--from",
+            "a",
+        ]);
+        assert!(
+            missing.contains("--symbols") && !missing.contains("ZZMARK"),
+            "{missing}"
+        );
+        for extra in ["ZZMARK", "--universe=ZZMARK", "--ZZMARK"] {
+            let bad = text(&["bazaar-cli", "backtest", extra, "--strategy", "s"]);
+            assert_eq!(bad, BAD_BACKTEST_ARGS, "{extra}");
+        }
+    }
 
     #[test]
     fn every_checkpoint_fault_has_plain_words() {
