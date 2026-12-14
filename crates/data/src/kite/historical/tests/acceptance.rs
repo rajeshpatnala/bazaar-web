@@ -51,6 +51,7 @@ const ACCESS: &str = "ACCESSsentinel0042";
 
 // ---------------------------------------------------------------- calendar, clock
 
+mod overlap_range;
 mod slice10b;
 mod slice10b2;
 mod slice10b_more;
