@@ -79,8 +79,8 @@ pub enum CandleFetchError {
     /// re-adjusted its history). Nothing was written; the series stays refused
     /// until it is replaced as a whole (a later slice).
     #[error(
-        "overlap check refused: bar of {date} was stored with close {stored_close} but Kite now \
-         says {fetched_close}; the price basis changed"
+        "overlap check refused: bar of {date} differs from Kite's now in its open, high, low or \
+         close (stored close {stored_close}, Kite close {fetched_close}); the price basis changed"
     )]
     BasisMismatch {
         date: NaiveDate,
@@ -206,7 +206,18 @@ impl Run<'_> {
     /// bars would sit on another price basis. One fetch; nothing is written or replaced.
     async fn overlap(&self, stored: &Candle) -> Result<(), CandleFetchError> {
         let date = stored.close_time().date_naive();
-        let fetched = self.chunk(date, date, true).await?;
+        // The stored bar may lie before the request's range: expect exactly that one day.
+        let one_day = CandleRequest {
+            from: date,
+            to: date,
+            ..self.request.clone()
+        };
+        let day = Run {
+            request: &one_day,
+            slots: slots(self.calendar, &one_day, date)?,
+            ..*self
+        };
+        let fetched = day.chunk(date, date, true).await?;
         let fresh = fetched
             .bars
             .iter()
@@ -271,12 +282,13 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
     let range = CandleRange::new(
         &request.symbol,
         request.interval,
-        midnight(request.from)?,
+        // Read the whole stored series: the overlap bar may lie before `request.from`.
+        midnight(NaiveDate::default())?,
         run.now,
         run.adjusted,
     );
     let stored = store.read_candles(&range).await?;
-    // Only bars inside the requested range: a later stored bar is not part of this run.
+    // Newest stored bar on or before the request's end: a later one is not part of this run.
     let inside = stored
         .iter()
         .filter(|c| c.close_time().date_naive() <= request.to);
