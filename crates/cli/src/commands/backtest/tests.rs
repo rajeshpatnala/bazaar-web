@@ -183,7 +183,7 @@ fn report_refuses_totals_that_would_overflow() {
     };
     let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
     let runs = [("ABC", run.clone()), ("XYZ", run.clone())];
-    let err = report("x", (day, day), Decimal::ONE, false, &runs).unwrap_err();
+    let err = report("x", (day, day), Decimal::ONE, "r", &runs).unwrap_err();
     assert!(
         matches!(
             err,
@@ -200,7 +200,7 @@ fn report_refuses_totals_that_would_overflow() {
         signal_date: day,
         fill_date: day,
     }];
-    let err = report("x", (day, day), Decimal::ONE, false, &[("ABC", unfilled)]).unwrap_err();
+    let err = report("x", (day, day), Decimal::ONE, "r", &[("ABC", unfilled)]).unwrap_err();
     assert!(
         matches!(&err, BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Invalid(r)))
             if r == ENTRY_LET_THROUGH),

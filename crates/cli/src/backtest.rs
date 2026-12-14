@@ -118,6 +118,23 @@ impl Assembly {
         self.symbols.get(symbol).and_then(|s| s.widened_from)
     }
 
+    /// Daily bars of another series (the market index) over the assembled range, held to the
+    /// run's own bar rules (adjusted, every trading day, in range), with the same errors.
+    pub(crate) async fn read_series<C: CandleSource>(
+        &self,
+        symbol: &str,
+        source: &C,
+    ) -> Result<Vec<Candle>, AssembleError> {
+        let req = AssembleRequest {
+            exchange: Exchange::Nse,
+            universe: Vec::new(),
+            interval: Interval::Day,
+            from: self.from,
+            to: self.to,
+        };
+        read_bars(&req, symbol, &self.calendar, source).await
+    }
+
     /// One plain engine run of `symbol` over the assembled range: its bars and dated history,
     /// `risk.toml` limits and today's charge rates for every date. This is the plain, ungated run:
     /// its output is always recorded as `NotAssessed`, never as evidence (that is `walk_forward_gated`).

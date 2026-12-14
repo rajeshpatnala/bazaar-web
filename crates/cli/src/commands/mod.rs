@@ -15,7 +15,7 @@ use bazaar_core::instrument::RejectReason;
 use thiserror::Error;
 
 pub use audit_anchor::{AdoptOutcome, AnchorReport, audit_anchor_adopt, audit_anchor_status};
-pub use backtest::{BacktestArgs, BacktestCmdError, backtest};
+pub use backtest::{BacktestArgs, BacktestCmdError, CliRegimes, RegimesError, backtest};
 pub(crate) use check_connections::instruments_state;
 pub use check_connections::{CheckReport, check_connections};
 pub use import_instruments::{ImportSummary, import_instruments};
