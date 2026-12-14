@@ -89,7 +89,10 @@ async fn resume_with_an_identical_last_bar_goes_on() {
     let rig = seeded_with(same).await;
     let report = rig.fetch(&daily(day(8, 3), day(8, 14))).await.unwrap();
     assert_eq!(report.gaps, Vec::new());
-    assert_eq!(rig.store.closes(), daily_closes(SHORT, day(8, 3), day(8, 14)));
+    assert_eq!(
+        rig.store.closes(),
+        daily_closes(SHORT, day(8, 3), day(8, 14))
+    );
 }
 
 #[tokio::test]
@@ -197,9 +200,175 @@ async fn resume_mismatch_does_exactly_one_overlap_fetch_and_repeats_the_refusal(
     let rig = seeded_with(old_basis).await;
     let sent = rig.requests().await.len();
     let first = mismatch(rig.fetch(&daily(day(8, 3), day(8, 14))).await);
-    assert_eq!(rig.requests().await.len(), sent + 1, "one overlap fetch, no chunk fetches");
+    assert_eq!(
+        rig.requests().await.len(),
+        sent + 1,
+        "one overlap fetch, no chunk fetches"
+    );
     let second = mismatch(rig.fetch(&daily(day(8, 3), day(8, 14))).await);
     assert_eq!(first, second);
     assert_eq!(rig.requests().await.len(), sent + 2);
 }
 
+// ---------------------------------------------------------------- closing the gaps (AC-508)
+
+fn not_a_match_or_mismatch(result: &Result<CandleReport, CandleFetchError>) -> bool {
+    matches!(result, Err(e) if !matches!(e, CandleFetchError::BasisMismatch { .. }))
+}
+
+/// A failed overlap fetch of every kind (timeout, empty reply; the 500 is in the test above)
+/// writes nothing, is never a match and never a BasisMismatch (nothing was compared).
+#[tokio::test]
+async fn resume_overlap_fetch_timeout_or_empty_reply_fails_closed() {
+    for kind in ["timeout", "empty reply"] {
+        let mut rig = seeded_with(old_basis).await;
+        let before = all_fields(&rig);
+        let writes = rig.store.write_count();
+        let reply = if kind == "timeout" {
+            rig.config.request_timeout_secs = 1;
+            candles_reply(Vec::new()).set_delay(Duration::from_secs(20))
+        } else {
+            candles_reply(Vec::new())
+        };
+        rig.fault(0, Fault::Reply(reply));
+        let result = rig.fetch(&daily(day(8, 3), day(8, 14))).await;
+        assert!(not_a_match_or_mismatch(&result), "{kind}: {result:?}");
+        if kind == "timeout" {
+            let (_, _, cause) = chunk_error(result);
+            assert!(
+                matches!(cause, ChunkCause::Kite(KiteError::Timeout)),
+                "{cause:?}"
+            );
+        }
+        assert_eq!(rig.store.write_count(), writes, "{kind}: no write");
+        assert_eq!(all_fields(&rig), before, "{kind}");
+        // Not read as a match: the new bars were not stored behind a failed check.
+        assert_eq!(rig.stored().len(), 3, "{kind}");
+    }
+}
+
+/// The overlap bar goes through the 10a reply validation first: a bad bar refuses with that
+/// rule (a chunk error, bad response), not with BasisMismatch and not as a match.
+#[tokio::test]
+async fn resume_overlap_bar_failing_10a_validation_refuses_with_that_rule() {
+    let good = json!(["2026-08-05T00:00:00+0530", 100.5, 102.0, 99.5, 101.05, 1000]);
+    let negative = json!([
+        "2026-08-05T00:00:00+0530",
+        -100.5,
+        102.0,
+        99.5,
+        101.05,
+        1000
+    ]);
+    let wrong_date = json!(["2026-08-06T00:00:00+0530", 100.5, 102.0, 99.5, 101.05, 1000]);
+    let cases = [
+        ("negative price", vec![negative]),
+        ("wrong-date bar", vec![wrong_date]),
+        ("repeated bar", vec![good.clone(), good]),
+    ];
+    for (name, rows) in cases {
+        // The stored close differs from 101.05, so a validation hole would show as a
+        // BasisMismatch; a bad row passed through would not be refused at all.
+        let rig = seeded_with(old_basis).await;
+        let before = all_fields(&rig);
+        let writes = rig.store.write_count();
+        rig.fault(0, Fault::Reply(candles_reply(rows)));
+        let result = rig.fetch(&daily(day(8, 3), day(8, 14))).await;
+        assert!(not_a_match_or_mismatch(&result), "{name}: {result:?}");
+        let (_, _, cause) = chunk_error(result);
+        assert!(
+            matches!(cause, ChunkCause::BadResponse(_)),
+            "{name}: {cause:?}"
+        );
+        assert_eq!(rig.store.write_count(), writes, "{name}: no write");
+        assert_eq!(all_fields(&rig), before, "{name}");
+    }
+}
+
+/// A mismatch on one interval leaves the same symbol's other interval going on; the other
+/// adjusted flag is its own stored series and is not refused either.
+#[tokio::test]
+async fn resume_mismatch_on_one_series_leaves_the_same_symbols_other_series_going() {
+    let mut rig = rig().await;
+    rig.fetch(&daily(day(8, 3), day(8, 5))).await.unwrap();
+    rig.fetch(&request(Interval::Min15, day(8, 3), day(8, 5)))
+        .await
+        .unwrap();
+    // Only the daily bars are rewritten (Kite adjusted the daily history).
+    rig.rewrite(|c| {
+        if c.interval() == Interval::Day {
+            old_basis(c)
+        } else {
+            same(c)
+        }
+    });
+    let flag = rig.config.historical_adjusted;
+    let only_days = |rows: Vec<StoredRow>| -> Vec<StoredRow> {
+        rows.into_iter().filter(|r| r.1 == Interval::Day).collect()
+    };
+    let days_before = only_days(all_fields(&rig));
+    let minutes = |rig: &Rig| {
+        rig.stored()
+            .iter()
+            .filter(|c| c.interval() == Interval::Min15)
+            .count()
+    };
+
+    mismatch(rig.fetch(&daily(day(8, 3), day(8, 14))).await);
+    // Same symbol, other interval: resumes and stores its new bars.
+    let minutes_before = minutes(&rig);
+    rig.fetch(&request(Interval::Min15, day(8, 3), day(8, 14)))
+        .await
+        .unwrap();
+    assert!(minutes(&rig) > minutes_before);
+    // The refused daily series is exactly as it was.
+    assert_eq!(only_days(all_fields(&rig)), days_before);
+
+    // Other adjusted flag: a different stored series, nothing to compare, and it carries on.
+    rig.config.historical_adjusted = !flag;
+    rig.fetch(&daily(day(8, 3), day(8, 14))).await.unwrap();
+    let other_flag = rig
+        .stored()
+        .iter()
+        .filter(|c| c.adjusted() == !flag)
+        .count();
+    assert_eq!(other_flag, daily_closes(SHORT, day(8, 3), day(8, 14)).len());
+}
+
+/// Nothing stored for this series: no overlap request at all, only the chunk request (the
+/// request count is asserted, not only the rows); another symbol's rows do not start one.
+#[tokio::test]
+async fn resume_with_an_empty_stored_series_sends_no_overlap_request() {
+    let rig = rig().await;
+    let mut other = daily(day(8, 3), day(8, 5));
+    other.symbol = "OTHERSYM".to_owned();
+    rig.fetch(&other).await.unwrap();
+    let sent = rig.requests().await.len();
+
+    rig.fetch(&daily(day(8, 3), day(8, 5))).await.unwrap();
+    let windows = rig.windows().await;
+    assert_eq!(
+        windows.len(),
+        sent + 1,
+        "one chunk, no overlap request: {windows:?}"
+    );
+    assert_eq!(windows[sent], (day(8, 3), day(8, 5)));
+}
+
+/// The overlap request is paced by the 10a historical limiter (the default limiter stays wide
+/// open in the rig): one call a second makes overlap plus chunks take that many seconds.
+#[tokio::test]
+async fn resume_overlap_request_uses_the_historical_limiter() {
+    let mut rig = seeded_with(same).await;
+    rig.config.historical_per_sec = 1;
+    let sent = rig.requests().await.len();
+    let started = Instant::now();
+    rig.fetch(&daily(day(8, 3), day(8, 14))).await.unwrap();
+    let elapsed = started.elapsed();
+    let calls = rig.requests().await.len() - sent;
+    assert!(calls >= 2, "overlap and at least one chunk: {calls}");
+    assert!(
+        elapsed >= Duration::from_secs(calls as u64 - 1),
+        "{calls} calls in {elapsed:?}"
+    );
+}
