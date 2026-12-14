@@ -15,6 +15,11 @@
     clippy::expect_used,
     clippy::panic,
     clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    clippy::single_match_else,
+    clippy::format_push_string,
+    clippy::collapsible_if,
     dead_code
 )]
 

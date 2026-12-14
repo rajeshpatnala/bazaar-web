@@ -227,7 +227,7 @@ mod tests {
         let without: String = text
             .lines()
             .filter(|l| !l.starts_with("market_index"))
-            .map(|l| format!("{l}\n"))
+            .flat_map(|l| [l, "\n"])
             .collect();
         assert_ne!(without, text, "the shipped [regime] has market_index");
         let any = text.replacen("[regime]\n", "[regime]\nmarket_index = 5\n", 1);

@@ -336,12 +336,11 @@ async fn partial_run(
             .bars(symbol)
             .ok_or(AssembleError::InvalidRequest { field: "symbol" })?;
         let stored;
-        let regimes: &dyn RegimeProvider = match given {
-            Some(r) => r,
-            None => {
-                stored = CliRegimes::new(&params, &index_bars, bars)?;
-                &stored
-            }
+        let regimes: &dyn RegimeProvider = if let Some(r) = given {
+            r
+        } else {
+            stored = CliRegimes::new(&params, &index_bars, bars)?;
+            &stored
         };
         // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
         let mut strategy = build_strategy(&strategies, id)?;
@@ -359,7 +358,12 @@ async fn partial_run(
         return Err(entry_let_through());
     }
     let regimes = given.map_or_else(
-        || format!("regimes: market from {index} ([regime] market_index), stock from its own bars; every entry refused"),
+        || {
+            format!(
+                "regimes: market from {index} ([regime] market_index), stock from its own bars; \
+                 every entry refused"
+            )
+        },
         |_| "regimes from the given source; every entry refused".to_owned(),
     );
     report(id, (from, to), cash, &regimes, &runs)
