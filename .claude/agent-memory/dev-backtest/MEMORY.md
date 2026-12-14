@@ -1,4 +1,5 @@
 - [Worktree command shape](feedback_worktree_commands.md) — git in loops/pipes is refused in worktrees; use cp backups for guard proofs; reviews live in main checkout
 - [Size cap counts dev tests](feedback_size_cap.md) — pre-pr 300-line cap includes my own unit tests; estimate and pre-pr early
 - [Tooling guards](feedback_tooling_guards.md) — hooks block inline scripts, grep -r, compound git; tester tests may need lint-only fixes
+- [Scratchpad is shared](feedback_scratchpad_shared.md) — guard-proof backups: commit first, restore via git checkout, not a generic .bak name
 - [SQLite drop race](feedback_sqlite_drop_race.md) — drop(SqliteStore) does not await close; WAL checkpoint makes file byte-compares racy

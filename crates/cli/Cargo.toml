@@ -17,6 +17,7 @@ bazaar-core.workspace = true
 bazaar-data.workspace = true
 bazaar-execution.workspace = true
 bazaar-paper.workspace = true
+bazaar-regime = { path = "../regime" }
 bazaar-risk.workspace = true
 bazaar-store.workspace = true
 bazaar-strategies = { path = "../strategies" }
@@ -31,7 +32,6 @@ toml.workspace = true
 
 [dev-dependencies]
 bazaar-core = { workspace = true, features = ["test-util"] }
-bazaar-regime = { path = "../regime" }
 bazaar-strategies = { path = "../strategies", features = ["test-util"] }
 tempfile.workspace = true
 serde_json.workspace = true
