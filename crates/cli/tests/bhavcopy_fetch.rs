@@ -215,6 +215,8 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
         let text = match outcome {
             Ok(report) => {
                 assert!(!report.from_disk.contains(&d)); // a refused file is not "read from disk"
+                assert!(report.downloaded.is_empty(), "damaged file kept, not downloaded: {report:?}");
+                assert_eq!(report.refused_kept.len(), 1, "{report:?}");
                 report
                     .refused_kept // assumed
                     .iter()
@@ -341,7 +343,13 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     let tmp = real.with_extension("zip.tmp");
     std::fs::write(&tmp, b"someone else's temp file").unwrap();
-    let _ = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
+    let outcome = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
+    if let Ok(r) = &outcome {
+        // The stray temp file is never counted as a kept day.
+        assert!(r.from_disk.is_empty(), "{r:?}");
+        assert!(r.refused_kept.is_empty(), "{r:?}");
+        assert_eq!(r.downloaded, [d], "{r:?}");
+    }
     assert_eq!(std::fs::read(&tmp).unwrap(), b"someone else's temp file");
     if real.exists() {
         assert_eq!(std::fs::read(&real).unwrap(), day_zip(d)); // whole file or none
@@ -356,7 +364,14 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     let real = kept_path(&data, d);
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&precious, &real).unwrap();
-    let _ = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+    let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+    if let Ok(r) = &outcome {
+        // The symlinked file is not read as 5 March prices; it is named as refused.
+        assert!(!r.from_disk.contains(&d), "{r:?}");
+        assert!(r.downloaded.is_empty(), "{r:?}");
+        assert_eq!(r.refused_kept.len(), 1, "{r:?}");
+        assert!(refused_names(r).contains(&zip_name(d)), "{r:?}");
+    }
     assert_eq!(std::fs::read(&precious).unwrap(), b"precious");
     assert!(std::fs::symlink_metadata(&real).unwrap().file_type().is_symlink(), "target replaced");
 }
@@ -388,7 +403,10 @@ async fn bhavcopy_download_over_size_cap_refused() {
     assert!(tree(data.path()).is_empty(), "left: {:?}", tree(data.path()));
 
     let exact = client_with(&server, |c| c.max_download_bytes = cap);
-    bhavcopy_fetch(&exact, &config_dir(), data.path(), d, d).await.unwrap();
+    let ok = bhavcopy_fetch(&exact, &config_dir(), data.path(), d, d).await.unwrap();
+    assert_eq!(ok.downloaded, [d], "{ok:?}");
+    assert!(ok.from_disk.is_empty(), "{ok:?}");
+    assert!(ok.refused_kept.is_empty(), "{ok:?}");
     assert_eq!(std::fs::read(kept_path(data.path(), d)).unwrap(), sent);
 }
 
@@ -449,6 +467,13 @@ async fn bhavcopy_timeout_covers_whole_download() {
     assert_eq!(err.step(), "download");
     assert!(err.to_string().contains("took longer than 1 seconds"), "{err}");
     assert!(tree(data.path()).is_empty());
+
+    // A longer configured timeout (8 s) lets the same 4 s reply through: the limit is config.
+    let longer = client_with(&server, |c| c.request_timeout_secs = 8);
+    let ok = bhavcopy_fetch(&longer, &config_dir(), data.path(), d, d).await.unwrap();
+    assert_eq!(ok.downloaded, [d], "{ok:?}");
+    assert!(ok.from_disk.is_empty(), "{ok:?}");
+    assert!(ok.refused_kept.is_empty(), "{ok:?}");
 }
 
 #[tokio::test]
@@ -513,6 +538,9 @@ async fn bhavcopy_fetch_errors_hold_no_secrets() {
     let report = bhavcopy_fetch(&with_secret_url(&server), &config_dir(), data.path(), d4, d5)
         .await
         .unwrap();
+    assert_eq!(report.downloaded, [d4, d5], "{report:?}");
+    assert!(report.from_disk.is_empty(), "{report:?}");
+    assert!(report.refused_kept.is_empty(), "{report:?}");
     assert!(!leaks(&format!("{report:?}")));
     for r in server.received_requests().await.unwrap() {
         assert!(r.headers.get("cookie").is_none(), "a cookie was sent back");
@@ -563,10 +591,14 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
         let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
         assert_eq!(std::fs::read(&target).unwrap(), day_zip(other));
         assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
-        if let Ok(r) = outcome {
-            assert!(!r.from_disk.contains(&d));
-            assert!(r.downloaded.is_empty());
-            assert_eq!(r.refused_kept.len(), 1, "{r:?}");
+        match outcome {
+            Ok(r) => {
+                assert!(!r.from_disk.contains(&d));
+                assert!(r.downloaded.is_empty());
+                assert_eq!(r.refused_kept.len(), 1, "{r:?}");
+                assert!(refused_names(&r).contains(&zip_name(d)), "named in refused_kept: {r:?}");
+            }
+            Err(e) => assert!(e.to_string().contains(&zip_name(d)), "names the file: {e}"),
         }
     }
 }
