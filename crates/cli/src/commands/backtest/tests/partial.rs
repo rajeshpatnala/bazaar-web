@@ -413,19 +413,18 @@ fn short_regime_config() -> tempfile::TempDir {
         }
     }
     let p = dir.path().join("strategies.toml");
-    let short = [("ema_mid", 5), ("ema_slow", 10), ("adx_period", 5), ("atr_period", 5)];
-    let short = [&short[..], &[("slope_bars", 3), ("confirm_bars", 2), ("vol_lookback_bars", 20)]];
-    let mut section = String::new();
-    let mut out = String::new();
+    let short = "ema_mid=5 ema_slow=10 adx_period=5 atr_period=5 slope_bars=3 confirm_bars=2 \
+                 vol_lookback_bars=20";
+    let (mut section, mut out) = (String::new(), String::new());
     for line in std::fs::read_to_string(&p).unwrap().lines() {
         if line.starts_with('[') {
             section = line.to_owned();
         }
-        let key = line.split('=').next().unwrap().trim();
-        match short.concat().iter().find(|(k, _)| section == "[regime]" && *k == key) {
-            Some((k, v)) => out.push_str(&format!("{k} = {v}\n")),
-            None => out.push_str(&format!("{line}\n")),
-        }
+        let key = line.split('=').next().map(str::trim);
+        let new = short
+            .split(' ')
+            .find(|kv| section == "[regime]" && kv.split('=').next() == key);
+        out.push_str(&format!("{}\n", new.unwrap_or(line)));
     }
     std::fs::write(&p, out).unwrap();
     dir
@@ -437,7 +436,12 @@ async fn partial_run_with_stored_regimes_refuses_every_entry() {
     let rows: Vec<DRow> = (0..150)
         .map(|i| {
             let c = Decimal::new(1000 + 3 * i, 1);
-            let ohlc = [c - Decimal::new(3, 1), c + Decimal::new(5, 2), c - Decimal::new(4, 1), c];
+            let ohlc = [
+                c - Decimal::new(3, 1),
+                c + Decimal::new(5, 2),
+                c - Decimal::new(4, 1),
+                c,
+            ];
             (ohlc, if i % 3 == 0 { 3000 } else { 1000 })
         })
         .collect();
@@ -454,7 +458,10 @@ async fn partial_run_with_stored_regimes_refuses_every_entry() {
     let lines = partial_run(cfg.path(), s.dir.path(), args, &clock, None, &mut policy)
         .await
         .unwrap();
-    assert!(!policy.1.is_empty(), "no entry reached the policy:\n{lines:#?}");
+    assert!(
+        !policy.1.is_empty(),
+        "no entry reached the policy:\n{lines:#?}"
+    );
     for v in &policy.1 {
         assert!(
             matches!(v, EntryVerdict::Reject(r) if r == "partial run: no entry gate"),
