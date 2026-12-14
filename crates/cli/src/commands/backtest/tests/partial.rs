@@ -478,33 +478,107 @@ async fn partial_run_with_stored_regimes_refuses_every_entry() {
     assert_eq!(contents(&s.db).await, before, "a stored row changed");
 }
 
-#[tokio::test]
-async fn partial_run_short_range_notes_regime_warm_up() {
-    // Shipped [regime] over fewer bars than it needs: every bar Unknown, said so (QUAN-349-7).
-    let s = seed_bars(&["ABC", "NIFTY 50"], fixture_bars()).await;
+fn trend_rows(n: i64) -> Vec<DRow> {
+    (0..n)
+        .map(|i| {
+            let c = Decimal::new(1000 + 3 * i, 1);
+            let ohlc = [
+                c - Decimal::new(3, 1),
+                c + Decimal::new(5, 2),
+                c - Decimal::new(4, 1),
+                c,
+            ];
+            (ohlc, if i % 3 == 0 { 3000 } else { 1000 })
+        })
+        .collect()
+}
+
+/// Runs the partial run over `rows` with `cfg` and returns the lines plus the bars' dates.
+async fn warm_up_lines(cfg: &Path, rows: &[DRow], symbols: &str) -> (Vec<String>, Vec<NaiveDate>) {
+    let bars = testkit::bars_dec(rows, true);
+    let dates = bars.iter().map(|b| b.close_time().date_naive()).collect();
+    let s = seed_bars(&["ABC", "NIFTY 50"], bars).await;
+    let before = contents(&s.db).await;
     let args = BacktestArgs {
         strategy: "donchian_breakout",
         from: &s.from,
         to: &s.to,
-        symbols: "abc",
+        symbols,
     };
-    let (cfg, clock) = (repo("config"), FakeClock::at(s.last));
-    let strategies = config::load::<StrategiesConfig>(&cfg).unwrap();
-    let need = super::regime_params(&strategies).unwrap().min_history_bars();
-    let n = fixture_rows().len();
-    assert!(n < need, "fixture must be shorter than the warm-up");
+    let clock = FakeClock::at(s.last);
     let mut policy = Recording(RefuseAllEntries, Vec::new());
-    let lines = partial_run(&cfg, s.dir.path(), args, &clock, None, &mut policy)
+    let lines = partial_run(cfg, s.dir.path(), args, &clock, None, &mut policy)
         .await
         .unwrap();
+    assert_eq!(contents(&s.db).await, before, "a stored row changed");
+    (lines, dates)
+}
+
+fn need_of(cfg: &Path) -> usize {
+    let strategies = config::load::<StrategiesConfig>(cfg).unwrap();
+    super::regime_params(&strategies).unwrap().min_history_bars()
+}
+
+fn all_unknown_note(need: usize) -> String {
+    format!("no entry evaluated: regimes still warming up (needs {need} stored bars)")
+}
+
+#[tokio::test]
+async fn partial_run_short_range_notes_regime_warm_up() {
+    // AC-111: shipped [regime] over fewer bars than it needs: every bar Unknown, said so.
+    let cfg = repo("config");
+    let need = need_of(&cfg);
+    let n = fixture_rows().len();
+    assert!(n < need, "fixture must be shorter than the warm-up");
+    let (lines, _) = warm_up_lines(&cfg, &fixture_rows(), "abc").await;
     let warm = format!(
-        "ABC regime warm-up: market Unknown on {n} of {n} bars, stock Unknown on {n} of {n} \
+        "regime warm-up: market Unknown on {n} of {n} bars, stock Unknown on {n} of {n} \
          bars; first settled never"
     );
-    let note = format!("note: regimes need {need} stored bars to settle; no entry on an Unknown bar");
-    let at = lines.iter().position(|l| *l == warm).expect("no warm-up line");
-    assert_eq!(lines.get(at + 1), Some(&note), "{lines:#?}");
-    assert_eq!(lines.get(at + 2).map(String::as_str), Some("verdict: not assessed"));
+    let at = lines.iter().position(|l| l.contains(&warm)).expect("no warm-up line");
+    assert_eq!(lines.get(at + 1), Some(&all_unknown_note(need)), "{lines:#?}");
+    assert_eq!(lines.last().map(String::as_str), Some("verdict: not assessed"));
+}
+
+#[tokio::test]
+async fn partial_run_long_range_notes_unknown_count_and_first_settled() {
+    // AC-111: longer than the warm-up: k Unknown, first settled = bar k's date, no all-Unknown note.
+    let cfg = short_regime_config();
+    let need = need_of(cfg.path());
+    let (m, k) = (150usize, need - 1);
+    let (lines, dates) = warm_up_lines(cfg.path(), &trend_rows(m as i64), "abc").await;
+    let warm = format!(
+        "regime warm-up: market Unknown on {k} of {m} bars, stock Unknown on {k} of {m} \
+         bars; first settled {}",
+        dates[k]
+    );
+    assert!(lines.iter().any(|l| l.contains(&warm)), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("no entry evaluated")), "{lines:#?}");
+}
+
+#[tokio::test]
+async fn partial_run_warm_up_boundary_settles_on_last_bar() {
+    // AC-111 boundary: exactly `need` bars settle on the last bar; one fewer is all Unknown.
+    let cfg = short_regime_config();
+    let need = need_of(cfg.path());
+    let (lines, dates) = warm_up_lines(cfg.path(), &trend_rows(need as i64), "abc").await;
+    let k = need - 1;
+    let warm = format!(
+        "regime warm-up: market Unknown on {k} of {need} bars, stock Unknown on {k} of {need} \
+         bars; first settled {}",
+        dates[k]
+    );
+    assert!(lines.iter().any(|l| l.contains(&warm)), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("no entry evaluated")), "{lines:#?}");
+
+    let m = need - 1;
+    let (lines, _) = warm_up_lines(cfg.path(), &trend_rows(m as i64), "abc").await;
+    let warm = format!(
+        "regime warm-up: market Unknown on {m} of {m} bars, stock Unknown on {m} of {m} \
+         bars; first settled never"
+    );
+    let at = lines.iter().position(|l| l.contains(&warm)).expect("no warm-up line");
+    assert_eq!(lines.get(at + 1), Some(&all_unknown_note(need)), "{lines:#?}");
 }
 
 #[tokio::test]
