@@ -26,6 +26,7 @@ breadth_breakdown_max_pct = 30.0  # breadth below this counts as collapsing (UNV
 market_vol_source = "vix_if_available"  # or "index_atr" (UNVERIFIED)
 # The market index whose stored daily bars (adjusted, under this name) give the backtest run's
 # market regime. Not a classifier definition: RegimeParams skips it. Required by `backtest`.
+# source: tech lead decision 2026-12-12 (owner "take recommended"), verified_on 2026-12-12
 market_index = "NIFTY 50"
 
 # [strategy.<id>] tables (F8, docs/strategy/F8-first-strategies.md sections 3-5). All ship disabled.

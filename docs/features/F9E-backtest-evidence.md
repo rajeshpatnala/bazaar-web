@@ -44,4 +44,6 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 - CR-297-6: defer: next slice (nit; team.md nit_policy = defer)
 - SEC-273-2: defer: slice 17a part 2 (cost_basis_scan_trips_on_planted_field_assignment)
 - CR-280-2: defer: slice 14b (reviewer suggested)
+- CR-349-4: defer: next slice (nit; team.md nit_policy = defer)
+- QUAN-349-1, QUAN-349-2, QUAN-349-4 (PR 349 fix round): over the 375-line cap, proposed as their own slice (regime warm-up before `from` + one-pass `classify_series` shared with the scanner; tests `regimes_warm_up_on_stored_bars_before_from`, `classify_series_equals_classify_on_every_prefix`); tech lead to name the slice. Must land before any slice lets entries through or records evidence.
 - 64-lowercase-hex rule written twice (core/src/backtest_run.rs:214 `is_sha256`, store/src/backtest_runs.rs:62 `is_hash`): one pub fn in core used by store, with a test (defer: backlog, normal, tech lead 2026-12-10).

@@ -34,6 +34,8 @@ pub struct CliRegimes(Vec<(DateTime<Tz>, RegimeState, RegimeState)>);
 impl CliRegimes {
     /// The regimes of each of `stock`'s bars; `index` is the market index's daily bars in date
     /// order. Too few bars give `classify`'s own warm-up state, as the scanner.
+    /// Cost: `classify` reruns on each growing prefix of both series, O(n^2) per symbol (CR-349-1);
+    /// fine for the short ranges run today, slow for multi-year runs until a one-pass series.
     ///
     /// # Errors
     /// `NoIndexBar` when the index has no bar on a day of `stock`; `Classify` as `classify`.

@@ -276,10 +276,10 @@ pub async fn backtest(
     partial_run(config_dir, data_dir, args, clock, None, &mut policy).await
 }
 
-/// [`backtest`] with its regime source (`given`: tests only; `None` = the stored regimes) and
-/// entry policy given: the lines to print, banner first. The store is opened read-only and
-/// never created; nothing is written. Fails closed: if the policy lets any entry through, it is
-/// a `Run` error, never a figure.
+/// [`backtest`] with its regime source (`given`: unit tests only, forced to `None` = the stored
+/// regimes in every other build) and entry policy given: the lines to print, banner first. The
+/// store is opened read-only and never created; nothing is written. Fails closed: if the policy
+/// lets any entry through, it is a `Run` error, never a figure.
 async fn partial_run(
     config_dir: &Path,
     data_dir: &Path,
@@ -288,6 +288,9 @@ async fn partial_run(
     given: Option<&dyn RegimeProvider>,
     policy: &mut dyn EntryPolicy,
 ) -> Result<Vec<String>, BacktestCmdError> {
+    // Release builds have one regime source, the stored one (RISK-349-1).
+    #[cfg(not(test))]
+    let given = given.and(None::<&dyn RegimeProvider>);
     let id = check_strategy(args.strategy)?;
     let universe = canonical_symbols(args.symbols)?;
     let day = "must be a YYYY-MM-DD day";
@@ -360,7 +363,10 @@ async fn partial_run(
     let regimes = if given.is_some() {
         "regimes from the given source; every entry refused".to_owned()
     } else {
-        format!("regimes: market from {index}, stock from its bars; every entry refused")
+        format!(
+            "regimes: market from {index}, stock from its bars; vol from ATR only \
+             (no India VIX, no breadth); every entry refused"
+        )
     };
     report(id, (from, to), cash, &regimes, &runs)
 }
