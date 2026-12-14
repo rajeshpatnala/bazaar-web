@@ -366,7 +366,11 @@ fn assert_no_write_path(path: &Path, code: &str) {
         "DELETE",
         "--universe",
     ] {
-        assert!(!code.contains(banned), "{} mentions {banned}", path.display());
+        assert!(
+            !code.contains(banned),
+            "{} mentions {banned}",
+            path.display()
+        );
     }
 }
 

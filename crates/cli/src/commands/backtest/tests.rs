@@ -67,8 +67,16 @@ fn symbols_are_trimmed_uppercased_and_checked() {
 
 #[test]
 fn symbol_count_is_capped() {
-    let list = |n: usize| (0..n).map(|i| format!("S{i}")).collect::<Vec<_>>().join(",");
-    assert_eq!(canonical_symbols(&list(MAX_SYMBOLS)).unwrap().len(), MAX_SYMBOLS);
+    let list = |n: usize| {
+        (0..n)
+            .map(|i| format!("S{i}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    assert_eq!(
+        canonical_symbols(&list(MAX_SYMBOLS)).unwrap().len(),
+        MAX_SYMBOLS
+    );
     let e = canonical_symbols(&list(MAX_SYMBOLS + 1)).unwrap_err();
     assert!(
         matches!(e, BacktestCmdError::Symbols("too many symbols")),

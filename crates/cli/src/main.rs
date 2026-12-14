@@ -339,20 +339,40 @@ mod tests {
 
     #[test]
     fn backtest_guard_matches_the_parsed_subcommand_not_any_argument() {
-        let is_backtest = |args: &[&str]| typed_backtest(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        let is_backtest =
+            |args: &[&str]| typed_backtest(&args.iter().map(OsString::from).collect::<Vec<_>>());
         for args in [
             &["bazaar-cli", "backtest", "ZZMARK", "--strategy", "s"][..],
             &["bazaar-cli", "backtest", "--universe=ZZMARK"],
             &["bazaar-cli", "backtest", "--ZZMARK"],
             &["bazaar-cli", "backtest", "--strategy"],
-            &["bazaar-cli", "--data-dir", "d", "backtest", "--strategy", "s"],
+            &[
+                "bazaar-cli",
+                "--data-dir",
+                "d",
+                "backtest",
+                "--strategy",
+                "s",
+            ],
         ] {
             assert!(is_backtest(args), "{args:?}");
         }
         for args in [
             &["bazaar-cli", "import-instruments", "backtest"][..],
-            &["bazaar-cli", "import-instruments", "--file", "backtest", "--x"],
-            &["bazaar-cli", "--data-dir", "backtest", "check-connections", "--x"],
+            &[
+                "bazaar-cli",
+                "import-instruments",
+                "--file",
+                "backtest",
+                "--x",
+            ],
+            &[
+                "bazaar-cli",
+                "--data-dir",
+                "backtest",
+                "check-connections",
+                "--x",
+            ],
             &["bazaar-cli", "history-checkpoint", "backtest"],
         ] {
             assert!(!is_backtest(args), "{args:?}");
