@@ -12,4 +12,5 @@ metadata:
 **How to apply:**
 - Routine team choices (which developer, the order of independent slices, a technical option the tech lead recommends inside an approved plan) are yours: pick the recommended option, log it in the board or the feature record and continue.
 - Anything that is the owner's call goes to `just ask-owner` with its holds, and stays open until he answers in his own words (`just answered <Q> "<answer>" --quote "<his words>"`). That includes product and scope questions, medium plans, `just promote` and release PRs, HUMAN-ONLY recipes, secrets, GitHub settings, relaxing a risk rule or the live-trading default, new dependencies, budget OVER LIMIT and market facts only he can source.
+- Q209: while the owner is offline, pick the recommended option only for routine plan OKs, review-round limits and size limits. Money, risk, security, live trading, rule files and new dependencies always wait for the owner.
 - Never fabricate tester evidence. Fresh branch per feature, never delete branches ([[feedback_new_branch_per_feature]]).
