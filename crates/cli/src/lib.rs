@@ -44,6 +44,16 @@ pub enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// HUMAN-ONLY: download the official bhavcopy zips for a date range (yyyy-mm-dd) and keep
+    /// them under `<data-dir>/bhavcopy/<yyyy>/`. Kept days are never fetched or overwritten.
+    FetchBhavcopy {
+        /// First day.
+        #[arg(long)]
+        from: String,
+        /// Last day; defaults to `--from`.
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// HUMAN-ONLY: type a broker credential at a hidden prompt and save it to a private file.
     SetSecret {
         /// `kite_api_key` or `kite_api_secret`.

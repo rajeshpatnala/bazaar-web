@@ -7,11 +7,14 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use bazaar_cli::commands::{
-    AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CommandError, audit_anchor_adopt,
-    audit_anchor_status, backtest, check_connections, import_instruments,
+    AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CommandError, FetchError,
+    FetchReport, audit_anchor_adopt, audit_anchor_status, backtest, bhavcopy_fetch,
+    check_connections, import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
+use bazaar_core::config::DataConfig;
+use bazaar_data::bhavcopy::BhavcopyClient;
 use bazaar_data::instruments::ParseLimits;
 use bazaar_data::secrets::{HiddenInput, SecretName, SetSecretError, set_secret};
 use bazaar_store::AnchorFault;
@@ -77,6 +80,9 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Some(Command::FetchBhavcopy { from, to }) => {
+            print_fetch(fetch_bhavcopy(&cli.config_dir, &cli.data_dir, &from, to.as_deref()).await)
+        }
         Some(Command::AuditAnchor(AuditAnchorCommand::Adopt { accept_rollback })) => {
             match audit_anchor_adopt(&cli.data_dir, accept_rollback).await {
                 Ok(o) => {
@@ -116,6 +122,53 @@ async fn main() -> ExitCode {
                 symbols: &symbols,
             };
             print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
+        }
+    }
+}
+
+/// Parse the dates, build the https-only client from `data.toml`, run the fetch.
+async fn fetch_bhavcopy(
+    config_dir: &Path,
+    data_dir: &Path,
+    from: &str,
+    to: Option<&str>,
+) -> Result<FetchReport, FetchError> {
+    let date = |t: &str| {
+        chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d")
+            .map_err(|_| FetchError::arguments("a date must be written yyyy-mm-dd"))
+    };
+    let from = date(from)?;
+    let to = to.map_or(Ok(from), date)?;
+    if from > to {
+        return Err(FetchError::arguments("--from is after --to"));
+    }
+    let conf: DataConfig = bazaar_core::config::load(config_dir)
+        .map_err(|_| FetchError::config("data.toml unreadable"))?;
+    let nse = conf
+        .nse
+        .filter(|_| !conf.placeholder)
+        .ok_or_else(|| FetchError::config("data.toml has no verified [nse] section"))?;
+    let client = BhavcopyClient::new(&nse).map_err(FetchError::config)?;
+    bhavcopy_fetch(&client, config_dir, data_dir, from, to).await
+}
+
+fn print_fetch(result: Result<FetchReport, FetchError>) -> ExitCode {
+    match result {
+        Ok(r) => {
+            println!(
+                "bhavcopy: {} downloaded, {} already kept, {} kept files refused",
+                r.downloaded.len(),
+                r.from_disk.len(),
+                r.refused_kept.len()
+            );
+            for p in &r.refused_kept {
+                println!("refused kept file (left as it is): {}", p.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
 }
