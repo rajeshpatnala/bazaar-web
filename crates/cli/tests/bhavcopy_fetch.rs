@@ -357,3 +357,161 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     assert_eq!(std::fs::read(&precious).unwrap(), b"precious");
     assert!(std::fs::symlink_metadata(&real).unwrap().file_type().is_symlink(), "target replaced");
 }
+
+// ---- security reviewer's lines: size cap, unzip bounds, whole-download timeout, no secrets -----
+
+fn client_with(server: &MockServer, edit: impl FnOnce(&mut NseSection)) -> BhavcopyClient {
+    let mut cfg = nse(server);
+    edit(&mut cfg);
+    BhavcopyClient::for_loopback(&cfg).unwrap()
+}
+
+#[tokio::test]
+async fn bhavcopy_download_over_size_cap_refused() {
+    // The cap comes from config (`max_download_bytes`). One byte over is cut off and refused
+    // naming the size rule; exactly the cap is accepted (a rule half right fails one of the two).
+    // Mock replies always carry a length; the chunked (no length) case needs a raw-socket
+    // server and is listed as not testable here (shared list, discussion).
+    let d = day(2026, 3, 5);
+    let sent = day_zip(d);
+    let cap = sent.len() as u64;
+
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    serve(&server, d, 200, sent.clone()).await;
+    let over = client_with(&server, |c| c.max_download_bytes = cap - 1);
+    let err = bhavcopy_fetch(&over, &config_dir(), data.path(), d, d).await.unwrap_err();
+    assert_eq!(err.step(), "download");
+    assert!(err.to_string().contains(&format!("larger than {} bytes", cap - 1)), "{err}");
+    assert!(tree(data.path()).is_empty(), "left: {:?}", tree(data.path()));
+
+    let exact = client_with(&server, |c| c.max_download_bytes = cap);
+    bhavcopy_fetch(&exact, &config_dir(), data.path(), d, d).await.unwrap();
+    assert_eq!(std::fs::read(kept_path(data.path(), d)).unwrap(), sent);
+}
+
+#[tokio::test]
+async fn bhavcopy_unzip_bounded() {
+    // A tiny zip that claims to expand hugely, and one with several entries: each refused by the
+    // zip check naming its own rule, before parse, and nothing is kept.
+    let d = day(2026, 3, 5);
+    let name = entry(d);
+    let bomb = zip(&[Member {
+        name: &name,
+        data: CSV.as_bytes(),
+        declared: Some(1 << 30), // 1 GiB claimed, far over the unzip cap
+        deflate: true,
+    }]);
+    let many = zip(&[
+        Member::stored(&name, CSV.as_bytes()),
+        Member::stored("second.csv", CSV.as_bytes()),
+        Member::stored("third.csv", CSV.as_bytes()),
+    ]);
+    for (label, body, rule) in [
+        ("zip bomb", bomb, "unzips to more than"),
+        ("many entries", many, "more than 1 entry"),
+    ] {
+        let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        serve(&server, d, 200, body).await;
+        let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
+            .await
+            .unwrap_err();
+        assert_eq!(err.step(), "download", "{label}");
+        assert!(err.to_string().contains(rule), "{label}: {err}");
+        assert!(tree(data.path()).is_empty(), "{label}: left {:?}", tree(data.path()));
+    }
+}
+
+#[tokio::test]
+async fn bhavcopy_timeout_covers_whole_download() {
+    // The configured timeout (1 s) is a total: a reply held back for 4 s is cut at about 1 s and
+    // reported as the timeout rule, nothing kept. A longer configured timeout lets the same
+    // reply through, so the limit comes from config and not a literal. (wiremock delays the whole
+    // reply; a header-then-drip body needs a raw-socket server: see the shared list.)
+    let d = day(2026, 3, 5);
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    Mock::given(method("GET"))
+        .and(path(format!("/{}", zip_name(d))))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(day_zip(d))
+                .set_delay(Duration::from_secs(4)),
+        )
+        .mount(&server)
+        .await;
+    let started = std::time::Instant::now();
+    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(3), "waited {:?}", started.elapsed());
+    assert_eq!(err.step(), "download");
+    assert!(err.to_string().contains("took longer than 1 seconds"), "{err}");
+    assert!(tree(data.path()).is_empty());
+}
+
+#[tokio::test]
+async fn bhavcopy_fetch_errors_hold_no_secrets() {
+    // The address carries a query token, the replies carry Set-Cookie and a secret-looking
+    // body. Display and Debug of every error and of the report show none of them, and no cookie
+    // is sent back on the next request.
+    const TOKEN: &str = "TOKENVALUE-9f3a";
+    const COOKIE: &str = "COOKIEVALUE-77b1";
+    let d = day(2026, 3, 5);
+    let with_secret_url = |server: &MockServer| {
+        client_with(server, |c| c.bhavcopy_url_template.push_str(&format!("?token={TOKEN}")))
+    };
+    let leaks = |text: &str| text.contains(TOKEN) || text.contains(COOKIE) || text.contains("hunter2");
+
+    let answers = [(404, Vec::new()), (500, COOKIE.as_bytes().to_vec()), (200, b"not a zip".to_vec())];
+    for (status, body) in answers {
+        let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        Mock::given(method("GET"))
+            .and(path(format!("/{}", zip_name(d))))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("Set-Cookie", format!("sess={COOKIE}"))
+                    .set_body_bytes(body),
+            )
+            .mount(&server)
+            .await;
+        let err = bhavcopy_fetch(&with_secret_url(&server), &config_dir(), data.path(), d, d)
+            .await
+            .unwrap_err();
+        let (shown, debug) = (err.to_string(), format!("{err:?}"));
+        assert!(!leaks(&shown) && !leaks(&debug), "status {status}: {shown} / {debug}");
+    }
+
+    // Off-list address with user info and a password: refused without echoing the password.
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let mut cfg = nse(&server);
+    cfg.bhavcopy_url_template = format!(
+        "{}/{{yyyymmdd}}.zip?token={TOKEN}",
+        server.uri().replace("http://", "https://user:hunter2@")
+    );
+    let strict = BhavcopyClient::new(&cfg).unwrap();
+    let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d).await.unwrap_err();
+    let (shown, debug) = (err.to_string(), format!("{err:?}"));
+    assert!(!leaks(&shown) && !leaks(&debug), "{shown} / {debug}");
+
+    // Good replies that set a cookie: the report shows no secret and the second request has no
+    // Cookie header (no cookie store).
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let (d4, d5) = (day(2026, 3, 4), day(2026, 3, 5));
+    for x in [d4, d5] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{}", zip_name(x))))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Set-Cookie", format!("sess={COOKIE}"))
+                    .set_body_bytes(day_zip(x)),
+            )
+            .mount(&server)
+            .await;
+    }
+    let report = bhavcopy_fetch(&with_secret_url(&server), &config_dir(), data.path(), d4, d5)
+        .await
+        .unwrap();
+    assert!(!leaks(&format!("{report:?}")));
+    for r in server.received_requests().await.unwrap() {
+        assert!(r.headers.get("cookie").is_none(), "a cookie was sent back");
+    }
+}
