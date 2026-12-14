@@ -500,7 +500,8 @@ fn ac109_helpers_are_not_wired_and_stay_dead_code() {
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(code.contains("expect(\n    dead_code") || code.contains("expect(dead_code"));
+    // AC-109 is superseded by AC-97/AC-101: slice 15b0 wires the helpers, so the
+    // `expect(dead_code)` marker is gone by design and is no longer asserted.
     for banned in [
         "std::env",
         "reqwest",
