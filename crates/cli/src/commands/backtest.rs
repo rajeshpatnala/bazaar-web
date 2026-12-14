@@ -1,35 +1,36 @@
 //! `backtest`: the print-only partial run (F9E slice 15b0). It checks the flags before it touches
-//! any file, opens the store read-only, runs each symbol with no regime source and an entry
-//! policy that refuses every entry, and prints totals, never a metric or a verdict. Nothing is
-//! stored; it is not evidence.
+//! any file, opens the store read-only, runs each symbol with the scanner's regimes over the
+//! stored market index and its own bars (slice 15b0b) and an entry policy that refuses every
+//! entry, and prints totals, never a metric or a verdict. Nothing is stored; it is not evidence.
 //!
 //! Flag values are checked against allow-lists and never echoed back.
 
-use std::any::TypeId;
+mod regimes;
+
 use std::path::Path;
 
 use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput};
 use bazaar_backtest::{BacktestError, Product, Trade};
 use bazaar_core::backtest_run::MAX_LABEL_LEN;
-use bazaar_core::calendar::MarketCalendar;
-use bazaar_core::candle::Interval;
+use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{self, ConfigError, RiskConfig, StrategiesConfig};
-use bazaar_core::dataview::DataView;
 use bazaar_core::disclaimer::DISCLAIMER;
-use bazaar_core::instrument::{Exchange, Instrument};
+use bazaar_core::instrument::Exchange;
 use bazaar_core::ports::{CandleRange, CandleSource};
+use bazaar_regime::{MARKET_INDEX_KEY, ParamsError, RegimeParams};
 use bazaar_risk::sizing::Sized;
 use bazaar_store::SqliteStore;
 use bazaar_strategies::registry::factories;
-use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext, build_one};
+use bazaar_strategies::{Signal, Strategy, build_one};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+pub use self::regimes::{CliRegimes, RegimesError};
 use super::DB_FILE;
 use crate::backtest::{
-    AssembleError, AssembleRequest, assemble, daily_window, symbol_allowed, trade_date,
+    AssembleError, AssembleRequest, Assembly, assemble, daily_window, symbol_allowed, trade_date,
 };
 
 /// The first line of every successful run.
@@ -79,6 +80,15 @@ pub enum BacktestCmdError {
     /// No adjusted daily bar of the symbol in the range (none stored, or only unadjusted ones).
     #[error("{0}: no adjusted daily candles stored in the range; run the price fetch first")]
     NoBars(String),
+    /// `strategies.toml` `[regime] market_index` is absent or not an index name (never echoed).
+    #[error("strategies.toml [regime] market_index: {0}")]
+    MarketIndex(&'static str),
+    /// The bars of the market index (named by `market_index`) are missing or unadjusted.
+    #[error("market index ([regime] market_index) {0}; run the price fetch first")]
+    IndexBars(String),
+    /// The regimes of a symbol's bars could not be built.
+    #[error("regimes: {0}")]
+    Regimes(#[from] RegimesError),
     /// The assembler or the run refused (config, range, snapshot); the text names the cause.
     #[error("{0}")]
     Run(AssembleError),
@@ -143,20 +153,30 @@ pub(crate) fn parse_day(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
-/// The placeholder regime source until slice 15b0b: no bar gets a context, so no entry is
-/// evaluated (the engine skips a bar without one).
-struct UnknownRegimes;
-
-impl RegimeProvider for UnknownRegimes {
-    fn context<'a>(
-        &'a self,
-        _: &DataView<'_>,
-        _: &'a Instrument,
-        _: &'a PortfolioView,
-        _: &'a MarketCalendar,
-    ) -> Option<StrategyContext<'a>> {
-        None
+/// `[regime] market_index`: an index name as the request allow-list holds symbols to
+/// ([`symbol_allowed`]); anything else is refused without echoing it. Never defaulted.
+fn market_index(cfg: &StrategiesConfig) -> Result<String, BacktestCmdError> {
+    let value = cfg.regime.as_ref().and_then(|t| t.get(MARKET_INDEX_KEY));
+    match value.map(|v| v.as_str()) {
+        None => Err(BacktestCmdError::MarketIndex(
+            "missing; name the market index",
+        )),
+        Some(Some(s)) if symbol_allowed(s) => Ok(s.to_owned()),
+        Some(_) => Err(BacktestCmdError::MarketIndex(
+            "must be an index name (A-Z, 0-9, &, -, _ or an inner space, within the length cap)",
+        )),
     }
+}
+
+/// The `[regime]` params as the scanner loads them; a parse error is named, never quoted.
+fn regime_params(cfg: &StrategiesConfig) -> Result<RegimeParams, BacktestCmdError> {
+    RegimeParams::from_config(cfg).map_err(|e| {
+        let text = match e {
+            ParamsError::Parse(_) => "strategies.toml: [regime] does not parse".to_owned(),
+            other => format!("strategies.toml: {other}"),
+        };
+        AssembleError::Config(text).into()
+    })
 }
 
 /// Fails closed: a partial run has no entry gate, so any entry that reached it is refused.
@@ -237,14 +257,15 @@ pub(crate) const ENTRY_LET_THROUGH: &str =
     "partial run: an entry was let through, so no figures are shown";
 
 /// The print-only partial run: the lines to print, banner first. The store is opened read-only
-/// and never created; nothing is written. With no regime source and every entry refused, it
-/// shows only totals at today's charges; it is never evidence. The lines come from `report`
-/// (slice 15b0d): `PARTIAL_BANNER`, then `regimes not wired: no entries` (the regime source is
-/// `UnknownRegimes`), then the basis line with capital `paper_starting_cash_inr` and product
+/// and never created; nothing is written. With every entry refused, it shows only totals at
+/// today's charges; it is never evidence. The regimes are [`CliRegimes`] over the stored bars of
+/// `[regime] market_index` and of each symbol; missing or unadjusted index bars refuse the run
+/// (never an Unknown fallback). The lines come from `report` (slice 15b0d): `PARTIAL_BANNER`,
+/// the regimes line, the basis line with capital `paper_starting_cash_inr` and product
 /// `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer.
 ///
 /// # Errors
-/// A [`BacktestCmdError`] naming the flag, symbol or file to fix.
+/// A [`BacktestCmdError`] naming the flag, symbol, file or config key to fix.
 pub async fn backtest(
     config_dir: &Path,
     data_dir: &Path,
@@ -252,26 +273,19 @@ pub async fn backtest(
     clock: &(dyn Clock + Sync),
 ) -> Result<Vec<String>, BacktestCmdError> {
     let mut policy = RefuseAllEntries;
-    partial_run(
-        config_dir,
-        data_dir,
-        args,
-        clock,
-        &UnknownRegimes,
-        &mut policy,
-    )
-    .await
+    partial_run(config_dir, data_dir, args, clock, None, &mut policy).await
 }
 
-/// [`backtest`] with its regime source and entry policy given: the lines to print,
-/// banner first. The store is opened read-only and never created; nothing is written. Fails
-/// closed: if the policy lets any entry through, it is a `Run` error, never a figure.
-async fn partial_run<R: RegimeProvider + 'static>(
+/// [`backtest`] with its entry policy given, and its regime source when `given` (unit tests
+/// only; `None` is the command's stored regimes): the lines to print, banner first. The store is
+/// opened read-only and never created; nothing is written. Fails closed: if the policy lets any
+/// entry through, it is a `Run` error, never a figure.
+async fn partial_run(
     config_dir: &Path,
     data_dir: &Path,
     args: BacktestArgs<'_>,
     clock: &(dyn Clock + Sync),
-    regimes: &R,
+    given: Option<&dyn RegimeProvider>,
     policy: &mut dyn EntryPolicy,
 ) -> Result<Vec<String>, BacktestCmdError> {
     let id = check_strategy(args.strategy)?;
@@ -284,6 +298,8 @@ async fn partial_run<R: RegimeProvider + 'static>(
     }
     let strategies = config::load::<StrategiesConfig>(config_dir).map_err(|e| config_error(&e))?;
     build_strategy(&strategies, id)?;
+    let index = market_index(&strategies)?;
+    let params = regime_params(&strategies)?;
     let risk = config::load::<RiskConfig>(config_dir).map_err(|e| config_error(&e))?;
     let cash = risk.execution.paper_starting_cash_inr;
     let path = data_dir.join(DB_FILE);
@@ -307,11 +323,26 @@ async fn partial_run<R: RegimeProvider + 'static>(
         }
         Err(e) => return Err(e.into()),
     };
+    let index_bars = match given {
+        Some(_) => Vec::new(),
+        None => read_index(&assembly, &index, &store).await?,
+    };
     // Every verdict passes through here: an approval that the engine later drops (stale, gapped
     // past its zone, lot changed) leaves no trade, but it still was let through.
     let mut policy = NoteApprovals(policy, false);
     let mut runs = Vec::with_capacity(req.universe.len());
     for symbol in &req.universe {
+        let bars = assembly
+            .bars(symbol)
+            .ok_or(AssembleError::InvalidRequest { field: "symbol" })?;
+        let stored;
+        let regimes: &dyn RegimeProvider = match given {
+            Some(r) => r,
+            None => {
+                stored = CliRegimes::new(&params, &index_bars, bars)?;
+                &stored
+            }
+        };
         // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
         let mut strategy = build_strategy(&strategies, id)?;
         let out = assembly.run(
@@ -327,8 +358,28 @@ async fn partial_run<R: RegimeProvider + 'static>(
     if policy.1 {
         return Err(entry_let_through());
     }
-    let wired = TypeId::of::<R>() != TypeId::of::<UnknownRegimes>();
-    report(id, (from, to), cash, wired, &runs)
+    let regimes = given.map_or_else(
+        || format!("regimes: market from {index} ([regime] market_index), stock from its own bars; every entry refused"),
+        |_| "regimes from the given source; every entry refused".to_owned(),
+    );
+    report(id, (from, to), cash, &regimes, &runs)
+}
+
+/// The market index bars of the run's range, held to the same rules as a symbol's; any gap or
+/// unadjusted bar refuses the run naming the index (never an Unknown fallback).
+async fn read_index<C: CandleSource>(
+    assembly: &Assembly,
+    index: &str,
+    source: &C,
+) -> Result<Vec<Candle>, BacktestCmdError> {
+    match assembly.read_series(index, source).await {
+        Ok(bars) => Ok(bars),
+        Err(AssembleError::InvalidRequest { field: "candles" }) => Err(
+            BacktestCmdError::IndexBars(format!("{index}: no adjusted daily candles in the range")),
+        ),
+        Err(e @ AssembleError::Source { .. }) => Err(BacktestCmdError::Run(e)),
+        Err(e) => Err(BacktestCmdError::IndexBars(e.to_string())),
+    }
 }
 
 /// The given policy, noting whether it approved any entry.
@@ -405,7 +456,7 @@ fn report(
     id: &str,
     (from, to): (NaiveDate, NaiveDate),
     cash: Decimal,
-    regimes_wired: bool,
+    regimes: &str,
     runs: &[(&str, RunOutput)],
 ) -> Result<Vec<String>, BacktestCmdError> {
     if runs
@@ -414,11 +465,6 @@ fn report(
     {
         return Err(entry_let_through());
     }
-    let regimes = if regimes_wired {
-        "regimes from the given source; every entry refused"
-    } else {
-        "regimes not wired: no entries"
-    };
     let mut lines = vec![
         PARTIAL_BANNER.to_owned(),
         regimes.to_owned(),

@@ -28,6 +28,9 @@ pub enum ParamsError {
     },
 }
 
+/// The `[regime]` key naming the market index whose daily bars give the market regime.
+pub const MARKET_INDEX_KEY: &str = "market_index";
+
 /// Classifier definitions. Not fitted parameters: never tune on strategy P&L.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,9 +62,12 @@ fn pct(v: f64) -> bool {
 }
 
 impl RegimeParams {
-    /// Parse and validate the `[regime]` table of a loaded `strategies.toml`.
+    /// Parse and validate the `[regime]` table of a loaded `strategies.toml`. Its
+    /// [`MARKET_INDEX_KEY`] names a data series, not a classifier definition: it is skipped here
+    /// and read (and checked) by the caller that loads the index bars.
     pub fn from_config(cfg: &StrategiesConfig) -> Result<Self, ParamsError> {
-        let table = cfg.regime.clone().ok_or(ParamsError::Missing)?;
+        let mut table = cfg.regime.clone().ok_or(ParamsError::Missing)?;
+        table.remove(MARKET_INDEX_KEY);
         let p: Self = table
             .try_into()
             .map_err(|e: toml::de::Error| ParamsError::Parse(e.message().to_owned()))?;
@@ -213,6 +219,22 @@ mod tests {
             RegimeParams::from_config(&cfg("[regime]\nema_mid = 50\n")),
             Err(ParamsError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn market_index_is_skipped_not_a_classifier_key() {
+        let text = real_regime_text();
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("market_index"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(without, text, "the shipped [regime] has market_index");
+        let any = text.replacen("[regime]\n", "[regime]\nmarket_index = 5\n", 1);
+        let any = any.replacen("market_index = \"NIFTY 50\"\n", "", 1);
+        for body in [&text, &without, &any] {
+            assert_eq!(RegimeParams::from_config(&cfg(body)), Ok(shipped()));
+        }
     }
 
     fn with(key: &str, val: &str) -> Result<RegimeParams, ParamsError> {

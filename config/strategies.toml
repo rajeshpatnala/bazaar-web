@@ -5,7 +5,7 @@
 # Every value is a widely used convention, UNVERIFIED for this app. The owner accepted them on 2026-11-20.
 # They are classifier definitions, never tuned on strategy P&L. [strategy.<id>] tables are below (F8).
 schema_version = 1
-source = "owner decision 2026-11-20: UNVERIFIED conventions and proposals, see docs/strategy/F7-regime-definitions.md ([regime]) and docs/strategy/F8-first-strategies.md sections 3-5 ([strategy.*])"
+source = "owner decision 2026-11-20: UNVERIFIED conventions and proposals, see docs/strategy/F7-regime-definitions.md ([regime]) and docs/strategy/F8-first-strategies.md sections 3-5 ([strategy.*]); [regime] market_index: tech lead decision 2026-12-12 (F9E slice 15b0b), owner \"take recommended\""
 verified_on = "2026-11-20"
 
 [regime]
@@ -24,6 +24,9 @@ vol_low_pct = 25.0          # percentile at or below: Low (UNVERIFIED)
 vol_high_pct = 75.0         # percentile at or above: High (UNVERIFIED)
 breadth_breakdown_max_pct = 30.0  # breadth below this counts as collapsing (UNVERIFIED)
 market_vol_source = "vix_if_available"  # or "index_atr" (UNVERIFIED)
+# The market index whose stored daily bars (adjusted, under this name) give the backtest run's
+# market regime. Not a classifier definition: RegimeParams skips it. Required by `backtest`.
+market_index = "NIFTY 50"
 
 # [strategy.<id>] tables (F8, docs/strategy/F8-first-strategies.md sections 3-5). All ship disabled.
 # Every value below is a convention or proposal, UNVERIFIED for this app, accepted by the owner on

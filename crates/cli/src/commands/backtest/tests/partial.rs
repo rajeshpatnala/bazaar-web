@@ -29,7 +29,7 @@ use chrono::NaiveDate;
 
 use super::{
     BacktestArgs, BacktestCmdError, ENTRY_LET_THROUGH, PARTIAL_BANNER, RefuseAllEntries, Totals,
-    UnknownRegimes, build_strategy, partial_run, report,
+    build_strategy, partial_run, report,
 };
 use crate::backtest::{AssembleError, AssembleRequest, assemble};
 use crate::commands::DB_FILE;
@@ -188,7 +188,7 @@ impl Seeded {
             self.dir.path(),
             args,
             &clock,
-            &self.regimes,
+            Some(&self.regimes),
             policy,
         )
         .await
@@ -293,7 +293,7 @@ async fn report_refuses_entries_and_totals_of_trades_never_wrap() {
     );
     // an entry in any run: no figures, a typed refusal
     let runs = [("ABC", out.clone())];
-    let err = report("donchian_breakout", (req.from, req.to), cash, true, &runs).unwrap_err();
+    let err = report("donchian_breakout", (req.from, req.to), cash, "r", &runs).unwrap_err();
     assert!(
         matches!(&err, BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Invalid(r)))
             if r == ENTRY_LET_THROUGH),
@@ -404,7 +404,8 @@ async fn partial_run_refuses_entries_and_is_not_stored() {
 }
 
 #[tokio::test]
-async fn partial_run_with_unknown_regimes_says_not_wired_and_evaluates_no_entry() {
+async fn partial_run_without_stored_index_bars_refuses_and_evaluates_no_entry() {
+    // ABC is stored, the market index is not: the stored regime source refuses, no fallback.
     let s = seed(&["ABC"]).await;
     let before = contents(&s.db).await;
     let mut policy = Recording(RefuseAllEntries, Vec::new());
@@ -416,16 +417,17 @@ async fn partial_run_with_unknown_regimes_says_not_wired_and_evaluates_no_entry(
     };
     let clock = FakeClock::at(s.last);
     let (cfg, dir) = (repo("config"), s.dir.path());
-    let lines = partial_run(&cfg, dir, args, &clock, &UnknownRegimes, &mut policy)
+    let err = partial_run(&cfg, dir, args, &clock, None, &mut policy)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(
+        matches!(&err, BacktestCmdError::IndexBars(t) if t.starts_with("NIFTY 50: no adjusted")),
+        "{err:?}"
+    );
     assert!(
         policy.1.is_empty(),
         "an entry was evaluated: {:?}",
         policy.1
     );
-    assert_eq!(lines[0], PARTIAL_BANNER);
-    assert_eq!(lines[1], "regimes not wired: no entries", "{lines:#?}");
-    assert!(lines[4].starts_with("ABC: trades 0, "), "{lines:#?}");
     assert_eq!(contents(&s.db).await, before, "a stored row changed");
 }

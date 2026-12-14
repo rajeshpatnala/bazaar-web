@@ -56,7 +56,8 @@ pub enum Command {
     #[command(name = "history-checkpoint", subcommand)]
     AuditAnchor(AuditAnchorCommand),
     /// HUMAN-ONLY: a print-only partial backtest on the stored daily prices. It opens the store
-    /// read-only and writes nothing; regimes are not wired, so it takes no entries. Not evidence.
+    /// read-only and writes nothing; regimes come from the stored `[regime] market_index` and
+    /// symbol bars, and every entry is refused. Not evidence.
     Backtest {
         /// Strategy id, as in `strategies.toml`.
         #[arg(long)]
