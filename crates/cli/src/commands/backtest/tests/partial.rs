@@ -403,6 +403,73 @@ async fn partial_run_refuses_entries_and_is_not_stored() {
     assert_eq!(lines[7], "verdict: not assessed");
 }
 
+/// A config copy whose `[regime]` settles inside the fixture (the shipped warm-up is 266 bars).
+fn short_regime_config() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for e in std::fs::read_dir(repo("config")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "toml") {
+            std::fs::copy(&p, dir.path().join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    let p = dir.path().join("strategies.toml");
+    let short = [("ema_mid", 5), ("ema_slow", 10), ("adx_period", 5), ("atr_period", 5)];
+    let short = [&short[..], &[("slope_bars", 3), ("confirm_bars", 2), ("vol_lookback_bars", 20)]];
+    let mut section = String::new();
+    let mut out = String::new();
+    for line in std::fs::read_to_string(&p).unwrap().lines() {
+        if line.starts_with('[') {
+            section = line.to_owned();
+        }
+        let key = line.split('=').next().unwrap().trim();
+        match short.concat().iter().find(|(k, _)| section == "[regime]" && *k == key) {
+            Some((k, v)) => out.push_str(&format!("{k} = {v}\n")),
+            None => out.push_str(&format!("{line}\n")),
+        }
+    }
+    std::fs::write(&p, out).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn partial_run_with_stored_regimes_refuses_every_entry() {
+    // RISK-349-2: the production regime source (`None`) over a trending index and stock
+    let rows: Vec<DRow> = (0..150)
+        .map(|i| {
+            let c = Decimal::new(1000 + 3 * i, 1);
+            let ohlc = [c - Decimal::new(3, 1), c + Decimal::new(5, 2), c - Decimal::new(4, 1), c];
+            (ohlc, if i % 3 == 0 { 3000 } else { 1000 })
+        })
+        .collect();
+    let s = seed_bars(&["ABC", "NIFTY 50"], testkit::bars_dec(&rows, true)).await;
+    let before = contents(&s.db).await;
+    let mut policy = Recording(RefuseAllEntries, Vec::new());
+    let args = BacktestArgs {
+        strategy: "donchian_breakout",
+        from: &s.from,
+        to: &s.to,
+        symbols: "abc",
+    };
+    let (cfg, clock) = (short_regime_config(), FakeClock::at(s.last));
+    let lines = partial_run(cfg.path(), s.dir.path(), args, &clock, None, &mut policy)
+        .await
+        .unwrap();
+    assert!(!policy.1.is_empty(), "no entry reached the policy:\n{lines:#?}");
+    for v in &policy.1 {
+        assert!(
+            matches!(v, EntryVerdict::Reject(r) if r == "partial run: no entry gate"),
+            "{v:?}"
+        );
+    }
+    assert_eq!(
+        lines[1],
+        "regimes: market from NIFTY 50, stock from its bars; vol from ATR only \
+         (no India VIX, no breadth); every entry refused"
+    );
+    assert!(lines[4].starts_with("ABC: trades 0, "), "{lines:#?}");
+    assert_eq!(contents(&s.db).await, before, "a stored row changed");
+}
+
 #[tokio::test]
 async fn partial_run_without_stored_index_bars_refuses_and_evaluates_no_entry() {
     // ABC is stored, the market index is not: the stored regime source refuses, no fallback.
