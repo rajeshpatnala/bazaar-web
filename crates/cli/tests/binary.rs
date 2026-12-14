@@ -104,3 +104,22 @@ fn the_old_command_name_is_a_usage_error() {
     let o = run(tmp.path(), &["audit-anchor", "status"]);
     assert_eq!(o.status.code(), Some(2));
 }
+
+#[test]
+fn backtest_parse_errors_exit_non_zero_and_never_echo_typed_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    for extra in ["ZZMARK", "--universe=ZZMARK", "--ZZMARK"] {
+        let o = run(tmp.path(), &["backtest", extra, "--strategy", "s"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(1), "{extra}: {err}");
+        assert!(
+            err.starts_with("not run: unknown or repeated flag"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("ZZMARK") && !out(&o).contains("ZZMARK"),
+            "{err}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}

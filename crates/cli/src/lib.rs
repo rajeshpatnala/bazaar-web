@@ -55,6 +55,22 @@ pub enum Command {
     /// The history checkpoint that protects the activity history (ADR 0003).
     #[command(name = "history-checkpoint", subcommand)]
     AuditAnchor(AuditAnchorCommand),
+    /// HUMAN-ONLY: a print-only partial backtest on the stored daily prices. It opens the store
+    /// read-only and writes nothing; regimes are not wired, so it takes no entries. Not evidence.
+    Backtest {
+        /// Strategy id, as in `strategies.toml`.
+        #[arg(long)]
+        strategy: String,
+        /// First day, `YYYY-MM-DD`.
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD`.
+        #[arg(long)]
+        to: String,
+        /// Comma-separated NSE symbols.
+        #[arg(long)]
+        symbols: String,
+    },
 }
 
 /// `history-checkpoint` subcommands.
@@ -116,6 +132,27 @@ mod tests {
             Cli::try_parse_from(["bazaar-cli", "import-instruments", "--file", "a.csv"]).unwrap();
         assert!(matches!(c.command, Some(Command::ImportInstruments { .. })));
         assert!(Cli::try_parse_from(["bazaar-cli", "import-instruments"]).is_err());
+    }
+
+    #[test]
+    fn backtest_takes_four_flags_and_no_universe() {
+        let base = [
+            "bazaar-cli",
+            "backtest",
+            "--strategy",
+            "s",
+            "--from",
+            "a",
+            "--to",
+            "b",
+        ];
+        let c = Cli::try_parse_from(base.iter().chain(&["--symbols", "TCS"])).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Backtest { ref strategy, ref symbols, .. }) if strategy == "s" && symbols == "TCS"
+        ));
+        assert!(Cli::try_parse_from(base).is_err());
+        assert!(Cli::try_parse_from(base.iter().chain(&["--universe", "NIFTY50"])).is_err());
     }
 
     #[test]

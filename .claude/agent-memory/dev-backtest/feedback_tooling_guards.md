@@ -11,3 +11,5 @@ Use the Edit tool for code changes (inline `python3 - <<EOF` is blocked by the q
 **Why:** hooks refused these forms during F9E 15a3 (2026-12-10) and cost retries.
 **How to apply:** every slice. Also expect tester test files to fail `just dev-gate` lint (e.g. many_single_char_names,
 struct_field_names, assert-is-empty): fix with allow attributes or an equivalent assert only, never weaken, and say so in the handoff.
+Also: `cat >> file <<EOF` plus `cd && just` in one call is refused in a worktree; use Edit. Any command line containing `set-secret` (even rg) is refused.
+Carved "inert" slices leave guard tests (e.g. `ac109_helpers_are_not_wired_and_stay_dead_code` asserting `expect(dead_code)`) that the wiring slice must retire: check for them first and ask early (F9E 15b0, 2026-12-14).

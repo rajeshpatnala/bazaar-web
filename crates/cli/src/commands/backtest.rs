@@ -1,14 +1,9 @@
-//! `backtest` helpers (F9E slices 15b0a and 15b0c): the flag checks the print-only command of
-//! slice 15b0 runs before it touches any file, and its run helpers (strategy from its table,
-//! the no-bars probe, the partial-run policies) and the partial run itself (slice 15b0d: it opens
-//! the store read-only, refuses every entry and prints totals, never a metric or a verdict).
-//! Not wired into `main.rs` yet, hence `dead_code`.
+//! `backtest`: the print-only partial run (F9E slice 15b0). It checks the flags before it touches
+//! any file, opens the store read-only, runs each symbol with no regime source and an entry
+//! policy that refuses every entry, and prints totals, never a metric or a verdict. Nothing is
+//! stored; it is not evidence.
 //!
 //! Flag values are checked against allow-lists and never echoed back.
-#![expect(
-    dead_code,
-    reason = "inert until the backtest command is wired in slice 15b0"
-)]
 
 use std::any::TypeId;
 use std::path::Path;
@@ -42,26 +37,34 @@ pub(crate) const PARTIAL_BANNER: &str = "PARTIAL RUN - not stored, not evidence"
 
 /// The raw flag values, exactly as typed.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct BacktestArgs<'a> {
-    pub(crate) strategy: &'a str,
-    pub(crate) from: &'a str,
-    pub(crate) to: &'a str,
-    pub(crate) symbols: &'a str,
+pub struct BacktestArgs<'a> {
+    /// `--strategy`: a strategy id.
+    pub strategy: &'a str,
+    /// `--from`: first day, `YYYY-MM-DD`.
+    pub from: &'a str,
+    /// `--to`: last day, `YYYY-MM-DD`.
+    pub to: &'a str,
+    /// `--symbols`: comma-separated NSE symbols.
+    pub symbols: &'a str,
 }
 
 /// Why nothing ran. The text names the flag, never the raw value typed; a symbol is named only
 /// once it has passed the allow-list.
 #[derive(Debug, Error)]
-pub(crate) enum BacktestCmdError {
+pub enum BacktestCmdError {
+    /// `--strategy` failed its allow-list or names no usable `strategies.toml` table.
     #[error("--strategy: {0}")]
     Strategy(&'static str),
+    /// `--symbols` failed its allow-list.
     #[error("--symbols: {0}")]
     Symbols(&'static str),
     /// A symbol is not in the NSE instrument master.
     #[error("--symbols: a symbol is not in the instrument master (NSE); import the instruments")]
     UnknownSymbol,
+    /// `--from` is not a day, or is after `--to`.
     #[error("--from: {0}")]
     From(&'static str),
+    /// `--to` is not a day.
     #[error("--to: {0}")]
     To(&'static str),
     /// No database file in `--data-dir`; nothing is created.
@@ -76,6 +79,7 @@ pub(crate) enum BacktestCmdError {
     /// No adjusted daily bar of the symbol in the range (none stored, or only unadjusted ones).
     #[error("{0}: no adjusted daily candles stored in the range; run the price fetch first")]
     NoBars(String),
+    /// The assembler or the run refused (config, range, snapshot); the text names the cause.
     #[error("{0}")]
     Run(AssembleError),
 }
@@ -109,11 +113,17 @@ pub(crate) fn check_strategy(s: &str) -> Result<&str, BacktestCmdError> {
     Ok(s)
 }
 
+/// Most symbols one `--symbols` list may hold (each one is a separate store read and run).
+pub(crate) const MAX_SYMBOLS: usize = 100;
+
 /// `--symbols` split on commas, each item trimmed of spaces and upper-cased, then held to the
-/// request's allow-list ([`symbol_allowed`]); no empty item, no repeat.
+/// request's allow-list ([`symbol_allowed`]); no empty item, no repeat, at most [`MAX_SYMBOLS`].
 pub(crate) fn canonical_symbols(raw: &str) -> Result<Vec<String>, BacktestCmdError> {
     let mut out: Vec<String> = Vec::new();
     for item in raw.split(',') {
+        if out.len() == MAX_SYMBOLS {
+            return Err(BacktestCmdError::Symbols("too many symbols"));
+        }
         let s = item.trim_matches(' ').to_ascii_uppercase();
         if !symbol_allowed(&s) {
             return Err(BacktestCmdError::Symbols(
@@ -226,7 +236,34 @@ fn config_error(e: &ConfigError) -> BacktestCmdError {
 pub(crate) const ENTRY_LET_THROUGH: &str =
     "partial run: an entry was let through, so no figures are shown";
 
-/// The print-only partial run with its regime source and entry policy given: the lines to print,
+/// The print-only partial run: the lines to print, banner first. The store is opened read-only
+/// and never created; nothing is written. With no regime source and every entry refused, it
+/// shows only totals at today's charges; it is never evidence. The lines come from `report`
+/// (slice 15b0d): `PARTIAL_BANNER`, then `regimes not wired: no entries` (the regime source is
+/// `UnknownRegimes`), then the basis line with capital `paper_starting_cash_inr` and product
+/// `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer.
+///
+/// # Errors
+/// A [`BacktestCmdError`] naming the flag, symbol or file to fix.
+pub async fn backtest(
+    config_dir: &Path,
+    data_dir: &Path,
+    args: BacktestArgs<'_>,
+    clock: &(dyn Clock + Sync),
+) -> Result<Vec<String>, BacktestCmdError> {
+    let mut policy = RefuseAllEntries;
+    partial_run(
+        config_dir,
+        data_dir,
+        args,
+        clock,
+        &UnknownRegimes,
+        &mut policy,
+    )
+    .await
+}
+
+/// [`backtest`] with its regime source and entry policy given: the lines to print,
 /// banner first. The store is opened read-only and never created; nothing is written. Fails
 /// closed: if the policy lets any entry through, it is a `Run` error, never a figure.
 async fn partial_run<R: RegimeProvider + 'static>(
