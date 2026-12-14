@@ -2652,6 +2652,9 @@ class BacklogTests(Base):
         rc, out = self.r.kit("backlog", "agents", "--set", "CR-9-1", "low")
         self.assertEqual(rc, 0, out)
         self.assertRegex(self.r.kit("backlog", "agents")[1], r"CR-9-1\s+low")
+        self.assertIn("CR-9-1", self.r.kit("backlog")[1])  # plain listing includes the group
+        rc, out = self.r.kit("backlog", "agents", "--done", "CR-9-1", "--pr", "1")
+        self.assertNotEqual(rc, 0)  # --done stays refused for the group
         rc, out = self.r.kit("backlog", "nonsense", "--set", "CR-9-1", "low")
         self.assertNotEqual(rc, 0)
 

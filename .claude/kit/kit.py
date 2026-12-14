@@ -2953,7 +2953,7 @@ def backlog_cmd(argv: list) -> int:
             sys.exit('usage: kit.py backlog <F> --set <id> high|normal|low|"won\'t fix: <reason>"')
         return backlog_edit(feats[0], [argv[i + 1]], priority=argv[i + 2])
     if "--done" in argv:
-        if not feats or "--pr" not in argv:
+        if not feats or "--pr" not in argv or "agents" in feats:  # the agents group: listing and --set only
             sys.exit("usage: kit.py backlog <F> --done <id> [<id> ...] --pr <n>")
         pr = argv[argv.index("--pr") + 1]
         ids = [a for a in argv[argv.index("--done") + 1:] if re.match(r"^[A-Z]+-[\w]+-\d+$", a)]
@@ -2967,7 +2967,7 @@ def backlog_cmd(argv: list) -> int:
         base = shared("reviews")
         feats = sorted(d.name for d in base.glob("*") if d.is_dir() and backlog_known(d.name)) if base.exists() else []
     total = 0
-    order ={"high": 0, "normal": 1, "low": 2, "": 3}
+    order = {"high": 0, "normal": 1, "low": 2, "": 3}
     for fid in feats:
         items = backlog_items(fid)
         if not items:
