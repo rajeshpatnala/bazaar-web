@@ -663,3 +663,52 @@ async fn bhavcopy_fetch_ignores_stray_tmp_and_wrong_year_folder_file() {
     assert_eq!(std::fs::read(&real).unwrap(), day_zip(d));
     assert_eq!(std::fs::read(&wrong_year).unwrap(), day_zip(d), "wrong-year file untouched");
 }
+
+#[tokio::test]
+async fn bhavcopy_range_year_boundary() {
+    // 2025-12-30 (Tue) .. 2026-01-02 (Fri), all trading days in the copied fixture calendar once
+    // it covers 2025 too. Each day is kept under the folder of its own year.
+    let cfg = tempfile::tempdir().unwrap();
+    for e in std::fs::read_dir(config_dir()).unwrap() {
+        let p = e.unwrap().path();
+        std::fs::copy(&p, cfg.path().join(p.file_name().unwrap())).unwrap();
+    }
+    let cal = cfg.path().join("calendar.toml");
+    let text = std::fs::read_to_string(&cal).unwrap();
+    assert!(text.contains("covered_years = [2026]"));
+    std::fs::write(&cal, text.replace("covered_years = [2026]", "covered_years = [2025, 2026]"))
+        .unwrap();
+
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let days = [day(2025, 12, 30), day(2025, 12, 31), day(2026, 1, 1), day(2026, 1, 2)];
+    for d in days {
+        serve(&server, d, 200, day_zip(d)).await;
+    }
+
+    let report = bhavcopy_fetch(&client(&server), cfg.path(), data.path(), days[0], days[3])
+        .await
+        .unwrap();
+
+    assert_eq!(report.downloaded, days);
+    assert!(report.from_disk.is_empty(), "{report:?}");
+    assert!(report.refused_kept.is_empty(), "{report:?}");
+    let mut want: Vec<String> = days
+        .iter()
+        .map(|d| format!("bhavcopy/{}/{}", d.format("%Y"), zip_name(*d)))
+        .collect();
+    want.sort();
+    assert_eq!(tree(data.path()), want);
+    for d in days {
+        assert_eq!(std::fs::read(kept_path(data.path(), d)).unwrap(), day_zip(d));
+    }
+
+    // A second run reads all four from disk, each from its own year folder: 0 requests.
+    server.reset().await;
+    let again = bhavcopy_fetch(&client(&server), cfg.path(), data.path(), days[0], days[3])
+        .await
+        .unwrap();
+    assert!(requests(&server).await.is_empty());
+    assert!(again.downloaded.is_empty(), "{again:?}");
+    assert_eq!(again.from_disk, days);
+    assert!(again.refused_kept.is_empty(), "{again:?}");
+}
