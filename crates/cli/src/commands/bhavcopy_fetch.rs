@@ -1,5 +1,6 @@
-//! `ftch-bhavcopy`: HUMAN-ONLY. Download the official bhavcopy zips for a date range and keep
-//! each one byte for byte at `<data_dir>/bhavcopy/<yyyy>/<exchange file name>`.
+//! Library for the 11b `fetch-bhavcopy` command (HUMAN-ONLY once wired; no command exists yet).
+//! Download the official bhavcopy zips for a date range and keep each one byte for byte at
+//! `<data_dir>/bhavcopy/<yyyy>/<exchange file name>`.
 //!
 //! Only the 11a2 client downloads. A day already kept is read from disk, never fetched again and
 //! never overwritten; a kept file that no longer checks out is reported and left alone. The
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::config::{self, CalendarConfig};
 use bazaar_core::segment::Segment;
-use bazaar_data::bhavcopy::{BhavcopyClient, MAX_BYTES};
+use bazaar_data::bhavcopy::BhavcopyClient;
 use chrono::NaiveDate;
 
 use super::ensure_data_dir;
@@ -105,7 +106,7 @@ async fn fetch_day(
     let real = kept_path(data_dir, day, &name);
     // Anything at the real name (file, symlink, folder) is "kept": never replaced.
     if fs::symlink_metadata(&real).is_ok() {
-        match read_kept(&real) {
+        match read_kept(&real, client.max_download_bytes()) {
             Some(bytes) if client.check_zip(day, &bytes).is_ok() => report.from_disk.push(day),
             _ => report.refused_kept.push(real),
         }
@@ -129,19 +130,19 @@ fn kept_path(data_dir: &Path, day: NaiveDate, name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The bytes of a kept regular file, or `None` when it is no file or unreadable.
-fn read_kept(path: &Path) -> Option<Vec<u8>> {
+/// The bytes of a kept regular file, or `None` when it is no file, unreadable or over `limit`
+/// (the download cap `nse.max_download_bytes`).
+fn read_kept(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() {
+    if !meta.is_file() || meta.len() > limit {
         return None;
     }
     let mut buf = Vec::new();
-    let limit = u64::try_from(MAX_BYTES).ok()?;
     OpenOptions::new()
         .read(true)
         .open(path)
         .ok()?
-        .take(limit.saturating_mul(2))
+        .take(limit)
         .read_to_end(&mut buf)
         .ok()?;
     Some(buf)
@@ -235,6 +236,48 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["kept.zip"], "our temp file is removed");
+    }
+
+    #[test]
+    fn keep_uses_the_next_temp_name_and_gives_up_after_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("kept.zip");
+        let stray = |n: u32| {
+            let name = if n == 0 {
+                "kept.zip.tmp".to_owned()
+            } else {
+                format!("kept.zip.{n}.tmp")
+            };
+            dir.path().join(name)
+        };
+        for n in 0..super::TMP_TRIES - 1 {
+            std::fs::write(stray(n), b"stray").unwrap();
+        }
+        // One name left: it is used, then removed; the strays stay.
+        keep(&real, b"new bytes").unwrap();
+        assert_eq!(std::fs::read(&real).unwrap(), b"new bytes");
+        std::fs::remove_file(&real).unwrap();
+        // Every name taken: refused, nothing at the real name, strays untouched.
+        std::fs::write(stray(super::TMP_TRIES - 1), b"stray").unwrap();
+        let err = keep(&real, b"new bytes").unwrap_err();
+        assert!(err.contains("temp file cannot be created"), "{err}");
+        assert!(!real.exists());
+        for n in 0..super::TMP_TRIES {
+            assert_eq!(std::fs::read(stray(n)).unwrap(), b"stray");
+        }
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            super::TMP_TRIES as usize
+        );
+    }
+
+    #[test]
+    fn read_kept_refuses_a_file_over_the_download_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.zip");
+        std::fs::write(&path, [0_u8; 10]).unwrap();
+        assert_eq!(super::read_kept(&path, 10).unwrap().len(), 10);
+        assert!(super::read_kept(&path, 9).is_none());
     }
 
     #[test]

@@ -408,7 +408,9 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     let tmp = real.with_extension("zip.tmp");
     std::fs::write(&tmp, b"someone else's temp file").unwrap();
     let outcome = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
-    let r = outcome.as_ref().unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+    let r = outcome
+        .as_ref()
+        .unwrap_or_else(|e| panic!("expected Ok, got {e}"));
     // The stray temp file is never counted as a kept day.
     assert!(r.from_disk.is_empty(), "{r:?}");
     assert!(r.refused_kept.is_empty(), "{r:?}");
@@ -426,7 +428,9 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     std::fs::create_dir_all(real.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&precious, &real).unwrap();
     let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
-    let r = outcome.as_ref().unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+    let r = outcome
+        .as_ref()
+        .unwrap_or_else(|e| panic!("expected Ok, got {e}"));
     // The symlinked file is not read as 5 March prices; it is named as refused.
     assert!(!r.from_disk.contains(&d), "{r:?}");
     assert!(r.downloaded.is_empty(), "{r:?}");

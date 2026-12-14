@@ -123,6 +123,11 @@ impl BhavcopyClient {
         Self::build(config, true)
     }
 
+    /// The size a day file may have (`nse.max_download_bytes`); a kept file is held to it too.
+    pub fn max_download_bytes(&self) -> u64 {
+        self.config.max_download_bytes
+    }
+
     fn build(config: &NseSection, loopback: bool) -> Result<Self, BhavcopyError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.request_timeout_secs.into()))
