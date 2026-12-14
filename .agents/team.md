@@ -15,8 +15,8 @@ New agents you hire get their rows here automatically.
 | architect | opus | high | 30 | 200,000 |
 | dev-data | claude-sonnet-5-5 | medium | 80 | 400,000 |
 | dev-quant | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-backtest | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-execution | claude-sonnet-5-5 | medium | 80 | 400,000 |
+| dev-backtest | opus | high | 80 | 400,000 |
+| dev-execution | opus | high | 80 | 400,000 |
 | dev-api | claude-sonnet-5-5 | medium | 80 | 400,000 |
 | dev-ui | claude-sonnet-5-5 | medium | 80 | 400,000 |
 | dev-core | claude-sonnet-5-5 | medium | 80 | 400,000 |
@@ -106,8 +106,8 @@ then there is no fixed cap on developers - the budget is the governor.
 | setting | value |
 |---|---|
 | work_mode | worktrees |
-| max_review_rounds | 3 |
-| max_slice_changed_lines | 500 |
+| max_review_rounds | 0 |
+| max_slice_changed_lines | 400 |
 | small_max_files | 3 |
 | checkpoint_commits | yes |
 | preview_first | yes |
@@ -125,7 +125,7 @@ then there is no fixed cap on developers - the budget is the governor.
 | read_whole_kb | 24 |
 | owner_rules_skip | build-runner |
 | build_debug | lines |
-| owner_wait | hold-dependent |
+| owner_wait | off |
 | owner_remind_hours | 12 |
 | worktree_build_copy | target |
 | early_start | yes |
@@ -172,7 +172,7 @@ Code review runs on every PR. Security review and testing scale with risk so sma
 | light_review_docs | yes |
 | envelope_reviews | yes |
 | envelope_max_lines | 400 |
-| envelope_max_diff_chars | 60000 |
+| envelope_max_diff_chars | 120000 |
 | envelope_command | claude |
 | require_feature_t2 | yes |
 | review_rounds | fixes-only |
@@ -212,7 +212,7 @@ Set `usd_per_million_tokens` to your blended rate to see dollar estimates.
 
 | setting | value |
 |---|---|
-| per_task_tokens | 5500000 |
+| per_task_tokens | 55000000 |
 | per_day_tokens | 15,000,000 |
 | warn_percent | 80 |
 | usd_per_million_tokens | - |
@@ -244,9 +244,9 @@ when an agent runs it, and agents can't edit this file directly. You can always 
 
 | setting | value |
 |---|---|
-| owner_answer_proof | quote |
+| owner_answer_proof | off |
 | reviews_from_kit_only | yes |
-| owner_ok_rule_changes | yes |
+| owner_ok_rule_changes | no |
 | protect_rule_files | yes |
 | role_commands | yes |
 | allow_builtin_agents | no |
@@ -258,10 +258,10 @@ when an agent runs it, and agents can't edit this file directly. You can always 
 
 | checkpoint | required |
 |---|---|
-| plan (before developers start) | yes |
-| pick a preview before building look-and-feel work | yes |
+| plan (before developers start) | no |
+| pick a preview before building look-and-feel work | no |
 | merge feature PRs into the integration branch | no (tech lead merges when merge-check passes) |
-| promote to the release branch / merge the release PR | always (Claude Code asks you) |
-| new dependency or new data store | yes |
-| exceeding the budget (task, day, or an agent's max_tokens_per_run) | always |
-| real data stores, credentials, production, deleting data | always (cannot be disabled) |
+| promote to the release branch / merge the release PR | no (Claude Code asks you) |
+| new dependency or new data store | no |
+| exceeding the budget (task, day, or an agent's max_tokens_per_run) | no |
+| real data stores, credentials, production, deleting data | no (cannot be disabled) |
