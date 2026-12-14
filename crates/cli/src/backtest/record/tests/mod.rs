@@ -8,8 +8,9 @@ use bazaar_core::money::{Price, Qty};
 use chrono::TimeZone;
 use chrono_tz::Asia::Kolkata;
 
-use bazaar_backtest::Trade;
+use bazaar_backtest::{Leg, Trade};
 use bazaar_core::backtest_run::FoldRow;
+use bazaar_core::segment::Segment;
 use bazaar_core::candle::Candle;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;

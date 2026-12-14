@@ -465,81 +465,70 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
 }
 
 /// An unassessed walk-forward: every figure of the run record except a verdict and a creation
-/// time, read-only. Nothing turns it into a record, an input or a store row (AC-90).
+/// time, read-only. Nothing turns it into a record, an input or a store row (AC-90). Private to
+/// `backtest`, with private accessors, until slice 15a returns it.
 #[derive(Debug)]
-pub struct WalkForwardDraft {
+#[expect(dead_code, reason = "slice 15a's walk-forward builds it")]
+struct WalkForwardDraft {
     input: BacktestRunInput,
 }
 
+#[expect(dead_code, reason = "slice 15a's walk-forward reads it")]
 impl WalkForwardDraft {
     /// Canonical text of the strategy table (AC-89).
-    #[must_use]
-    pub fn params_text(&self) -> &str {
+    fn params_text(&self) -> &str {
         &self.input.params_text
     }
     /// SHA-256 of the params text.
-    #[must_use]
-    pub fn params_sha256(&self) -> &str {
+    fn params_sha256(&self) -> &str {
         &self.input.params_sha256
     }
     /// Run kind (always `WalkForward`).
-    #[must_use]
-    pub const fn kind(&self) -> RunKind {
+    const fn kind(&self) -> RunKind {
         self.input.kind
     }
     /// First data date.
-    #[must_use]
-    pub const fn data_from(&self) -> NaiveDate {
+    const fn data_from(&self) -> NaiveDate {
         self.input.data_from
     }
     /// Last data date.
-    #[must_use]
-    pub const fn data_to(&self) -> NaiveDate {
+    const fn data_to(&self) -> NaiveDate {
         self.input.data_to
     }
     /// Universe label (the one symbol).
-    #[must_use]
-    pub fn universe(&self) -> &str {
+    fn universe(&self) -> &str {
         &self.input.universe
     }
     /// Charge-rate basis.
-    #[must_use]
-    pub const fn cost_basis(&self) -> CostBasis {
+    const fn cost_basis(&self) -> CostBasis {
         self.input.cost_basis
     }
     /// Lot/tick basis.
-    #[must_use]
-    pub const fn instrument_basis(&self) -> InstrumentBasis {
+    const fn instrument_basis(&self) -> InstrumentBasis {
         self.input.instrument_basis
     }
     /// SHA-256 of `charges.toml`.
-    #[must_use]
-    pub fn charges_config_sha256(&self) -> &str {
+    fn charges_config_sha256(&self) -> &str {
         &self.input.charges_config_sha256
     }
     /// SHA-256 of `backtest.toml`.
-    #[must_use]
-    pub fn backtest_config_sha256(&self) -> &str {
+    fn backtest_config_sha256(&self) -> &str {
         &self.input.backtest_config_sha256
     }
     /// Charges range used.
-    #[must_use]
-    pub const fn charges(&self) -> ChargesRange {
+    const fn charges(&self) -> ChargesRange {
         self.input.charges
     }
     /// Distinct parameter sets tried.
-    #[must_use]
-    pub const fn trials(&self) -> u32 {
+    const fn trials(&self) -> u32 {
         self.input.trials
     }
     /// One row per out-of-sample run, fold numbers kept.
-    #[must_use]
-    pub fn folds(&self) -> &[FoldRow] {
+    fn folds(&self) -> &[FoldRow] {
         &self.input.folds
     }
     /// Pooled out-of-sample figures.
-    #[must_use]
-    pub const fn pooled(&self) -> &Pooled {
+    const fn pooled(&self) -> &Pooled {
         &self.input.pooled
     }
 }
