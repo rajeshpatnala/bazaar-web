@@ -112,35 +112,22 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
     }
 }
 
-type Dead<T> = std::future::Ready<Result<T, RepoError>>;
-fn dead<T>() -> Dead<T> {
-    std::future::ready(Err(RepoError::Unavailable))
-}
 struct DeadRepo;
+macro_rules! dead_fns {
+    ($($name:ident($($arg:ty),*) -> $ret:ty;)*) => {$(
+        fn $name(&self, $(_: $arg),*) -> impl std::future::Future<Output = Result<$ret, RepoError>> + Send {
+            std::future::ready(Err(RepoError::Unavailable))
+        }
+    )*};
+}
 impl InstrumentRepo for DeadRepo {
-    fn upsert_instruments(&self, _: &[Instrument], _: NaiveDate) -> Dead<UpsertSummary> {
-        dead()
-    }
-    fn get(&self, _: &Exchange, _: &str) -> Dead<Option<Instrument>> {
-        dead()
-    }
-    fn next_expiry(
-        &self,
-        _: &Exchange,
-        _: &str,
-        _: &InstrumentType,
-        _: NaiveDate,
-    ) -> Dead<Option<NaiveDate>> {
-        dead()
-    }
-    fn is_cash_fno(&self, _: &str) -> Dead<bool> {
-        dead()
-    }
-    fn last_fetched_on(&self) -> Dead<Option<NaiveDate>> {
-        dead()
-    }
-    fn ping(&self) -> Dead<()> {
-        dead()
+    dead_fns! {
+        upsert_instruments(&[Instrument], NaiveDate) -> UpsertSummary;
+        get(&Exchange, &str) -> Option<Instrument>;
+        next_expiry(&Exchange, &str, &InstrumentType, NaiveDate) -> Option<NaiveDate>;
+        is_cash_fno(&str) -> bool;
+        last_fetched_on() -> Option<NaiveDate>;
+        ping() -> ();
     }
 }
 
