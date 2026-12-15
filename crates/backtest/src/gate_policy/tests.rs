@@ -107,6 +107,7 @@ impl Rig {
             capital: d("100000"),
             slippage_multiplier: d("1"),
             warmup: 0,
+            kind: bazaar_core::segment::InstrumentKind::CashNonFno,
         }
     }
 }

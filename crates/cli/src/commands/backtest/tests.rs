@@ -180,6 +180,7 @@ fn report_refuses_totals_that_would_overflow() {
         order_cap_skips: 0,
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
+        close_method_changes: Vec::new(),
     };
     let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
     let runs = [("ABC", run.clone()), ("XYZ", run.clone())];

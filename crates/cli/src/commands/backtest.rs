@@ -17,7 +17,8 @@ use bazaar_core::clock::Clock;
 use bazaar_core::config::{self, ConfigError, RiskConfig, StrategiesConfig};
 use bazaar_core::disclaimer::DISCLAIMER;
 use bazaar_core::instrument::Exchange;
-use bazaar_core::ports::{CandleRange, CandleSource};
+use bazaar_core::ports::{CandleRange, CandleSource, InstrumentRepo};
+use bazaar_core::segment::InstrumentKind;
 use bazaar_regime::{MARKET_INDEX_KEY, ParamsError, RegimeParams};
 use bazaar_risk::sizing::Sized;
 use bazaar_store::SqliteStore;
@@ -204,6 +205,22 @@ fn build_strategy(cfg: &StrategiesConfig, id: &str) -> Result<Box<dyn Strategy>,
         .map_err(|_| BacktestCmdError::Strategy("its strategies.toml table is invalid"))
 }
 
+/// The universe symbols the master lists as cash plus F&O. A failed read is an error, never "non-F&O".
+async fn cash_fno_symbols(
+    repo: &impl InstrumentRepo,
+    universe: &[String],
+) -> Result<Vec<String>, BacktestCmdError> {
+    let mut out = Vec::new();
+    for symbol in universe {
+        match repo.is_cash_fno(symbol).await {
+            Ok(true) => out.push(symbol.clone()),
+            Ok(false) => {}
+            Err(e) => return Err(BacktestCmdError::Store(e.safe_reason())),
+        }
+    }
+    Ok(out)
+}
+
 /// The assembler refuses a symbol with no adjusted daily bar in `from..=to` without naming it:
 /// name the first such symbol of `universe` (request order) so the owner knows what to fetch.
 /// A read error is `Store(<category>)`; with no culprit found, `plain` is kept.
@@ -319,13 +336,18 @@ async fn partial_run(
         from,
         to,
     };
-    let assembly = match assemble(&req, config_dir, &store, &store, clock).await {
+    let mut assembly = match assemble(&req, config_dir, &store, &store, clock).await {
         Ok(a) => a,
         Err(plain @ AssembleError::InvalidRequest { field: "candles" }) => {
             return Err(probe_no_bars(&store, &req.universe, from, to, plain).await);
         }
         Err(e) => return Err(e.into()),
     };
+    for symbol in cash_fno_symbols(&store, &req.universe).await? {
+        if !assembly.set_kind(&symbol, InstrumentKind::CashFno) {
+            return Err(BacktestCmdError::UnknownSymbol);
+        }
+    }
     let index_bars = match given {
         Some(_) => Vec::new(),
         None => read_index(&assembly, &index, &store).await?,
@@ -485,6 +507,19 @@ fn report(
         let t = Totals::of(out).ok_or_else(totals_overflow)?;
         all = all.add(t).ok_or_else(totals_overflow)?;
         lines.push(t.line(symbol));
+    }
+    // One line for the closing-price method break (AC-123): shown, never hidden.
+    let changes: Vec<String> = runs
+        .iter()
+        .flat_map(|(_, out)| &out.close_method_changes)
+        .map(|c| format!("{} from {}", c.symbol, c.first_auction_date))
+        .collect();
+    if !changes.is_empty() {
+        lines.push(format!(
+            "warning: closing price method changes inside the range (closing auction starts; unverified placeholder date, O16): \
+             {}; daily closes before and after are not like for like; uses the master's current kind",
+            changes.join(", ")
+        ));
     }
     // Each symbol ran alone on the full capital: the total is a sum of separate accounts.
     lines.push(all.line("all symbols (sum of separate per-symbol runs)"));

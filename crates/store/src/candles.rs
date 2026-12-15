@@ -36,6 +36,9 @@ const READ: &str = "SELECT interval, adjusted, close_ns, open, high, low, close,
     FROM candles WHERE symbol = ? AND interval = ? AND adjusted = ? \
     AND close_ns >= ? AND close_ns <= ? ORDER BY close_ns LIMIT ?";
 
+const DELETE_RANGE: &str = "DELETE FROM candles WHERE symbol = ? AND interval = ? \
+    AND adjusted = ? AND close_ns >= ? AND close_ns <= ?";
+
 const LAST: &str = "SELECT MAX(close_ns) AS last FROM candles \
     WHERE symbol = ? AND interval = ? AND adjusted = ?";
 
@@ -143,9 +146,68 @@ impl CandleSink for SqliteStore {
         // Rows upserted (inserted or replaced), not net new rows.
         u64::try_from(rows.len()).map_err(|_| RepoError::Other)
     }
+
+    async fn replace_candles(
+        &self,
+        range: &CandleRange,
+        candles: &[Candle],
+    ) -> Result<u64, RepoError> {
+        self.replace_in_range(range, candles).await
+    }
 }
 
 impl SqliteStore {
+    async fn replace_in_range(
+        &self,
+        range: &CandleRange,
+        candles: &[Candle],
+    ) -> Result<u64, RepoError> {
+        check_symbol(&range.symbol)?;
+        if candles.len() > MAX_BATCH {
+            return Err(RepoError::TooLarge);
+        }
+        if candles.is_empty()
+            || candles.iter().any(|c| !range.contains(c))
+            || candles
+                .windows(2)
+                .any(|w| w[0].close_time() >= w[1].close_time())
+        {
+            return Err(RepoError::Conflict);
+        }
+        let mut rows = Vec::with_capacity(candles.len());
+        for c in candles {
+            let volume = i64::try_from(c.volume()).map_err(|_| RepoError::Other)?;
+            rows.push((to_ns(&c.close_time())?, c, volume));
+        }
+        let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        sqlx::query(DELETE_RANGE)
+            .bind(&range.symbol)
+            .bind(interval_label(range.interval))
+            .bind(i64::from(range.adjusted))
+            .bind(to_ns(&range.from)?)
+            .bind(to_ns(&range.to)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+        for (ns, c, volume) in &rows {
+            sqlx::query(UPSERT)
+                .bind(&range.symbol)
+                .bind(interval_label(c.interval()))
+                .bind(i64::from(c.adjusted()))
+                .bind(ns)
+                .bind(c.open().to_string())
+                .bind(c.high().to_string())
+                .bind(c.low().to_string())
+                .bind(c.close().to_string())
+                .bind(volume)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_err(&e))?;
+        }
+        tx.commit().await.map_err(|e| map_err(&e))?;
+        u64::try_from(rows.len()).map_err(|_| RepoError::Other)
+    }
+
     /// `read_candles` with an injectable row cap (the public path uses `MAX_READ_ROWS`).
     async fn read_capped(&self, range: &CandleRange, cap: usize) -> Result<Vec<Candle>, RepoError> {
         check_symbol(&range.symbol)?;

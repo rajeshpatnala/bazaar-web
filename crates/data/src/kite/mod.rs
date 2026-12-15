@@ -25,7 +25,7 @@ pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
 pub use historical::{
     CandleFetchError, CandleGap, CandleReport, CandleRequest, ChunkCause, default_from,
-    fetch_candles,
+    fetch_candles, replace_series,
 };
 pub use login::{KiteLogin, LoginError, LoginStatus, MAX_REQUEST_TOKEN_LEN};
 pub use margins::{KiteMargins, MarginUnknown};
