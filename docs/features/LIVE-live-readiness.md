@@ -45,6 +45,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   even off every watchlist or dropped from the stock list, taken from its latest stored row and marked exit-only;
   paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read leave every watchlist spec exit-only, with a start-up warning.
   Details: `F10-execution-pipeline.md`.
+- Slice 9a3, stock dropped from the list (AC-505): a watched stock counts as in the stock list only when its row is
+  dated the latest import day; one missing, older or newer gets no spec at start and is named in a warning, so a buy
+  of it is refused ("unknown instrument"). A held dropped stock stays exit-only; an unreadable imports log or row date
+  gives no spec, never a normal one. Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
 - Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
@@ -131,6 +135,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`. The overlap check is closed in slice 10b2a; the replace follows in slice 10b2b.
 
 ## History
+- 2026-12-16: slice 9a3 (AC-505): a watchlist symbol whose row is not dated the latest import gets no spec (`not_in_master`) and its buy is refused; held ones stay exit-only; read errors fail closed. One PR past the 300-line cap, owner Q302 (the overage is the signed tests).
 - 2026-12-15: slice 11b0e (AC-521): `bhavcopy_fetch` in the cli downloads a range of trading days and keeps each zip (anything already at a day's name fails closed, step `keep`), with its two name-check unit tests; moved unchanged from PR 357, which lands its acceptance tests next. Nothing calls it until slice 11b.
 - 2026-12-15: slice 10b2a (AC-508): a resume re-fetches the last stored bar; if open/high/low/close differ, that symbol and interval is refused with `CandleFetchError::BasisMismatch` (date and both closes), nothing is written, other series go on; a failed overlap fetch is never a match; an empty series skips the check. The whole-series replace is 10b2b (AC-516), so a refused series cannot be repaired until then (fails closed).
 - 2026-12-15: slice 10b (AC-504, AC-124, AC-507): the candle fetch stores a bar only once its close plus `kite.bar_settle_secs` (new, unverified until O13: intraday 60, daily 10800) has passed; intraday rows of an F&O stock inside the closing auction are skipped and counted (`skipped_auction`, a repeated stamp refuses the chunk); both ends of a range must lie in covered calendar years; `default_from` gives the default start from `[history]`. Closes `history_range_inside_calendar_years`.
