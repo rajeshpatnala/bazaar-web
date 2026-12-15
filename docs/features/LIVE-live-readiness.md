@@ -104,6 +104,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- 10b3: defer: slice 10b5 (candle_cli_replace_series_dispatch_end_to_end)
+- 10b3: defer: slice 10b5 (candle_cli_expired_token_stops_before_any_request)
 - QUAN-357-1: defer: slice 11b0 (bhavcopy_kept_file_is_atomic_and_byte_identical)
 - QUAN-357-2: defer: slice 11b0 (bhavcopy_range_downloads_only_missing_days)
 - QUAN-357-3: defer: slice 11b0 (bhavcopy_range_keeps_a_special_session_on_a_weekend)
