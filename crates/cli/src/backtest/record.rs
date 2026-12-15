@@ -5,9 +5,8 @@
 //! instrument basis from the assembly (AC-84), kind `Plain` and verdict `NotAssessed` (a plain
 //! run is never evidence). Nothing is stored here; the insert is slice 15b1.
 //!
-//! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, Q-15a-2): 15a
-//! has no verdict builder and the core refuses a walk-forward without `Pass` or `Fail`
-//! (RG-280-1). Slice 16b2 seals the draft with the 16b1 verdict through `BacktestRunRecord::new`.
+//! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, RG-280-1);
+//! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
