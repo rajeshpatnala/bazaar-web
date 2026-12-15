@@ -1,4 +1,4 @@
-//! `candles` (HUMAN-RUN): fetch one symbol's candles through the data crate, or swap one whole
+//! `fetch-candles` (HUMAN-RUN): fetch one symbol's candles through the data crate, or swap one whole
 //! series after a corporate action. It never fetches or writes on its own: it only calls
 //! `fetch_candles` and `replace_series`, and no request leaves before the checks pass.
 
@@ -430,32 +430,4 @@ pub async fn fetch_candles_cmd(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
-        let (cfg, data, secrets) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let args = CandleArgs {
-            symbol: "INFY",
-            interval: "day",
-            from: "2026-07-01",
-            to: "2026-07-31",
-            replace_series: true,
-        };
-        // No data.toml in the config dir: setup refuses (1), not a step code, never 0.
-        let (code, text) = fetch_candles_cmd(cfg.path(), data.path(), secrets.path(), &args).await;
-        assert_eq!(code, 1, "{text}");
-        assert!(text.contains("data.toml unreadable"), "{text}");
-        // A data dir that is a file: the store cannot open.
-        let file = data.path().join("f");
-        std::fs::write(&file, "x").unwrap();
-        let (code, text) = fetch_candles_cmd(cfg.path(), &file, secrets.path(), &args).await;
-        assert_eq!(code, 1, "{text}");
-        assert!(text.contains("store unavailable"), "{text}");
-    }
-}
+mod tests;
