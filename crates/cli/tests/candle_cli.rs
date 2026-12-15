@@ -1,0 +1,184 @@
+//! Slice 10b3 acceptance, written before the code (tests first): the HUMAN-RUN candle command
+//! (AC-105, AC-509). Pure functions and fixtures only; no request is sent, nothing reads `data/`.
+//! Names assumed (see the test list): `bazaar_cli::commands::{CandleArgs, CandleCmdError,
+//! CandleStep, CandleMode, plan_candle_run, candle_exit_code}`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use bazaar_cli::commands::{
+    CandleArgs, CandleCmdError, CandleMode, CandleStep, candle_exit_code, plan_candle_run,
+};
+use bazaar_core::candle::Interval;
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_data::kite::{CandleFetchError, CandleGap, CandleReport};
+use chrono::{NaiveDate, TimeZone};
+use rust_decimal::Decimal;
+
+fn ist(h: u32, m: u32) -> chrono::DateTime<chrono_tz::Tz> {
+    chrono_tz::Asia::Kolkata
+        .with_ymd_and_hms(2026, 8, 3, h, m, 0)
+        .unwrap()
+}
+
+fn report(stored: u64, gaps: usize) -> CandleReport {
+    CandleReport {
+        stored,
+        skipped_forming: 0,
+        skipped_auction: 0,
+        gaps: (0..gaps)
+            .map(|_| CandleGap {
+                from: ist(9, 15),
+                to: ist(9, 20),
+            })
+            .collect(),
+    }
+}
+
+fn master() -> Vec<Instrument> {
+    vec![Instrument {
+        instrument_token: 408_065,
+        exchange_token: 1594,
+        tradingsymbol: "INFY".to_owned(),
+        name: "INFOSYS".to_owned(),
+        exchange: Exchange::Nse,
+        instrument_type: InstrumentType::Equity,
+        segment: "NSE".to_owned(),
+        expiry: None,
+        strike: None,
+        tick_size: Decimal::new(5, 2),
+        lot_size: 1,
+    }]
+}
+
+fn args<'a>(symbol: &'a str, interval: &'a str, replace_series: bool) -> CandleArgs<'a> {
+    CandleArgs {
+        symbol,
+        interval,
+        from: "2026-07-01",
+        to: "2026-07-31",
+        replace_series,
+    }
+}
+
+#[test]
+fn candle_cli_exit_codes() {
+    // A clean run is the only 0: every closed bar stored, no gap.
+    assert_eq!(candle_exit_code(&Ok(report(375, 0))), 0);
+    // A gap is never 0, whether one or many, and whatever was stored (0 stored = empty reply).
+    for (stored, gaps) in [(374, 1), (300, 3), (0, 1)] {
+        assert_ne!(
+            candle_exit_code(&Ok(report(stored, gaps))),
+            0,
+            "{stored}/{gaps}"
+        );
+    }
+    // Every error names its step and maps to non-zero.
+    let errors = [
+        (CandleCmdError::Args("--interval"), CandleStep::Arguments),
+        (CandleCmdError::Credentials, CandleStep::Credentials),
+        (CandleCmdError::Login, CandleStep::Login),
+        (CandleCmdError::Instrument, CandleStep::Instrument),
+        (
+            CandleCmdError::Fetch(CandleFetchError::InvalidRange),
+            CandleStep::Fetch,
+        ),
+    ];
+    let mut codes = Vec::new();
+    for (e, step) in errors {
+        assert_eq!(e.step(), step, "{e:?}");
+        let code = candle_exit_code(&Err(e));
+        assert_ne!(code, 0);
+        codes.push(code);
+    }
+    // The steps and a gap are told apart by their exit code.
+    codes.push(candle_exit_code(&Ok(report(1, 1))));
+    let mut unique = codes.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), codes.len(), "one code per step: {codes:?}");
+}
+
+#[test]
+fn candle_cli_error_text_names_the_step_and_never_the_typed_symbol() {
+    let e = CandleCmdError::Args("--interval");
+    let shown = format!("{e} | {e:?}");
+    assert!(shown.contains("--interval"), "{shown}");
+    let e = plan_candle_run(&master(), &args("QZX\u{202E}ABC", "day", false)).unwrap_err();
+    let shown = format!("{e} | {e:?}");
+    assert!(!shown.contains("QZX"), "the typed symbol was echoed: {shown}");
+}
+
+#[test]
+fn candle_cli_unknown_symbol_is_refused_naming_the_instrument_step() {
+    let e = plan_candle_run(&master(), &args("NOSUCH", "day", false)).unwrap_err();
+    assert_eq!(e.step(), CandleStep::Instrument, "{e:?}");
+    // An empty master (missing or unreadable) is the same refusal, not a panic or a 0.
+    let e = plan_candle_run(&[], &args("INFY", "day", false)).unwrap_err();
+    assert_eq!(e.step(), CandleStep::Instrument, "{e:?}");
+    // Even with --replace-series an unknown symbol plans nothing.
+    let e = plan_candle_run(&master(), &args("NOSUCH", "day", true)).unwrap_err();
+    assert_eq!(e.step(), CandleStep::Instrument, "{e:?}");
+}
+
+#[test]
+fn candle_cli_malformed_arguments_are_refused_at_the_argument_step() {
+    let cases = [
+        args("INFY", "7min", false),
+        args("", "day", false),
+        args("INFY", "", false),
+        args("INFY\0", "day", false),
+        args("INFY/../x", "day", false),
+        CandleArgs {
+            from: "2026-13-01",
+            ..args("INFY", "day", false)
+        },
+        CandleArgs {
+            from: "not-a-day",
+            ..args("INFY", "day", false)
+        },
+        CandleArgs {
+            from: "2026-08-01",
+            to: "2026-07-01",
+            ..args("INFY", "day", false)
+        },
+    ];
+    for c in &cases {
+        let e = plan_candle_run(&master(), c).unwrap_err();
+        assert_eq!(e.step(), CandleStep::Arguments, "{c:?} gave {e:?}");
+    }
+}
+
+#[test]
+fn candle_cli_replace_series_flag() {
+    let with = plan_candle_run(&master(), &args("INFY", "day", true)).unwrap();
+    assert_eq!(with.mode, CandleMode::ReplaceSeries);
+    assert_eq!(with.request.symbol, "INFY");
+    assert_eq!(with.request.interval, Interval::Day);
+    assert_eq!(with.request.instrument_token, 408_065);
+    assert_eq!(
+        with.request.from,
+        NaiveDate::from_ymd_opt(2026, 7, 1).unwrap()
+    );
+    // Without the flag the plan is an append and never a replace, for every interval.
+    for name in ["minute", "5minute", "15minute", "60minute", "day"] {
+        let p = plan_candle_run(&master(), &args("INFY", name, false)).unwrap();
+        assert_eq!(p.mode, CandleMode::Append, "{name}");
+    }
+    // The flag covers the one symbol and interval typed, nothing wider.
+    let p = plan_candle_run(&master(), &args("INFY", "5minute", true)).unwrap();
+    assert_eq!(
+        (p.request.symbol.as_str(), p.request.interval),
+        ("INFY", Interval::Min5)
+    );
+}
+
+#[test]
+fn candle_cli_command_source_replaces_only_through_replace_series() {
+    // Source scan (L6): the command calls kite::replace_series, never the sink's
+    // `replace_candles` directly, and keeps the plain append call for the no-flag path.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
+    let src = std::fs::read_to_string(path)
+        .expect("the command lives in crates/cli/src/commands/candle_fetch.rs");
+    assert!(src.contains("replace_series("), "the flag has no caller");
+    assert!(!src.contains("replace_candles"), "direct sink replace");
+    assert!(src.contains("fetch_candles("), "no append path");
+}
