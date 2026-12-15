@@ -21,11 +21,16 @@
     clippy::expect_used,
     clippy::panic,
     clippy::too_many_lines,
-    clippy::large_futures
+    clippy::large_futures,
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::format_push_string,
+    clippy::single_char_pattern,
+    clippy::items_after_statements
 )]
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bazaar_core::clock::Clock;
@@ -190,7 +195,7 @@ impl InstrumentRepo for FakeRepo {
 }
 
 fn shipped() -> KiteSection {
-    let text = include_str!("../../../../../../config/data.toml");
+    let text = include_str!("../../../../../config/data.toml");
     parse_str::<DataConfig>(text).unwrap().kite.unwrap()
 }
 
@@ -488,7 +493,8 @@ async fn ac91_compressed_cap_boundary_exactly_at_cap_passes_one_over_refuses() {
     // exactly `target` bytes.
     let target = 700usize;
     let mut found = None;
-    for len in 100..=target {
+    let base_len = csv(&[good(1, "AAA"), good(2, "BBB")]).len();
+    for len in base_len + 1..=target {
         let g = gzip_with(Compression::none(), csv_of_len(len).as_bytes());
         if g.len() == target {
             found = Some(g);
@@ -967,10 +973,12 @@ async fn instrument_refresh_two_at_once_one_wins() {
     let rig_a = Rig::new(&cfg(&server_a.uri(), BIG, 10));
     let rig_b = Rig::new(&cfg(&server_b.uri(), BIG, 10));
     let limits = ParseLimits::default();
-    let creds = |r: &Rig| KiteCredentials {
-        api_key: &r.key,
-        access_token: &r.token,
-    };
+    fn creds(r: &Rig) -> KiteCredentials<'_> {
+        KiteCredentials {
+            api_key: &r.key,
+            access_token: &r.token,
+        }
+    }
     let (ra, rb) = tokio::join!(
         refresh_instruments(
             &rig_a.client,
