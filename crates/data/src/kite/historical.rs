@@ -338,8 +338,7 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
 /// Re-fetch the whole range of `request` and swap it into `store` in one step: the one way out of
 /// a [`CandleFetchError::BasisMismatch`] (AC-516). Nothing is written until every chunk is in and
 /// every closed bar of the range is present, so a failed, short or empty re-fetch leaves every
-/// old row as it was. A series with stored bars outside the range is refused before any fetch.
-/// Only this function calls `replace_candles`.
+/// old row as it was. Stored bars outside the range refuse it before any fetch.
 ///
 /// # Errors
 /// [`CandleFetchError`]: `Chunk` with `BadResponse` for an empty or short re-fetch or a bad bar,

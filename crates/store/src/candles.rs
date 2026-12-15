@@ -157,7 +157,6 @@ impl CandleSink for SqliteStore {
 }
 
 impl SqliteStore {
-    /// Whole-series swap of `range` in one transaction (see `CandleSink::replace_candles`).
     async fn replace_in_range(
         &self,
         range: &CandleRange,
@@ -167,7 +166,7 @@ impl SqliteStore {
         if candles.len() > MAX_BATCH {
             return Err(RepoError::TooLarge);
         }
-        // Every refusal comes before the transaction opens: nothing is deleted on a bad batch.
+        // Refuse before the transaction opens.
         if candles.is_empty()
             || candles.iter().any(|c| !range.contains(c))
             || candles

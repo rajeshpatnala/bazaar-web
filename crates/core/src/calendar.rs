@@ -27,7 +27,7 @@ pub enum Session {
 /// row never feeds `close_time`, so correcting it rewrites no bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClosingMethod {
-    /// The weighted price of the last half hour (before the closing auction applies).
+    /// The weighted price of the last half hour.
     PreAuction,
     /// The closing-auction price.
     Auction,
@@ -246,8 +246,7 @@ impl MarketCalendar {
 
     /// End of the last session of the day for the segment and kind: option expiry time and
     /// bar cut-off. A special session extends a regular day if it ends later; on a weekend or
-    /// holiday it is the only session, so its end is the close. A closing-auction window never moves
-    /// it: only `closing_method` reads that row, so correcting it rewrites no stored bar.
+    /// holiday it is the only session, so its end is the close. A closing-auction window never moves it.
     ///
     /// # Errors
     /// `OutOfRange`, `NotTradingDay`, or `NoSession` when no window applies or a special session
