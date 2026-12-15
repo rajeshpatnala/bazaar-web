@@ -105,7 +105,10 @@ fn candle_cli_error_text_names_the_step_and_never_the_typed_symbol() {
     assert!(shown.contains("--interval"), "{shown}");
     let e = plan_candle_run(&master(), &args("QZX\u{202E}ABC", "day", false)).unwrap_err();
     let shown = format!("{e} | {e:?}");
-    assert!(!shown.contains("QZX"), "the typed symbol was echoed: {shown}");
+    assert!(
+        !shown.contains("QZX"),
+        "the typed symbol was echoed: {shown}"
+    );
 }
 
 #[test]
@@ -247,7 +250,8 @@ fn candle_cli_command_source_reads_no_env_or_secret_files_and_keeps_step_order()
 fn candle_cli_command_source_replaces_only_through_replace_series() {
     // Source scan (L6): the command calls kite::replace_series, never the sink's
     // `replace_candles` directly, and keeps the plain append call for the no-flag path.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
     let src = std::fs::read_to_string(path)
         .expect("the command lives in crates/cli/src/commands/candle_fetch.rs");
     assert!(src.contains("replace_series("), "the flag has no caller");

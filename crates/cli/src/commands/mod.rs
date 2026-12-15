@@ -9,6 +9,7 @@ mod audit_anchor;
 mod backtest;
 mod bhavcopy_fetch;
 pub mod bhavcopy_kept;
+mod candle_fetch;
 mod check_connections;
 mod import_instruments;
 
@@ -21,6 +22,10 @@ pub use audit_anchor::{AdoptOutcome, AnchorReport, audit_anchor_adopt, audit_anc
 pub use backtest::{BacktestArgs, BacktestCmdError, CliRegimes, RegimesError, backtest};
 pub use bhavcopy_fetch::bhavcopy_fetch;
 pub use bhavcopy_kept::{FetchError, FetchReport};
+pub use candle_fetch::{
+    CandleArgs, CandleCmdError, CandleMode, CandlePlan, CandleStep, Master, candle_exit_code,
+    candle_fetch, candle_summary, plan_candle_run,
+};
 pub(crate) use check_connections::instruments_state;
 pub use check_connections::{CheckReport, check_connections};
 pub use import_instruments::{ImportSummary, import_instruments};
