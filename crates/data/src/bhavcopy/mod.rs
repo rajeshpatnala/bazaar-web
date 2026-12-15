@@ -117,6 +117,12 @@ impl BhavcopyClient {
         Self::build(config, true)
     }
 
+    /// Test door for other crates' tests (feature `test-util`): http and a port allowed.
+    #[cfg(feature = "test-util")]
+    pub fn for_loopback(config: &NseSection) -> Result<Self, BhavcopyError> {
+        Self::build(config, true)
+    }
+
     /// The size a day file may have (`nse.max_download_bytes`); a kept file is held to it too.
     pub fn max_download_bytes(&self) -> u64 {
         self.config.max_download_bytes

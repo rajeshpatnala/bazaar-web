@@ -6,6 +6,7 @@
 
 mod audit_anchor;
 mod backtest;
+mod bhavcopy_fetch;
 pub mod bhavcopy_kept;
 mod check_connections;
 mod import_instruments;
@@ -17,6 +18,7 @@ use thiserror::Error;
 
 pub use audit_anchor::{AdoptOutcome, AnchorReport, audit_anchor_adopt, audit_anchor_status};
 pub use backtest::{BacktestArgs, BacktestCmdError, CliRegimes, RegimesError, backtest};
+pub use bhavcopy_fetch::bhavcopy_fetch;
 pub use bhavcopy_kept::{FetchError, FetchReport};
 pub(crate) use check_connections::instruments_state;
 pub use check_connections::{CheckReport, check_connections};
