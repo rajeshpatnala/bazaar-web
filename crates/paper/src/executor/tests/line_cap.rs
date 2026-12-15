@@ -638,7 +638,26 @@ async fn cap_unreadable_count() {
     assert_eq!(ex.position("ABC", Product::Mis), 0);
     assert_eq!(ex.working_count(), 2, "the market buy took nothing from a 1-share tick");
     // A tick that covers 3 shares fills that buy once and whole (the count still unreadable).
+    let before_buy = lock(&ledger.epochs).last().unwrap().len();
     let out = ex.on_tick(&on(3, 1000, 13, 31)).await;
+    let price = out
+        .fills
+        .iter()
+        .find(|f| f.side == Side::Buy)
+        .map(|f| f.price)
+        .expect("the buy filled");
+    {
+        let g = lock(&ledger.epochs);
+        let tail = &g.last().unwrap()[before_buy..];
+        assert_eq!(tail.len(), 2, "one buy line and one charge line: {tail:?}");
+        let amount = |k: &str| -> Vec<Decimal> {
+            tail.iter().filter(|e| e.kind == k).map(|e| e.amount).collect()
+        };
+        assert_eq!(amount("buy"), vec![-(Decimal::from(3u32) * price)], "buy line");
+        assert_eq!(amount("charge"), vec![-super::d("1")], "charge line");
+        let total: Decimal = tail.iter().map(|e| e.amount).sum();
+        assert_eq!(total, -(Decimal::from(3u32) * price + super::d("1")), "cash moved");
+    }
     let bought: Vec<u32> = out
         .fills
         .iter()
