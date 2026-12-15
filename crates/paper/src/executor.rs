@@ -245,6 +245,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
             accepted_at: now,
             stale_flagged: false,
             square_off: false,
+            flats: 0,
         });
         Ok(ExecAck {
             intent_id: i.id,

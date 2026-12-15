@@ -142,6 +142,22 @@ pub struct WorkingOrder {
     pub stale_flagged: bool,
     /// Simulated broker square-off, not a user order.
     pub square_off: bool,
+    /// Square-off only: its symbol's [`WorkingBook::mis_flats`] when queued (AC-58); 0 otherwise.
+    pub flats: u64,
+}
+
+/// True when a move from `before` to `after` leaves a position flat or flips its side.
+const fn flat_or_flip(before: i64, after: i64) -> bool {
+    after == 0 || before.signum() * after.signum() < 0
+}
+
+/// AC-58, one rule for the tick and the clock path: a square-off closes only the position it was
+/// queued for. Its symbol's MIS flat count is still `flats` and its side and unfilled qty close
+/// the MIS `net` exactly; otherwise it must not fill (it would open or add to a position).
+pub(crate) fn closes_net(o: &WorkingOrder, net: i64, flats: u64) -> bool {
+    o.flats == flats
+        && o.side == (if net > 0 { Side::Sell } else { Side::Buy })
+        && u64::from(o.qty.saturating_sub(o.filled)) == net.unsigned_abs()
 }
 
 /// Why a fill happened.
@@ -236,7 +252,7 @@ impl WorkingBook {
             .or_insert(0);
         let before = *p;
         *p = p.saturating_add(delta);
-        if f.product == Product::Mis && (*p == 0 || before.signum() * p.signum() < 0) {
+        if f.product == Product::Mis && flat_or_flip(before, *p) {
             let n = self.mis_flats.entry(f.symbol.clone()).or_insert(0);
             *n = n.wrapping_add(1);
         }
@@ -347,6 +363,9 @@ impl FillSimulator {
         let mut out = Vec::new();
         book.last_price.insert(tick.symbol.clone(), tick.price);
         let stale = self.is_stale(tick, now);
+        // AC-58: the symbol's running MIS net and flat count, so fills on one tick see each other.
+        let mut net = book.position(&tick.symbol, Product::Mis);
+        let mut flats = book.mis_flats(&tick.symbol);
         let mut orders = std::mem::take(&mut book.orders);
         for o in &mut orders {
             if o.symbol != tick.symbol || tick.at <= o.accepted_at {
@@ -374,9 +393,18 @@ impl FillSimulator {
                 }
             };
             let Some(price) = price else { continue };
+            if o.square_off && !closes_net(o, net, flats) {
+                continue; // stale: the next clock call replaces it
+            }
             let qty = self.take(o.qty - o.filled, tick);
             if qty == 0 {
                 continue;
+            }
+            if o.product == Product::Mis {
+                let signed = i64::from(qty);
+                let after = net.saturating_add(if o.side == Side::Buy { signed } else { -signed });
+                flats = flats.wrapping_add(u64::from(flat_or_flip(net, after)));
+                net = after;
             }
             o.filled = o.filled.saturating_add(qty);
             out.push(SimFill {
@@ -476,6 +504,7 @@ pub(crate) mod tests {
             accepted_at: at(10, 0, 0),
             stale_flagged: false,
             square_off: false,
+            flats: 0,
         }
     }
 
