@@ -4,15 +4,21 @@
 //! params text and hash from the strategy table (AC-56b), cost basis from the legs (AC-15),
 //! instrument basis from the assembly (AC-84), kind `Plain` and verdict `NotAssessed` (a plain
 //! run is never evidence). Nothing is stored here; the insert is slice 15b1.
+//!
+//! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, Q-15a-2): 15a
+//! has no verdict builder and the core refuses a walk-forward without `Pass` or `Fail`
+//! (RG-280-1). Slice 16b2 seals the draft with the 16b1 verdict through `BacktestRunRecord::new`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bazaar_backtest::engine::{LotSkip, RunOutput};
+use bazaar_backtest::gate_policy::{EventsFor, GateEnv};
 use bazaar_backtest::metrics::Metrics;
+use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, walk_forward_gated};
 use bazaar_backtest::{BacktestError, CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
-    BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, FoldRow, Pooled, RunInterval,
-    RunKind, Verdict,
+    BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, FoldRow, MAX_LABEL_LEN, Pooled,
+    RunInterval, RunKind, Verdict,
 };
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
@@ -21,7 +27,38 @@ use bazaar_strategies::canonical_params_text;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use super::{AssembleError, Assembly, params_sha256, trade_date};
+use super::params::{canonical, canonical_sets};
+use super::{AssembleError, Assembly, WalkForwardDraft, params_sha256, trade_date};
+
+/// A walk-forward draft and the provenance printed beside it (slice 15b prints both lists).
+#[derive(Debug)]
+pub struct WalkForwardAssembled {
+    /// The unassessed run, keyed by the strategy table (AC-89); never a record (AC-90).
+    pub draft: WalkForwardDraft,
+    /// Real stored dates of every snapshot any run read, in- and out-of-sample, ascending and
+    /// distinct (AC-58, AC-85).
+    pub snapshot_dates: Vec<NaiveDate>,
+    /// Entries skipped for a lot change in the out-of-sample runs, in fold order (AC-58).
+    pub lot_skips: Vec<LotSkip>,
+    /// The distinct tried sets' canonical texts joined by `;` (`n=1.5;n=2`): display and
+    /// provenance only, never hashed as the record key.
+    pub tried_params: String,
+}
+
+/// The name the agreed tests and AC-89 use for [`WalkForwardAssembled`].
+pub type Assembled = WalkForwardAssembled;
+
+/// Runs one walk-forward window: `(window, candidate index, that candidate's canonical set, the
+/// window's bars with warm-up history, gate environment)`. The strategy must be built from the
+/// set handed in, never looked up by the index; warm-up bars must stay `RunSpec::warmup`.
+pub type WindowRun<'a> = dyn FnMut(
+        Window,
+        usize,
+        &[(String, String)],
+        &WindowBars<'_>,
+        GateEnv<'_>,
+    ) -> Result<RunOutput, AssembleError>
+    + 'a;
 
 impl Assembly {
     /// The record of one plain run of `strategy_id` over this assembly: `runs` holds exactly one
@@ -98,6 +135,150 @@ impl Assembly {
             pooled: o.pooled,
             verdict: Verdict::NotAssessed,
         }
+    }
+
+    /// Walk-forward of the assembly's one symbol over the distinct canonical sets of `sets`
+    /// (1.5 and 1.50 are one set, one trial), keyed by `strategy_table` exactly as a plain record
+    /// (AC-89): the table's own `[params]` must be one of the tried sets. `run` gets, for
+    /// candidate `c`, that canonical set itself (SEC-T11). A fold where no set cleared the
+    /// in-sample bar has no row; later rows keep their fold number.
+    ///
+    /// Yields a draft, never a record (AC-90): 15a has no verdict to seal it with. The clock is
+    /// not read (a draft has no creation time); it stays in the agreed signature for the seal.
+    ///
+    /// # Errors
+    /// Before anything runs: `InvalidRequest` naming `strategy_id` (blank, too long or a control
+    /// character), `universe` (the universe is not exactly `symbol`, SEC-T12), `capital`, or
+    /// `params` (an `enabled`-only table, or its `[params]` is no tried set); `Param` naming a
+    /// refused key of a tried set. Then the first error of `run` itself (AC-94), or any error of
+    /// `walk_forward_gated` as `Backtest`, including an entry on a window's first bar, which only
+    /// a signal from a warm-up bar can fill (RISK-351-1). No draft on any error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn walk_forward(
+        &self,
+        symbol: &str,
+        strategy_id: &str,
+        strategy_version: u32,
+        strategy_table: &toml::Table,
+        sets: &[Vec<(String, String)>],
+        capital: Decimal,
+        sector: &str,
+        events: EventsFor<'_>,
+        run: &mut WindowRun<'_>,
+        _clock: &dyn Clock,
+    ) -> Result<WalkForwardAssembled, AssembleError> {
+        let invalid = |field| AssembleError::InvalidRequest { field };
+        let id_ok = !strategy_id.trim().is_empty() && strategy_id.len() <= MAX_LABEL_LEN;
+        if !id_ok || strategy_id.chars().any(char::is_control) {
+            return Err(invalid("strategy_id"));
+        }
+        // The record's universe is the assembly's: it may not claim more than ran (SEC-T12).
+        let inputs = match self.symbols.get(symbol) {
+            Some(inputs) if self.symbols.len() == 1 => inputs,
+            _ => return Err(invalid("universe")),
+        };
+        if capital <= Decimal::ZERO {
+            return Err(invalid("capital"));
+        }
+        if !strategy_table.keys().any(|k| k != "enabled") {
+            return Err(invalid("params"));
+        }
+        let tried: Vec<_> = canonical_sets(sets)?.into_iter().collect();
+        let own = table_set(strategy_table).and_then(|s| canonical(&s).ok());
+        if !own.is_some_and(|(text, _)| tried.iter().any(|(t, _)| *t == text)) {
+            return Err(invalid("params"));
+        }
+        let params_text =
+            canonical_params_text(strategy_id, strategy_table).map_err(|_| invalid("params"))?;
+        let candidates: Vec<ParamSet> = tried
+            .iter()
+            .map(|(text, _)| ParamSet {
+                id: strategy_id.to_owned(),
+                params: text.clone(),
+            })
+            .collect();
+        let cost = self.cost_model();
+        let p = WfParams {
+            capital,
+            sets: &candidates,
+            cost: self.cost_model(),
+        };
+        let mut w = Walked::default();
+        let gated = walk_forward_gated(
+            &self.config,
+            &inputs.bars,
+            &p,
+            sector,
+            events,
+            &mut |window, c, bars, env| {
+                let set = tried.get(c).ok_or(BacktestError::Overflow("candidate"))?;
+                let out = run(window, c, &set.1, bars, env).map_err(|e| {
+                    w.failed.get_or_insert(e);
+                    BacktestError::Invalid("a window run failed".into())
+                })?;
+                // RISK-351-1: a signal decided in the window fills on its second bar at the
+                // earliest; an entry on or before the first came from a warm-up bar.
+                let first = bars.first().map(trade_date);
+                if out.trades.iter().any(|t| Some(t.entry.leg.trade_date) <= first) {
+                    return Err(BacktestError::Invalid(
+                        "entry signalled before its window".into(),
+                    ));
+                }
+                // Widened entries report the real stored date (AC-85), never the run's start.
+                w.dates.extend(out.snapshot_dates.iter().map(|d| {
+                    inputs
+                        .widened_from
+                        .filter(|_| *d == self.from)
+                        .unwrap_or(*d)
+                }));
+                w.note_legs(&cost, &out.trades)?;
+                if window == Window::InSample {
+                    w.in_sample_runs += 1;
+                    return Ok(out);
+                }
+                // In-sample windows overlap, so only out-of-sample skips are listed (AC-58).
+                w.lot_skips.extend_from_slice(&out.lot_skips);
+                // Every fold runs each candidate in-sample before its out-of-sample run.
+                let index = w
+                    .in_sample_runs
+                    .checked_div(tried.len())
+                    .and_then(|k| u32::try_from(k).ok())
+                    .ok_or(BacktestError::Overflow("fold index"))?;
+                w.folds.push(fold_row(index, bars, &out.trades)?);
+                Ok(out)
+            },
+        );
+        // AC-94: a failed run fails the walk-forward with its own error, whatever the runner
+        // made of it, before any draft is built from the folds that did run.
+        if let Some(e) = w.failed.take() {
+            return Err(e);
+        }
+        let (result, _) = gated?;
+        let tried_params: Vec<&str> = tried.iter().map(|(t, _)| t.as_str()).collect();
+        let outcome = Outcome {
+            kind: RunKind::WalkForward,
+            params_text,
+            universe: symbol.to_owned(),
+            cost_basis: if w.approximate {
+                CostBasis::Approximate
+            } else {
+                CostBasis::Dated
+            },
+            charges: w.charges.map_or(ChargesRange::NoneLevied, |(from, to)| {
+                ChargesRange::Range { from, to }
+            }),
+            trials: u32::try_from(tried.len()).map_err(|_| invalid("params"))?,
+            folds: w.folds,
+            pooled: pooled(&result.oos_trades)?,
+        };
+        Ok(WalkForwardAssembled {
+            draft: WalkForwardDraft {
+                input: self.run_input(strategy_id, strategy_version, outcome),
+            },
+            snapshot_dates: w.dates.into_iter().collect(),
+            lot_skips: w.lot_skips,
+            tried_params: tried_params.join(";"),
+        })
     }
 
     /// Every trade of `runs`, symbol by symbol in universe order, once each run is matched to
@@ -177,7 +358,6 @@ struct Outcome {
 }
 
 /// What a walk-forward's runs leave behind for the record and its provenance (slice 15a).
-#[expect(dead_code, reason = "slice 15a's walk-forward fills it")]
 #[derive(Default)]
 struct Walked {
     in_sample_runs: usize,
@@ -191,7 +371,6 @@ struct Walked {
 
 impl Walked {
     /// Every run's legs, in-sample ones included, count for the charges range and the basis.
-    #[expect(dead_code, reason = "slice 15a's walk-forward calls it")]
     fn note_legs(&mut self, cost: &CostModel<'_>, trades: &[Trade]) -> Result<(), BacktestError> {
         let legs: Vec<&Leg> = trades
             .iter()
@@ -213,8 +392,7 @@ impl Walked {
 /// One out-of-sample run's row: its window's dates and the sums over its trades, each of whose
 /// entry and exit fills must be dated inside the window (AC-93), so no other window's P&L joins
 /// the fold. The bars must be in strictly ascending date order. Where a fill's signal came from
-/// is not visible here: the 15a runner starts signals only inside the window (RISK-351-1).
-#[cfg_attr(not(test), expect(dead_code, reason = "15a's walk-forward calls it"))]
+/// is not visible here: `Assembly::walk_forward` refuses an entry a warm-up bar signalled.
 fn fold_row(index: u32, bars: &[Candle], trades: &[Trade]) -> Result<FoldRow, BacktestError> {
     let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
         return Err(BacktestError::Invalid("empty out-of-sample window".into()));
@@ -254,7 +432,6 @@ fn fold_row(index: u32, bars: &[Candle], trades: &[Trade]) -> Result<FoldRow, Ba
 
 /// The table's own `[params]` as key=value pairs (none when it has no `[params]`), strings
 /// unquoted and other values as TOML writes them; `None` when `params` is not a table.
-#[expect(dead_code, reason = "slice 15a's walk-forward calls it")]
 fn table_set(table: &toml::Table) -> Option<Vec<(String, String)>> {
     let Some(params) = table.get("params") else {
         return Some(Vec::new());

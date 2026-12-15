@@ -1,5 +1,6 @@
 //! F9E slice 15a6: the walk-forward draft type and the params helpers stay inside
-//! `cli::backtest` (AC-90, security review): `pub(super)` or private, never re-exported.
+//! `cli::backtest` (AC-90, security review): the helpers `pub(super)` or private, never
+//! re-exported; the draft (returned since slice 15a) has no pub field and no constructor.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -58,9 +59,13 @@ fn walk_forward_draft_visibility_scan() {
                     let bad = ["Clone", "Copy", "Serialize", "Deserialize"];
                     assert!(!bad.iter().any(|b| a.contains(b)), "{}: {a}", p.display());
                 }
+                // Slice 15a returns the draft, so the type is `pub` (AC-90's read accessors);
+                // it stays unbuildable outside `backtest`: private field, no constructor below.
                 assert!(
-                    line.starts_with("pub(super) struct") || line.starts_with("struct"),
-                    "{}: WalkForwardDraft must be pub(super) or private: {line}",
+                    ["pub struct", "pub(super) struct", "struct"]
+                        .iter()
+                        .any(|s| line.starts_with(s)),
+                    "{}: WalkForwardDraft visibility: {line}",
                     p.display()
                 );
             }
@@ -89,7 +94,10 @@ fn walk_forward_draft_visibility_scan() {
             let body = &text[i..];
             let body = &body[..body.find("\n}").unwrap_or(body.len())];
             let leaks = body.lines().map(str::trim).find(|l| {
-                l.contains("BacktestRunInput") || ["self.input", "self.input.clone()"].contains(l)
+                l.contains("BacktestRunInput")
+                    || ["self.input", "self.input.clone()"].contains(l)
+                    || l.contains("-> Self")
+                    || l.contains("Self {")
             });
             assert!(
                 leaks.is_none(),

@@ -1,5 +1,6 @@
-//! F9E-evidence 15a5 (AC-92): the record module's helpers stay private and carry the
-//! `expect(dead_code)` attribute, so nothing outside the module can reach them.
+//! F9E-evidence 15a (AC-96, replacing the 15a5 scan of AC-92): the record module's walk-forward
+//! helpers stay private now that the walk-forward calls them, so nothing outside the module can
+//! reach them. Any definition line starting `pub` or `pub(` (any form) fails.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -10,52 +11,71 @@ fn record_source() -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// The definition line of `name` and the attribute lines directly above it.
-fn definition(code: &str, keyword: &str, name: &str) -> (String, Vec<String>) {
-    let lines: Vec<&str> = code.lines().collect();
+/// `line` without any leading visibility (`pub`, `pub(crate)`, `pub(super)`, `pub(in ..)`).
+fn without_visibility(line: &str) -> &str {
+    let t = line.trim_start();
+    let Some(rest) = t.strip_prefix("pub") else {
+        return t;
+    };
+    match rest.strip_prefix('(') {
+        Some(r) => r.split_once(')').map_or(r, |(_, after)| after).trim_start(),
+        None => rest.trim_start(),
+    }
+}
+
+/// The definition line of `keyword name` (whatever its visibility).
+fn definition<'a>(code: &'a str, keyword: &str, name: &str) -> &'a str {
     let needle = format!("{keyword} {name}");
-    let at = lines
-        .iter()
-        .position(|l| {
-            let t = l.trim_start();
-            let t = t.strip_prefix("pub ").unwrap_or(t);
-            let t = t.strip_prefix("pub(crate) ").unwrap_or(t);
+    code.lines()
+        .find(|l| {
+            let t = without_visibility(l);
             t.starts_with(&needle)
                 && !t[needle.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
         })
-        .unwrap_or_else(|| panic!("`{needle}` is not defined in backtest/record.rs"));
-    let mut attrs = Vec::new();
-    let mut i = at;
-    while i > 0 {
-        let prev = lines[i - 1].trim();
-        if prev.starts_with("#[") || prev.starts_with("///") {
-            attrs.push(prev.to_string());
-            i -= 1;
-        } else {
-            break;
-        }
+        .unwrap_or_else(|| panic!("`{needle}` is not defined in backtest/record.rs"))
+}
+
+/// Every `fn` line inside `impl Walked { .. }` blocks.
+fn walked_methods(code: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (i, _) in code.match_indices("impl Walked {") {
+        let body = &code[i..];
+        let body = &body[..body.find("\n}").unwrap_or(body.len())];
+        out.extend(
+            body.lines()
+                .filter(|l| without_visibility(l).starts_with("fn ")),
+        );
     }
-    (lines[at].to_string(), attrs)
+    out
 }
 
 #[test]
-fn record_helpers_are_private_and_expect_dead_code() {
+fn record_helpers_are_private() {
     let code = record_source();
-    for (keyword, name) in [
-        ("struct", "Walked"),
-        ("fn", "fold_row"),
-        ("fn", "table_set"),
-    ] {
-        let (line, attrs) = definition(&code, keyword, name);
+    let mut lines = vec![
+        definition(&code, "struct", "Walked"),
+        definition(&code, "fn", "fold_row"),
+        definition(&code, "fn", "table_set"),
+    ];
+    let methods = walked_methods(&code);
+    assert!(
+        methods.iter().any(|l| l.contains("fn note_legs")),
+        "Walked::note_legs not found: {methods:?}"
+    );
+    lines.extend(methods);
+    for line in lines {
+        let t = line.trim_start();
         assert!(
-            !line.contains("pub"),
-            "{name} must be private (no pub), found: {line}"
+            !t.starts_with("pub ") && !t.starts_with("pub("),
+            "walk-forward helper must be private: {line}"
         );
-        assert!(
-            // `fold_row` alone has a unit test, so its expectation holds outside test builds only.
-            attrs.iter().any(|a| a.starts_with("#[expect(dead_code")
-                || (name == "fold_row" && a.starts_with("#[cfg_attr(not(test), expect(dead_code"))),
-            "{name} must carry #[expect(dead_code)], attributes found: {attrs:?}"
-        );
+    }
+}
+
+#[test]
+fn visibility_finder_sees_every_pub_form() {
+    for form in ["pub ", "pub(crate) ", "pub(super) ", "pub(in crate::backtest) "] {
+        let code = format!("{form}fn fold_row() {{}}\n");
+        assert!(definition(&code, "fn", "fold_row").trim_start().starts_with("pub"));
     }
 }

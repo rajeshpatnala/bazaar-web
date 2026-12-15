@@ -285,6 +285,7 @@ fn walk(
                 order_cap_skips: 0,
                 lot_skips,
                 snapshot_dates: e.dates,
+                close_method_changes: Vec::new(),
             })
         },
         &w.clock,
@@ -498,6 +499,7 @@ fn refused_walk(
                 order_cap_skips: 0,
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
+                close_method_changes: Vec::new(),
             })
         },
         &w.clock,
@@ -625,6 +627,7 @@ fn refused_with(
                 order_cap_skips: 0,
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
+                close_method_changes: Vec::new(),
             })
         },
         &w.clock,
