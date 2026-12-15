@@ -584,3 +584,27 @@ fn close_method_no_change_prints_no_auction_line() {
         0
     );
 }
+
+#[tokio::test]
+async fn the_kind_comes_from_the_master_listing() {
+    let s = seed(&["ABC", "XYZ"]).await;
+    let store = crate::compose::open_store(&s.db).await.unwrap();
+    let mut fut = testkit::instrument(Decimal::new(5, 2));
+    (fut.instrument_token, fut.exchange_token) = (90, 90);
+    (fut.tradingsymbol, fut.name) = ("ABCFUT".into(), "ABC".into());
+    fut.exchange = Exchange::Nfo;
+    fut.instrument_type = bazaar_core::instrument::InstrumentType::Future;
+    fut.expiry = NaiveDate::from_ymd_opt(2030, 1, 31);
+    let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    let mut rows = vec![fut];
+    for (token, sym) in [(7u64, "ABC"), (8, "XYZ")] {
+        let mut eq = testkit::instrument(Decimal::new(5, 2));
+        (eq.instrument_token, eq.exchange_token) = (token, token);
+        (eq.tradingsymbol, eq.name) = (sym.into(), sym.into());
+        rows.push(eq);
+    }
+    store.upsert_instruments(&rows, day).await.unwrap();
+    let universe = vec!["ABC".to_owned(), "XYZ".to_owned()];
+    let got = super::cash_fno_symbols(&store, &universe).await.unwrap();
+    assert_eq!(got, vec!["ABC".to_owned()], "only ABC has a derivative");
+}

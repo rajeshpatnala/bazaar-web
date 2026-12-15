@@ -205,6 +205,22 @@ fn build_strategy(cfg: &StrategiesConfig, id: &str) -> Result<Box<dyn Strategy>,
         .map_err(|_| BacktestCmdError::Strategy("its strategies.toml table is invalid"))
 }
 
+/// The universe symbols the master lists as cash plus F&O. A failed read is an error, never "non-F&O".
+async fn cash_fno_symbols(
+    repo: &impl InstrumentRepo,
+    universe: &[String],
+) -> Result<Vec<String>, BacktestCmdError> {
+    let mut out = Vec::new();
+    for symbol in universe {
+        match repo.is_cash_fno(symbol).await {
+            Ok(true) => out.push(symbol.clone()),
+            Ok(false) => {}
+            Err(e) => return Err(BacktestCmdError::Store(e.safe_reason())),
+        }
+    }
+    Ok(out)
+}
+
 /// The assembler refuses a symbol with no adjusted daily bar in `from..=to` without naming it:
 /// name the first such symbol of `universe` (request order) so the owner knows what to fetch.
 /// A read error is `Store(<category>)`; with no culprit found, `plain` is kept.
@@ -327,11 +343,9 @@ async fn partial_run(
         }
         Err(e) => return Err(e.into()),
     };
-    // The master's current kind decides the closing-price label (AC-123); unreadable stays non-F&O.
-    for symbol in &req.universe {
-        if store.is_cash_fno(symbol).await.unwrap_or(false) {
-            assembly.set_kind(symbol, InstrumentKind::CashFno);
-        }
+    // The master's current kind decides the closing-price label (AC-123); an unreadable master is an error.
+    for symbol in cash_fno_symbols(&store, &req.universe).await? {
+        assembly.set_kind(&symbol, InstrumentKind::CashFno);
     }
     let index_bars = match given {
         Some(_) => Vec::new(),
