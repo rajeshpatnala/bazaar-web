@@ -216,7 +216,6 @@ impl CandleCmdError {
     }
 }
 
-
 /// Append the missing bars, or swap the one whole series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandleMode {
