@@ -478,13 +478,11 @@ pub trait CandleSink: Send + Sync {
         candles: &[Candle],
     ) -> impl Future<Output = Result<u64, RepoError>> + Send;
 
-    /// Swap the whole stored series of `range` (symbol, interval, adjusted flag, close-time
-    /// window) for `candles` in one step: rows of that series inside the window are deleted and
-    /// `candles` inserted, or nothing changes. Other symbols, intervals, flags and rows outside
-    /// the window never change. An empty batch, a bar outside the range, or a duplicate or
-    /// out-of-order close time is `RepoError::Conflict`. Returns the rows written. Only the
-    /// explicit whole-series replace calls this; no fetch, resume or retry path does (AC-516).
-    /// The default refuses, so a sink that cannot swap atomically never half-replaces.
+    /// Swap the stored series of `range` (symbol, interval, adjusted flag, close-time window) for
+    /// `candles` in one step, or change nothing. Other series and rows outside the window never
+    /// change. An empty batch, a bar outside the range, or a duplicate or out-of-order close time
+    /// is `RepoError::Conflict`. Returns the rows written. Only the explicit whole-series replace
+    /// calls this (AC-516). The default refuses, so no sink half-replaces.
     fn replace_candles(
         &self,
         _range: &CandleRange,

@@ -23,9 +23,8 @@ pub enum Session {
     Special(String),
 }
 
-/// How a daily bar's closing price is set (AC-123). Derived at read from the calendar, never
-/// stored: correcting the closing-auction row relabels old bars with no rewrite, because the row
-/// never feeds `close_time` or a bar's stored stamp.
+/// How a daily bar's closing price is set (AC-123). Derived at read, never stored: the auction
+/// row never feeds `close_time`, so correcting it rewrites no bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClosingMethod {
     /// The weighted price of the last half hour (before the closing auction applies).

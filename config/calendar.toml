@@ -53,9 +53,8 @@ end = "15:30"
 effective_from = "2026-01-01"
 source = "NSE holidays page, equity segment timings: regular session 09:15-15:30; verified_on 2026-11-20"
 
-# Closing-auction placeholder for F&O cash stocks (AC-517, owner input O16). UNVERIFIED: the start date
-# and the 15:30-16:00 window are from the plan, not from an NSE circular. It only labels the closing
-# price method of a daily bar (calendar::closing_method); the normal session 09:15-15:30 is unchanged.
+# Closing-auction placeholder, F&O cash stocks (AC-517, O16). UNVERIFIED: dates and window are from the plan,
+# not an NSE circular. It only labels the closing-price method; the 09:15-15:30 session is unchanged.
 
 [[session]]
 segment = "equity"
@@ -64,7 +63,7 @@ phase = "closing_auction"
 start = "15:30"
 end = "16:00"
 effective_from = "2026-08-03"
-source = "UNVERIFIED placeholder (owner input O16): closing-auction window and start date not yet confirmed against an NSE circular; labels the closing-price method only"
+source = "UNVERIFIED placeholder (owner input O16): window and start date not confirmed against an NSE circular"
 
 # Trading holidays on weekdays.
 
