@@ -87,7 +87,7 @@ struct Inputs {
     history: InstrumentHistory,
     /// The stored date of the earliest row, when it was re-dated to the run's start.
     widened_from: Option<NaiveDate>,
-    /// The master's current kind; `CashNonFno` (never auction) until [`Assembly::set_kind`].
+    /// The master's current kind; `CashNonFno` until [`Assembly::set_kind`].
     kind: InstrumentKind,
 }
 

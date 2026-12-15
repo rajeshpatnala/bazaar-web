@@ -166,7 +166,6 @@ impl SqliteStore {
         if candles.len() > MAX_BATCH {
             return Err(RepoError::TooLarge);
         }
-        // Refuse before the transaction opens.
         if candles.is_empty()
             || candles.iter().any(|c| !range.contains(c))
             || candles

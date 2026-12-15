@@ -7,7 +7,7 @@
 //!
 //! Kite stamps a bar with its start; the store keys it by close time. An intraday bar closes at
 //! start plus the interval, cut at the end of the normal session. A daily bar closes at the
-//! calendar's close of the day (the normal session end; a closing-auction row never moves it). The calendar says which bars should
+//! calendar's close of the day (the normal session end). The calendar says which bars should
 //! exist, and a row that is not one of them refuses the whole reply. A day whose only trading is a
 //! special session (muhurat and the like, not a mock) takes its bars from that session's listed
 //! hours; without hours, or beside regular trading, it is an error.
