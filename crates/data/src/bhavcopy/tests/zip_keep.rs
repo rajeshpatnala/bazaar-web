@@ -76,22 +76,79 @@ fn bhavcopy_url_production_refuses_a_port_ac111() {
 
 #[test]
 fn every_loopback_constructor_is_test_only() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bhavcopy/mod.rs");
-    let text = std::fs::read_to_string(path).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    let callers: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].contains("Self::build(config, true)"))
-        .collect();
-    assert_eq!(callers.len(), 1, "exactly one loopback constructor");
-    let fn_at = lines[..callers[0]]
-        .iter()
-        .rposition(|l| l.contains("fn "))
-        .unwrap();
-    assert!(
-        lines[fn_at.saturating_sub(3)..fn_at]
-            .iter()
-            .any(|l| l.trim() == "#[cfg(test)]"),
-        "the loopback constructor must sit under #[cfg(test)]"
-    );
-    assert!(!text.contains("feature = \"test-util\""), "no feature door");
+    // Slice 11b0b (AC-519): any fn that sets `loopback: true` (or calls `build(config, true)`)
+    // sits under `#[cfg(test)]` or `#[cfg(feature = "test-util")]`; and no `[dependencies]`
+    // table in the workspace turns `test-util` on for `bazaar-data`.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = vec![root.join("src/bhavcopy/mod.rs")];
+    for entry in std::fs::read_dir(root.join("src/bhavcopy")).unwrap() {
+        let p = entry.unwrap().path();
+        if p.extension().is_some_and(|e| e == "rs") && !sources.contains(&p) {
+            sources.push(p);
+        }
+    }
+    let mut found = 0;
+    for path in &sources {
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for i in 0..lines.len() {
+            let code = lines[i].trim();
+            if code.starts_with("//") {
+                continue;
+            }
+            let sets = code.contains("loopback: true") || code.contains("build(config, true)");
+            if !sets {
+                continue;
+            }
+            found += 1;
+            let fn_at = lines[..i]
+                .iter()
+                .rposition(|l| l.contains("fn "))
+                .unwrap_or_else(|| panic!("{}:{i}: no enclosing fn", path.display()));
+            let gated = lines[fn_at.saturating_sub(4)..fn_at].iter().any(|l| {
+                let l = l.trim();
+                l == "#[cfg(test)]" || l == "#[cfg(feature = \"test-util\")]"
+            });
+            assert!(
+                gated,
+                "{}:{}: a loopback constructor must sit under #[cfg(test)] or #[cfg(feature = \"test-util\")]",
+                path.display(),
+                fn_at + 1
+            );
+        }
+    }
+    assert!(found >= 2, "both loopback constructors are found, got {found}");
+
+    // No normal dependency table may enable `test-util` on bazaar-data.
+    let ws = root.join("../..");
+    let mut manifests = vec![ws.join("Cargo.toml")];
+    for entry in std::fs::read_dir(ws.join("crates")).unwrap() {
+        let m = entry.unwrap().path().join("Cargo.toml");
+        if m.exists() {
+            manifests.push(m);
+        }
+    }
+    for m in manifests {
+        let text = std::fs::read_to_string(&m).unwrap();
+        let mut table = String::new();
+        for line in text.lines() {
+            let l = line.trim();
+            if l.starts_with('[') {
+                table = l.to_string();
+                continue;
+            }
+            if l.starts_with('#') || !l.contains("test-util") {
+                continue;
+            }
+            let normal = !table.contains("dev-dependencies") && table.contains("dependencies");
+            let on_data = l.contains("bazaar-data") || table.contains("bazaar-data");
+            // The data crate's own feature list must not make it a default either.
+            let default_on = table == "[features]" && l.starts_with("default");
+            assert!(
+                !((normal && on_data) || default_on),
+                "{}: `{l}` under {table} turns test-util on outside [dev-dependencies]",
+                m.display()
+            );
+        }
+    }
 }
