@@ -1,11 +1,13 @@
 //! Offline subcommands, one file each: `import-instruments`, `check-connections`,
 //! `history-checkpoint` and the print-only `backtest`.
 //!
-//! No network and no secret is touched. Failures are reported as short categories only (no
+//! No secret is touched, and no network except `bhavcopy_fetch`, which asks only hosts in
+//! `nse.allowed_hosts`. Failures are reported as short categories only (no
 //! paths, SQL or file contents). Time comes from the `Clock` passed in.
 
 mod audit_anchor;
 mod backtest;
+mod bhavcopy_fetch;
 pub mod bhavcopy_kept;
 mod check_connections;
 mod import_instruments;
@@ -17,6 +19,7 @@ use thiserror::Error;
 
 pub use audit_anchor::{AdoptOutcome, AnchorReport, audit_anchor_adopt, audit_anchor_status};
 pub use backtest::{BacktestArgs, BacktestCmdError, CliRegimes, RegimesError, backtest};
+pub use bhavcopy_fetch::bhavcopy_fetch;
 pub use bhavcopy_kept::{FetchError, FetchReport};
 pub(crate) use check_connections::instruments_state;
 pub use check_connections::{CheckReport, check_connections};

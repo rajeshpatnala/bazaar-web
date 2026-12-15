@@ -9,4 +9,4 @@ metadata:
 **Why:** the cap is enforced at pre-pr and a FIX FIRST blocks the PR; over-cap work has to be split after the fact.
 Test lines count at half only when the path matches a test glob (`tests/`, or a `tests.rs` file); an inline `#[cfg(test)] mod tests { ... }` inside a src file counts in full, so put unit tests in `<module>/tests.rs`. Slice 15a (2026-12-15) briefed ~265, came out 465 counted.
 
-**How to apply:** before coding, estimate src + own tests; keep dev tests compact, avoid optional hardening (e.g. extra clap-error handling) in a tight slice, and run `just pre-pr` early to see the figure. When splitting, the part's slice id (from the branch `-s<id>`) needs its own plan row naming its ACs, or pre-pr judges it on the parent's whole list (FIX FIRST); the id must also not match an old tester branch `test/<plan>-s<id>-acceptance`. Ask the manager for the row before building the part. See [[worktree-commands]].
+**How to apply:** before coding, estimate src + own tests; keep dev tests compact, avoid optional hardening (e.g. extra clap-error handling) in a tight slice, and run `just pre-pr` early to see the figure. See [[worktree-commands]].
