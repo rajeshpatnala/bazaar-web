@@ -83,7 +83,6 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
-<<<<<<< HEAD
 - Slice 10b2b, whole-series replace and closing-price method (AC-123, AC-516, AC-517): `CandleSink::replace_candles`
   swaps one stored series in a single transaction (refuses by default; bad batches are `Conflict` before it opens);
   `data::kite::replace_series` fetches first, writes nothing until the whole range is back, then swaps once.
@@ -91,14 +90,12 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   `config/calendar.toml` carries an UNVERIFIED placeholder F&O row from 2026-08-03 (open question O16).
   `RunSpec.kind` and `RunOutput.close_method_changes` show a daily series that spans the switch; the CLI report
   prints one warning line. The auction row never feeds `close_time` or the stored daily stamp (15:30), so correcting it rewrites no bar. `replace_series` refuses a series with stored bars outside the range. Details: `F3-kite-data.md`.
-=======
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
   files or dates and nothing calls it yet (part 1 of 3 of the PR 354 split).
 - Slice 11b0d, test-only download door (AC-520): `BhavcopyClient::for_loopback` behind a new `test-util` feature of `bazaar-data`, switched on only by the cli dev-dependencies (with `wiremock`), never in a normal build; the loopback guard test also checks every feature and dependency table; test_door_guard checks the resolved manifests and that only tests call the door. Moved unchanged from PR 357, which lands its tests.
 - Slice 11b0, keep the price files (AC-129): a file already kept under a day's name is read (capped by `nse.max_download_bytes`) and checked: good means kept (`from_disk`), bad is `refused_kept` and left alone; the blanket fail-closed refusal is gone. Details: `F3-kite-data.md`.
->>>>>>> origin/develop
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
