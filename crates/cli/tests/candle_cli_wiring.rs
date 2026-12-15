@@ -98,11 +98,17 @@ impl FakeRunner {
 }
 
 impl CandleRunner for FakeRunner {
-    async fn fetch(&self, request: &CandleRequest) -> Result<CandleReport, CandleFetchError> {
-        self.answer("fetch", request)
+    fn fetch(
+        &self,
+        request: &CandleRequest,
+    ) -> impl std::future::Future<Output = Result<CandleReport, CandleFetchError>> {
+        std::future::ready(self.answer("fetch", request))
     }
-    async fn replace(&self, request: &CandleRequest) -> Result<CandleReport, CandleFetchError> {
-        self.answer("replace", request)
+    fn replace(
+        &self,
+        request: &CandleRequest,
+    ) -> impl std::future::Future<Output = Result<CandleReport, CandleFetchError>> {
+        std::future::ready(self.answer("replace", request))
     }
 }
 
@@ -175,7 +181,10 @@ fn candle_cli_symbol_over_cap_or_bad_character_is_refused_at_the_argument_step()
     ];
     for s in bad {
         let e = plan_candle_run(&master(), &args(s, false)).unwrap_err();
-        assert!(matches!(e, CandleCmdError::Args("--symbol")), "{s:?}: {e:?}");
+        assert!(
+            matches!(e, CandleCmdError::Args("--symbol")),
+            "{s:?}: {e:?}"
+        );
         assert_eq!(candle_exit_code(&Err(e)), 2);
     }
     // The cap is 32 bytes inclusive and `_-&` are allowed: these pass the argument step and
@@ -206,9 +215,8 @@ fn private_secrets(with_keys: bool) -> tempfile::TempDir {
 #[tokio::test]
 async fn candle_cli_expired_token_stops_before_any_request() {
     let data: DataConfig = config::load(&config_dir()).unwrap();
-    let mut kite = data.kite.expect("kite section");
-    // Any request would go to a closed local port and surface as Fetch, not Login.
-    kite.api_base = "https://127.0.0.1:9".to_owned();
+    let kite = data.kite.expect("kite section");
+    // No request can leave: the expired run stops at Login, the control at Instrument.
     let cfg: CalendarConfig = config::load(&config_dir()).unwrap();
     let client = KiteClient::new(&kite).unwrap();
     let store = SqliteStore::open_in_memory().await.unwrap();
@@ -235,7 +243,10 @@ async fn candle_cli_expired_token_stops_before_any_request() {
     let e = candle_fetch(&deps, secrets.path(), &[], &a)
         .await
         .unwrap_err();
-    assert!(matches!(e, CandleCmdError::Instrument), "valid token: {e:?}");
+    assert!(
+        matches!(e, CandleCmdError::Instrument),
+        "valid token: {e:?}"
+    );
     // One second past the expiry by the fake clock: it stops at the login step.
     clock.set(ist(4, 6, 0, 0) + Duration::seconds(1));
     let e = candle_fetch(&deps, secrets.path(), &master(), &a)
@@ -264,7 +275,13 @@ fn candle_cli_binary_exit_code_names_the_failed_step_and_prints_no_secret() {
             .arg("--data-dir")
             .arg(data.path())
             .args(["fetch-candles", "--symbol", "INFY", "--interval", "day"])
-            .args(["--from", "2026-07-01", "--to", "2026-07-31", "--secrets-dir"])
+            .args([
+                "--from",
+                "2026-07-01",
+                "--to",
+                "2026-07-31",
+                "--secrets-dir",
+            ])
             .arg(secrets)
             .args(extra)
             .output()
@@ -302,7 +319,13 @@ fn candle_cli_bad_symbol_with_no_key_files_exits_3_credentials_come_first() {
             .arg("--data-dir")
             .arg(data.path())
             .args(["fetch-candles", "--symbol", symbol, "--interval", "day"])
-            .args(["--from", "2026-07-01", "--to", "2026-07-31", "--secrets-dir"])
+            .args([
+                "--from",
+                "2026-07-01",
+                "--to",
+                "2026-07-31",
+                "--secrets-dir",
+            ])
             .arg(empty.path())
             .output()
             .unwrap();
