@@ -177,17 +177,16 @@ fn candle_expected_intraday_bar_count_follows_the_interval_ac121() {
     }
 }
 
-/// An F&O share has a closing auction after 14:00: no intraday bar is expected for it, but the
-/// daily bar is not closed until the auction has set the closing price. The auction ends 14:20 up
-/// to 30 June and 14:30 from 1 July.
+/// An F&O share has a closing auction after the normal session: no intraday bar is expected for
+/// it, and the daily bar closes at the normal session end (14:00 here), never at the auction's end.
 #[test]
 fn candle_expected_bars_end_with_the_normal_session_not_the_auction_ac121() {
-    for (date, auction_end) in [("2026-06-30", "14:00"), ("2026-08-03", "14:00")] {
+    for (date, session_end) in [("2026-06-30", "14:00"), ("2026-08-03", "14:00")] {
         let mut ask = request(Interval::Day, date, date);
         ask.kind = InstrumentKind::CashFno;
         assert_eq!(
             expected(SHORT, &ask).unwrap(),
-            day_slots(date, &[("00:00", auction_end)])
+            day_slots(date, &[("00:00", session_end)])
         );
         ask.interval = Interval::Min60;
         let got = expected(SHORT, &ask).unwrap();
@@ -196,10 +195,10 @@ fn candle_expected_bars_end_with_the_normal_session_not_the_auction_ac121() {
     }
 }
 
-/// A daily bar must not look closed before its closing price exists (QUAN-322-1).
+/// A daily bar is stamped at the normal session end; a closing-auction row never moves it (QUAN-322-1).
 #[test]
-fn candle_daily_bar_closes_at_calendar_close_time_incl_auction() {
-    // One request across the change of auction hours: each day takes its own end.
+fn candle_daily_bar_closes_at_normal_session_end_excl_auction() {
+    // One request across the change of auction hours: each day takes the normal session end.
     let mut ask = request(Interval::Day, "2026-06-30", "2026-07-01");
     ask.kind = InstrumentKind::CashFno;
     let mut want = day_slots("2026-06-30", &[("00:00", "14:00")]);

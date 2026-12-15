@@ -327,7 +327,9 @@ fn replace_series_is_called_only_from_its_own_entry_point_source_scan() {
             } else if p.extension().is_some_and(|x| x == "rs") {
                 let text = std::fs::read_to_string(&p).unwrap();
                 for (i, l) in text.lines().enumerate() {
-                    if l.contains(".replace_candles(") && !l.trim_start().starts_with("//") {
+                    if l.contains("replace_candles(")
+                        && !l.contains("fn replace_candles(")
+                        && !l.trim_start().starts_with("//") {
                         calls.push((p.clone(), i, text.clone()));
                     }
                 }
