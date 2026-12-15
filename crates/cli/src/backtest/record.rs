@@ -168,26 +168,10 @@ impl Assembly {
         _clock: &dyn Clock,
     ) -> Result<WalkForwardAssembled, AssembleError> {
         let invalid = |field| AssembleError::InvalidRequest { field };
-        let id_ok = !strategy_id.trim().is_empty() && strategy_id.len() <= MAX_LABEL_LEN;
-        if !id_ok || strategy_id.chars().any(char::is_control) {
-            return Err(invalid("strategy_id"));
-        }
         // The record's universe is the assembly's: it may not claim more than ran (SEC-T12).
-        let inputs = match self.symbols.get(symbol) {
-            Some(inputs) if self.symbols.len() == 1 => inputs,
-            _ => return Err(invalid("universe")),
-        };
-        if capital <= Decimal::ZERO {
-            return Err(invalid("capital"));
-        }
-        if !strategy_table.keys().any(|k| k != "enabled") {
-            return Err(invalid("params"));
-        }
-        let tried: Vec<_> = canonical_sets(sets)?.into_iter().collect();
-        let own = table_set(strategy_table).and_then(|s| canonical(&s).ok());
-        if !own.is_some_and(|(text, _)| tried.iter().any(|(t, _)| *t == text)) {
-            return Err(invalid("params"));
-        }
+        let one = self.symbols.len() == 1 && self.symbols.contains_key(symbol);
+        let tried = tried_sets(strategy_id, one, capital, strategy_table, sets)?;
+        let inputs = self.symbols.get(symbol).ok_or(invalid("universe"))?;
         let params_text =
             canonical_params_text(strategy_id, strategy_table).map_err(|_| invalid("params"))?;
         let candidates: Vec<ParamSet> = tried
@@ -219,7 +203,11 @@ impl Assembly {
                 // RISK-351-1: a signal decided in the window fills on its second bar at the
                 // earliest; an entry on or before the first came from a warm-up bar.
                 let first = bars.first().map(trade_date);
-                if out.trades.iter().any(|t| Some(t.entry.leg.trade_date) <= first) {
+                if out
+                    .trades
+                    .iter()
+                    .any(|t| Some(t.entry.leg.trade_date) <= first)
+                {
                     return Err(BacktestError::Invalid(
                         "entry signalled before its window".into(),
                     ));
@@ -255,22 +243,23 @@ impl Assembly {
         }
         let (result, _) = gated?;
         let tried_params: Vec<&str> = tried.iter().map(|(t, _)| t.as_str()).collect();
-        let outcome = Outcome {
-            kind: RunKind::WalkForward,
-            params_text,
-            universe: symbol.to_owned(),
-            cost_basis: if w.approximate {
-                CostBasis::Approximate
-            } else {
-                CostBasis::Dated
-            },
-            charges: w.charges.map_or(ChargesRange::NoneLevied, |(from, to)| {
-                ChargesRange::Range { from, to }
-            }),
-            trials: u32::try_from(tried.len()).map_err(|_| invalid("params"))?,
-            folds: w.folds,
-            pooled: pooled(&result.oos_trades)?,
-        };
+        let outcome =
+            Outcome {
+                kind: RunKind::WalkForward,
+                params_text,
+                universe: symbol.to_owned(),
+                cost_basis: if w.approximate {
+                    CostBasis::Approximate
+                } else {
+                    CostBasis::Dated
+                },
+                charges: w.charges.map_or(ChargesRange::NoneLevied, |(from, to)| {
+                    ChargesRange::Range { from, to }
+                }),
+                trials: u32::try_from(tried.len()).map_err(|_| invalid("params"))?,
+                folds: w.folds,
+                pooled: pooled(&result.oos_trades)?,
+            };
         Ok(WalkForwardAssembled {
             draft: WalkForwardDraft {
                 input: self.run_input(strategy_id, strategy_version, outcome),
@@ -343,6 +332,41 @@ fn cost_basis(cost: &CostModel<'_>, legs: &[&Leg]) -> Result<CostBasis, Assemble
         }
     }
     Ok(CostBasis::Dated)
+}
+
+/// One distinct tried set: its canonical text and its pairs.
+type TriedSet = (String, Vec<(String, String)>);
+
+/// The walk-forward's checks before anything runs, in order: the strategy id, the universe
+/// (`one`: exactly the walked symbol), the capital and the params; then the distinct canonical
+/// sets of `sets`, sorted by text, of which the table's own `[params]` must be one.
+fn tried_sets(
+    strategy_id: &str,
+    one: bool,
+    capital: Decimal,
+    table: &toml::Table,
+    sets: &[Vec<(String, String)>],
+) -> Result<Vec<TriedSet>, AssembleError> {
+    let invalid = |field| AssembleError::InvalidRequest { field };
+    let id_ok = !strategy_id.trim().is_empty() && strategy_id.len() <= MAX_LABEL_LEN;
+    if !id_ok || strategy_id.chars().any(char::is_control) {
+        return Err(invalid("strategy_id"));
+    }
+    if !one {
+        return Err(invalid("universe"));
+    }
+    if capital <= Decimal::ZERO {
+        return Err(invalid("capital"));
+    }
+    if !table.keys().any(|k| k != "enabled") {
+        return Err(invalid("params"));
+    }
+    let tried: Vec<_> = canonical_sets(sets)?.into_iter().collect();
+    let own = table_set(table).and_then(|s| canonical(&s).ok());
+    if !own.is_some_and(|(text, _)| tried.iter().any(|(t, _)| *t == text)) {
+        return Err(invalid("params"));
+    }
+    Ok(tried)
 }
 
 /// What differs between a plain run and a walk-forward; `Assembly::run_input` adds the rest.

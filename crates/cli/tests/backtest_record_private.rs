@@ -74,8 +74,17 @@ fn record_helpers_are_private() {
 
 #[test]
 fn visibility_finder_sees_every_pub_form() {
-    for form in ["pub ", "pub(crate) ", "pub(super) ", "pub(in crate::backtest) "] {
+    for form in [
+        "pub ",
+        "pub(crate) ",
+        "pub(super) ",
+        "pub(in crate::backtest) ",
+    ] {
         let code = format!("{form}fn fold_row() {{}}\n");
-        assert!(definition(&code, "fn", "fold_row").trim_start().starts_with("pub"));
+        assert!(
+            definition(&code, "fn", "fold_row")
+                .trim_start()
+                .starts_with("pub")
+        );
     }
 }

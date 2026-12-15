@@ -16,7 +16,12 @@
 //!   `InvalidRequest { field: "params" }` before the closure runs; a universe other than exactly
 //!   `[symbol]` is `InvalidRequest { field: "universe" }` (SEC-T12).
 //! - Extra test `walk_forward_enabled_only_table_is_refused` (AC-89's enabled-only clause).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::range_plus_one
+)]
 
 mod backtest_support;
 
@@ -730,7 +735,10 @@ fn walk_forward_returns_a_draft_never_a_record() {
 
     // The draft's own methods, in EVERY `impl WalkForwardDraft` block: no verdict, no
     // created_at, nothing record, input or store.
-    let impls: Vec<usize> = src.match_indices("impl WalkForwardDraft").map(|(i, _)| i).collect();
+    let impls: Vec<usize> = src
+        .match_indices("impl WalkForwardDraft")
+        .map(|(i, _)| i)
+        .collect();
     assert!(!impls.is_empty(), "no `impl WalkForwardDraft` block");
     for at in impls {
         let imp = block_after(&src[at..], "impl WalkForwardDraft");
@@ -755,7 +763,9 @@ fn walk_forward_returns_a_draft_never_a_record() {
     // The draft keeps every field private: no `pub` token of any kind in the struct body.
     let decl = block_after(&src, "struct WalkForwardDraft");
     assert!(
-        !decl.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "pub"),
+        !decl
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| w == "pub"),
         "a WalkForwardDraft field is pub: {decl}"
     );
 
@@ -769,7 +779,10 @@ fn walk_forward_returns_a_draft_never_a_record() {
         .collect::<Vec<_>>()
         .join("\n");
     for banned in ["Serialize", "Deserialize", "serde"] {
-        assert!(!attrs.contains(banned), "WalkForwardDraft carries `{banned}`: {attrs}");
+        assert!(
+            !attrs.contains(banned),
+            "WalkForwardDraft carries `{banned}`: {attrs}"
+        );
     }
 
     // walk_forward builds no record and no verdict.
@@ -780,8 +793,14 @@ fn walk_forward_returns_a_draft_never_a_record() {
 
     // The assembled result carries the draft, not a record.
     let asm = block_after(&src, "struct WalkForwardAssembled");
-    assert!(asm.contains("draft"), "WalkForwardAssembled has no draft field");
-    assert!(!asm.contains("BacktestRunRecord"), "assembled result holds a record");
+    assert!(
+        asm.contains("draft"),
+        "WalkForwardAssembled has no draft field"
+    );
+    assert!(
+        !asm.contains("BacktestRunRecord"),
+        "assembled result holds a record"
+    );
 }
 
 #[tokio::test]
@@ -842,7 +861,10 @@ fn scripted(
         &events,
         &mut |window, _c, _set, bars, _env| {
             let trades = if window == Window::InSample {
-                vec![trade(&cost, bars, "100", "1"), trade(&cost, bars, "-5", "-0.05")]
+                vec![
+                    trade(&cost, bars, "100", "1"),
+                    trade(&cost, bars, "-5", "-0.05"),
+                ]
             } else {
                 k += 1;
                 oos(k - 1, bars, &cost)?
@@ -911,5 +933,8 @@ async fn walk_forward_oos_fold_never_counts_a_signal_from_an_in_sample_bar() {
             if m == "entry signalled before its window"),
         "{e:?}"
     );
-    assert_eq!(runs, 2, "the first fold, entering on its second bar, passed");
+    assert_eq!(
+        runs, 2,
+        "the first fold, entering on its second bar, passed"
+    );
 }
