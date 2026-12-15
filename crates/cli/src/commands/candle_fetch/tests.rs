@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
+use bazaar_core::ports::{RepoError, UpsertSummary};
+use std::future::Future;
 
 fn row(id: u64, symbol: &str, ty: InstrumentType, exchange: Exchange) -> Instrument {
     Instrument {
@@ -127,37 +129,37 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
 
 struct DeadRepo;
 impl InstrumentRepo for DeadRepo {
-    async fn upsert_instruments(
+    fn upsert_instruments(
         &self,
         _: &[Instrument],
         _: NaiveDate,
-    ) -> Result<bazaar_core::ports::UpsertSummary, bazaar_core::ports::RepoError> {
-        Err(bazaar_core::ports::RepoError::Unavailable)
+    ) -> impl Future<Output = Result<UpsertSummary, RepoError>> + Send {
+        std::future::ready(Err(RepoError::Unavailable))
     }
-    async fn get(
+    fn get(
         &self,
         _: &Exchange,
         _: &str,
-    ) -> Result<Option<Instrument>, bazaar_core::ports::RepoError> {
-        Err(bazaar_core::ports::RepoError::Unavailable)
+    ) -> impl Future<Output = Result<Option<Instrument>, RepoError>> + Send {
+        std::future::ready(Err(RepoError::Unavailable))
     }
-    async fn next_expiry(
+    fn next_expiry(
         &self,
         _: &Exchange,
         _: &str,
         _: &InstrumentType,
         _: NaiveDate,
-    ) -> Result<Option<NaiveDate>, bazaar_core::ports::RepoError> {
-        Err(bazaar_core::ports::RepoError::Unavailable)
+    ) -> impl Future<Output = Result<Option<NaiveDate>, RepoError>> + Send {
+        std::future::ready(Err(RepoError::Unavailable))
     }
-    async fn is_cash_fno(&self, _: &str) -> Result<bool, bazaar_core::ports::RepoError> {
-        Err(bazaar_core::ports::RepoError::Unavailable)
+    fn is_cash_fno(&self, _: &str) -> impl Future<Output = Result<bool, RepoError>> + Send {
+        std::future::ready(Err(RepoError::Unavailable))
     }
-    async fn last_fetched_on(&self) -> Result<Option<NaiveDate>, bazaar_core::ports::RepoError> {
-        Err(bazaar_core::ports::RepoError::Unavailable)
+    fn last_fetched_on(&self) -> impl Future<Output = Result<Option<NaiveDate>, RepoError>> + Send {
+        std::future::ready(Err(RepoError::Unavailable))
     }
-    async fn ping(&self) -> Result<(), bazaar_core::ports::RepoError> {
-        Err(bazaar_core::ports::RepoError::Unavailable)
+    fn ping(&self) -> impl Future<Output = Result<(), RepoError>> + Send {
+        std::future::ready(Err(RepoError::Unavailable))
     }
 }
 
