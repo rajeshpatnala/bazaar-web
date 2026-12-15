@@ -65,6 +65,25 @@ pub async fn bhavcopy_fetch(
     Ok(report)
 }
 
+/// Fails closed unless nothing is at `real`; the reason says which case it is.
+fn check_name_free(real: &Path, day: NaiveDate) -> Result<(), FetchError> {
+    use std::io::ErrorKind;
+    match fs::symlink_metadata(real) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotADirectory => Err(fail(
+            "keep",
+            Some(day),
+            "path rule: kept folder is not a plain folder",
+        )),
+        Err(_) => Err(fail(
+            "keep",
+            Some(day),
+            "path rule: the kept name could not be checked",
+        )),
+        Ok(_) => Err(fail("keep", Some(day), KEPT)),
+    }
+}
+
 async fn fetch_day(
     client: &BhavcopyClient,
     data_dir: &Path,
@@ -76,10 +95,7 @@ async fn fetch_day(
     let real = kept_path(data_dir, day, &name);
     // Anything at the real name (file, folder, symlink, even a dangling one) is never read,
     // replaced or counted as done.
-    match fs::symlink_metadata(&real) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Err(fail("keep", Some(day), KEPT)),
-    }
+    check_name_free(&real, day)?;
     let bytes = client
         .download_zip(day)
         .await
@@ -87,3 +103,6 @@ async fn fetch_day(
     check_year_dir(data_dir, day)?;
     keep(&real, &bytes).map_err(|e| fail("keep", Some(day), e))
 }
+
+#[cfg(test)]
+mod tests;
