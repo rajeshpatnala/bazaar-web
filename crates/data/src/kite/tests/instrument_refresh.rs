@@ -739,9 +739,10 @@ async fn instrument_refresh_keeps_dated_snapshots() {
         .await;
     let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
 
-    // As-of from the Clock: 19:00 UTC on the 11th is 00:30 IST on the 12th; the IST date wins.
+    // As-of from the Clock (re-signed for AC-524: the early-morning cases moved after the shipped
+    // 08:30 ready time): 03:30 UTC on the 12th is 09:00 IST on the 12th.
     rig.clock.set(
-        Utc.with_ymd_and_hms(2026, 12, 11, 19, 0, 0)
+        Utc.with_ymd_and_hms(2026, 12, 12, 3, 30, 0)
             .unwrap()
             .with_timezone(&Kolkata),
     );
@@ -767,8 +768,9 @@ async fn instrument_refresh_keeps_dated_snapshots() {
         "refused before the download: zero new requests"
     );
 
-    // The next IST day (00:01 on the 13th) succeeds; the earlier snapshot is identical.
-    rig.clock.set(ist(13, 0, 1));
+    // The next IST day (09:00 on the 13th, after the ready time) succeeds; the earlier snapshot
+    // is identical.
+    rig.clock.set(ist(13, 9, 0));
     let second = rig.run(&ParseLimits::default()).await.unwrap();
     assert_eq!(second.fetched_on, date(13));
     let s = rig.repo.state();
@@ -1070,4 +1072,387 @@ async fn instrument_refresh_loses_to_an_import_made_during_its_download() {
         .collect();
     assert_eq!(snap, ["ZZZ"]);
     assert_eq!(rig.repo.plain_calls(), 0);
+}
+
+// ================================================================ slice 9b2 (AC-524..AC-526)
+//
+// NAMES ASSUMED (9b2): the ready time is `KiteSection.instruments_ready_after_ist`, a string
+// "HH:MM" under `[kite]` in `config/data.toml` (key `kite.instruments_ready_after_ist`), read at
+// config load (a bad value is a `parse_str::<DataConfig>` error naming the key). The refresh gets
+// it through the `KiteClient` built from that section: `refresh_instruments`' signature is
+// unchanged. The causes are asserted by their words: `before_publish`, `stale_file`, and for a
+// plain-CSV body the existing "gzip file is not valid". The tests set the key by editing the TOML
+// text, so the field's Rust type does not matter.
+
+const READY_LINE: &str = "instruments_ready_after_ist";
+
+/// The shipped `data.toml` with the ready-time line replaced (`None`: the line removed).
+fn data_toml_with_ready(value: Option<&str>) -> String {
+    let text = include_str!("../../../../../config/data.toml");
+    let mut out = String::new();
+    let mut seen = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with(READY_LINE) {
+            seen = true;
+            if let Some(v) = value {
+                out.push_str(&format!("{READY_LINE} = \"{v}\"\n"));
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(
+        seen,
+        "config/data.toml must carry `{READY_LINE}` under [kite]"
+    );
+    out
+}
+
+fn cfg_ready(base: &str, ready: &str) -> KiteSection {
+    let kite = parse_str::<DataConfig>(&data_toml_with_ready(Some(ready)))
+        .unwrap()
+        .kite
+        .unwrap();
+    KiteSection {
+        api_base: base.to_owned(),
+        allowed_hosts: vec!["127.0.0.1".to_owned()],
+        connect_timeout_secs: 10,
+        request_timeout_secs: 10,
+        max_response_bytes: BIG,
+        historical_per_sec: 1000,
+        default_per_sec: 1000,
+        max_retries: 0,
+        retry_base_ms: 10,
+        retry_max_ms: 10,
+        max_queued_requests: 64,
+        ..kite
+    }
+}
+
+fn ist_s(day: u32, h: u32, m: u32, s: u32) -> DateTime<Tz> {
+    Kolkata.with_ymd_and_hms(2026, 12, day, h, m, s).unwrap()
+}
+
+fn utc(day: u32, h: u32, m: u32, s: u32) -> DateTime<Tz> {
+    Utc.with_ymd_and_hms(2026, 12, day, h, m, s)
+        .unwrap()
+        .with_timezone(&Kolkata)
+}
+
+/// A derivative row (NFO future) with the given expiry (ISO date).
+fn fut(token: u64, sym: &str, expiry: &str) -> String {
+    format!("{token},{token},{sym},{sym},{expiry},0,0.05,50,FUT,NFO-FUT,NFO,\n")
+}
+
+#[test]
+fn ac524_shipped_config_carries_the_key_as_an_unverified_placeholder() {
+    let text = include_str!("../../../../../config/data.toml");
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with(READY_LINE))
+        .expect("key present");
+    assert!(
+        line.contains("\"08:30\""),
+        "UNVERIFIED placeholder 08:30: {line}"
+    );
+    let unverified = text
+        .split("unverified = [")
+        .nth(1)
+        .unwrap()
+        .split(']')
+        .next()
+        .unwrap();
+    assert!(
+        unverified.contains("kite.instruments_ready_after_ist"),
+        "the key stays in `unverified` until O17"
+    );
+    assert!(text.contains("O17"), "the note names owner input O17");
+    parse_str::<DataConfig>(text).unwrap();
+}
+
+#[test]
+fn ac524_ready_time_key_missing_or_malformed_is_config_error() {
+    let bad: [(&str, Option<&str>); 7] = [
+        ("absent", None),
+        ("empty", Some("")),
+        ("blank", Some("  ")),
+        ("12 hour clock", Some("8:30pm")),
+        ("hour out of range", Some("25:99")),
+        ("minute out of range", Some("08:60")),
+        ("not a time", Some("abc")),
+    ];
+    for (what, v) in bad {
+        let err = parse_str::<DataConfig>(&data_toml_with_ready(v))
+            .map(|_| ())
+            .expect_err(what);
+        let text = format!("{err} || {err:?}");
+        assert!(
+            text.contains(READY_LINE),
+            "{what}: the config error names the key, got: {text}"
+        );
+        assert!(
+            !text.contains("before_publish"),
+            "{what}: a config error, not a refresh refusal"
+        );
+    }
+    for ok in ["00:00", "08:30", "23:59"] {
+        parse_str::<DataConfig>(&data_toml_with_ready(Some(ok)))
+            .unwrap_or_else(|e| panic!("{ok} is a valid ready time: {e}"));
+    }
+}
+
+#[test]
+fn ac524_no_literal_ready_time_in_refresh_code() {
+    let code = include_str!("../../instruments/refresh.rs");
+    let code = code.split("#[cfg(test)]").next().unwrap();
+    for lit in ["08:30", "8:30", "from_hms_opt(8", "(8, 30"] {
+        assert!(!code.contains(lit), "literal time `{lit}` in refresh.rs");
+    }
+}
+
+#[tokio::test]
+async fn refresh_before_publish_time_is_refused_and_keeps_the_day() {
+    let first = gz(&csv(&[good(1, "AAA"), good(2, "BBB")]));
+    let later = gz(&csv(&[good(1, "AAA"), good(5, "EEE")]));
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(first))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(later))
+        .mount(&server)
+        .await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.run(&ParseLimits::default()).await.unwrap(); // the 11th, 10:00: after the ready time
+    let before = rig.repo.state();
+    let writes = rig.repo.writes();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    // Early on the 12th: midnight, 00:01, 00:30 IST (19:00 UTC on the 11th), 06:00 and one
+    // second before the ready time. Each is refused naming `before_publish`, before any request.
+    let early = [
+        ist_s(12, 0, 0, 0),
+        ist_s(12, 0, 1, 0),
+        utc(11, 19, 0, 0),
+        ist_s(12, 6, 0, 0),
+        ist_s(12, 8, 29, 59),
+    ];
+    for now in early {
+        rig.clock.set(now);
+        let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+        assert_says(&err, &["before_publish"]);
+        assert!(!err.contains("same day"), "not the same-day rule: {err}");
+        assert_eq!(
+            rig.repo.state(),
+            before,
+            "master, snapshots, last_fetched_on as they were"
+        );
+        assert_eq!(rig.repo.writes(), writes, "no store call");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "{now}: refused before any request is sent"
+        );
+    }
+    assert_eq!(rig.repo.state().imports, [date(11)]);
+
+    // The day was not used up: a later refresh the same IST day succeeds.
+    rig.clock.set(ist(12, 9, 0));
+    let report = rig.run(&ParseLimits::default()).await.unwrap();
+    assert_eq!(report.fetched_on, date(12));
+    assert_eq!(rig.repo.state().imports, [date(11), date(12)]);
+}
+
+#[tokio::test]
+async fn refresh_before_publish_time_on_the_first_ever_refresh_writes_nothing() {
+    let server = serve(ok_body(gz(&csv(&[good(1, "AAA")])))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.clock.set(ist_s(11, 8, 29, 59));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["before_publish"]);
+    assert_eq!(rig.repo.state(), State::default());
+    assert_eq!(rig.repo.writes(), 0);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn refresh_at_exactly_ready_time_is_allowed() {
+    // Inclusive boundary, on the IST time of day (not UTC): 03:00 UTC is 08:30 IST.
+    let server = serve(ok_body(gz(&csv(&[good(1, "AAA")])))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.clock.set(utc(11, 2, 59, 59));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["before_publish"]);
+    rig.clock.set(utc(11, 3, 0, 0));
+    let report = rig.run(&ParseLimits::default()).await.unwrap();
+    assert_eq!(report.fetched_on, date(11));
+    assert_eq!(rig.repo.state().master.len(), 1);
+}
+
+#[tokio::test]
+async fn ac524_changing_the_configured_time_moves_the_cutoff() {
+    for (ready, refused_at, allowed_at) in [
+        ("10:30", Some(ist_s(11, 10, 29, 59)), ist_s(11, 10, 30, 0)),
+        ("00:00", None, ist_s(11, 0, 0, 0)),
+        ("23:59", Some(ist_s(11, 23, 58, 59)), ist_s(11, 23, 59, 0)),
+    ] {
+        let server = serve(ok_body(gz(&csv(&[good(1, "AAA")])))).await;
+        let rig = Rig::new(&cfg_ready(&server.uri(), ready));
+        if let Some(at) = refused_at {
+            rig.clock.set(at);
+            let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+            assert_says(&err, &["before_publish"]);
+            assert!(
+                server.received_requests().await.unwrap().is_empty(),
+                "{ready}"
+            );
+        }
+        rig.clock.set(allowed_at);
+        rig.run(&ParseLimits::default())
+            .await
+            .unwrap_or_else(|e| panic!("{ready}: {e}"));
+    }
+}
+
+// ---- AC-525: stale file
+
+#[tokio::test]
+async fn refresh_file_with_expired_contract_is_refused_as_stale() {
+    let mut rows = vec![good(1, "AAA"), fut(500, "OLDFUT", "2026-12-11")];
+    rows.extend((10..40).map(|n| fut(n, &format!("FUT{n}"), "2026-12-31")));
+    let stale = csv(&rows);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(gz(&csv(&[good(1, "AAA"), good(2, "BBB")]))))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(gz(&stale)))
+        .mount(&server)
+        .await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.run(&ParseLimits::default()).await.unwrap(); // the 11th
+    let before = rig.repo.state();
+    let writes = rig.repo.writes();
+
+    // ONE row expired (the 11th) among 31 valid rows, on the 12th: the whole file is refused.
+    rig.clock.set(ist(12, 10, 0));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["stale_file"]);
+    assert!(!err.contains("row 2"), "not a parse refusal: {err}");
+    assert_eq!(
+        rig.repo.state(),
+        before,
+        "master, snapshots, last_fetched_on unchanged"
+    );
+    assert_eq!(rig.repo.writes(), writes, "refused before the write");
+}
+
+#[tokio::test]
+async fn refresh_stale_refusal_does_not_use_up_the_day() {
+    let mut rows = vec![fut(500, "OLDFUT", "2026-12-11"), good(1, "AAA")];
+    rows.extend((10..20).map(|n| fut(n, &format!("FUT{n}"), "2026-12-31")));
+    let fixed = gz(&csv(&[good(1, "AAA"), fut(10, "FUT10", "2026-12-31")]));
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(gz(&csv(&rows))))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(fixed))
+        .mount(&server)
+        .await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.clock.set(ist(12, 10, 0));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["stale_file"]);
+    assert_eq!(rig.repo.state(), State::default());
+    rig.clock.set(ist(12, 15, 0));
+    let report = rig.run(&ParseLimits::default()).await.unwrap();
+    assert_eq!(report.fetched_on, date(12));
+    assert_eq!(rig.repo.state().imports, [date(12)]);
+}
+
+#[tokio::test]
+async fn refresh_accepts_expiry_equal_to_today_and_ignores_non_derivative_rows() {
+    // Expiry equal to the IST date is not stale; equity rows (no expiry) never trigger it.
+    let body = csv(&[
+        good(1, "AAA"),
+        fut(2, "TODAYFUT", "2026-12-12"),
+        fut(3, "LATERFUT", "2027-01-28"),
+    ]);
+    let server = serve(ok_body(gz(&body))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.clock.set(ist(12, 10, 0));
+    let report = rig.run(&ParseLimits::default()).await.unwrap();
+    assert_eq!(report.written, 3);
+
+    // One day later the same file is stale: TODAYFUT's expiry is now yesterday.
+    let server = serve(ok_body(gz(&body))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.clock.set(ist(13, 10, 0));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["stale_file"]);
+    assert_eq!(rig.repo.state(), State::default());
+}
+
+#[tokio::test]
+async fn ac525_stale_check_uses_the_clock_ist_date_not_utc() {
+    // Ready time "00:00" so a refresh can run just after midnight IST. 19:00 UTC on the 11th is
+    // 00:30 IST on the 12th: an expiry of the 11th is expired by the IST date (a UTC date would
+    // call it today and pass); an expiry of the 12th is today and passes.
+    let stale = csv(&[good(1, "AAA"), fut(2, "OLD", "2026-12-11")]);
+    let server = serve(ok_body(gz(&stale))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "00:00"));
+    rig.clock.set(utc(11, 19, 0, 0));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["stale_file"]);
+    assert_eq!(rig.repo.state(), State::default());
+
+    let today = csv(&[good(1, "AAA"), fut(2, "TODAY", "2026-12-12")]);
+    let server = serve(ok_body(gz(&today))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "00:00"));
+    rig.clock.set(utc(11, 19, 0, 0));
+    let report = rig.run(&ParseLimits::default()).await.unwrap();
+    assert_eq!(report.fetched_on, date(12));
+}
+
+// ---- AC-526: gzip asked for explicitly, no second decode path
+
+#[tokio::test]
+async fn instrument_refresh_asks_for_gzip() {
+    let server = serve(ok_body(gz(&csv(&[good(1, "AAA")])))).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    rig.run(&ParseLimits::default()).await.unwrap();
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1);
+    let accept = reqs[0]
+        .headers
+        .get("accept-encoding")
+        .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+        .expect("Accept-Encoding sent");
+    assert!(accept.contains("gzip"), "asks for gzip, got: {accept}");
+
+    // A plain-CSV body is still refused as gzip invalid; nothing written, no second request
+    // (no fallback decode).
+    let plain = csv(&[good(1, "AAA"), good(2, "BBB")]);
+    let server = serve(ok_body(plain.into_bytes())).await;
+    let rig = Rig::new(&cfg_ready(&server.uri(), "08:30"));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["gzip", "not valid"]);
+    assert!(!err.contains("truncated"), "invalid, not cut short: {err}");
+    assert_eq!(rig.repo.state(), State::default());
+    assert_eq!(rig.repo.writes(), 0);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
