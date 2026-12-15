@@ -27,7 +27,7 @@ fn bar(day: u32, close: &str, vol: u64, interval: Interval, adjusted: bool) -> C
     Candle::new(
         t(day),
         interval,
-        [dec("100.10"), dec("101.55"), dec("99.90"), dec(close)],
+        [dec("100.10"), dec("300.00"), dec("0.50"), dec(close)],
         vol,
         adjusted,
     )

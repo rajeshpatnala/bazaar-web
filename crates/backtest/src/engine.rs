@@ -22,6 +22,7 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::segment::InstrumentKind;
 use bazaar_risk::config::EffectiveLimits;
 use bazaar_risk::sizing::Sized;
 use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext};
@@ -35,10 +36,12 @@ use crate::instrument_history::InstrumentHistory;
 use crate::ledger::Ledger;
 use crate::types::{BacktestError, EquityPoint, Product, SlippageClass, Trade};
 
+mod close_method;
 mod sizing;
 mod state;
 mod stress;
 
+pub use close_method::CloseMethodChange;
 pub(crate) use sizing::round_trip_cost;
 use state::Engine;
 pub(crate) use state::{invalid, snap};
@@ -92,6 +95,9 @@ pub struct RunSpec<'a> {
     /// is decided, traded or marked on them (walk-forward gives each window its past bars).
     /// At most `bars.len()`; 0 for a plain run.
     pub warmup: usize,
+    /// The instrument master's current kind of the symbol (not its kind on each past date); it
+    /// decides the closing-price method label (AC-123).
+    pub kind: InstrumentKind,
 }
 
 /// What a run produced.
@@ -108,6 +114,8 @@ pub struct RunOutput {
     pub lot_skips: Vec<LotSkip>,
     /// Dates of the snapshots read, ascending and distinct (warm-up bars read none).
     pub snapshot_dates: Vec<NaiveDate>,
+    /// The closing-price method break inside the bars, if any (AC-123): shown, never hidden.
+    pub close_method_changes: Vec<CloseMethodChange>,
 }
 
 /// An entry sized on `signal_date` whose quantity is not a whole number of `fill_date`'s lots.
@@ -224,6 +232,7 @@ pub fn run(
         order_cap_skips: e.order_cap_skips,
         lot_skips: e.lot_skips,
         snapshot_dates: snapshot_dates.into_iter().collect(),
+        close_method_changes: close_method::changes(spec),
     })
 }
 

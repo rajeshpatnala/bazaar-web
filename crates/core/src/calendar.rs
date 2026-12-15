@@ -23,6 +23,34 @@ pub enum Session {
     Special(String),
 }
 
+/// How a daily bar's closing price is set (AC-123). Derived at read from the calendar, never
+/// stored: correcting the closing-auction row relabels old bars with no rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosingMethod {
+    /// The weighted price of the last half hour (before the closing auction applies).
+    PreAuction,
+    /// The closing-auction price.
+    Auction,
+}
+
+/// The closing-price method of the daily bar of `date` for an instrument `kind`: `Auction` only
+/// when an equity `closing_auction` row of `calendar.toml` covers the kind on that date.
+#[must_use]
+pub fn closing_method(
+    date: NaiveDate,
+    kind: InstrumentKind,
+    calendar: &MarketCalendar,
+) -> ClosingMethod {
+    if calendar
+        .windows(date, Segment::Equity, kind)
+        .any(|w| w.phase == Phase::ClosingAuction)
+    {
+        ClosingMethod::Auction
+    } else {
+        ClosingMethod::PreAuction
+    }
+}
+
 /// Calendar query failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CalendarError {
