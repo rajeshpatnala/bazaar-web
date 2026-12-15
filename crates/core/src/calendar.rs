@@ -417,7 +417,6 @@ mod tests {
         assert_eq!(at(7, 1, 14, 30), Session::Closed);
         let fno = c.close_time(d(1, 6), S::Equity, K::CashFno).unwrap();
         let non_fno = c.close_time(d(1, 6), S::Equity, K::CashNonFno).unwrap();
-        // The auction window never moves the close (it only labels the closing price).
         assert_eq!(fno, ist(1, 6, 14, 0, 0));
         assert_eq!(non_fno, ist(1, 6, 14, 0, 0));
         assert_eq!(

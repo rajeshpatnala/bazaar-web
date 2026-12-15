@@ -343,7 +343,6 @@ async fn partial_run(
         }
         Err(e) => return Err(e.into()),
     };
-    // The master's current kind decides the closing-price label (AC-123); an unreadable master is an error.
     for symbol in cash_fno_symbols(&store, &req.universe).await? {
         if !assembly.set_kind(&symbol, InstrumentKind::CashFno) {
             return Err(BacktestCmdError::UnknownSymbol);

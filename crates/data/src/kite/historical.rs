@@ -360,7 +360,7 @@ pub async fn replace_series<S: CandleSource + CandleSink>(
         to: request.to,
         cause,
     };
-    // A swap of part of a series would leave old-basis bars next to new ones: refuse, no fetch.
+    // A partial swap would leave old-basis bars beside new ones: refuse, no fetch.
     let all = CandleRange::new(
         &request.symbol,
         request.interval,
