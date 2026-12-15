@@ -299,7 +299,11 @@ async fn ac505_unreadable_row_date_gives_no_spec() {
         assert_eq!(n, 1, "setup: {bad}");
         let (snap, w) = env.load(19, read(&[])).await;
         assert_no_spec(&snap, "DAMAGED");
-        assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)), "{bad}");
+        assert_eq!(
+            figures(&snap, "LISTED"),
+            Some(want(1, "0.05", Fresh)),
+            "{bad}"
+        );
         let failed = SpecWarning::StoreReadFailed(vec!["DAMAGED".to_owned()]);
         assert!(w.contains(&failed), "{bad}: {w:?}");
         assert!(not_in_master(&w).is_empty(), "{bad}: {w:?}");
@@ -347,7 +351,11 @@ async fn ac505_every_spec_loader_drops_the_dropped_symbol() {
     for (loader, snap) in [("load", plain), ("load_typed", typed), ("load_held", held)] {
         assert_eq!(snap.spec("LEFTOVER"), None, "{loader}");
         assert_eq!(snap.spec("NOROW"), None, "{loader}");
-        assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)), "{loader}");
+        assert_eq!(
+            figures(&snap, "LISTED"),
+            Some(want(1, "0.05", Fresh)),
+            "{loader}"
+        );
     }
 }
 
