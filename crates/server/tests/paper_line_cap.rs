@@ -135,13 +135,15 @@ async fn restored_mis_without_spec_still_raises_square_off_alarm() {
     assert!(alarms.snapshot().len() >= 2, "{:?}", alarms.snapshot());
 }
 
+const REALISED: Decimal = Decimal::ZERO;
+
 /// What one full exit of the 250 ABC leaves behind: (charge, proceeds, cash after, pool).
 type ExitFigures = (Decimal, Decimal, Decimal, (u32, Decimal, Decimal));
 
 /// Restart with Rs 25,000 of CNC (250 at 100, charge 10) and exit all of it on the next tick.
 /// `stale`: the master was last imported yesterday and today's was not stored.
 async fn exit_on_master(stale: bool) -> ExitFigures {
-    let mut env = Env::new().await;
+    let mut env = Env::with_cash("100000").await;
     env.fill(1, MON, true, "ABC", "cnc", 250, "100", "10").await;
     assert_eq!(TUE, (12, 1));
     if stale {
@@ -170,8 +172,10 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
         .await;
     assert_eq!(over, Err(ExecError::InvalidInput("no position to sell")));
     let (rows, cash) = (env.rows().await.0.len(), env.cash().await);
-    assert_eq!(cash, d("250000") - d("25000") - d("10"), "setup");
-    let exit = desk
+    assert_eq!(cash, d("100000") - d("25000") - d("10"), "setup");
+    // The exit goes through the real DecisionGate (held 250 read from the restored book).
+    let mut gated = env.desk_real_gate(&rt, "100000").await;
+    let exit = gated
         .order(Side::Sell, "ABC", Product::Cnc, 250, "100")
         .await;
     assert_eq!(exit, Ok(()));
@@ -191,6 +195,10 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
     let (charge, sell) = (amount(&new[rows]), amount(&new[rows + 1]));
     assert!(charge < Decimal::ZERO, "charges debited: {charge}");
     assert_eq!(env.cash().await, cash + charge + sell);
+    // Realised P&L of the round trip: proceeds less cost, the buy charge and the sell charge.
+    let realised = sell - d("25000") - d("10") + charge;
+    assert_eq!(realised, env.cash().await - d("100000"), "realised P&L");
+    assert_eq!(realised, REALISED, "realised P&L figure");
     (charge, sell, env.cash().await, env.pool("ABC", "cnc").await)
 }
 
