@@ -43,6 +43,12 @@ pub struct CandleDeps<'a, S> {
     pub store: &'a S,
 }
 
+impl<S> std::fmt::Debug for CandleDeps<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CandleDeps").finish_non_exhaustive()
+    }
+}
+
 /// Run the command: calendar, credentials, login, instrument check, plan, then the one fetch.
 ///
 /// # Errors
