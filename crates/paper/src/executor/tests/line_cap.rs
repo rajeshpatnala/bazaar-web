@@ -618,6 +618,39 @@ async fn cap_unreadable_count() {
         ex.accept(&buy(6)).await,
         Err(ExecError::SessionLineCountUnavailable)
     );
+    // GAP (code-reviewer): a working buy BIGGER than one tick's volume allows, with the count
+    // unreadable on the fill tick: it fills all or nothing, never a part. Tick volume 1000 at
+    // 0.1 participation allows at most 100 shares; the buy and the sell are 300 each.
+    fail.store(false, Ordering::SeqCst);
+    ex.accept(&intent(10, Side::Buy, 300, OrderKind::Market, Product::Cnc))
+        .await
+        .unwrap();
+    ex.on_tick(&on(3, 1_000_000, 13, 31)).await;
+    assert_eq!(ex.position("ABC", Product::Cnc), 300);
+    ex.accept(&intent(11, Side::Buy, 300, OrderKind::Market, Product::Cnc))
+        .await
+        .unwrap();
+    fail.store(true, Ordering::SeqCst);
+    ex.accept(&intent(12, Side::Sell, 300, OrderKind::Market, Product::Cnc))
+        .await
+        .unwrap();
+    let lines = lock(&ledger.epochs).last().unwrap().len();
+    let out = ex.on_tick(&on(4, 1000, 13, 31)).await;
+    assert!(out.rejected.is_empty(), "{out:?}");
+    let buys: Vec<_> = out.fills.iter().filter(|f| f.side == Side::Buy).collect();
+    let sells: Vec<_> = out.fills.iter().filter(|f| f.side == Side::Sell).collect();
+    assert!(buys.is_empty(), "no part-fill of the big buy: {out:?}");
+    assert_eq!(sells.len(), 1, "{out:?}");
+    assert_eq!(sells[0].qty, 300, "the sell fills in full past the tick cap");
+    assert_eq!(ex.position("ABC", Product::Cnc), 0);
+    assert_eq!(ex.working_count(), 2, "the big buy and the limit buy still wait");
+    let g = lock(&ledger.epochs);
+    let tail = &g.last().unwrap()[lines..];
+    assert!(
+        tail.iter().all(|e| e.kind != "buy"),
+        "no buy line written: {:?}",
+        tail.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+    );
 }
 
 /// GAP (RG line 8): `MAX_WORKING_ORDERS` working orders AND past the exit cap together: the
