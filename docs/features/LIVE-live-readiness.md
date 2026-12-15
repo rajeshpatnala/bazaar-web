@@ -88,6 +88,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
   files or dates and nothing calls it yet (part 1 of 3 of the PR 354 split).
 - Slice 11b0d, test-only download door (AC-520): `BhavcopyClient::for_loopback` behind a new `test-util` feature of `bazaar-data`, switched on only by the cli dev-dependencies (with `wiremock`), never in a normal build; the loopback guard test also checks every feature and dependency table; test_door_guard checks the resolved manifests and that only tests call the door. Moved unchanged from PR 357, which lands its tests.
+- Slice 11b0, keep the price files (AC-129): a file already kept under a day's name is read (capped by `nse.max_download_bytes`) and checked: good means kept (`from_disk`), bad is `refused_kept` and left alone; the blanket fail-closed refusal is gone. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
@@ -128,3 +129,4 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
 - 2026-12-15: LIVE 11b0b: `bhavcopy_fetch` in the cli downloads a range of trading days (from `calendar.toml`) into `<data_dir>/bhavcopy/<yyyy>/`; the first failure stops the run naming the day, anything already at a day's real name fails closed (step `keep`) until the re-check slice; test door `BhavcopyClient::for_loopback` behind the `test-util` feature (dev-dependency of cli only, never in default); cli dev-dependency `wiremock` added.
+- 2026-12-15: LIVE 9b0 (AC-522): `InstrumentRepo::upsert_instruments_new_day` refuses a day already imported (`same_day`) inside the replace transaction, so two imports at once give one success; the default body refuses (`same_day_unsupported`); the manual `upsert_instruments` is unchanged.

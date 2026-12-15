@@ -427,3 +427,285 @@ async fn same_day_drop_matching_the_latest_earlier_row_is_accepted() {
 
     assert_eq!(e.symbols().await, ["NSE:AAA"]);
 }
+
+// ---- AC-522: `upsert_instruments_new_day` refuses a day already imported, inside the write ----
+
+const SAME_DAY: Result<(), RepoError> = Err(RepoError::InvalidArgument("same_day"));
+
+impl Env {
+    async fn new_day(&self, rows: &[Instrument], d: u32) -> Result<(), RepoError> {
+        self.store
+            .upsert_instruments_new_day(rows, day(d))
+            .await
+            .map(|_| ())
+    }
+}
+
+#[tokio::test]
+async fn same_day_new_day_import_is_refused_inside_the_write() {
+    // The day was taken by either path; the second call has the same rows, then other rows.
+    for first_by_manual in [true, false] {
+        let e = env().await;
+        let rows = [nse("AAA", 1), nse("BBB", 2)];
+        if first_by_manual {
+            e.import(&rows, 5).await;
+        } else {
+            e.new_day(&rows, 5).await.unwrap();
+        }
+        let before = e.dump().await;
+        assert!(!before[0].is_empty() && !before[1].is_empty() && !before[2].is_empty());
+
+        let same = e.new_day(&rows, 5).await;
+        assert_eq!(same, SAME_DAY, "same rows, manual first {first_by_manual}");
+        assert_eq!(e.dump().await, before);
+
+        // Other rows, a new symbol and a changed lot and tick: a partial write would show.
+        let other = [changed(nse("AAA", 1)), nse("NEW", 9)];
+        let got = e.new_day(&other, 5).await;
+        assert_eq!(got, SAME_DAY, "other rows, manual first {first_by_manual}");
+        assert_eq!(e.dump().await, before);
+    }
+}
+
+#[tokio::test]
+async fn same_day_refusal_keeps_every_earlier_snapshot() {
+    let e = env().await;
+    e.import(&[nse("AAA", 1), nse("GONE", 2)], 3).await;
+    e.import(&[nse("AAA", 1)], 4).await;
+    e.new_day(&[nse("AAA", 1), nse("LATE", 3)], 5)
+        .await
+        .unwrap();
+    let before = e.dump().await;
+
+    assert_eq!(e.new_day(&[nse("ZZZ", 8)], 5).await, SAME_DAY);
+
+    assert_eq!(e.dump().await, before);
+    assert_eq!(e.snapshot_of(3).await.len(), 2);
+}
+
+#[tokio::test]
+async fn new_day_import_on_a_fresh_day_succeeds() {
+    let e = env().await;
+    e.import(&[nse("GONE", 1), nse("KEPT", 2)], 5).await;
+    let day5 = e.snapshot_of(5).await;
+
+    let done = e
+        .store
+        .upsert_instruments_new_day(&[changed(nse("KEPT", 2)), nse("ADDED", 3)], day(6))
+        .await
+        .unwrap();
+
+    assert_eq!(done.written, 2);
+    assert_eq!(e.symbols().await, ["NSE:ADDED", "NSE:KEPT"]);
+    assert_eq!(e.snapshot_of(5).await, day5);
+    let (master, snap) = (e.rows(MASTER).await, e.snapshot_of(6).await);
+    for lines in [&master, &snap] {
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (added, kept) = (&lines[0], &lines[1]);
+        assert!(
+            added.contains("'ADDED'") && added.contains("'0.05'|1"),
+            "{added}"
+        );
+        assert!(
+            kept.contains("'KEPT'") && kept.contains("'0.10'|25"),
+            "{kept}"
+        );
+    }
+    assert_eq!(e.import_log().await, ["2031-01-05:2", "2031-01-06:2"]);
+}
+
+#[tokio::test]
+async fn new_day_empty_or_older_import_keeps_refusals() {
+    let e = env().await;
+    e.import(&[nse("AAA", 1)], 5).await;
+    let before = e.dump().await;
+
+    let mut no_lot = nse("BAD", 4);
+    no_lot.lot_size = 0;
+    let mut no_tick = nse("BAD", 4);
+    no_tick.tick_size = Decimal::ZERO;
+    let cases: [(Vec<Instrument>, u32, &'static str); 4] = [
+        (vec![], 6, "rows"),
+        (vec![nse("AAA", 1)], 4, "fetched_on"),
+        (vec![nse("AAA", 1), no_lot], 6, "lot_size"),
+        (vec![nse("AAA", 1), no_tick], 6, "tick_size"),
+    ];
+    for (rows, d, rule) in cases {
+        let got = e.new_day(&rows, d).await;
+        assert_eq!(got, Err(RepoError::InvalidArgument(rule)), "{rule}");
+        assert_eq!(e.dump().await, before, "{rule}");
+    }
+}
+
+#[tokio::test]
+async fn failed_new_day_write_changes_nothing_and_does_not_burn_the_day() {
+    let e = env().await;
+    e.import(&[nse("AAA", 1), nse("BBB", 2)], 5).await;
+    let before = e.dump().await;
+    sqlx::query(
+        "CREATE TRIGGER boom BEFORE INSERT ON instruments \
+         WHEN NEW.tradingsymbol = 'SECOND' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .execute(&e.raw)
+    .await
+    .unwrap();
+    let batch = [changed(nse("AAA", 1)), nse("SECOND", 3)];
+
+    assert_eq!(e.new_day(&batch, 6).await, Err(RepoError::Other));
+    assert_eq!(e.dump().await, before);
+
+    sqlx::query("DROP TRIGGER boom")
+        .execute(&e.raw)
+        .await
+        .unwrap();
+    e.new_day(&batch, 6).await.unwrap();
+    assert_eq!(e.symbols().await, ["NSE:AAA", "NSE:SECOND"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_new_day_imports_at_once_one_wins() {
+    for round in 0..20u32 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.db");
+        let a = std::sync::Arc::new(SqliteStore::open(&path).await.unwrap());
+        let b = std::sync::Arc::new(SqliteStore::open(&path).await.unwrap());
+        let raw = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+        let rows_a = vec![nse("AAA", 1), nse("ONLYA", 2)];
+        let rows_b = vec![changed(nse("BBB", 3)), nse("ONLYB", 4), nse("MORE", 5)];
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let spawn = |s: std::sync::Arc<SqliteStore>, rows: Vec<Instrument>| {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                gate.wait().await;
+                s.upsert_instruments_new_day(&rows, day(7))
+                    .await
+                    .map(|_| ())
+            })
+        };
+        let (ra, rb) = (spawn(a, rows_a.clone()), spawn(b, rows_b.clone()));
+        let (ra, rb) = (ra.await.unwrap(), rb.await.unwrap());
+
+        let oks = [&ra, &rb].iter().filter(|r| r.is_ok()).count();
+        assert_eq!(oks, 1, "round {round}: {ra:?} {rb:?}");
+        let loser = if ra.is_ok() { &rb } else { &ra };
+        assert_eq!(loser, &SAME_DAY, "round {round}");
+
+        // Master and the day's snapshot equal the winner's rows, column for column.
+        let winner = if ra.is_ok() { &rows_a } else { &rows_b };
+        let lines = |sql: &'static str| {
+            let raw = raw.clone();
+            async move {
+                let rows = sqlx::query(sql).fetch_all(&raw).await.unwrap();
+                rows.iter()
+                    .map(|r| r.get::<String, _>("r"))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let cols = "exchange||':'||tradingsymbol||':'||instrument_token||':'||name||':'||\
+                    lot_size||':'||tick_size";
+        let master = lines(Box::leak(
+            format!("SELECT {cols} AS r FROM instruments ORDER BY tradingsymbol").into_boxed_str(),
+        ))
+        .await;
+        let snap = lines(Box::leak(
+            format!("SELECT {cols} AS r FROM instrument_snapshots ORDER BY tradingsymbol")
+                .into_boxed_str(),
+        ))
+        .await;
+        let mut want: Vec<String> = winner
+            .iter()
+            .map(|i| {
+                format!(
+                    "NSE:{}:{}:{}:{}:{}",
+                    i.tradingsymbol, i.instrument_token, i.name, i.lot_size, i.tick_size
+                )
+            })
+            .collect();
+        want.sort();
+        assert_eq!(master, want, "round {round}");
+        assert_eq!(snap, want, "round {round}");
+        let log = lines("SELECT fetched_on||':'||row_count AS r FROM instrument_imports").await;
+        assert_eq!(
+            log,
+            [format!("{}:{}", day(7), winner.len())],
+            "round {round}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn manual_same_day_reimport_still_allowed() {
+    let e = env().await;
+    e.import(&[nse("AAA", 1), nse("BBB", 2)], 5).await;
+    // Day D (6) is seeded through the new method; a manual re-import must still work.
+    e.new_day(&[nse("AAA", 1), nse("BBB", 2)], 6).await.unwrap();
+    e.import(&[changed(nse("AAA", 1)), changed(nse("BBB", 2))], 6)
+        .await;
+    let (master, snap) = (e.rows(MASTER).await, e.snapshot_of(6).await);
+    for lines in [&master, &snap] {
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for l in lines {
+            assert!(l.contains("'0.10'|25"), "{l}");
+        }
+    }
+    assert_eq!(e.import_log().await, ["2031-01-05:2", "2031-01-06:2"]);
+    // Its own drop rule is unchanged: still `rows_dropped_today`, not `same_day`.
+    let got = e.store.upsert_instruments(&[nse("AAA", 1)], day(6)).await;
+    assert_eq!(got, Err(RepoError::InvalidArgument("rows_dropped_today")));
+    // The new method after a manual day is the refusal.
+    assert_eq!(e.new_day(&[nse("AAA", 1)], 6).await, SAME_DAY);
+}
+
+/// A repo that does not override the new method: the trait's default body must refuse.
+struct NoOverride(SqliteStore);
+
+impl InstrumentRepo for NoOverride {
+    async fn upsert_instruments(
+        &self,
+        rows: &[Instrument],
+        d: NaiveDate,
+    ) -> Result<bazaar_core::ports::UpsertSummary, RepoError> {
+        self.0.upsert_instruments(rows, d).await
+    }
+    async fn get(&self, e: &Exchange, s: &str) -> Result<Option<Instrument>, RepoError> {
+        self.0.get(e, s).await
+    }
+    async fn next_expiry(
+        &self,
+        e: &Exchange,
+        u: &str,
+        k: &InstrumentType,
+        from: NaiveDate,
+    ) -> Result<Option<NaiveDate>, RepoError> {
+        self.0.next_expiry(e, u, k, from).await
+    }
+    async fn is_cash_fno(&self, s: &str) -> Result<bool, RepoError> {
+        self.0.is_cash_fno(s).await
+    }
+    async fn last_fetched_on(&self) -> Result<Option<NaiveDate>, RepoError> {
+        self.0.last_fetched_on().await
+    }
+    async fn ping(&self) -> Result<(), RepoError> {
+        self.0.ping().await
+    }
+}
+
+#[tokio::test]
+async fn default_body_refuses_same_day_unsupported_and_writes_nothing() {
+    let repo = NoOverride(SqliteStore::open_in_memory().await.unwrap());
+
+    // A fresh day too: the default refuses everything, it is not a same-day check.
+    for d in [5, 6] {
+        let got = repo
+            .upsert_instruments_new_day(&[nse("AAA", 1)], day(d))
+            .await;
+        assert_eq!(
+            got.map(|_| ()),
+            Err(RepoError::InvalidArgument("same_day_unsupported"))
+        );
+    }
+    assert_eq!(repo.last_fetched_on().await, Ok(None));
+    assert_eq!(repo.get(&Exchange::Nse, "AAA").await, Ok(None));
+}
