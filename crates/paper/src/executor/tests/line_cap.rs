@@ -583,6 +583,10 @@ async fn cap_unreadable_count() {
     ))
     .await
     .unwrap();
+    // A market buy of 3 waits too: a tick that allows 1 share must give it nothing.
+    ex.accept(&intent(8, Side::Buy, 3, OrderKind::Market, Product::Cnc))
+        .await
+        .unwrap();
     let lines = lock(&ledger.epochs).last().unwrap().len();
     fail.store(true, Ordering::SeqCst);
     let got = ex.accept(&buy(3)).await;
@@ -592,7 +596,7 @@ async fn cap_unreadable_count() {
         lines,
         "nothing written"
     );
-    assert_eq!(ex.working_count(), 1, "only the waiting limit buy");
+    assert_eq!(ex.working_count(), 2, "the waiting limit and market buys");
     ex.accept(&exit(4, 5, Product::Cnc)).await.unwrap(); // partial exit
     ex.accept(&exit(5, 15, Product::Cnc)).await.unwrap(); // the rest
     clock.set(at(13, 31, 0));
@@ -600,7 +604,9 @@ async fn cap_unreadable_count() {
     assert!(run.failed.is_empty() && run.queued.len() == 1, "{run:?}");
     // GAP (RG line 6, RG-Q7): the count stays unreadable THROUGH the fill tick (current_epoch
     // still works): every sell fills its whole remainder; a working buy fills all or nothing.
-    let out = ex.on_tick(&on(2, 1_000_000, 13, 31)).await;
+    let before = lock(&ledger.epochs).last().unwrap().len();
+    // Volume 10 at 0.1 participation allows 1 share: the market buy of 3 cannot fill whole.
+    let out = ex.on_tick(&on(2, 10, 13, 31)).await;
     assert!(out.rejected.is_empty(), "{out:?}");
     assert_eq!(
         out.fills.len(),
@@ -611,8 +617,37 @@ async fn cap_unreadable_count() {
         out.fills.iter().all(|f| f.side == Side::Sell),
         "the waiting buy took no part-fill: {out:?}"
     );
+    let proceeds: Decimal = out.fills.iter().map(|f| Decimal::from(f.qty) * f.price).sum();
+    let qtys: Vec<u32> = out.fills.iter().map(|f| f.qty).collect();
+    for q in [5, 15, 10] {
+        assert!(qtys.contains(&q), "sell of {q} fills whole: {qtys:?}");
+    }
+    {
+        let g = lock(&ledger.epochs);
+        let tail = &g.last().unwrap()[before..];
+        assert_eq!(tail.len(), 6, "a charge and a sell line per fill, no buy line");
+        let sum = |k: &str| -> Decimal {
+            tail.iter().filter(|e| e.kind == k).map(|e| e.amount).sum()
+        };
+        assert_eq!(sum("charge"), -super::d("3"), "charges, 1 per fill");
+        assert_eq!(sum("sell"), proceeds, "proceeds of 5, 15 and 10");
+        let cash: Decimal = tail.iter().map(|e| e.amount).sum();
+        assert_eq!(cash, proceeds - super::d("3"), "cash: proceeds less charges");
+    }
     assert_eq!(ex.position("ABC", Product::Cnc), 0);
     assert_eq!(ex.position("ABC", Product::Mis), 0);
+    assert_eq!(ex.working_count(), 2, "the market buy took nothing from a 1-share tick");
+    // A tick that covers 3 shares fills that buy once and whole (the count still unreadable).
+    let out = ex.on_tick(&on(3, 1000, 13, 31)).await;
+    let bought: Vec<u32> = out
+        .fills
+        .iter()
+        .filter(|f| f.side == Side::Buy)
+        .map(|f| f.qty)
+        .collect();
+    assert_eq!(bought, vec![3], "one whole fill of the buy: {out:?}");
+    assert_eq!(ex.position("ABC", Product::Cnc), 3);
+    assert_eq!(ex.working_count(), 1, "only the limit buy waits");
     // Still unreadable after the tick: the buy is still refused by the same variant.
     assert_eq!(
         ex.accept(&buy(6)).await,
@@ -625,8 +660,8 @@ async fn cap_unreadable_count() {
     ex.accept(&intent(10, Side::Buy, 300, OrderKind::Market, Product::Cnc))
         .await
         .unwrap();
-    ex.on_tick(&on(3, 1_000_000, 13, 31)).await;
-    assert_eq!(ex.position("ABC", Product::Cnc), 300);
+    ex.on_tick(&on(4, 1_000_000, 13, 31)).await;
+    assert_eq!(ex.position("ABC", Product::Cnc), 303);
     ex.accept(&intent(11, Side::Buy, 300, OrderKind::Market, Product::Cnc))
         .await
         .unwrap();
@@ -635,14 +670,14 @@ async fn cap_unreadable_count() {
         .await
         .unwrap();
     let lines = lock(&ledger.epochs).last().unwrap().len();
-    let out = ex.on_tick(&on(4, 1000, 13, 31)).await;
+    let out = ex.on_tick(&on(5, 1000, 13, 31)).await;
     assert!(out.rejected.is_empty(), "{out:?}");
     let buys: Vec<_> = out.fills.iter().filter(|f| f.side == Side::Buy).collect();
     let sells: Vec<_> = out.fills.iter().filter(|f| f.side == Side::Sell).collect();
     assert!(buys.is_empty(), "no part-fill of the big buy: {out:?}");
     assert_eq!(sells.len(), 1, "{out:?}");
     assert_eq!(sells[0].qty, 300, "the sell fills in full past the tick cap");
-    assert_eq!(ex.position("ABC", Product::Cnc), 0);
+    assert_eq!(ex.position("ABC", Product::Cnc), 3);
     assert_eq!(ex.working_count(), 2, "the big buy and the limit buy still wait");
     let g = lock(&ledger.epochs);
     let tail = &g.last().unwrap()[lines..];
