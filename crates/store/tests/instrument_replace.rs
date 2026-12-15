@@ -502,8 +502,14 @@ async fn new_day_import_on_a_fresh_day_succeeds() {
     for lines in [&master, &snap] {
         assert_eq!(lines.len(), 2, "{lines:?}");
         let (added, kept) = (&lines[0], &lines[1]);
-        assert!(added.contains("'ADDED'") && added.contains("'0.05'|1"), "{added}");
-        assert!(kept.contains("'KEPT'") && kept.contains("'0.10'|25"), "{kept}");
+        assert!(
+            added.contains("'ADDED'") && added.contains("'0.05'|1"),
+            "{added}"
+        );
+        assert!(
+            kept.contains("'KEPT'") && kept.contains("'0.10'|25"),
+            "{kept}"
+        );
     }
     assert_eq!(e.import_log().await, ["2031-01-05:2", "2031-01-06:2"]);
 }
@@ -640,7 +646,7 @@ async fn manual_same_day_reimport_still_allowed() {
     let (master, snap) = (e.rows(MASTER).await, e.snapshot_of(6).await);
     for lines in [&master, &snap] {
         assert_eq!(lines.len(), 2, "{lines:?}");
-        for l in lines.iter() {
+        for l in lines {
             assert!(l.contains("'0.10'|25"), "{l}");
         }
     }
