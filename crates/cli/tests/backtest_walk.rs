@@ -812,3 +812,104 @@ async fn sec_t13_walk_forward_tried_set_with_a_separator_or_control_char_is_refu
         assert!(!e.to_string().chars().any(char::is_control), "{e}");
     }
 }
+
+// ------------------------------------------- developer tests (AC-94, AC-95, RISK-351-1)
+
+/// One set (`n = 1.5`, the table's) clearing every in-sample bar; out-of-sample run `k`
+/// (0-based, run order) trades `oos(k, bars, cost)`.
+fn scripted(
+    w: &World,
+    a: &Assembly,
+    mut oos: impl FnMut(usize, &[Candle], &CostModel<'_>) -> Result<Vec<Trade>, AssembleError>,
+) -> Result<Assembled, AssembleError> {
+    let charges = config::load::<ChargesConfig>(w.config.path()).unwrap();
+    let cost = CostModel::new(&charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let events = |_: NaiveDate| EventFlags {
+        results_window: Tri::Known(false),
+        policy_day: Tri::Known(false),
+        option_on_own_expiry: Tri::Known(false),
+    };
+    let mut k = 0;
+    let sets = [params(&[("n", "1.5")])];
+    a.walk_forward(
+        "ABC",
+        ID,
+        1,
+        &tbl(),
+        &sets,
+        d("500000"),
+        "it",
+        &events,
+        &mut |window, _c, _set, bars, _env| {
+            let trades = if window == Window::InSample {
+                vec![trade(&cost, bars, "100", "1"), trade(&cost, bars, "-5", "-0.05")]
+            } else {
+                k += 1;
+                oos(k - 1, bars, &cost)?
+            };
+            Ok(RunOutput {
+                trades,
+                equity: Vec::new(),
+                skipped: 0,
+                order_cap_skips: 0,
+                lot_skips: Vec::new(),
+                snapshot_dates: Vec::new(),
+                close_method_changes: Vec::new(),
+            })
+        },
+        &w.clock,
+    )
+}
+
+#[tokio::test]
+async fn walk_forward_with_failed_fold_builds_no_record() {
+    let (w, a, _) = long_world(&[]).await;
+    let mut runs = 0;
+    let e = err(scripted(&w, &a, |k, bars, cost| {
+        runs += 1;
+        if k == 1 {
+            return Err(AssembleError::MissingRun {
+                symbol: "fold 2".into(),
+            });
+        }
+        Ok(vec![trade(cost, bars, "50", "0.5")])
+    }));
+    // The run's own error, not the runner's placeholder, and nothing after it ran.
+    assert!(
+        matches!(&e, AssembleError::MissingRun { symbol } if symbol == "fold 2"),
+        "{e:?}"
+    );
+    assert_eq!(runs, 2);
+}
+
+#[tokio::test]
+async fn walk_forward_record_found_by_live_params_hash() {
+    let (w, a, _) = long_world(&[]).await;
+    let got = done(scripted(&w, &a, |_, bars, cost| {
+        Ok(vec![trade(cost, bars, "50", "0.5")])
+    }));
+    assert_eq!(got.draft.params_sha256(), params_hash(ID, &tbl()).unwrap());
+    assert_eq!(got.tried_params, "n=1.5");
+    assert_ne!(got.draft.params_sha256(), hash_hex(b"n=1.5"));
+}
+
+#[tokio::test]
+async fn walk_forward_oos_fold_never_counts_a_signal_from_an_in_sample_bar() {
+    let (w, a, _) = long_world(&[]).await;
+    let mut runs = 0;
+    let e = err(scripted(&w, &a, |k, bars, cost| {
+        runs += 1;
+        if k == 0 {
+            return Ok(vec![trade(cost, bars, "50", "0.5")]);
+        }
+        // Fills on the window's first bar: only the bar before it can have signalled that.
+        let early = [bars[0].clone(), bars[0].clone(), bars[1].clone()];
+        Ok(vec![trade(cost, &early, "50", "0.5")])
+    }));
+    assert!(
+        matches!(&e, AssembleError::Backtest(bazaar_backtest::BacktestError::Invalid(m))
+            if m == "entry signalled before its window"),
+        "{e:?}"
+    );
+    assert_eq!(runs, 2, "the first fold, entering on its second bar, passed");
+}
