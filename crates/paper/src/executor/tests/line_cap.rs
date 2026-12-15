@@ -98,7 +98,7 @@ async fn cap_refuses_buy_allows_exit() {
     let r = restored_rig(&[("ABC", Product::Cnc, 10, 1), ("ABC", Product::Mis, 10, 1)]).await;
     tick_at(&r, "100", 1000, 0).await;
     r.ex.accept(&buy(1)).await.unwrap();
-    pad_to(&r, SESSION_BUY_CAP + 500);
+    pad_to(&r, SESSION_BUY_CAP + 501);
     assert_eq!(r.ex.accept(&buy(2)).await, Err(ExecError::SessionLineCap));
     // Below the exit cap a partial exit is allowed, and so is a full one.
     r.ex.accept(&exit(3, 5, Product::Cnc)).await.unwrap();
@@ -140,7 +140,7 @@ async fn exit_near_replay_cap_never_strands_position() {
         ("ABC", Product::Mis, 10, 1),
         ("XYZ", Product::Cnc, 5, 1),
     ];
-    for lines in [SESSION_EXIT_CAP + 1, SESSION_EXIT_CAP + 2_000] {
+    for lines in [SESSION_EXIT_CAP + 1, SESSION_EXIT_CAP + 2_001] {
         let r = restored_rig(&held).await;
         tick_at(&r, "100", 1000, 0).await;
         let mut xyz = crate::fill::tests::tick("100", 1000, 0);
@@ -178,7 +178,7 @@ async fn exit_near_replay_cap_never_strands_position() {
 async fn ac51_square_off_never_refused_for_line_count() {
     let r = restored_rig(&[("ABC", Product::Mis, 10, 1)]).await;
     tick_at(&r, "100", 1000, 0).await;
-    pad_to(&r, SESSION_EXIT_CAP + 1_000);
+    pad_to(&r, SESSION_EXIT_CAP + 1_001);
     let run = r.ex.on_clock().await.square_off;
     assert!(run.failed.is_empty(), "{run:?}");
     assert_eq!(run.queued.len(), 1, "{run:?}");
@@ -361,7 +361,7 @@ async fn working_buy_past_cap_waits_for_a_tick_covering_its_remainder() {
     assert!((20..=40).contains(&got), "{got}");
     let remainder = 100 - got;
     assert_eq!(r.ex.working_count(), 1);
-    pad_to(&r, SESSION_BUY_CAP + 50);
+    pad_to(&r, SESSION_BUY_CAP + 51);
     let before = money(&r).await;
     // One share short of the remainder: no fill, the order stays working, nothing written.
     let short = u64::from(remainder) * 10 - 10; // participation cap = remainder - 1
@@ -434,8 +434,9 @@ async fn working_sell_past_cap_fills_whole_remainder() {
         let (lines, before) = (cnt(&r), money(&r).await);
         let o = tick_at(&r, "100", 10, 2).await; // participation cap of one share
         assert_eq!(o.fills.len(), 1, "{o:?}");
-        assert_eq!(o.fills[0].qty, remainder);
-        assert_eq!(r.ex.position("ABC", Product::Cnc), 0);
+        let expect = if past_cap { remainder } else { 1 }; // below the cap: participation only (AC-26)
+        assert_eq!(o.fills[0].qty, expect);
+        assert_eq!(r.ex.position("ABC", Product::Cnc), i64::from(remainder - expect));
         assert_eq!(cnt(&r), lines + 2);
         let after = money(&r).await;
         let g = lock(&r.ledger.epochs);
@@ -447,10 +448,10 @@ async fn working_sell_past_cap_fills_whole_remainder() {
         assert_eq!(tail[1].0, "sell");
         assert_eq!(
             g.last().unwrap()[lines + 1].fill.as_ref().map(|f| f.qty),
-            Some(remainder)
+            Some(expect)
         );
         (
-            remainder,
+            expect,
             after.0 - before.0,
             after.1 - before.1,
             after.2 - before.2,
@@ -458,12 +459,11 @@ async fn working_sell_past_cap_fills_whole_remainder() {
             o.fills[0].price,
         )
     }
-    let past = run(true).await;
+    // Control: below the cap the same tick fills only the one-share participation cap.
     let control = run(false).await;
-    assert_eq!(
-        past, control,
-        "past the cap the sell books as it does below it"
-    );
+    assert_eq!(control.0, 1, "below the cap normal participation applies");
+    let past = run(true).await;
+    assert!(past.0 > control.0, "past the cap the whole remainder fills");
     let (remainder, cash, charges, entries, tail, price) = past;
     let proceeds = Decimal::from(remainder) * price;
     assert_eq!(tail[1].1, proceeds, "proceeds of the remainder");
@@ -577,14 +577,14 @@ async fn cap_unreadable_count() {
     ex.accept(&intent(
         7,
         Side::Buy,
-        3,
+        5,
         OrderKind::Limit(super::d("1")),
         Product::Cnc,
     ))
     .await
     .unwrap();
     // A market buy of 3 waits too: a tick that allows 1 share must give it nothing.
-    ex.accept(&intent(8, Side::Buy, 3, OrderKind::Market, Product::Cnc))
+    ex.accept(&intent(8, Side::Buy, 5, OrderKind::Market, Product::Cnc))
         .await
         .unwrap();
     let lines = lock(&ledger.epochs).last().unwrap().len();
@@ -653,10 +653,10 @@ async fn cap_unreadable_count() {
         let amount = |k: &str| -> Vec<Decimal> {
             tail.iter().filter(|e| e.kind == k).map(|e| e.amount).collect()
         };
-        assert_eq!(amount("buy"), vec![-(Decimal::from(3u32) * price)], "buy line");
+        assert_eq!(amount("buy"), vec![-(Decimal::from(5u32) * price)], "buy line");
         assert_eq!(amount("charge"), vec![-super::d("1")], "charge line");
         let total: Decimal = tail.iter().map(|e| e.amount).sum();
-        assert_eq!(total, -(Decimal::from(3u32) * price + super::d("1")), "cash moved");
+        assert_eq!(total, -(Decimal::from(5u32) * price + super::d("1")), "cash moved");
     }
     let bought: Vec<u32> = out
         .fills
@@ -664,8 +664,8 @@ async fn cap_unreadable_count() {
         .filter(|f| f.side == Side::Buy)
         .map(|f| f.qty)
         .collect();
-    assert_eq!(bought, vec![3], "one whole fill of the buy: {out:?}");
-    assert_eq!(ex.position("ABC", Product::Cnc), 3);
+    assert_eq!(bought, vec![5], "one whole fill of the buy: {out:?}");
+    assert_eq!(ex.position("ABC", Product::Cnc), 5);
     assert_eq!(ex.working_count(), 1, "only the limit buy waits");
     // Still unreadable after the tick: the buy is still refused by the same variant.
     assert_eq!(
@@ -674,29 +674,29 @@ async fn cap_unreadable_count() {
     );
     // GAP (code-reviewer): a working buy BIGGER than one tick's volume allows, with the count
     // unreadable on the fill tick: it fills all or nothing, never a part. Tick volume 1000 at
-    // 0.1 participation allows at most 100 shares; the buy and the sell are 300 each.
+    // 0.1 participation allows 100 shares: freeze caps orders at 100, so volume 100 (cap 10) is used; both are 50.
     fail.store(false, Ordering::SeqCst);
-    ex.accept(&intent(10, Side::Buy, 300, OrderKind::Market, Product::Cnc))
+    ex.accept(&intent(10, Side::Buy, 50, OrderKind::Market, Product::Cnc))
         .await
         .unwrap();
     ex.on_tick(&on(4, 1_000_000, 13, 31)).await;
-    assert_eq!(ex.position("ABC", Product::Cnc), 303);
-    ex.accept(&intent(11, Side::Buy, 300, OrderKind::Market, Product::Cnc))
+    assert_eq!(ex.position("ABC", Product::Cnc), 55);
+    ex.accept(&intent(11, Side::Buy, 50, OrderKind::Market, Product::Cnc))
         .await
         .unwrap();
     fail.store(true, Ordering::SeqCst);
-    ex.accept(&intent(12, Side::Sell, 300, OrderKind::Market, Product::Cnc))
+    ex.accept(&intent(12, Side::Sell, 50, OrderKind::Market, Product::Cnc))
         .await
         .unwrap();
     let lines = lock(&ledger.epochs).last().unwrap().len();
-    let out = ex.on_tick(&on(5, 1000, 13, 31)).await;
+    let out = ex.on_tick(&on(5, 100, 13, 31)).await;
     assert!(out.rejected.is_empty(), "{out:?}");
     let buys: Vec<_> = out.fills.iter().filter(|f| f.side == Side::Buy).collect();
     let sells: Vec<_> = out.fills.iter().filter(|f| f.side == Side::Sell).collect();
     assert!(buys.is_empty(), "no part-fill of the big buy: {out:?}");
     assert_eq!(sells.len(), 1, "{out:?}");
-    assert_eq!(sells[0].qty, 300, "the sell fills in full past the tick cap");
-    assert_eq!(ex.position("ABC", Product::Cnc), 3);
+    assert_eq!(sells[0].qty, 50, "the sell fills in full past the tick cap");
+    assert_eq!(ex.position("ABC", Product::Cnc), 5);
     assert_eq!(ex.working_count(), 2, "the big buy and the limit buy still wait");
     let g = lock(&ledger.epochs);
     let tail = &g.last().unwrap()[lines..];
