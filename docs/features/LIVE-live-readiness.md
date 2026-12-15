@@ -83,6 +83,12 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
+- Slice 10b2b, whole-series replace and closing-price method (AC-123, AC-516, AC-517): `CandleSink::replace_candles`
+  swaps one series in one transaction (refuses by default); `data::kite::replace_series` fetches first, then swaps once.
+  `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` row (never stored; it never
+  moves `close_time`, AC-121); the row in `config/calendar.toml` is an UNVERIFIED placeholder (O16, F3 Known limits).
+  The backtest shows a series that spans the switch (`close_method_changes`, one CLI warning). QUAN-322-3 and the
+  resume test are closed in F3 in a later docs PR.
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept

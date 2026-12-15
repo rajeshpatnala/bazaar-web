@@ -506,3 +506,190 @@ async fn partial_run_without_stored_index_bars_refuses_and_evaluates_no_entry() 
     );
     assert_eq!(contents(&s.db).await, before, "a stored row changed");
 }
+
+// ---------------------------------------------------------------- slice 10b2b (AC-123)
+//
+// Names assumed: `bazaar_backtest::engine::CloseMethodChange { symbol: String,
+// first_auction_date: NaiveDate }` and the one warning line, which names the symbol and the
+// date, says "closing auction" and says the kind is the instrument master's current kind.
+
+fn quiet_run(changes: Vec<bazaar_backtest::engine::CloseMethodChange>) -> RunOutput {
+    RunOutput {
+        trades: Vec::new(),
+        equity: Vec::new(),
+        skipped: 0,
+        order_cap_skips: 0,
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
+        close_method_changes: changes,
+    }
+}
+
+fn change(symbol: &str, date: &str) -> bazaar_backtest::engine::CloseMethodChange {
+    bazaar_backtest::engine::CloseMethodChange {
+        symbol: symbol.to_owned(),
+        first_auction_date: date.parse().unwrap(),
+    }
+}
+
+fn auction_lines(runs: &[(&str, RunOutput)]) -> Vec<String> {
+    let day = NaiveDate::from_ymd_opt(2026, 7, 27).unwrap();
+    let end = NaiveDate::from_ymd_opt(2026, 8, 7).unwrap();
+    report("x", (day, end), Decimal::ONE, "r", runs)
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.to_lowercase().contains("auction"))
+        .collect()
+}
+
+#[test]
+fn close_method_change_prints_one_warning_line_for_the_spanning_symbol_only() {
+    let runs = [
+        ("ABC", quiet_run(vec![change("ABC", "2026-08-03")])),
+        ("XYZ", quiet_run(Vec::new())),
+    ];
+    let lines = auction_lines(&runs);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(
+        line.contains("ABC") && line.contains("2026-08-03"),
+        "{line}"
+    );
+    assert!(!line.contains("XYZ"), "{line}");
+    assert!(
+        line.to_lowercase().contains("current"),
+        "says the kind is today's: {line}"
+    );
+    assert!(line.to_lowercase().contains("unverified"), "{line}");
+}
+
+#[test]
+fn close_method_change_two_spanning_symbols_are_two_entries_one_line_each_run_total() {
+    let runs = [
+        ("ABC", quiet_run(vec![change("ABC", "2026-08-03")])),
+        ("XYZ", quiet_run(vec![change("XYZ", "2026-08-03")])),
+    ];
+    let lines = auction_lines(&runs);
+    let text = lines.join("\n");
+    assert!(text.contains("ABC") && text.contains("XYZ"), "{text}");
+}
+
+#[test]
+fn close_method_no_change_prints_no_auction_line() {
+    assert_eq!(
+        auction_lines(&[
+            ("ABC", quiet_run(Vec::new())),
+            ("XYZ", quiet_run(Vec::new()))
+        ])
+        .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_kind_comes_from_the_master_listing() {
+    let s = seed(&["ABC", "XYZ"]).await;
+    let store = crate::compose::open_store(&s.db).await.unwrap();
+    let mut fut = testkit::instrument(Decimal::new(5, 2));
+    (fut.instrument_token, fut.exchange_token) = (90, 90);
+    (fut.tradingsymbol, fut.name) = ("ABCFUT".into(), "ABC".into());
+    fut.exchange = Exchange::Nfo;
+    fut.instrument_type = bazaar_core::instrument::InstrumentType::Future;
+    fut.expiry = NaiveDate::from_ymd_opt(2030, 1, 31);
+    let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    let mut rows = vec![fut];
+    for (token, sym) in [(7u64, "ABC"), (8, "XYZ")] {
+        let mut eq = testkit::instrument(Decimal::new(5, 2));
+        (eq.instrument_token, eq.exchange_token) = (token, token);
+        (eq.tradingsymbol, eq.name) = (sym.into(), sym.into());
+        rows.push(eq);
+    }
+    store.upsert_instruments(&rows, day).await.unwrap();
+    let universe = vec!["ABC".to_owned(), "XYZ".to_owned()];
+    let got = super::cash_fno_symbols(&store, &universe).await.unwrap();
+    assert_eq!(got, vec!["ABC".to_owned()], "only ABC has a derivative");
+}
+
+/// Weekday daily bars from 2026-07-20 to 2026-08-14: they span the placeholder auction start.
+fn spanning_bars() -> Vec<Candle> {
+    use chrono::{Datelike, TimeZone, Weekday};
+    let mut day = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+    let mut out = Vec::new();
+    while day <= NaiveDate::from_ymd_opt(2026, 8, 14).unwrap() {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            let close = chrono_tz::Asia::Kolkata
+                .from_local_datetime(&day.and_hms_opt(15, 30, 0).unwrap())
+                .unwrap();
+            let k = ["100.00", "102.00", "99.00", "101.00"].map(|v| v.parse().unwrap());
+            out.push(Candle::new(close, Interval::Day, k, 1000, true).unwrap());
+        }
+        day = day.succ_opt().unwrap();
+    }
+    out
+}
+
+async fn fno_run(with_future: bool) -> Result<Vec<String>, BacktestCmdError> {
+    let s = seed_bars(&["ABC"], spanning_bars()).await;
+    if with_future {
+        let store = crate::compose::open_store(&s.db).await.unwrap();
+        let mut fut = testkit::instrument(Decimal::new(5, 2));
+        (fut.instrument_token, fut.exchange_token) = (90, 90);
+        (fut.tradingsymbol, fut.name) = ("ABCFUT".into(), "ABC".into());
+        fut.exchange = Exchange::Nfo;
+        fut.instrument_type = bazaar_core::instrument::InstrumentType::Future;
+        fut.expiry = NaiveDate::from_ymd_opt(2030, 1, 31);
+        let mut eq = testkit::instrument(Decimal::new(5, 2));
+        (eq.instrument_token, eq.exchange_token) = (7, 7);
+        (eq.tradingsymbol, eq.name) = ("ABC".into(), "ABC".into());
+        let day = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+        store.upsert_instruments(&[eq, fut], day).await.unwrap();
+    }
+    s.run("abc", &mut RefuseAllEntries).await
+}
+
+#[tokio::test]
+async fn partial_run_labels_fno_symbol_spanning_the_auction_start() {
+    let lines = fno_run(true).await.unwrap();
+    let hits = lines
+        .iter()
+        .filter(|l| l.contains("closing auction"))
+        .count();
+    assert_eq!(hits, 1, "{lines:#?}");
+    let line = lines
+        .iter()
+        .find(|l| l.contains("closing auction"))
+        .unwrap();
+    assert!(line.contains("ABC from 2026-08-03"), "{line}");
+}
+
+#[tokio::test]
+async fn partial_run_fno_symbol_spanning_auction_prints_warning() {
+    let lines = fno_run(true).await.unwrap();
+    let line = lines
+        .iter()
+        .find(|l| l.contains("closing auction"))
+        .unwrap();
+    assert!(line.to_lowercase().contains("unverified"), "{line}");
+    // The same bars on a cash-only symbol carry no warning.
+    let plain = fno_run(false).await.unwrap();
+    assert!(
+        !plain.iter().any(|l| l.contains("closing auction")),
+        "{plain:#?}"
+    );
+}
+
+#[tokio::test]
+async fn cash_fno_symbols_refuses_on_unreadable_master() {
+    let s = seed(&["ABC", "XYZ"]).await;
+    let opts = SqliteConnectOptions::new().filename(&s.db);
+    let pool = SqlitePool::connect_with(opts).await.unwrap();
+    sqlx::query("DROP TABLE instruments")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let store = crate::compose::open_store(&s.db).await.unwrap();
+    let universe = vec!["ABC".to_owned(), "XYZ".to_owned()];
+    let err = super::cash_fno_symbols(&store, &universe).await;
+    assert!(matches!(err, Err(BacktestCmdError::Store(_))), "{err:?}");
+}

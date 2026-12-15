@@ -46,6 +46,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - `kite.quote_per_sec` is from memory and listed in `unverified` until the owner confirms Kite's quote limit (O13), before first real use.
 - A quote stamped even one second ahead of this machine's clock is unknown, so a slow local clock blocks entries until it is corrected.
 - A quiet stock with no trade within `data.max_quote_age_secs` of the quote is unknown, so G15 refuses it. How an exit of a quiet held stock is treated is decided when slice 18 wires quotes in.
+- O16: the closing-auction row for F&O stocks is an UNVERIFIED placeholder; it only labels the closing method and never moves a bar's close (LIVE 10b2b).
 - Batches run one after another, so a read of n batches can take up to n times `request_timeout_secs`.
 - `config/data.toml` `kite.*` is owner confirmed (2026-11-22). The other values were written from memory without network access; only the keys still in `unverified` (`nse.*` keys, `staleness`, `history`) need the owner's check against the NSE docs before the first real fetch. `kite.historical_adjusted` (added 2026-12-11) is also unverified until the owner check against the Kite docs (O13). The ban list URL is the least certain.
 - The staleness `ban_list_max_age_hours` is not yet cross-checked against `risk.toml` `hard_limits.max_ban_list_age_hours` (add where the scanner consumes it, BZ-409/519).

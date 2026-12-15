@@ -185,7 +185,7 @@ fn regular_day_with_special_session_unchanged() {
     }
     // The special session ends first: the regular close stands.
     assert_close(&cal, "2026-01-06", (Equity, CashNonFno), "14:00");
-    assert_close(&cal, "2026-01-06", (Equity, CashFno), "14:20");
+    assert_close(&cal, "2026-01-06", (Equity, CashFno), "14:00");
     assert_close(&cal, "2026-04-02", (Equity, CashNonFno), "14:00");
     // The special session ends last: it extends the day.
     assert_phases(

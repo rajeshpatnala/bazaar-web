@@ -349,6 +349,7 @@ fn go(
         capital: e.capital,
         slippage_multiplier: d(mult),
         warmup: e.warmup,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let reg = Odd {
         inner: regimes(&bars),
@@ -549,6 +550,7 @@ fn unsorted_bars_are_refused() {
         capital: d("100000"),
         slippage_multiplier: d("1"),
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let r = run(
         &spec,
@@ -594,6 +596,7 @@ fn the_policy_observes_closed_trades_at_every_decision_bar() {
         capital: e.capital,
         slippage_multiplier: d("1"),
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let reg = regimes(&bars);
     let mut rec = Recorder(Vec::new(), None);
@@ -825,6 +828,7 @@ fn stressed(
         capital: e.capital,
         slippage_multiplier: mult,
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let mut make = || RunParts {
         strategy: Box::new(fake(at, None)),
@@ -923,6 +927,7 @@ fn stress_pnl_change_reports_overflow() {
             order_cap_skips: 0,
             lot_skips: Vec::new(),
             snapshot_dates: Vec::new(),
+            close_method_changes: Vec::new(),
         }
     };
     let s = |base: Decimal, stress: Decimal| StressedRun {
@@ -959,6 +964,7 @@ fn stress_pnl_change_reports_a_sum_overflow() {
         order_cap_skips: 0,
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
+        close_method_changes: Vec::new(),
     };
     let r = StressedRun {
         stress: two,
@@ -1044,6 +1050,7 @@ fn tagged_run(e: &Env, trend: bazaar_regime::Trend) -> RunOutput {
         capital: e.capital,
         slippage_multiplier: d("1"),
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let reg = trending(&bs, trend);
     run(
@@ -1121,6 +1128,7 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
             capital: p.capital,
             slippage_multiplier: Decimal::ONE,
             warmup: b.warmup(),
+            kind: bazaar_core::segment::InstrumentKind::CashNonFno,
         };
         let reg = close_trend(b.with_history());
         let out = run(
@@ -1275,6 +1283,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
                 capital: p.capital,
                 slippage_multiplier: Decimal::ONE,
                 warmup: b.warmup(),
+                kind: bazaar_core::segment::InstrumentKind::CashNonFno,
             };
             let mut policy = crate::gate_policy::GatePolicy::new(&spec, &gate, env)?;
             ran += 1;
