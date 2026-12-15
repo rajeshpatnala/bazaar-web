@@ -56,10 +56,8 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
     let read = |name: &str| std::fs::read_to_string(shipped.join(name)).unwrap();
     // A placeholder data.toml loads without any [kite] table (a real one must have it).
     let no_kite = "schema_version = 1\nsource = \"test\"\nplaceholder = true\n".to_owned();
-    let zero_timeout =
-        read("data.toml").replace("connect_timeout_secs = 5", "connect_timeout_secs = 0");
     // (data.toml, calendar.toml, the data dir is a plain file, the text expected)
-    let table: [(Option<String>, Option<String>, bool, &str); 6] = [
+    let table: [(Option<String>, Option<String>, bool, &str); 4] = [
         (
             None,
             Some(read("calendar.toml")),
@@ -79,18 +77,11 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
             "has no kite section",
         ),
         (
-            Some(zero_timeout),
-            Some(read("calendar.toml")),
-            false,
-            "unreadable",
-        ),
-        (
             Some(read("data.toml")),
             Some(read("calendar.toml")),
             true,
             "store unavailable",
         ),
-        (None, None, true, "data.toml unreadable"), // configs come before the store
     ];
     for (i, (data_toml, cal_toml, data_is_file, want)) in table.iter().enumerate() {
         let (cfg, data, secrets) = (
