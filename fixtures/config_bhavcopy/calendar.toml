@@ -1,0 +1,20 @@
+# Fictional minimal calendar for the bhavcopy range tests: Tue 2026-03-03 is a holiday.
+schema_version = 1
+verified_on = "2026-01-05"
+source = "synthetic fixture, not a circular"
+covered_years = [2026]
+
+[[session]]
+segment = "equity"
+applies_to = "all"
+phase = "normal"
+start = "09:15"
+end = "15:30"
+effective_from = "2020-01-01"
+source = "synthetic fixture"
+
+[[holiday]]
+date = "2026-03-03"
+segments = ["equity"]
+kind = "trading"
+name = "Fictional Tuesday holiday"
