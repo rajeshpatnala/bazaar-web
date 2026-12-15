@@ -221,6 +221,10 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - PR 330 deferred tests taken here: TS-330-1 `refused_seed_keeps_the_seeded_carry`, TS-330-2 `requeued_stale_square_off_keeps_the_users_working_mis_order`.
 - AC-62, AC-63 (RISK-327-1 one-read half, done): `build` passes `load_held` the held symbols of that same restore (one ledger read); `runtime::held_symbols` stays for its AC-119 tests, with no caller in `build`. A restored off-watchlist MIS squares off on its exit-only spec.
 
+## BZ-F10-S10 slice 3f (stale square-off guards; AC-58/59)
+- One rule on the tick and the clock path (`fill::closes_net`): a square-off closes only the position it was queued for. `WorkingOrder::flats` keeps the symbol's MIS flat count at queue time; the square-off fills or is kept only while that count is unchanged and its side and unfilled qty close the MIS net. `on_tick` keeps a running MIS net and flat count per symbol, so fills on one tick see each other. A stale one never fills; the next clock call replaces it (`square_off_replaced`).
+- A carried symbol flat (and reopened) or flipped since has its old square-off replaced and nothing queued before the square-off time (D2); from the time on, and for a symbol not carried, a stale square-off is re-queued at once (`carried_flip_or_reopen_after_the_time_is_requeued_at_once`).
+
 ## Deferred
 - Done in 3a (PR 312): RISK-327-1 (one-read half, from LIVE 9a1h PR 327): held symbols and the restored book come from one read: defer: slice F10-slice10 3a as AC-63 (held_symbols_come_from_the_restored_book, over_bound_old_session_with_open_position_serves_no_entry). CR-327-1/2: backlog.
 - BZ-F10-S10 slice 3b (from LIVE 9a1, risk-guardian): `defer: slice F10-slice10 3b (restart_with_open_position_on_stale_master_exit_fills)` - file-DB server restart with an open Rs 25,000 CNC position on a stale master; the approved reduce_only exit fills with cash, qty, charges and realised P&L asserted; an entry stays refused naming the stale master.
@@ -242,6 +246,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - BZ-F10-S10 2d tests D3 (risk-guardian): a full exit whose sell leg passes MAX_LINE_AMOUNT is unwritable, so a pool built from several buys could in theory be stranded (needs about Rs 1e11 of paper gains): defer: slice 3 (exit_near_replay_cap_never_strands_position)
 - BZ-F10-S10 slice 2c tests, TL-5 (trigger part): the insert trigger does not refuse a wrong-sign amount on a raw INSERT: defer: slice 2e (fill_amount_sign_refused_by_trigger). DONE in 2e.
 - BZ-F10-S10 slice 2c2, RISK-272-2 (part of the item above): `charges()` in `crates/cli/tests/reset_guard.rs` raw-INSERTs lone `charge` lines (`ref_id` NULL) with positive amounts (+1 per line in `opened()`, +3,000 in the reset-guard test) that no append path can write. When the sign trigger lands, rewrite them as realistic fills (gains as `sell` pairs with charge <= 0, losses as charges or buys); never loosen the trigger for a test: defer: slice 2e (fill_amount_sign_refused_by_trigger) DONE: `charges()` is gone; the reset-guard tests write closed round trips as [charge, trade] pairs.
+- CR-371-1 (slice 3f, `crates/paper/src/squareoff/tests/replace.rs` grew 520 lines) — defer: backlog batch (split replace.rs tests by AC).
 - RISK-295-1 — defer: backlog owner Q222 accepted; slice 3e (carried_symbol_flat_clears_overdue_while_todays_mis_open) DONE in 3e.
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
   - Ledger lines carry symbol, qty and product, so positions restore and open P&L is marked (RISK-136-4 follow-up, RISK-142-4).
