@@ -410,6 +410,12 @@ impl InstrumentRepo for Flaky<'_> {
         }
         self.inner.get(e, s).await
     }
+    async fn get_dated(&self, e: &Exchange, s: &str) -> Result<Option<DatedRow>, RepoError> {
+        if s == self.get_fails {
+            return Err(RepoError::Other);
+        }
+        self.inner.get_dated(e, s).await
+    }
     async fn next_expiry(
         &self,
         e: &Exchange,

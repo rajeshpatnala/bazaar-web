@@ -14,6 +14,8 @@
 //! - [`InstrumentSnapshot::load_held`] also loads every held paper symbol (AC-119): exit-only
 //!   when off every watchlist or gone from the current master. With the positions unreadable, a
 //!   watchlist symbol gone from the master is loaded that way too (AC-511).
+//! - A symbol is in the master only when its row is dated the latest import day (AC-505): no row,
+//!   or one dated older or newer, is dropped: no spec, named in [`SpecWarning::NotInMaster`].
 //!
 //! Warnings are returned typed for the caller to log once; this crate has no logger.
 
@@ -24,7 +26,7 @@ use std::path::Path;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{self, MAX_SYMBOLS_PER_WATCHLIST, WatchlistsConfig};
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
-use bazaar_core::ports::{InstrumentHistoryRepo, InstrumentRepo};
+use bazaar_core::ports::{InstrumentHistoryRepo, InstrumentRepo, RepoError};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_paper::executor::SpecSource;
 use bazaar_paper::fill::{InstrumentSpec, SpecFreshness};
@@ -100,17 +102,19 @@ impl InstrumentSnapshot {
         config_dir: &Path,
         clock: &dyn Clock,
     ) -> (Self, Vec<SpecWarning>) {
-        let (snap, warnings, _) = Self::load_listed(repo, config_dir, clock).await;
+        let (snap, mut warnings, dropped, _) = Self::load_listed(repo, config_dir, clock).await;
+        warn_not_in_master(&mut warnings, dropped);
         (snap, warnings)
     }
 
-    /// [`Self::load_typed`], also returning the watchlist symbols the master has no row for
-    /// (none when nothing was looked up).
+    /// [`Self::load_typed`] without the [`SpecWarning::NotInMaster`] line, also returning the
+    /// watchlist symbols dropped from the master (none when nothing was looked up) and the latest
+    /// import date (`None` when the master is unavailable).
     async fn load_listed<R: InstrumentRepo>(
         repo: &R,
         config_dir: &Path,
         clock: &dyn Clock,
-    ) -> (Self, Vec<SpecWarning>, Vec<String>) {
+    ) -> (Self, Vec<SpecWarning>, Vec<String>, Option<NaiveDate>) {
         // Read before the freshness check: a date change in between can only mark specs stale.
         let checked_on = clock.now_ist().date_naive();
         let mut warnings = Vec::new();
@@ -125,12 +129,21 @@ impl InstrumentSnapshot {
             }
             Err(cat) => {
                 warnings.push(SpecWarning::MasterUnavailable(cat));
-                return (Self::empty(), warnings, Vec::new());
+                return (Self::empty(), warnings, Vec::new(), None);
+            }
+        };
+        // AC-505: read again, never defaulted: a failed or empty read is an unavailable master.
+        let master_on = match repo.last_fetched_on().await {
+            Ok(Some(on)) => on,
+            read => {
+                let cat = read.map_or_else(RepoError::safe_reason, |_| "empty");
+                warnings.push(SpecWarning::MasterUnavailable(cat));
+                return (Self::empty(), warnings, Vec::new(), None);
             }
         };
         let Ok(lists) = config::load::<WatchlistsConfig>(config_dir) else {
             warnings.push(SpecWarning::WatchlistsUnreadable);
-            return (Self::empty(), warnings, Vec::new());
+            return (Self::empty(), warnings, Vec::new(), Some(master_on));
         };
         let symbols: BTreeSet<&str> = lists
             .watchlist
@@ -139,21 +152,18 @@ impl InstrumentSnapshot {
             .collect();
         if symbols.len() > MAX_SPECS {
             warnings.push(SpecWarning::TooManyWatchlistSymbols);
-            return (Self::empty(), warnings, Vec::new());
+            return (Self::empty(), warnings, Vec::new(), Some(master_on));
         }
         let mut specs = HashMap::new();
         let (mut skipped, mut store_errors) = (0_usize, Vec::new());
         let mut absent = Vec::new();
         for sym in symbols {
-            match spec_for(repo, sym, freshness).await {
+            match spec_for(repo, sym, freshness, master_on).await {
                 Ok(Listed::Spec(spec)) => {
                     specs.insert(sym.to_owned(), spec);
                 }
                 Ok(Listed::Unusable) => skipped += 1,
-                Ok(Listed::Absent) => {
-                    skipped += 1;
-                    absent.push(sym.to_owned());
-                }
+                Ok(Listed::Absent) => absent.push(sym.to_owned()),
                 Err(()) => store_errors.push(sym.to_owned()),
             }
         }
@@ -166,7 +176,12 @@ impl InstrumentSnapshot {
             warnings.push(SpecWarning::NoUsableSpec(skipped));
         }
         let checked_on = Some(checked_on);
-        (Self { specs, checked_on }, warnings, absent)
+        (
+            Self { specs, checked_on },
+            warnings,
+            absent,
+            Some(master_on),
+        )
     }
 
     /// As [`Self::load_typed`], plus a spec for every `held` symbol (AC-119, RISK-320-1), also
@@ -182,25 +197,27 @@ impl InstrumentSnapshot {
         held: HeldSymbols,
     ) -> (Self, Vec<SpecWarning>) {
         let today = clock.now_ist().date_naive();
-        let (mut snap, mut warnings, absent) = Self::load_listed(repo, config_dir, clock).await;
+        let (mut snap, mut warnings, absent, master_on) =
+            Self::load_listed(repo, config_dir, clock).await;
         let HeldSymbols::Read(held) = held else {
             // RISK-327-1: with the positions unknown, no entry anywhere; loaded specs serve exits.
             for spec in snap.specs.values_mut() {
                 spec.freshness = SpecFreshness::ExitOnly;
             }
             warnings.push(SpecWarning::HeldPositionsUnreadable);
-            snap.load_dropped(repo, absent, today, &mut warnings).await;
+            let given = (snap.load_dropped(repo, absent, master_on, today, &mut warnings)).await;
+            // CR-332-1, CR-372-2: a dropped symbol given an exit-only spec counts as refused for
+            // entry; one left without a spec is named in `WatchedNoSpec` only, never counted twice.
+            count_unusable(&mut warnings, given);
             return (snap, warnings);
         };
         // Held names are stored text: one failing the ledger's symbol rule is counted, never shown.
         let (ok, bad): (BTreeSet<String>, BTreeSet<String>) =
             held.into_iter().partition(|s| held_name_ok(s));
-        let unavailable = (warnings.iter()).any(|w| matches!(w, SpecWarning::MasterUnavailable(_)));
-        let master_on = if unavailable {
-            None
-        } else {
-            repo.last_fetched_on().await.ok().flatten()
-        };
+        // AC-505: a dropped symbol that is held takes the held path below instead.
+        let dropped: Vec<String> = (absent.into_iter())
+            .filter(|s| !ok.contains(s) && !bad.contains(s))
+            .collect();
         for b in &bad {
             snap.specs.remove(b);
         }
@@ -221,29 +238,27 @@ impl InstrumentSnapshot {
             }
         }
         warn_no_spec(&mut warnings, &missed, bad.len(), SpecWarning::HeldNoSpec);
+        warn_not_in_master(&mut warnings, dropped);
         (snap, warnings)
     }
 
     /// AC-511: with the positions unknown, any watchlist symbol may be held, so one gone from the
     /// master (`absent`) gets the exit-only spec a held symbol would. One left without a spec, or
-    /// whose master row could not be read, is named in [`SpecWarning::WatchedNoSpec`].
+    /// whose master row could not be read, is named in [`SpecWarning::WatchedNoSpec`]. Returns how
+    /// many were given a spec.
     async fn load_dropped<R: InstrumentRepo + InstrumentHistoryRepo>(
         &mut self,
         repo: &R,
         absent: Vec<String>,
+        master_on: Option<NaiveDate>,
         today: NaiveDate,
         warnings: &mut Vec<SpecWarning>,
-    ) {
+    ) -> usize {
         let failed = read_failed(warnings);
         let (ok, bad): (BTreeSet<String>, BTreeSet<String>) = (absent.into_iter())
             .chain(failed.iter().cloned())
             .partition(|s| held_name_ok(s));
-        let master_on = if ok.is_empty() {
-            None
-        } else {
-            repo.last_fetched_on().await.ok().flatten()
-        };
-        let mut missed = Vec::new();
+        let (mut missed, mut given) = (Vec::new(), 0);
         for sym in ok {
             let spec = match master_on {
                 Some(on) if !failed.contains(&sym) => held_spec(repo, self, &sym, on, today).await,
@@ -251,11 +266,13 @@ impl InstrumentSnapshot {
             };
             if let Some(spec) = spec {
                 self.specs.insert(sym, spec);
+                given += 1;
             } else {
                 missed.push(sym);
             }
         }
         warn_no_spec(warnings, &missed, bad.len(), SpecWarning::WatchedNoSpec);
+        given
     }
 }
 
@@ -268,6 +285,25 @@ fn read_failed(warnings: &[SpecWarning]) -> Vec<String> {
         })
         .flatten()
         .collect()
+}
+
+/// Adds `n` symbols to the [`SpecWarning::NoUsableSpec`] count, pushing it if there is none.
+fn count_unusable(warnings: &mut Vec<SpecWarning>, n: usize) {
+    match warnings.iter_mut().find_map(|w| match w {
+        SpecWarning::NoUsableSpec(k) => Some(k),
+        _ => None,
+    }) {
+        Some(k) => *k += n,
+        None if n > 0 => warnings.push(SpecWarning::NoUsableSpec(n)),
+        None => {}
+    }
+}
+
+/// AC-505: names the watchlist symbols dropped from the master; one failing the ledger symbol
+/// rule is only counted.
+fn warn_not_in_master(warnings: &mut Vec<SpecWarning>, dropped: Vec<String>) {
+    let (ok, bad): (Vec<String>, Vec<String>) = dropped.into_iter().partition(|s| held_name_ok(s));
+    warn_no_spec(warnings, &ok, bad.len(), SpecWarning::NotInMaster);
 }
 
 /// Names the symbols left without a spec; `bad` more have names that are never shown.
@@ -342,6 +378,9 @@ pub enum SpecWarning {
     /// AC-511: as [`Self::HeldNoSpec`], for watchlist symbols when the positions are unknown, so
     /// none of them is known to be held.
     WatchedNoSpec(Vec<String>, usize),
+    /// AC-505: watchlist symbols dropped from the master and not held, so refused: the names that
+    /// pass the ledger symbol rule, and how many others.
+    NotInMaster(Vec<String>, usize),
 }
 
 /// What startup logs for one warning: fixed texts, a count and symbol names. Never store error
@@ -397,13 +436,17 @@ impl SpecWarning {
                 "watched_no_spec",
                 "watchlist symbols without a spec: refused for entry, and for exit if held",
             ),
+            Self::NotInMaster(..) => (
+                "not_in_master",
+                "watchlist symbols not in the latest instrument import: their orders are refused",
+            ),
         };
         let (reason, count, symbols) = match self {
             Self::MasterUnavailable(cat) => (*cat, 0, String::new()),
             Self::StoreReadFailed(s) => ("", s.len(), s.join(",")),
-            Self::HeldNoSpec(s, others) | Self::WatchedNoSpec(s, others) => {
-                ("", s.len() + others, s.join(","))
-            }
+            Self::HeldNoSpec(s, others)
+            | Self::WatchedNoSpec(s, others)
+            | Self::NotInMaster(s, others) => ("", s.len() + others, s.join(",")),
             Self::NoUsableSpec(n) => ("", *n, String::new()),
             _ => ("", 0, String::new()),
         };
@@ -460,6 +503,12 @@ impl fmt::Display for SpecWarning {
                 s.len() + others,
                 s.join(", ")
             ),
+            Self::NotInMaster(s, others) => write!(
+                f,
+                "{} watchlist symbol(s) are not in the latest instrument import and will be refused ({}; {others} unnamed)",
+                s.len() + others,
+                s.join(", ")
+            ),
         }
     }
 }
@@ -469,7 +518,7 @@ enum Listed {
     Spec(InstrumentSpec),
     /// A row that is not a valid NSE `EQ` cash instrument.
     Unusable,
-    /// No row.
+    /// Dropped (AC-505): no row, or one not dated the latest import day.
     Absent,
 }
 
@@ -478,9 +527,16 @@ async fn spec_for<R: InstrumentRepo>(
     repo: &R,
     symbol: &str,
     freshness: SpecFreshness,
+    master_on: NaiveDate,
 ) -> Result<Listed, ()> {
-    let Some(row) = repo.get(&Exchange::Nse, symbol).await.map_err(|_| ())? else {
-        return Ok(Listed::Absent);
+    // AC-505: dated the latest import day only; an older or newer row is dropped.
+    let row = match repo
+        .get_dated(&Exchange::Nse, symbol)
+        .await
+        .map_err(|_| ())?
+    {
+        Some(dated) if dated.fetched_on == master_on => dated.instrument,
+        _ => return Ok(Listed::Absent),
     };
     let kind = if repo.is_cash_fno(symbol).await.map_err(|_| ())? {
         InstrumentKind::CashFno

@@ -112,6 +112,18 @@ pub trait InstrumentRepo: Send + Sync {
         tradingsymbol: &str,
     ) -> impl Future<Output = Result<Option<Instrument>, RepoError>> + Send;
 
+    /// [`Self::get`] with the row's own `fetched_on`, read in one step; a date that cannot be
+    /// parsed is an error (AC-505). The default refuses (`get_dated_unsupported`, fail-closed):
+    /// a repo must opt in, so no repo answers "listed" by default.
+    fn get_dated(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+    ) -> impl Future<Output = Result<Option<InstrumentSnapshot>, RepoError>> + Send {
+        let _ = (exchange, tradingsymbol);
+        async { Err(RepoError::InvalidArgument("get_dated_unsupported")) }
+    }
+
     /// Earliest expiry on or after `on_or_after` among rows of `exchange` whose `name`
     /// (the underlying) equals `underlying` (trimmed, case-insensitive) and whose type is
     /// `kind`. Filtering by `kind` keeps monthly futures apart from option series.
