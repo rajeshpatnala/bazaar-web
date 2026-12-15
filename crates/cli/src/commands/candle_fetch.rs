@@ -374,6 +374,7 @@ pub async fn candle_master<R: InstrumentRepo>(
         rows.push(Instrument {
             exchange: Exchange::Nfo,
             instrument_type: InstrumentType::Future,
+            name: eq.tradingsymbol.clone(), // a derivative's name is its underlying
             ..eq
         });
     }

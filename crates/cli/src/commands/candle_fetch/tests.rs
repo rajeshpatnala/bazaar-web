@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
-use bazaar_store::SqliteStore;
 
 fn row(id: u64, symbol: &str, ty: InstrumentType, exchange: Exchange) -> Instrument {
     Instrument {
@@ -28,12 +27,16 @@ const ARGS: CandleArgs<'static> = CandleArgs {
 
 #[tokio::test]
 async fn candle_master_gives_the_row_a_derivative_stand_in_or_nothing() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::compose::open_store(&dir.path().join("t.sqlite"))
+        .await
+        .unwrap();
     let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
     let eq = row(1, "INFY", InstrumentType::Equity, Exchange::Nse);
     let mut fut = row(2, "INFY26AUGFUT", InstrumentType::Future, Exchange::Nfo);
     fut.expiry = NaiveDate::from_ymd_opt(2026, 8, 27);
     fut.lot_size = 400;
+    fut.name = "INFY".to_owned(); // a derivative's name is its underlying
     store.upsert_instruments(&[eq, fut], day).await.unwrap();
     // Unlisted symbol: no rows, so the plan refuses at the instrument step.
     assert_eq!(candle_master(&store, "NOSUCH").await.unwrap().len(), 0);
