@@ -15,7 +15,9 @@ use super::error::{AssembleError, ParamRule};
 const SEPARATORS: [char; 3] = [',', ';', '='];
 
 /// One set's canonical text and its pairs in that text's order, values normalised.
-fn canonical(set: &[(String, String)]) -> Result<(String, Vec<(String, String)>), AssembleError> {
+pub(super) fn canonical(
+    set: &[(String, String)],
+) -> Result<(String, Vec<(String, String)>), AssembleError> {
     let mut pairs = BTreeMap::new();
     for (key, value) in set {
         let refused = |rule| AssembleError::Param {
@@ -54,12 +56,11 @@ fn canonical(set: &[(String, String)]) -> Result<(String, Vec<(String, String)>)
 }
 
 /// The distinct canonical sets of `sets`, keyed and ordered by their text: 1.5 and 1.50 are one
-/// set. Every set is checked before anything is returned. Private until slice 15a's walk-forward
-/// reads the sets.
+/// set. Every set is checked before anything is returned.
 ///
 /// # Errors
 /// As [`params_text`].
-fn canonical_sets(
+pub(super) fn canonical_sets(
     sets: &[Vec<(String, String)>],
 ) -> Result<BTreeMap<String, Vec<(String, String)>>, AssembleError> {
     if sets.is_empty() {

@@ -374,3 +374,48 @@ fn bhavcopy_url_from_template_only_loopback_door_is_test_only_ac111() {
         "one loopback constructor"
     );
 }
+
+/// Config whose address ends in `tail`, to drive the `zip_file_name` guard.
+fn cfg_tail(tail: &str) -> NseSection {
+    let mut config = cfg("https://127.0.0.1");
+    config.bhavcopy_url_template = format!("https://127.0.0.1/cm/{tail}");
+    config
+}
+
+#[test]
+fn zip_file_name_refuses_unsafe_names() {
+    let plain = "the file name is not plain";
+    // (case, last address segment). The guard has one refusal rule ("not plain"), so each case
+    // asserts that exact reason, not just "some error".
+    let refused = [
+        ("empty name", ""),
+        ("leading dot", ".hidden.zip"),
+        ("dot-dot", ".."),
+        ("encoded forward slash", "a%2Fb.zip"),
+        ("encoded back slash", "a%5Cb.zip"),
+        ("non-ASCII name", "caf\u{e9}.zip"),
+        ("space", "a b.zip"),
+    ];
+    for (case, tail) in refused {
+        let client = BhavcopyClient::for_loopback_test(&cfg_tail(tail)).unwrap();
+        match client.zip_file_name(file_date()) {
+            Err(BhavcopyError::DisallowedUrl { reason }) => {
+                assert_eq!(reason, plain, "{case}: refused by the wrong rule");
+            }
+            other => panic!("{case}: must be refused as not plain, got {other:?}"),
+        }
+    }
+    // A literal forward slash only moves the segment boundary: the last segment is judged.
+    let client = BhavcopyClient::for_loopback_test(&cfg_tail("a/b_1-2.zip")).unwrap();
+    assert_eq!(client.zip_file_name(file_date()).unwrap(), "b_1-2.zip");
+    // The url crate turns a literal back slash into a slash, so the same holds for it.
+    let client = BhavcopyClient::for_loopback_test(&cfg_tail("a\\b.zip")).unwrap();
+    assert_eq!(client.zip_file_name(file_date()).unwrap(), "b.zip");
+    // One plain ASCII name is accepted, date filled in.
+    let client =
+        BhavcopyClient::for_loopback_test(&cfg_tail("BhavCopy_{yyyymmdd}.csv.zip")).unwrap();
+    assert_eq!(
+        client.zip_file_name(file_date()).unwrap(),
+        "BhavCopy_20260305.csv.zip"
+    );
+}
