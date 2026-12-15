@@ -2,6 +2,8 @@
 
 One line per decision, newest first. Full records in `docs/adr/`.
 
+- 2026-12-15 tech lead (LIVE 9b, risk-guardian same-day race): the same-day refusal moves inside the store write via a new port method `upsert_instruments_new_day` (fail-closed default body) in a new slice 9b0 before 9b (AC-522, store and core only, ~75 counted, cap 400); 9b keeps the join! race test with an in-write fake repo (AC-523), re-estimated ~300 against the 300 cap with fallback 9b1 (tests-only). The manual same-day re-import (AC-96) is unchanged. Not deferred.
+
 | date | decision | by | ADR |
 |---|---|---|---|
 | 2026-11-18 | Kit 0.2.0 (PR #9) deferred to kit backlog, no kit feature record: SEC-kit-2 (find_review fallback accepts other feature dirs), SEC-kit-4 (dev-git-guard regex bypassable, pre-existing), SEC-kit-13 (info, open), CR-kit-4. Details in `.agents/reviews/kit/` | tech-lead | - |
@@ -386,3 +388,4 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-15 tech lead (slice 11b0b): wiremock in crates/cli [dev-dependencies] is not a new dependency: it is the owner-approved workspace crate (2026-11-21, already used by crates/data), test-only, Cargo.lock unchanged. A dev-dependency line reusing an approved workspace crate with no lock change is the tech lead's call; a new crate or a lock change stays the owner's.
 - 2026-12-15 owner answered Q289: The price-file fetch part is 143 lines, but the size check counts the tester's tests and fails it. May it merge anyway? -> 1
 - 2026-12-15 owner answered Q290: How should the price-file download part get past the size check? -> 1
+- 2026-12-15 owner answered Q291: What is the fewest different days a backtest must trade on to count as a real result? -> 1 (30 days)

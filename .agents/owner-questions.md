@@ -2,7 +2,6 @@
 
 Written by `just ask-owner`, closed by `just answered`. The work listed under "holds" waits for the answer; everything else carries on.
 
-- [x] Q271 (asked 2026-12-14T23:30:11, seq 4961, reminded 2026-12-14T23:30:11, said 773f432f2fb6, answered 2026-12-15T00:00:23): The team tool can't accept priorities for our notes-update backlog, so notes updates can't merge. May a developer fix the tool? | holds: nothing | answer: yes, fix the tool
 - [x] Q272 (asked 2026-12-15T00:17:01, seq 4975, reminded 2026-12-15T00:17:01, said 6b86b273ff34, answered 2026-12-15T01:01:50): In backtests, if a price-step change makes a trade's possible loss slightly bigger than planned, keep the trade? I decided yes while you were offline. | holds: nothing | answer: 1 - confirm yes, keep the trade
 - [x] Q273 (asked 2026-12-15T01:15:27, seq 5014, reminded 2026-12-15T01:15:27, said 021c3b82a526, answered 2026-12-15T01:20:21): To unblock the history fetch rules work, may I rename one duplicate test branch (same content, nothing deleted)? | holds: LIVE-S10B | answer: 1 - yes, rename the duplicate test branch
 - [x] Q274 (asked 2026-12-15T01:20:35, seq 5020, reminded 2026-12-15T01:20:35, for plan:LIVE-AND-BASE-WEBAPP, plan 461ea105f4b41cac, yes 1, said d22ced1883f6, answered 2026-12-15T02:19:26): To start the price-history download work, may the tech lead add three missing safety answers to its plan? | holds: LIVE-S10B | answer: 1
@@ -22,4 +21,4 @@ Written by `just ask-owner`, closed by `just answered`. The work listed under "h
 - [x] Q288 (asked 2026-12-15T13:00:16, seq 5325, reminded 2026-12-15T13:00:16, findings RISK-351-1, accept 1, answered 2026-12-15T13:00:31): The backtest walk-forward draft lacks one risk test until the next slice. Accept that risk so it can merge? | holds: nothing | answer: Accept the risk
 - [x] Q289 (asked 2026-12-15T15:01:40, seq 5404, reminded 2026-12-15T15:01:40, answered 2026-12-15T15:13:30): The price-file fetch part is 143 lines, but the size check counts the tester's tests and fails it. May it merge anyway? | holds: nothing | answer: 1
 - [x] Q290 (asked 2026-12-15T15:14:47, seq 5412, reminded 2026-12-15T15:14:47, answered 2026-12-15T15:14:50): How should the price-file download part get past the size check? | holds: F-S11B0B | answer: 1
-- [ ] Q291 (asked 2026-12-15T16:10:17, seq 5450, reminded 2026-12-15T16:10:17): What is the fewest different days a backtest must trade on to count as a real result? | holds: F9
+- [x] Q291 (asked 2026-12-15T16:10:17, seq 5450, reminded 2026-12-15T16:10:17, answered 2026-12-15T16:17:19): What is the fewest different days a backtest must trade on to count as a real result? | holds: F9 | answer: 1 (30 days)
