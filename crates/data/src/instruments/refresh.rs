@@ -7,7 +7,7 @@ use std::io::Read;
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{InstrumentRepo, RepoError, SAME_DAY_REASON};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use flate2::bufread::GzDecoder;
 use thiserror::Error;
 
@@ -44,6 +44,17 @@ pub enum RefreshError {
     /// The `Clock` reads before the latest import: a snapshot is never back-dated.
     #[error("clock is before the latest import: fetched_on {today} is earlier than {latest}")]
     ClockBehind { today: NaiveDate, latest: NaiveDate },
+    /// Before the configured publish time the dump may still be yesterday's: nothing is
+    /// requested and the day is not used up.
+    #[error("before_publish: instruments are not ready before {ready} IST (now {now})")]
+    BeforePublish { ready: NaiveTime, now: NaiveTime },
+    /// The file holds a contract that expired before today: an old dump, never the master.
+    #[error("stale_file: {symbol} expired on {expiry}, before today ({today})")]
+    StaleFile {
+        symbol: String,
+        expiry: NaiveDate,
+        today: NaiveDate,
+    },
     #[error("could not read the latest import date: {0}")]
     Store(RepoError),
     /// The connection failed, or the body was cut short.
@@ -104,8 +115,72 @@ fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
     Ok(out)
 }
 
+/// Download `GET /instruments`, check the file whole, and replace the master through
+/// `upsert_instruments_new_day`, filed under today's IST date.
+///
+/// # Errors
+/// [`RefreshError`]; on any error the old master and snapshots are untouched.
+pub async fn refresh_instruments(
+    client: &KiteClient,
+    credentials: KiteCredentials<'_>,
+    repo: &impl InstrumentRepo,
+    clock: &dyn Clock,
+    limits: &ParseLimits,
+) -> Result<RefreshReport, RefreshError> {
+    let now_ist = clock.now_ist();
+    let today = now_ist.date_naive();
+    let (now, ready) = (now_ist.time(), client.instruments_ready_after());
+    if now < ready {
+        return Err(RefreshError::BeforePublish { ready, now });
+    }
+    match repo.last_fetched_on().await.map_err(RefreshError::Store)? {
+        Some(latest) if latest > today => {
+            return Err(RefreshError::ClockBehind { today, latest });
+        }
+        Some(latest) if latest == today => return Err(RefreshError::SameDay(today)),
+        _ => {}
+    }
+    let body = client
+        .get_gzip_bytes("/instruments", credentials)
+        .await
+        .map_err(|e| match e {
+            KiteError::Transport => RefreshError::Interrupted,
+            error => RefreshError::Download { error },
+        })?;
+    let csv = read_gzip(&body, limits.max_bytes)?;
+    let parsed = parse_instruments(&csv, limits).map_err(RefreshError::Parse)?;
+    if parsed.instruments.is_empty() {
+        return Err(RefreshError::Empty);
+    }
+    // One expired contract means the whole file is an old dump: refuse it all. This backs up the
+    // publish-time check and does not prove freshness alone: a dump with no expired contract passes.
+    if let Some((i, expiry)) = parsed
+        .instruments
+        .iter()
+        .find_map(|i| i.expiry.filter(|e| *e < today).map(|e| (i, e)))
+    {
+        return Err(RefreshError::StaleFile {
+            symbol: i.tradingsymbol.clone(),
+            expiry,
+            today,
+        });
+    }
+    let summary = repo
+        .upsert_instruments_new_day(&parsed.instruments, today)
+        .await
+        .map_err(|e| match e {
+            RepoError::InvalidArgument(SAME_DAY_REASON) => RefreshError::SameDay(today),
+            RepoError::InvalidArgument(why) => RefreshError::StoreRefused(why),
+            other => RefreshError::StoreWrite(other),
+        })?;
+    Ok(RefreshReport {
+        fetched_on: today,
+        written: summary.written,
+        index_rows: parsed.index_rows,
+    })
+}
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::items_after_test_module)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use std::io::Write;
 
@@ -137,51 +212,4 @@ mod tests {
             Err(RefreshError::GzipTrailingBytes)
         ));
     }
-}
-
-/// Download `GET /instruments`, check the file whole, and replace the master through
-/// `upsert_instruments_new_day`, filed under today's IST date.
-///
-/// # Errors
-/// [`RefreshError`]; on any error the old master and snapshots are untouched.
-pub async fn refresh_instruments(
-    client: &KiteClient,
-    credentials: KiteCredentials<'_>,
-    repo: &impl InstrumentRepo,
-    clock: &dyn Clock,
-    limits: &ParseLimits,
-) -> Result<RefreshReport, RefreshError> {
-    let today = clock.now_ist().date_naive();
-    match repo.last_fetched_on().await.map_err(RefreshError::Store)? {
-        Some(latest) if latest > today => {
-            return Err(RefreshError::ClockBehind { today, latest });
-        }
-        Some(latest) if latest == today => return Err(RefreshError::SameDay(today)),
-        _ => {}
-    }
-    let body = client
-        .get_bytes("/instruments", &[], credentials)
-        .await
-        .map_err(|e| match e {
-            KiteError::Transport => RefreshError::Interrupted,
-            error => RefreshError::Download { error },
-        })?;
-    let csv = read_gzip(&body, limits.max_bytes)?;
-    let parsed = parse_instruments(&csv, limits).map_err(RefreshError::Parse)?;
-    if parsed.instruments.is_empty() {
-        return Err(RefreshError::Empty);
-    }
-    let summary = repo
-        .upsert_instruments_new_day(&parsed.instruments, today)
-        .await
-        .map_err(|e| match e {
-            RepoError::InvalidArgument(SAME_DAY_REASON) => RefreshError::SameDay(today),
-            RepoError::InvalidArgument(why) => RefreshError::StoreRefused(why),
-            other => RefreshError::StoreWrite(other),
-        })?;
-    Ok(RefreshReport {
-        fetched_on: today,
-        written: summary.written,
-        index_rows: parsed.index_rows,
-    })
 }

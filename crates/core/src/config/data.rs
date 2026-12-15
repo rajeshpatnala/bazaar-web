@@ -5,7 +5,7 @@
 //! The loader is the first line of defence for the network adapters: every URL must be
 //! `https`, bare of userinfo and port, and its host must be on the section's allowlist.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use serde::Deserialize;
 
 use super::{ConfigError, ConfigFile, impl_header};
@@ -139,6 +139,10 @@ pub struct KiteSection {
     /// The access token expires at this IST wall-clock time on the next day.
     pub token_expiry_hour_ist: u32,
     pub token_expiry_minute_ist: u32,
+    /// Earliest IST time of day the instruments dump of the day is published; a refresh before
+    /// it is refused (UNVERIFIED placeholder until owner input O17). A missing key is an error.
+    #[serde(deserialize_with = "ready_after_ist")]
+    pub instruments_ready_after_ist: NaiveTime,
     /// Whether historical candles arrive adjusted for splits and bonuses; stored with every bar.
     pub historical_adjusted: bool,
     pub span_days: SpanDays,
@@ -245,6 +249,16 @@ fn positive(file: &'static str, key: &str, v: u32, max: u32) -> Result<(), Confi
     Ok(())
 }
 
+fn ready_after_ist<'de, D: serde::Deserializer<'de>>(d: D) -> Result<NaiveTime, D::Error> {
+    let s = String::deserialize(d)?;
+    match NaiveTime::parse_from_str(&s, "%H:%M") {
+        Ok(t) if s.len() == 5 => Ok(t),
+        _ => Err(serde::de::Error::custom(format!(
+            "kite.instruments_ready_after_ist: expected \"HH:MM\", got {s:?}"
+        ))),
+    }
+}
+
 /// Sections and keys an `unverified` entry may name (a section name covers all its keys).
 const KNOWN_KEYS: &[&str] = &[
     "kite",
@@ -265,6 +279,7 @@ const KNOWN_KEYS: &[&str] = &[
     "kite.token_expiry_hour_ist",
     "kite.token_expiry_minute_ist",
     "kite.historical_adjusted",
+    "kite.instruments_ready_after_ist",
     "kite.span_days",
     "kite.bar_settle_secs",
     "nse.allowed_hosts",
@@ -588,6 +603,7 @@ retry_max_ms = 8000
 max_queued_requests = 64
 token_expiry_hour_ist = 6
 token_expiry_minute_ist = 0
+instruments_ready_after_ist = "08:30"
 historical_adjusted = true
 [kite.span_days]
 min1 = 60
