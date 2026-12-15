@@ -244,25 +244,3 @@ pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
         },
     }
 }
-
-/// One line for the owner: what was stored (or replaced), or the step that failed.
-#[must_use]
-pub fn candle_summary(
-    args: &CandleArgs<'_>,
-    result: &Result<CandleReport, CandleCmdError>,
-) -> String {
-    let verb = if args.replace_series {
-        "replaced"
-    } else {
-        "stored"
-    };
-    match result {
-        Ok(r) => format!(
-            "{verb} {}: {} bars, {} gaps",
-            args.symbol,
-            r.stored,
-            r.gaps.len()
-        ),
-        Err(e) => format!("failed at step {:?}: {e}", e.step()),
-    }
-}

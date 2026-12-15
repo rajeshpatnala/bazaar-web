@@ -1,14 +1,14 @@
 //! The command function stops at the first failed step before any request (AC-105): no key
-//! files and no login mean `Credentials` / `Login`, with the store untouched.
+//! files mean `Credentials`, with the store untouched.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 
-use bazaar_cli::commands::{CandleArgs, CandleCmdError, CandleStep, candle_fetch, candle_summary};
+use bazaar_cli::commands::{CandleArgs, CandleStep, candle_fetch};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::SystemClock;
 use bazaar_core::config::{self, CalendarConfig, DataConfig};
-use bazaar_data::kite::{CandleFetchError, KiteClient};
+use bazaar_data::kite::KiteClient;
 use bazaar_store::SqliteStore;
 
 const ARGS: CandleArgs<'static> = CandleArgs {
@@ -40,28 +40,4 @@ async fn candle_cli_missing_keys_stop_at_credentials_before_any_request() {
     )
     .await;
     assert_eq!(r.unwrap_err().step(), CandleStep::Credentials);
-}
-
-#[test]
-fn candle_cli_summary_names_the_step_or_the_counts() {
-    let failed = candle_summary(&ARGS, &Err(CandleCmdError::Login));
-    assert!(failed.starts_with("failed at step Login"), "{failed}");
-    let fetch = candle_summary(
-        &ARGS,
-        &Err(CandleCmdError::Fetch(CandleFetchError::InvalidRange)),
-    );
-    assert!(fetch.starts_with("failed at step Fetch"), "{fetch}");
-    let ok = candle_summary(
-        &CandleArgs {
-            replace_series: true,
-            ..ARGS
-        },
-        &Ok(bazaar_data::kite::CandleReport {
-            stored: 5,
-            skipped_forming: 1,
-            skipped_auction: 2,
-            gaps: vec![],
-        }),
-    );
-    assert_eq!(ok, "replaced INFY: 5 bars, 0 gaps");
 }
