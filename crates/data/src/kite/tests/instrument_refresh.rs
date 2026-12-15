@@ -81,8 +81,10 @@ struct State {
     imports: Vec<NaiveDate>,
 }
 
-/// In-memory repo: a whole-file replace with dated snapshots, like the SQLite store (AC-96). It
-/// does NOT refuse a same-day second import, so that refusal must come from the refresh.
+/// In-memory repo: a whole-file replace with dated snapshots, like the SQLite store (AC-96).
+/// `upsert_instruments` allows a same-day second import (as the store does); the refresh must
+/// write only through `upsert_instruments_new_day`, which refuses a same-day import INSIDE the
+/// write, under the one lock (AC-523).
 #[derive(Default)]
 struct FakeRepo {
     state: Mutex<State>,
@@ -102,11 +104,12 @@ impl FakeRepo {
     }
 }
 
-impl InstrumentRepo for FakeRepo {
-    async fn upsert_instruments(
+impl FakeRepo {
+    fn write(
         &self,
         rows: &[Instrument],
         fetched_on: NaiveDate,
+        new_day: bool,
     ) -> Result<UpsertSummary, RepoError> {
         *self.writes.lock().unwrap() += 1;
         if let Some(why) = self.refuse.lock().unwrap().take() {
@@ -116,11 +119,16 @@ impl InstrumentRepo for FakeRepo {
             return Err(RepoError::Other);
         }
         let mut s = self.state.lock().unwrap();
+        if new_day && s.imports.contains(&fetched_on) {
+            return Err(RepoError::InvalidArgument("same_day"));
+        }
         let before = s.master.len() as u64;
         s.master = rows.to_vec();
         for r in rows {
             s.snapshots.retain(|(d, i)| {
-                !(*d == fetched_on && i.exchange == r.exchange && i.tradingsymbol == r.tradingsymbol)
+                !(*d == fetched_on
+                    && i.exchange == r.exchange
+                    && i.tradingsymbol == r.tradingsymbol)
             });
             s.snapshots.push((fetched_on, r.clone()));
         }
@@ -130,6 +138,23 @@ impl InstrumentRepo for FakeRepo {
             master_before: before,
             master_after: rows.len() as u64,
         })
+    }
+}
+
+impl InstrumentRepo for FakeRepo {
+    async fn upsert_instruments(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.write(rows, fetched_on, false)
+    }
+    async fn upsert_instruments_new_day(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.write(rows, fetched_on, true)
     }
     async fn get(&self, e: &Exchange, sym: &str) -> Result<Option<Instrument>, RepoError> {
         let s = self.state.lock().unwrap();
@@ -261,7 +286,10 @@ impl Rig {
                 all.push_str(&format!(" || {s} || {s:?}"));
                 src = s.source();
             }
-            assert!(!all.contains(KEY) && !all.contains(TOKEN), "secret leaked: {all}");
+            assert!(
+                !all.contains(KEY) && !all.contains(TOKEN),
+                "secret leaked: {all}"
+            );
             assert!(!all.contains("authorization"), "header echoed: {all}");
             format!("{e} || {all}").to_lowercase()
         })
@@ -327,10 +355,30 @@ async fn ac91_same_shape_row_that_is_not_indices_is_refused() {
 fn bad_row_cases() -> Vec<(&'static str, String, &'static str, &'static str)> {
     let sandwich = |bad: String| csv(&[good(1, "AAA"), bad, good(3, "CCC")]);
     vec![
-        ("zero lot", sandwich(row(2, "BBB", "0", "0.05", "NSE")), "row 2", "nonpositivelot"),
-        ("zero tick", sandwich(row(2, "BBB", "1", "0", "NSE")), "row 2", "nonpositivetick"),
-        ("bad expiry", sandwich(row(2, "BBB", "1", "0.05", "NSE").replace(",,0,", ",2026-13-45,0,")), "row 2", "malformeddate"),
-        ("control char in symbol", sandwich(row(2, "B\u{7}B", "1", "0.05", "NSE")), "row 2", "controlcharacter"),
+        (
+            "zero lot",
+            sandwich(row(2, "BBB", "0", "0.05", "NSE")),
+            "row 2",
+            "nonpositivelot",
+        ),
+        (
+            "zero tick",
+            sandwich(row(2, "BBB", "1", "0", "NSE")),
+            "row 2",
+            "nonpositivetick",
+        ),
+        (
+            "bad expiry",
+            sandwich(row(2, "BBB", "1", "0.05", "NSE").replace(",,0,", ",2026-13-45,0,")),
+            "row 2",
+            "malformeddate",
+        ),
+        (
+            "control char in symbol",
+            sandwich(row(2, "B\u{7}B", "1", "0.05", "NSE")),
+            "row 2",
+            "controlcharacter",
+        ),
         (
             "control char in name",
             sandwich("2,2,BBB,B\u{1b}B,,0,0.05,1,EQ,NSE,NSE,\n".to_owned()),
@@ -370,8 +418,16 @@ async fn ac91_one_bad_row_refuses_the_whole_file_naming_row_and_rule() {
         rig.clock.set(ist(12, 10, 0));
         let err = rig.run(&ParseLimits::default()).await.unwrap_err();
         assert_says(&err, &[row_no, rule]);
-        assert_eq!(rig.repo.state(), before, "{case}: master and snapshots unchanged");
-        assert_eq!(rig.repo.writes(), 1, "{case}: the store was never written to");
+        assert_eq!(
+            rig.repo.state(),
+            before,
+            "{case}: master and snapshots unchanged"
+        );
+        assert_eq!(
+            rig.repo.writes(),
+            1,
+            "{case}: the store was never written to"
+        );
     }
 }
 
@@ -452,7 +508,10 @@ async fn ac91_oversize_body_without_content_length_stops_reading_at_the_cap() {
     let started = Instant::now();
     let err = rig.run(&ParseLimits::default()).await.unwrap_err();
     assert_says(&err, &["exceeds 1024 bytes"]);
-    assert!(started.elapsed() < Duration::from_secs(5), "read stopped at the cap");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "read stopped at the cap"
+    );
     assert_eq!(rig.repo.state(), State::default());
 }
 
@@ -529,7 +588,10 @@ async fn ac91_a_stalled_download_times_out_naming_timeout_and_keeps_the_master()
     let started = Instant::now();
     let err = rig.run(&ParseLimits::default()).await.unwrap_err();
     assert_says(&err, &["timed out"]);
-    assert!(started.elapsed() < Duration::from_secs(3), "the configured 1 s timeout applied");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the configured 1 s timeout applied"
+    );
     assert_eq!(rig.repo.state(), before);
 }
 
@@ -543,7 +605,8 @@ async fn ac91_a_redirect_is_refused_not_followed() {
         .await;
     for status in [301, 302, 307] {
         let to = format!("{}/instruments", elsewhere.uri());
-        let server = serve(ResponseTemplate::new(status).insert_header("Location", to.as_str())).await;
+        let server =
+            serve(ResponseTemplate::new(status).insert_header("Location", to.as_str())).await;
         let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
         let err = rig.run(&ParseLimits::default()).await.unwrap_err();
         assert_says(&err, &["redirect", &status.to_string()]);
@@ -558,10 +621,12 @@ async fn ac91_a_redirect_is_refused_not_followed() {
 #[tokio::test]
 async fn ac91_a_non_200_keeps_the_master_and_never_echoes_the_token() {
     for status in [403u16, 500, 429] {
-        let server = serve(ResponseTemplate::new(status).set_body_string(format!("{KEY} {TOKEN}"))).await;
+        let server =
+            serve(ResponseTemplate::new(status).set_body_string(format!("{KEY} {TOKEN}"))).await;
         let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
         // `run` also asserts no secret in any error text.
-        rig.run(&ParseLimits::default()).await.unwrap_err();
+        let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+        assert_says(&err, &[&status.to_string()]);
         assert_eq!(rig.repo.state(), State::default(), "{status}");
     }
 }
@@ -574,7 +639,10 @@ async fn ac91_every_error_path_hides_secrets_and_the_url_query() {
     let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
     let err = rig.run(&ParseLimits::default()).await.unwrap_err();
     assert_says(&err, &["duplicate"]);
-    assert!(!err.contains("?") && !err.contains("http://127.0.0.1"), "url echoed: {err}");
+    assert!(
+        !err.contains("?") && !err.contains("http://127.0.0.1"),
+        "url echoed: {err}"
+    );
 }
 
 // ---------------------------------------------------------------- AC-91 / AC-92: the store
@@ -599,7 +667,11 @@ async fn ac92_a_failed_snapshot_write_keeps_everything_and_does_not_use_up_the_d
     *rig.repo.fail.lock().unwrap() = true;
     let err = rig.run(&ParseLimits::default()).await.unwrap_err();
     assert_says(&err, &["store"]);
-    assert_eq!(rig.repo.state(), before, "no partial snapshot, master unchanged");
+    assert_eq!(
+        rig.repo.state(),
+        before,
+        "no partial snapshot, master unchanged"
+    );
     // A failed refresh, a bad file or a store failure never burns the day: a retry succeeds.
     let report = rig.run(&ParseLimits::default()).await.unwrap();
     assert_eq!(report.fetched_on, date(12));
@@ -611,7 +683,10 @@ async fn ac92_a_bad_file_does_not_use_up_the_day() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/instruments"))
-        .respond_with(ok_body(gz(&csv(&[good(1, "AAA"), row(2, "BBB", "0", "0.05", "NSE")]))))
+        .respond_with(ok_body(gz(&csv(&[
+            good(1, "AAA"),
+            row(2, "BBB", "0", "0.05", "NSE"),
+        ]))))
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -649,8 +724,11 @@ async fn instrument_refresh_keeps_dated_snapshots() {
     let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
 
     // As-of from the Clock: 19:00 UTC on the 11th is 00:30 IST on the 12th; the IST date wins.
-    rig.clock
-        .set(Utc.with_ymd_and_hms(2026, 12, 11, 19, 0, 0).unwrap().with_timezone(&Kolkata));
+    rig.clock.set(
+        Utc.with_ymd_and_hms(2026, 12, 11, 19, 0, 0)
+            .unwrap()
+            .with_timezone(&Kolkata),
+    );
     let first = rig.run(&ParseLimits::default()).await.unwrap();
     assert_eq!(first.fetched_on, date(12));
     let after_first = rig.repo.state();
@@ -661,10 +739,17 @@ async fn instrument_refresh_keeps_dated_snapshots() {
     // nothing: not even a call to the store.
     rig.clock.set(ist(12, 23, 59));
     let writes = rig.repo.writes();
+    let requests = server.received_requests().await.unwrap().len();
+    assert_eq!(requests, 1, "setup: one download so far");
     let err = rig.run(&ParseLimits::default()).await.unwrap_err();
     assert_says(&err, &["same day"]);
     assert_eq!(rig.repo.state(), after_first, "first snapshot untouched");
     assert_eq!(rig.repo.writes(), writes, "no write attempted");
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        requests,
+        "refused before the download: zero new requests"
+    );
 
     // The next IST day (00:01 on the 13th) succeeds; the earlier snapshot is identical.
     rig.clock.set(ist(13, 0, 1));
@@ -678,10 +763,17 @@ async fn instrument_refresh_keeps_dated_snapshots() {
             .map(|(_, i)| i.tradingsymbol.clone())
             .collect()
     };
-    let old: Vec<_> = after_first.snapshots.iter().map(|(_, i)| i.tradingsymbol.clone()).collect();
+    let old: Vec<_> = after_first
+        .snapshots
+        .iter()
+        .map(|(_, i)| i.tradingsymbol.clone())
+        .collect();
     assert_eq!(on(12), old, "the 12th's snapshot is exactly as written");
     assert!(
-        after_first.snapshots.iter().all(|x| s.snapshots.contains(x)),
+        after_first
+            .snapshots
+            .iter()
+            .all(|x| s.snapshots.contains(x)),
         "no earlier snapshot row deleted or changed"
     );
     assert_eq!(on(13), ["AAA", "BBB", "DDD"]);
@@ -691,4 +783,228 @@ async fn instrument_refresh_keeps_dated_snapshots() {
     assert_eq!(master, ["AAA", "BBB", "DDD"]);
     assert!(on(12).contains(&"CCC".to_owned()));
     assert_eq!(s.imports, [date(12), date(13)]);
+}
+
+// ---------------------------------------------------------------- AC-91/AC-92: reviewer gaps
+
+#[tokio::test]
+async fn ac91_a_file_with_no_tradable_rows_never_wipes_the_master() {
+    // Only INDICES rows under a valid header, and a header-only file: both parse cleanly to zero
+    // tradable rows, so only an explicit empty-file refusal keeps the master from being wiped.
+    let bodies = [
+        (
+            "indices only",
+            csv(&[
+                row(900, "NIFTY 50", "0", "0", "INDICES"),
+                row(901, "BANKNIFTY", "0", "0", "INDICES"),
+            ]),
+        ),
+        ("header only", csv(&[])),
+    ];
+    for (case, body) in bodies {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/instruments"))
+            .respond_with(ok_body(gz(&csv(&[good(1, "AAA"), good(2, "BBB")]))))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/instruments"))
+            .respond_with(ok_body(gz(&body)))
+            .mount(&server)
+            .await;
+        let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
+        rig.run(&ParseLimits::default()).await.unwrap();
+        let before = rig.repo.state();
+        let writes = rig.repo.writes();
+        rig.clock.set(ist(12, 10, 0));
+        let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+        assert_says(&err, &["empty"]);
+        assert!(!err.contains("master unavailable"), "{case}: {err}");
+        assert_eq!(
+            rig.repo.state(),
+            before,
+            "{case}: master, snapshots and imports unchanged"
+        );
+        assert_eq!(rig.repo.writes(), writes, "{case}: no write attempted");
+        assert_eq!(
+            rig.repo.last_fetched_on().await.unwrap(),
+            Some(date(11)),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ac91_a_plain_body_cut_at_a_row_boundary_is_refused_naming_truncation() {
+    // The seed comes from a first server; the cut body from a raw server that promises more
+    // bytes (Content-Length) than it sends and then closes. The cut falls on a row boundary, so
+    // every received row parses: only the length check can catch it.
+    let (seeded, _server) = rig_with_master(gz(&csv(&[good(1, "AAA"), good(2, "BBB")])), BIG).await;
+    let before = seeded.repo.state();
+    let full = csv(&[
+        good(1, "AAA"),
+        good(2, "BBB"),
+        good(3, "CCC"),
+        good(4, "DDD"),
+    ]);
+    let cut = csv(&[good(1, "AAA"), good(2, "BBB")]);
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cut}",
+        full.len()
+    );
+    let base = raw_server(reply, 200);
+    let mut rig = Rig::new(&cfg(&base, BIG, 10));
+    rig.repo = seeded.repo;
+    rig.clock.set(ist(12, 10, 0));
+    let writes = rig.repo.writes();
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["truncat"]);
+    assert!(!err.contains("master unavailable"), "{err}");
+    assert_eq!(
+        rig.repo.state(),
+        before,
+        "master, snapshots and imports unchanged"
+    );
+    assert_eq!(rig.repo.writes(), writes, "no write attempted");
+}
+
+#[tokio::test]
+async fn ac92_a_clock_moved_back_before_the_latest_import_is_refused_naming_fetched_on() {
+    let (rig, _server) = rig_with_master(gz(&csv(&[good(1, "AAA"), good(2, "BBB")])), BIG).await;
+    let before = rig.repo.state();
+    assert_eq!(before.imports, [date(11)]);
+    let writes = rig.repo.writes();
+    // The Clock now reads the 10th: a snapshot must never be back-dated before the 11th's.
+    rig.clock.set(ist(10, 10, 0));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["fetched_on"]);
+    assert!(
+        !err.contains("same day"),
+        "a different rule from the same-day refusal: {err}"
+    );
+    assert_eq!(
+        rig.repo.state(),
+        before,
+        "no back-dated snapshot, master unchanged"
+    );
+    assert_eq!(rig.repo.writes(), writes, "no write attempted");
+}
+
+#[tokio::test]
+async fn ac91_a_gzip_cut_exactly_at_its_trailer_is_refused_naming_gzip_truncation() {
+    // The last 8 bytes (CRC32 and ISIZE) are missing, the deflate data is whole: the rows
+    // decompress cleanly, so only the trailer check stops a master that dropped held symbols.
+    let full = gz(&csv(&[good(1, "AAA"), good(2, "BBB"), good(3, "CCC")]));
+    let mut cut = full.clone();
+    cut.truncate(full.len() - 8);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(gz(&csv(&[good(1, "AAA"), good(2, "BBB")]))))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/instruments"))
+        .respond_with(ok_body(cut))
+        .mount(&server)
+        .await;
+    let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
+    rig.run(&ParseLimits::default()).await.unwrap();
+    let before = rig.repo.state();
+    let writes = rig.repo.writes();
+    rig.clock.set(ist(12, 10, 0));
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["gzip", "truncat"]);
+    assert_eq!(
+        rig.repo.state(),
+        before,
+        "master, snapshots and imports unchanged"
+    );
+    assert_eq!(rig.repo.writes(), writes, "no write attempted");
+}
+
+#[tokio::test]
+async fn ac91_a_small_declared_content_length_does_not_let_a_larger_body_through() {
+    // The server declares 10 bytes and then sends 64 KiB. Only the declared 10 bytes may be
+    // taken as the body (never the extra), and 10 bytes are no gzip file: refused naming gzip.
+    let extra = "z".repeat(64 * 1024);
+    let reply =
+        format!("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{extra}");
+    let base = raw_server(reply, 200);
+    let rig = Rig::new(&cfg(&base, 1024, 10));
+    let started = Instant::now();
+    let err = rig.run(&ParseLimits::default()).await.unwrap_err();
+    assert_says(&err, &["gzip"]);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(rig.repo.state(), State::default());
+    assert_eq!(rig.repo.writes(), 0);
+}
+
+#[tokio::test]
+#[allow(clippy::similar_names)]
+async fn instrument_refresh_two_at_once_one_wins() {
+    // Two refreshes at once on one IST day, each against its own slow server serving a different
+    // file. Both pass the early same-day check (nothing imported yet) and are in flight together;
+    // the same-day refusal must hold inside the write (`upsert_instruments_new_day`).
+    let file_a = csv(&[good(1, "AAA"), good(2, "BBB")]);
+    let file_b = csv(&[good(3, "CCC"), good(4, "DDD"), good(5, "EEE")]);
+    let slow = |file: &str| ok_body(gz(file)).set_delay(Duration::from_millis(600));
+    let server_a = serve(slow(&file_a)).await;
+    let server_b = serve(slow(&file_b)).await;
+    let rig_a = Rig::new(&cfg(&server_a.uri(), BIG, 10));
+    let rig_b = Rig::new(&cfg(&server_b.uri(), BIG, 10));
+    let limits = ParseLimits::default();
+    let creds = |r: &Rig| KiteCredentials {
+        api_key: &r.key,
+        access_token: &r.token,
+    };
+    let (ra, rb) = tokio::join!(
+        refresh_instruments(
+            &rig_a.client,
+            creds(&rig_a),
+            &rig_a.repo,
+            &rig_a.clock,
+            &limits
+        ),
+        // The same repo and the same Clock: one master, one day.
+        refresh_instruments(
+            &rig_b.client,
+            creds(&rig_b),
+            &rig_a.repo,
+            &rig_a.clock,
+            &limits
+        ),
+    );
+    let (winner_syms, loser) = match (ra, rb) {
+        (Ok(report), Err(e)) => {
+            assert_eq!(report.fetched_on, date(11));
+            (vec!["AAA", "BBB"], e.to_string().to_lowercase())
+        }
+        (Err(e), Ok(report)) => {
+            assert_eq!(report.fetched_on, date(11));
+            (vec!["CCC", "DDD", "EEE"], e.to_string().to_lowercase())
+        }
+        (Ok(_), Ok(_)) => panic!("both refreshes succeeded: the second overwrote the first"),
+        (Err(a), Err(b)) => panic!("neither succeeded: {a} / {b}"),
+    };
+    assert_says(&loser, &["same day"]);
+    let s = rig_a.repo.state();
+    assert_eq!(s.imports, [date(11)], "imported once");
+    let master: Vec<_> = s.master.iter().map(|i| i.tradingsymbol.as_str()).collect();
+    assert_eq!(
+        master, winner_syms,
+        "the master is the winner's file, row for row"
+    );
+    let snap: Vec<_> = s
+        .snapshots
+        .iter()
+        .map(|(_, i)| i.tradingsymbol.as_str())
+        .collect();
+    assert_eq!(
+        snap, winner_syms,
+        "the day's snapshot is the winner's file, row for row"
+    );
 }
