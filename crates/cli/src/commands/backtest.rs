@@ -516,9 +516,8 @@ fn report(
         .collect();
     if !changes.is_empty() {
         lines.push(format!(
-            "warning: closing price method changes inside the range (closing auction starts; the start date is an unverified placeholder, owner input O16): \
-             {}; daily closes before and after are not like for like; kind is the instrument \
-             master's current kind, so a symbol that left F&O is not flagged",
+            "warning: closing price method changes inside the range (closing auction starts; unverified placeholder date, O16): \
+             {}; daily closes before and after are not like for like; uses the master's current kind",
             changes.join(", ")
         ));
     }
