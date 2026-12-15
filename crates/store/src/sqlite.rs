@@ -493,7 +493,9 @@ impl SqliteStore {
             .await
             .map_err(|e| map_err(&e))?;
             if claimed.rows_affected() == 0 {
-                return Err(RepoError::InvalidArgument("same_day"));
+                return Err(RepoError::InvalidArgument(
+                    bazaar_core::ports::SAME_DAY_REASON,
+                ));
             }
         }
         let latest: Option<String> =
