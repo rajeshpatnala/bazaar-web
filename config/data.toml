@@ -17,7 +17,7 @@
 # confirms it (O13), before first real use.
 schema_version = 1
 verified_on = "2026-11-21"
-source = "kite.*: owner confirmed 2026-11-22 (not kite.historical_adjusted, added later, see unverified, nor kite.quote_per_sec, from memory); nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
+source = "kite.*: owner confirmed 2026-11-22 (not kite.historical_adjusted, added later, see unverified, nor kite.quote_per_sec, from memory; kite.instruments_ready_after_ist is the exception too: a placeholder, not owner confirmed, until O17); nse.*, staleness, history: NSE archives (nsearchives.nseindia.com), written from memory, see unverified"
 unverified = [
   "kite.historical_adjusted",
   "nse.allowed_hosts", "nse.bhavcopy_url_template", "nse.banlist_url_template",

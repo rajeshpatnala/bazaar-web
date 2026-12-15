@@ -1145,6 +1145,8 @@ fn fut(token: u64, sym: &str, expiry: &str) -> String {
     format!("{token},{token},{sym},{sym},{expiry},0,0.05,50,FUT,NFO-FUT,NFO,\n")
 }
 
+// NOTE: this test pins the UNVERIFIED "08:30" placeholder on purpose. Whoever closes owner input
+// O17 (the real publish time) must edit it here, in the same change that updates config/data.toml.
 #[test]
 fn ac524_shipped_config_carries_the_key_as_an_unverified_placeholder() {
     let text = include_str!("../../../../../config/data.toml");

@@ -152,7 +152,8 @@ pub async fn refresh_instruments(
     if parsed.instruments.is_empty() {
         return Err(RefreshError::Empty);
     }
-    // One expired contract means the whole file is an old dump: refuse it all.
+    // One expired contract means the whole file is an old dump: refuse it all. This backs up the
+    // publish-time check and does not prove freshness alone: a dump with no expired contract passes.
     if let Some((i, expiry)) = parsed
         .instruments
         .iter()
