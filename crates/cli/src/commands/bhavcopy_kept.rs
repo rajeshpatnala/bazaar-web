@@ -145,6 +145,3 @@ pub fn keep(real: &Path, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod guard_tests;

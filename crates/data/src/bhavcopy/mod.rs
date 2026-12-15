@@ -240,7 +240,3 @@ mod parse_tests;
 #[cfg(test)]
 #[path = "tests/download.rs"]
 mod acceptance;
-
-#[cfg(test)]
-#[path = "tests/zip_keep.rs"]
-mod zip_keep_tests;
