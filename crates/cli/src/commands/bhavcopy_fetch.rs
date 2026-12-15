@@ -15,7 +15,7 @@ use bazaar_data::bhavcopy::BhavcopyClient;
 use chrono::NaiveDate;
 
 use super::bhavcopy_kept::{
-    FetchError, FetchReport, check_year_dir, fail, keep, kept_path, read_kept,
+    FetchError, FetchReport, check_kept_path_rule, check_year_dir, fail, keep, kept_path, read_kept,
 };
 
 /// Trading days of `from..=to` per `calendar.toml` in `config_dir`; a bad range, a missing or
@@ -96,6 +96,9 @@ async fn fetch_day(
     let real = kept_path(data_dir, day, &name);
     // Anything at the real name (file, folder, symlink, even a dangling one) is "kept": never
     // replaced or removed; one that fails the re-check counts as missing, not done.
+    // Read-only path rule first: a symlinked or non-folder `bhavcopy` or year folder is refused
+    // before any kept file under it is read.
+    check_kept_path_rule(data_dir, day)?;
     if name_taken(&real, day)? {
         match read_kept(&real, client.max_download_bytes()) {
             Some(bytes) if client.check_zip(day, &bytes).is_ok() => report.from_disk.push(day),

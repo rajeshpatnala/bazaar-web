@@ -462,3 +462,53 @@ async fn bhavcopy_fetch_refuses_bad_arguments_and_calendar_before_any_request() 
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_kept_file_under_a_symlinked_year_folder_is_refused() {
+    // The read side follows the same path rule as the write side: a valid kept zip behind a
+    // symlinked year folder (or a symlinked `bhavcopy` folder) is not trusted as kept data. The
+    // run is refused at step "keep" by the path rule, requests nothing, and creates or changes
+    // nothing.
+    let d = day(2026, 3, 5);
+    for link_the in ["year folder", "bhavcopy folder"] {
+        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        let (data, outside) = (root.path().join("data"), root.path().join("outside"));
+        std::fs::create_dir_all(&data).unwrap();
+        let sent = day_zip(d);
+        let kept_outside = if link_the == "year folder" {
+            std::fs::create_dir_all(data.join("bhavcopy")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, data.join("bhavcopy").join("2026")).unwrap();
+            outside.join(zip_name(d))
+        } else {
+            std::fs::create_dir_all(outside.join("2026")).unwrap();
+            std::os::unix::fs::symlink(&outside, data.join("bhavcopy")).unwrap();
+            outside.join("2026").join(zip_name(d))
+        };
+        std::fs::write(&kept_outside, &sent).unwrap();
+        serve(&server, d, 200, sent.clone()).await;
+        let (before_data, before_out) = (tree_all(&data), tree_all(&outside));
+
+        let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+
+        let err = outcome.expect_err(&format!("{link_the}: must not be read as kept data"));
+        assert_eq!(err.step(), "keep", "{link_the}: {err}");
+        assert!(
+            err.to_string()
+                .contains("path rule: kept folder is not a plain folder"),
+            "{link_the}: names the path rule: {err}"
+        );
+        assert!(
+            requests(&server).await.is_empty(),
+            "{link_the}: nothing is requested"
+        );
+        assert_eq!(tree_all(&data), before_data, "{link_the}: data changed");
+        assert_eq!(
+            tree_all(&outside),
+            before_out,
+            "{link_the}: outside changed"
+        );
+        assert_eq!(std::fs::read(&kept_outside).unwrap(), sent, "{link_the}");
+    }
+}
