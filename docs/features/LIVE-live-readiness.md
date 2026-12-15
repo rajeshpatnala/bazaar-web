@@ -87,6 +87,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
   files or dates and nothing calls it yet (part 1 of 3 of the PR 354 split).
+- Slice 11b0d, test-only download door (AC-520): `BhavcopyClient::for_loopback` behind a new `test-util` feature of `bazaar-data`, switched on only by the cli dev-dependencies (with `wiremock`), never in a normal build; the loopback guard test also checks every feature and dependency table. Moved unchanged from PR 357, which lands its tests.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
