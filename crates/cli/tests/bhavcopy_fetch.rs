@@ -8,14 +8,14 @@
     clippy::expect_used,
     clippy::panic,
     unreachable_pub,
-    dead_code
+    dead_code // the shared data kit has many helpers; each test file uses a few
 )]
 
 mod bhavcopy_support;
 #[path = "../../data/tests/common/bhavcopy_kit.rs"]
 mod kit;
 
-use bazaar_cli::commands::bhavcopy_fetch; // assumed
+use bazaar_cli::commands::bhavcopy_fetch;
 use bazaar_data::bhavcopy::BhavcopyClient;
 use kit::{CSV, Member, day, zip};
 use std::time::Duration;
@@ -106,7 +106,7 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
         );
         assert_eq!(report.refused_kept.len(), 1, "{report:?}");
         let text = report
-            .refused_kept // assumed
+            .refused_kept
             .iter()
             .map(|p| p.display().to_string())
             .collect::<String>();
@@ -532,4 +532,166 @@ async fn bhavcopy_range_year_boundary() {
     assert!(again.downloaded.is_empty(), "{again:?}");
     assert_eq!(again.from_disk, days);
     assert!(again.refused_kept.is_empty(), "{again:?}");
+}
+
+/// What sits at the real name of 5 March in `kind`; `root` holds files outside the data dir.
+#[cfg(unix)]
+fn plant_unsafe(kind: &str, real: &std::path::Path, root: &std::path::Path) {
+    let (d5, d4) = (day(2026, 3, 5), day(2026, 3, 4));
+    match kind {
+        "symlink to a valid zip" => {
+            let target = root.join("valid.zip");
+            std::fs::write(&target, day_zip(d5)).unwrap();
+            std::os::unix::fs::symlink(&target, real).unwrap();
+        }
+        "rows of another day" => std::fs::write(real, day_zip(d4)).unwrap(),
+        "not a zip" => std::fs::write(real, b"damaged kept file").unwrap(),
+        "empty file" => std::fs::write(real, b"").unwrap(),
+        "a folder" => std::fs::create_dir(real).unwrap(),
+        _ => unreachable!("{kind}"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_kept_file_is_refused_on_read_for_every_unsafe_shape() {
+    let (d5, d6) = (day(2026, 3, 5), day(2026, 3, 6));
+    let kinds = [
+        "symlink to a valid zip",
+        "rows of another day",
+        "not a zip",
+        "empty file",
+        "a folder",
+    ];
+    for kind in kinds {
+        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        let data = root.path().join("data");
+        serve(&server, d5, 200, day_zip(d5)).await;
+        serve(&server, d6, 200, day_zip(d6)).await;
+        let real = kept_path(&data, d5);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        plant_unsafe(kind, &real, root.path());
+        let before = std::fs::symlink_metadata(&real).unwrap();
+
+        let r = bhavcopy_fetch(&client(&server), &config_dir(), &data, d5, d6)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: expected Ok, got {e}"));
+
+        // The other day still runs; this one is named, never read, never downloaded over.
+        assert_eq!(r.downloaded, [d6], "{kind}: {r:?}");
+        assert!(r.from_disk.is_empty(), "{kind}: read as good: {r:?}");
+        assert_eq!(r.refused_kept, [real.clone()], "{kind}: {r:?}");
+        assert_eq!(
+            requests(&server).await,
+            [format!("/{}", zip_name(d6))],
+            "{kind}: the refused day was requested"
+        );
+        let after = std::fs::symlink_metadata(&real).unwrap();
+        assert_eq!(after.file_type(), before.file_type(), "{kind}: replaced");
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        match kind {
+            "symlink to a valid zip" => {
+                assert_eq!(
+                    std::fs::read_link(&real).unwrap(),
+                    root.path().join("valid.zip")
+                );
+                assert_eq!(
+                    std::fs::read(root.path().join("valid.zip")).unwrap(),
+                    day_zip(d5)
+                );
+            }
+            "rows of another day" => {
+                assert_eq!(std::fs::read(&real).unwrap(), day_zip(day(2026, 3, 4)));
+            }
+            "not a zip" => assert_eq!(std::fs::read(&real).unwrap(), b"damaged kept file"),
+            "empty file" => assert!(std::fs::read(&real).unwrap().is_empty()),
+            _ => assert!(
+                real.is_dir() && std::fs::read_dir(&real).unwrap().next().is_none(),
+                "{kind}: folder changed"
+            ),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_kept_file_read_limit_is_the_configured_cap_exactly() {
+    // A valid kept zip of exactly `max_download_bytes` is read from disk; one byte over is
+    // refused on read (cap and cap-1 both: the limit is the config value, not a literal).
+    let d = day(2026, 3, 5);
+    let cap = day_zip(d).len() as u64;
+    for (limit, readable) in [(cap, true), (cap - 1, false)] {
+        let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        serve(&server, d, 200, day_zip(d)).await;
+        let real = kept_path(data.path(), d);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, day_zip(d)).unwrap();
+        let c = client_with(&server, |c| c.max_download_bytes = limit);
+
+        let r = bhavcopy_fetch(&c, &config_dir(), data.path(), d, d)
+            .await
+            .unwrap_or_else(|e| panic!("limit {limit}: expected Ok, got {e}"));
+
+        assert!(r.downloaded.is_empty(), "limit {limit}: {r:?}");
+        assert!(requests(&server).await.is_empty(), "limit {limit}");
+        assert_eq!(std::fs::read(&real).unwrap(), day_zip(d), "limit {limit}");
+        if readable {
+            assert_eq!(r.from_disk, [d], "{r:?}");
+            assert!(r.refused_kept.is_empty(), "{r:?}");
+        } else {
+            assert!(r.from_disk.is_empty(), "over the cap was read: {r:?}");
+            assert_eq!(r.refused_kept, [real], "{r:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_kept_read_errors_hold_no_secrets_or_outside_paths() {
+    // A symlink to a file outside the data dir and a kept file holding a secret-looking marker:
+    // the report and the error name only paths under data_dir/bhavcopy/2026, never the link
+    // target or the file's contents. Day 6 answers 404 so an Err is produced as well.
+    const MARK: &str = "SECRET-MARKER-5c1e";
+    let (d5, d6) = (day(2026, 3, 5), day(2026, 3, 6));
+    let leaks = |t: &str| t.contains(MARK) || t.contains("outside-dir");
+
+    // Day 5 refused on read (Ok report).
+    for kind in ["symlink", "contents"] {
+        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        let data = root.path().join("data");
+        let outside = root.path().join("outside-dir");
+        std::fs::create_dir_all(&outside).unwrap();
+        let real = kept_path(&data, d5);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        if kind == "symlink" {
+            std::fs::write(outside.join("t.zip"), MARK).unwrap();
+            std::os::unix::fs::symlink(outside.join("t.zip"), &real).unwrap();
+        } else {
+            std::fs::write(&real, MARK).unwrap();
+        }
+        serve(&server, d5, 200, day_zip(d5)).await;
+        serve(&server, d6, 404, Vec::new()).await;
+
+        let single = bhavcopy_fetch(&client(&server), &config_dir(), &data, d5, d5)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: expected Ok, got {e}"));
+        assert_eq!(single.refused_kept.len(), 1, "{kind}: {single:?}");
+        for p in &single.refused_kept {
+            assert!(p.starts_with(data.join("bhavcopy").join("2026")), "{p:?}");
+        }
+        assert!(!leaks(&format!("{single:?}")), "{kind}: {single:?}");
+
+        let err = bhavcopy_fetch(&client(&server), &config_dir(), &data, d5, d6)
+            .await
+            .expect_err("day 6 answers 404: must be Err");
+        assert_eq!(err.step(), "download", "{kind}: {err}");
+        assert!(!leaks(&err.to_string()), "{kind}: {err}");
+        assert!(!leaks(&format!("{err:?}")), "{kind}: {err:?}");
+        // The refused entry is still exactly what was planted.
+        if kind == "symlink" {
+            assert_eq!(std::fs::read_link(&real).unwrap(), outside.join("t.zip"));
+        } else {
+            assert_eq!(std::fs::read(&real).unwrap(), MARK.as_bytes());
+        }
+    }
 }

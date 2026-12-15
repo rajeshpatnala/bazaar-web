@@ -8,14 +8,14 @@
     clippy::expect_used,
     clippy::panic,
     unreachable_pub,
-    dead_code
+    dead_code // the shared data kit has many helpers; each test file uses a few
 )]
 
 mod bhavcopy_support;
 #[path = "../../data/tests/common/bhavcopy_kit.rs"]
 mod kit;
 
-use bazaar_cli::commands::bhavcopy_fetch; // assumed
+use bazaar_cli::commands::bhavcopy_fetch;
 use bazaar_data::bhavcopy::BhavcopyClient;
 use chrono::NaiveDate;
 use kit::{CSV, Member, day, zip};
@@ -67,7 +67,7 @@ async fn bhavcopy_kept_file_is_atomic_leaves_nothing_when_parse_fails() {
         let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
             .await
             .unwrap_err();
-        assert_eq!(err.step(), "download"); // assumed accessor
+        assert_eq!(err.step(), "download");
         assert!(
             tree_all(data.path()).is_empty(),
             "left: {:?}",
@@ -125,7 +125,7 @@ async fn bhavcopy_kept_path_no_traversal() {
             "wrote through the symlinked year folder"
         );
         let err = outcome.unwrap_err();
-        assert_eq!(err.step(), "keep"); // assumed label
+        assert_eq!(err.step(), "keep");
         assert!(
             err.to_string()
                 .contains("path rule: kept folder is not a plain folder"),
@@ -288,151 +288,52 @@ async fn bhavcopy_fetch_range_failure_is_an_error_not_a_partial_success() {
     );
 }
 
-// ---- TEMPORARY (11b0b only): anything at a day's real name fails closed until 11b0 ------------
-// Slice 11b0 replaces this behaviour with the re-checked read from disk; the 11b0 tester branch
-// deletes both tests below (see the 11b0 list). Names are on the 11b0b list.
-
-const KEPT: &str = "a file is already kept under this name";
-
-#[cfg(unix)]
 #[tokio::test]
-async fn bhavcopy_fetch_fails_closed_on_existing_name() {
-    // A valid zip, a corrupt file and a symlink to a valid zip of another day, each already at
-    // the real name: Err step "keep" naming the day and the rule, no request, entry unchanged.
-    let d = day(2026, 3, 5);
-    let other = day(2026, 3, 4);
-    for case in ["valid zip", "corrupt file", "symlink to another day"] {
-        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
-        let data = root.path().join("data");
-        serve(&server, d, 200, day_zip(d)).await;
-        let real = kept_path(&data, d);
-        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
-        let elsewhere = root.path().join("elsewhere.zip");
-        match case {
-            "valid zip" => std::fs::write(&real, day_zip(d)).unwrap(),
-            "corrupt file" => std::fs::write(&real, b"damaged kept file").unwrap(),
-            _ => {
-                std::fs::write(&elsewhere, day_zip(other)).unwrap();
-                std::os::unix::fs::symlink(&elsewhere, &real).unwrap();
-            }
-        }
-        let before = tree(&data);
-        let mtime = std::fs::symlink_metadata(&real)
-            .unwrap()
-            .modified()
-            .unwrap();
-
-        let err = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d)
-            .await
-            .expect_err(&format!("{case}: must be Err, never Ok"));
-
-        assert_eq!(err.step(), "keep", "{case}: {err}");
-        assert!(err.to_string().contains("2026-03-05"), "{case}: {err}");
-        assert!(err.to_string().contains(KEPT), "{case}: wrong rule: {err}");
-        assert!(
-            requests(&server).await.is_empty(),
-            "{case}: a request went out"
-        );
-        assert_eq!(tree(&data), before, "{case}: tree changed");
-        let after = std::fs::symlink_metadata(&real).unwrap();
-        assert_eq!(after.modified().unwrap(), mtime, "{case}: touched");
-        match case {
-            "valid zip" => assert_eq!(std::fs::read(&real).unwrap(), day_zip(d)),
-            "corrupt file" => assert_eq!(std::fs::read(&real).unwrap(), b"damaged kept file"),
-            _ => {
-                assert!(after.file_type().is_symlink(), "{case}: replaced");
-                assert_eq!(std::fs::read_link(&real).unwrap(), elsewhere);
-                assert_eq!(std::fs::read(&elsewhere).unwrap(), day_zip(other));
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn bhavcopy_fetch_fails_closed_on_dangling_symlink_at_name() {
-    // A symlink whose target does not exist is still "something at the name": Err step "keep",
-    // no request, the link untouched and its target never created.
-    let d = day(2026, 3, 5);
-    let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
-    let data = root.path().join("data");
-    serve(&server, d, 200, day_zip(d)).await;
-    let real = kept_path(&data, d);
-    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
-    let missing = root.path().join("missing.zip");
-    std::os::unix::fs::symlink(&missing, &real).unwrap();
-
-    let err = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d)
-        .await
-        .expect_err("a dangling link must be Err, never Ok");
-
-    assert_eq!(err.step(), "keep", "{err}");
-    assert!(err.to_string().contains("2026-03-05"), "{err}");
-    assert!(err.to_string().contains(KEPT), "wrong rule: {err}");
-    assert!(requests(&server).await.is_empty(), "a request went out");
-    let meta = std::fs::symlink_metadata(&real).unwrap();
-    assert!(meta.file_type().is_symlink(), "replaced");
-    assert_eq!(std::fs::read_link(&real).unwrap(), missing);
-    assert!(!missing.exists(), "written through the link");
-}
-
-#[tokio::test]
-async fn bhavcopy_fetch_existing_name_fails_closed_until_recheck() {
-    // A folder at the real name, and a range 4..6 with day 5 kept: Err naming 2026-03-05,
-    // never Ok (so the day is never in from_disk unchecked); day 6 is neither requested nor
-    // kept (no hole behind a newer kept day); day 4 stays byte-identical.
-    let (d4, d5, d6) = (day(2026, 3, 4), day(2026, 3, 5), day(2026, 3, 6));
-
+async fn bhavcopy_range_keeps_a_special_session_on_a_weekend() {
+    // Mon 2026-03-02 ..= Mon 2026-03-09, every date served a valid zip. Sat 03-07 carries a live
+    // special session (requested and kept under its year folder); Sun 03-08 carries only a mock
+    // session (never trading: not requested); the holiday 03-03 stays closed. Half-right code
+    // (all weekends, or no special days) fails one side.
+    let special = "\n[[special_session]]\ndate = \"2026-03-07\"\nsegments = [\"equity\"]\n\
+        kind = \"budget\"\nstart = \"11:00\"\nend = \"12:00\"\nlive_data = true\n\
+        source = \"synthetic fixture\"\nverified_on = \"2026-01-01\"\n\
+        \n[[special_session]]\ndate = \"2026-03-08\"\nsegments = [\"equity\"]\n\
+        kind = \"mock\"\nstart = \"11:00\"\nend = \"12:00\"\nlive_data = false\n\
+        source = \"synthetic fixture\"\nverified_on = \"2026-01-01\"\n";
+    let cfg = tempfile::tempdir().unwrap();
+    calendar_copy(cfg.path(), |t| t + special);
     let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
-    serve(&server, d5, 200, day_zip(d5)).await;
-    let real = kept_path(data.path(), d5);
-    std::fs::create_dir_all(&real).unwrap();
-    let before = tree(data.path());
-    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d5, d5)
-        .await
-        .expect_err("a folder at the real name must be Err");
-    assert_eq!(err.step(), "keep", "{err}");
-    assert!(err.to_string().contains("2026-03-05"), "{err}");
-    assert!(err.to_string().contains(KEPT), "{err}");
-    assert!(requests(&server).await.is_empty(), "a request went out");
-    assert!(real.is_dir(), "folder replaced");
-    assert_eq!(tree(data.path()), before);
-
-    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
-    for d in [d4, d5, d6] {
+    for n in 2..=9 {
+        let d = day(2026, 3, n);
         serve(&server, d, 200, day_zip(d)).await;
     }
-    let kept5 = kept_path(data.path(), d5);
-    std::fs::create_dir_all(kept5.parent().unwrap()).unwrap();
-    std::fs::write(&kept5, day_zip(d5)).unwrap();
-    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d4, d6)
-        .await
-        .expect_err("a kept day 5 must stop the range with Err, never Ok");
-    assert_eq!(err.step(), "keep", "{err}");
-    assert!(err.to_string().contains("2026-03-05"), "{err}");
-    assert!(err.to_string().contains(KEPT), "{err}");
-    let asked = requests(&server).await;
-    assert!(
-        !asked.contains(&format!("/{}", zip_name(d5))),
-        "5 requested"
-    );
-    assert!(
-        !asked.contains(&format!("/{}", zip_name(d6))),
-        "6 requested"
-    );
-    assert!(
-        !kept_path(data.path(), d6).exists(),
-        "a hole behind a newer kept day"
-    );
+
+    let report = bhavcopy_fetch(
+        &client(&server),
+        cfg.path(),
+        data.path(),
+        day(2026, 3, 2),
+        day(2026, 3, 9),
+    )
+    .await
+    .unwrap();
+
+    let want: Vec<_> = [2, 4, 5, 6, 7, 9]
+        .iter()
+        .map(|n| day(2026, 3, *n))
+        .collect();
+    assert_eq!(report.downloaded, want, "downloaded, in order");
+    assert!(report.from_disk.is_empty(), "{report:?}");
+    assert!(report.refused_kept.is_empty(), "{report:?}");
+    let mut paths: Vec<_> = want.iter().map(|d| format!("/{}", zip_name(*d))).collect();
+    paths.sort();
+    assert_eq!(requests(&server).await, paths, "03-08 and 03-03 not asked");
+    let sat = day(2026, 3, 7);
     assert_eq!(
-        std::fs::read(&kept5).unwrap(),
-        day_zip(d5),
-        "day 5 replaced"
+        std::fs::read(kept_path(data.path(), sat)).unwrap(),
+        day_zip(sat)
     );
-    assert_eq!(
-        std::fs::read(kept_path(data.path(), d4)).unwrap(),
-        day_zip(d4)
-    );
+    assert!(!kept_path(data.path(), day(2026, 3, 8)).exists());
 }
 
 // ---- Data rules (quant-reviewer): which days are asked for, and what is refused up front ----
