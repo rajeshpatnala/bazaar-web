@@ -158,7 +158,9 @@ impl SquareOff {
     /// Run once per IST date when `now` has reached the configured time (repeated while a symbol
     /// fails). On the first call of a new IST date any MIS position still open was carried over
     /// and is overdue: it is queued at once (it fills on the first in-session tick). Every call
-    /// replaces a square-off that no longer closes its net (CR-305-1).
+    /// replaces a square-off that no longer closes its net (CR-305-1). Before the time, a carry
+    /// dropped by its own flat or flip is replaced and waits for the time (AC-59, D2); from the
+    /// time on every stale square-off is re-queued at once.
     pub fn on_clock(&mut self, now: DateTime<Tz>, book: &mut WorkingBook) -> SquareOffRun {
         let today = now.date_naive();
         let new_day = self.last_seen.is_some_and(|d| d < today);
