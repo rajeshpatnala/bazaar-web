@@ -109,6 +109,52 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
     run.map_err(CandleCmdError::Fetch)
 }
 
+/// The two calls a checked plan can make, so tests fake them and no request is sent.
+pub trait CandleRunner: Send + Sync {
+    /// Append the missing bars (no flag).
+    fn fetch(
+        &self,
+        request: &CandleRequest,
+    ) -> impl std::future::Future<Output = Result<CandleReport, CandleFetchError>> + Send;
+    /// Swap the whole series (only with `--replace-series`).
+    fn replace(
+        &self,
+        request: &CandleRequest,
+    ) -> impl std::future::Future<Output = Result<CandleReport, CandleFetchError>> + Send;
+}
+
+/// Make the one call the plan's mode names: never both, never the other one.
+///
+/// # Errors
+/// `Fetch` carrying the runner's error.
+pub async fn run_candle_plan<R: CandleRunner>(
+    runner: &R,
+    plan: &CandlePlan,
+) -> Result<CandleReport, CandleCmdError> {
+    let run = match plan.mode {
+        CandleMode::Append => runner.fetch(&plan.request).await,
+        CandleMode::ReplaceSeries => runner.replace(&plan.request).await,
+    };
+    run.map_err(CandleCmdError::Fetch)
+}
+
+/// The report in words: the counts are the report's own, and "replaced" is said only for a
+/// replace run.
+#[must_use]
+pub fn format_candle_report(report: &CandleReport, mode: CandleMode) -> String {
+    let verb = match mode {
+        CandleMode::Append => "stored",
+        CandleMode::ReplaceSeries => "replaced the series, stored",
+    };
+    format!(
+        "{verb} {} bars; skipped {} forming, {} auction; {} gaps",
+        report.stored,
+        report.skipped_forming,
+        report.skipped_auction,
+        report.gaps.len()
+    )
+}
+
 /// The steps, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CandleStep {
@@ -287,4 +333,82 @@ pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
             CandleStep::Calendar => 9,
         },
     }
+}
+
+/// Why the command could not even start: nothing was requested. Exit code 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("setup failed: {0}")]
+pub struct CandleSetupError(pub &'static str);
+
+/// The master rows the plan needs for one symbol: its NSE equity row and, when the master lists
+/// derivatives under its name, one stand-in derivative row so the plan sees cash F&O.
+///
+/// # Errors
+/// `CandleSetupError` when the master cannot be read.
+pub async fn candle_master<R: bazaar_core::ports::InstrumentRepo>(
+    repo: &R,
+    symbol: &str,
+) -> Result<Vec<Row>, CandleSetupError> {
+    let err = |_| CandleSetupError("instrument master unreadable");
+    let Some(eq) = repo.get(&Exchange::Nse, symbol).await.map_err(err)? else {
+        return Ok(Vec::new());
+    };
+    let mut rows = vec![eq.clone()];
+    if repo.is_cash_fno(&eq.tradingsymbol).await.map_err(err)? {
+        rows.push(Row {
+            exchange: Exchange::Nfo,
+            instrument_type: bazaar_core::instrument::InstrumentType::Future,
+            ..eq
+        });
+    }
+    Ok(rows)
+}
+
+/// Load configs, the master and the store, then run the command; the exit code follows the
+/// result alone. Prints nothing itself: returns the code and the line to print.
+pub async fn fetch_candles_cmd(
+    config_dir: &Path,
+    data_dir: &Path,
+    secrets_dir: &Path,
+    args: &CandleArgs<'_>,
+) -> (u8, String) {
+    let setup = |e: CandleSetupError| (1, format!("not run: {e}"));
+    let Ok(store) = bazaar_store::SqliteStore::open(&data_dir.join(super::DB_FILE)).await else {
+        return setup(CandleSetupError("store unavailable"));
+    };
+    let Ok(data) = bazaar_core::config::load::<bazaar_core::config::DataConfig>(config_dir) else {
+        return setup(CandleSetupError("data.toml unreadable"));
+    };
+    let Ok(calendar) = bazaar_core::config::load::<CalendarConfig>(config_dir) else {
+        return setup(CandleSetupError("calendar.toml unreadable"));
+    };
+    let Some(kite) = data.kite else {
+        return setup(CandleSetupError("data.toml has no kite section"));
+    };
+    let Ok(client) = KiteClient::new(&kite) else {
+        return setup(CandleSetupError("kite client unavailable"));
+    };
+    let master = match candle_master(&store, args.symbol).await {
+        Ok(m) => m,
+        Err(e) => return setup(e),
+    };
+    let deps = CandleDeps {
+        client: &client,
+        config: &kite,
+        calendar: &calendar,
+        clock: Arc::new(bazaar_core::clock::SystemClock),
+        store: &store,
+    };
+    let result = candle_fetch(&deps, secrets_dir, &master, args).await;
+    let mode = if args.replace_series {
+        CandleMode::ReplaceSeries
+    } else {
+        CandleMode::Append
+    };
+    let code = candle_exit_code(&result);
+    let text = match result {
+        Ok(r) => format_candle_report(&r, mode),
+        Err(e) => format!("not run: {e}"),
+    };
+    (code, text)
 }

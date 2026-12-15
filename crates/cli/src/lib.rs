@@ -72,6 +72,29 @@ pub enum Command {
         #[arg(long)]
         symbols: String,
     },
+    /// HUMAN-RUN: fetch one symbol's candles from Kite into the store (read-only market data,
+    /// no orders). Without `--replace-series` only the missing bars are appended.
+    #[command(name = "fetch-candles")]
+    FetchCandles {
+        /// NSE equity symbol, upper case.
+        #[arg(long)]
+        symbol: String,
+        /// Bar size.
+        #[arg(long, value_parser = ["minute", "3minute", "5minute", "10minute", "15minute", "30minute", "60minute", "day"])]
+        interval: String,
+        /// First day, `YYYY-MM-DD`.
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD`.
+        #[arg(long)]
+        to: String,
+        /// Directory holding the Kite key files and the stored login.
+        #[arg(long, default_value = "secrets")]
+        secrets_dir: PathBuf,
+        /// Swap this symbol's whole series for the fetched one (after a corporate action).
+        #[arg(long)]
+        replace_series: bool,
+    },
 }
 
 /// `history-checkpoint` subcommands.

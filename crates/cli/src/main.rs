@@ -7,8 +7,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use bazaar_cli::commands::{
-    AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CommandError, audit_anchor_adopt,
-    audit_anchor_status, backtest, check_connections, import_instruments,
+    AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CandleArgs, CommandError,
+    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_candles_cmd,
+    import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
@@ -117,7 +118,40 @@ async fn main() -> ExitCode {
             };
             print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
         }
+        Some(Command::FetchCandles {
+            symbol,
+            interval,
+            from,
+            to,
+            secrets_dir,
+            replace_series,
+        }) => {
+            let args = CandleArgs {
+                symbol: &symbol,
+                interval: &interval,
+                from: &from,
+                to: &to,
+                replace_series,
+            };
+            run_fetch_candles(&cli.config_dir, &cli.data_dir, &secrets_dir, &args).await
+        }
     }
+}
+
+/// The exit code follows the command's result alone: 0 only for a clean, complete run.
+async fn run_fetch_candles(
+    config_dir: &Path,
+    data_dir: &Path,
+    secrets_dir: &Path,
+    args: &CandleArgs<'_>,
+) -> ExitCode {
+    let (code, text) = fetch_candles_cmd(config_dir, data_dir, secrets_dir, args).await;
+    if code == 0 {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+    ExitCode::from(code)
 }
 
 /// The partial run's lines on stdout, or why it did not run on stderr.
