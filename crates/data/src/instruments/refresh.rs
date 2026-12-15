@@ -105,7 +105,7 @@ fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::items_after_test_module)]
 mod tests {
     use std::io::Write;
 
