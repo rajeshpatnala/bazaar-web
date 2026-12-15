@@ -336,8 +336,9 @@ fn flip_with_queued_squareoff_requeues_opposite_side_for_full_net() {
     assert_eq!(book, want, "only square-offs that match the net are left");
 }
 
-/// CR-305-1: a call before the square-off time on the same date replaces a stale square-off but
-/// leaves the user's working MIS orders alone (only a due or new-date call cancels them).
+/// CR-305-1 / AC-59 (D2): a call before the square-off time on the same date replaces a stale
+/// square-off but leaves the user's working MIS orders alone (only a due or new-date call cancels
+/// them). The flip dropped the carry, so today's position waits: nothing is queued before the time.
 #[test]
 fn stale_repair_before_time_keeps_working_mis_orders() {
     let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
@@ -352,14 +353,19 @@ fn stale_repair_before_time_keeps_working_mis_orders() {
     let want = SquareOffRun {
         cancelled: vec![],
         replaced: vec![first.queued[0].0],
-        queued: vec![(run.queued[0].0, "FLIP".into(), 2)],
+        queued: vec![],
         failed: vec![],
         overdue: false,
     };
     assert_eq!(
         run, want,
-        "the flip cleared the carry; order 5 is not cancelled"
+        "the flip cleared the carry and waits for the time; order 5 is not cancelled"
     );
+    // One non-due call is not proof: the resend rule must not requeue on a later call either.
+    let later = so.on_clock(on(1, 13, 29), &mut b);
+    assert_eq!(later, SquareOffRun::default(), "still held: {later:?}");
+    let due = so.on_clock(on(1, 13, 30), &mut b);
+    assert_eq!(queued(&due), [("FLIP", 2)], "queued at the time: {due:?}");
     assert!(
         b.orders
             .iter()
