@@ -1,7 +1,8 @@
 //! Slice 11b0a (AC-518): `download_zip` hands back exactly the served zip, and `check_zip`
 //! accepts it for its own day only.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::duplicate_mod)]
 
+#[allow(dead_code, unreachable_pub, clippy::duplicate_mod)]
 #[path = "../../../tests/common/bhavcopy_kit.rs"]
 mod kit;
 
