@@ -525,8 +525,8 @@ impl InstrumentHistoryRepo for Flaky<'_> {
 }
 
 /// AC-505: the imports log reads once (the freshness check) and then fails or comes back empty.
-/// That is never "nothing was dropped". A load that reads it only once is also fine, and must
-/// still leave the dropped symbol out.
+/// That is never "nothing was dropped". RISK-372-1: every case must reach the failing read, so
+/// no branch of the check is skipped.
 #[tokio::test]
 async fn ac505_later_imports_log_read_failure_never_loads_a_dropped_symbol() {
     let env = dropped_env(&["LISTED", "LEFTOVER"]).await;
@@ -546,11 +546,11 @@ async fn ac505_later_imports_log_read_failure_never_loads_a_dropped_symbol() {
             .await;
             let case = format!("{later:?} after {good_reads}");
             assert_eq!(snap.spec("LEFTOVER"), None, "{case}");
-            if repo.gave_later.load(SeqCst) {
-                assert!(snap.is_empty(), "{case}");
-                assert!(unavailable(&w), "{case}: {w:?}");
-                assert_eq!(held_no_spec(&w), ["LISTED", "NOROW"], "{case}: {w:?}");
-            }
+            let reads = repo.reads.load(SeqCst);
+            assert!(repo.gave_later.load(SeqCst), "{case}: {reads} reads");
+            assert!(snap.is_empty(), "{case}");
+            assert!(unavailable(&w), "{case}: {w:?}");
+            assert_eq!(held_no_spec(&w), ["LISTED", "NOROW"], "{case}: {w:?}");
         }
     }
 }
