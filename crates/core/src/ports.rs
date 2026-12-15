@@ -89,6 +89,18 @@ pub trait InstrumentRepo: Send + Sync {
         fetched_on: NaiveDate,
     ) -> impl Future<Output = Result<UpsertSummary, RepoError>> + Send;
 
+    /// Like [`Self::upsert_instruments`], but `InvalidArgument("same_day")` when `fetched_on`
+    /// was already imported (by either method), decided inside the write so two calls at once
+    /// give one `Ok`. The default refuses with `same_day_unsupported`: a repo must opt in.
+    fn upsert_instruments_new_day(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> impl Future<Output = Result<UpsertSummary, RepoError>> + Send {
+        let _ = (rows, fetched_on);
+        async { Err(RepoError::InvalidArgument("same_day_unsupported")) }
+    }
+
     /// One instrument by key.
     fn get(
         &self,
@@ -609,6 +621,7 @@ mod tests {
     struct Fake {
         rows: Mutex<Vec<Instrument>>,
         fetched: Mutex<Option<NaiveDate>>,
+        days: Mutex<Vec<NaiveDate>>,
     }
 
     impl InstrumentRepo for Fake {
@@ -624,11 +637,31 @@ mod tests {
                 store.push(r.clone());
             }
             *self.fetched.lock().map_err(|_| RepoError::Other)? = Some(fetched_on);
+            let mut days = self.days.lock().map_err(|_| RepoError::Other)?;
+            if !days.contains(&fetched_on) {
+                days.push(fetched_on);
+            }
+            drop(days);
             Ok(UpsertSummary {
                 written: rows.len() as u64,
                 master_before,
                 master_after: store.len() as u64,
             })
+        }
+        async fn upsert_instruments_new_day(
+            &self,
+            rows: &[Instrument],
+            fetched_on: NaiveDate,
+        ) -> Result<UpsertSummary, RepoError> {
+            if self
+                .days
+                .lock()
+                .map_err(|_| RepoError::Other)?
+                .contains(&fetched_on)
+            {
+                return Err(RepoError::InvalidArgument("same_day"));
+            }
+            self.upsert_instruments(rows, fetched_on).await
         }
         async fn get(&self, e: &Exchange, s: &str) -> Result<Option<Instrument>, RepoError> {
             let store = self.rows.lock().map_err(|_| RepoError::Other)?;
@@ -701,6 +734,22 @@ mod tests {
             std::task::Poll::Ready(v) => v,
             std::task::Poll::Pending => unreachable!("fake never pends"),
         }
+    }
+
+    #[test]
+    fn in_memory_new_day_refuses_a_repeated_day_and_accepts_a_new_one() {
+        let repo = Fake::default();
+        let rows = [fut("ABC1", d(2026, 1, 29))];
+        let first = block(repo.upsert_instruments_new_day(&rows, d(2026, 1, 5))).unwrap();
+        assert_eq!((first.written, first.master_after), (1, 1));
+        let again = block(repo.upsert_instruments_new_day(&[], d(2026, 1, 5)));
+        assert_eq!(again, Err(RepoError::InvalidArgument("same_day")));
+        // a day taken by the manual path is taken too
+        block(repo.upsert_instruments(&rows, d(2026, 1, 6))).unwrap();
+        let manual = block(repo.upsert_instruments_new_day(&rows, d(2026, 1, 6)));
+        assert_eq!(manual, Err(RepoError::InvalidArgument("same_day")));
+        assert!(block(repo.upsert_instruments_new_day(&rows, d(2026, 1, 7))).is_ok());
+        assert_eq!(repo.rows.lock().unwrap().len(), 1);
     }
 
     #[test]
