@@ -437,10 +437,7 @@ pub async fn fetch_candles_cmd(
 
 /// The line to print. A failed fetch is not "not run": earlier chunks may already be stored.
 #[must_use]
-fn candle_result_text(
-    result: &Result<CandleReport, CandleCmdError>,
-    mode: CandleMode,
-) -> String {
+fn candle_result_text(result: &Result<CandleReport, CandleCmdError>, mode: CandleMode) -> String {
     match result {
         Ok(r) => format_candle_report(r, mode),
         Err(e) if e.step() == CandleStep::Fetch => {
