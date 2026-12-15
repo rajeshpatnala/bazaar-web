@@ -83,6 +83,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
+- Slice 10b3, human-run candle command (AC-105, AC-509): `cli::commands::candle_fetch` checks keys, login and the
+  symbol before any request, then calls only `fetch_candles` or (with the replace flag) `replace_series`; exit 0 only
+  for a clean run, one code per step, 7 for a gap, 8 for nothing new stored. Not yet wired to a subcommand or a justfile line
+  (waits for the owner's OK); the end-to-end run is the owner's first real run after O13 and O16 (F3 Known limits).
 - Slice 10b2b, whole-series replace and closing-price method (AC-123, AC-516, AC-517): `CandleSink::replace_candles`
   swaps one series in one transaction (refuses by default); `data::kite::replace_series` fetches first, then swaps once.
   `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` row (never stored; it never
@@ -100,6 +104,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- 10b3: defer: slice 10b5 (candle_cli_replace_series_dispatch_end_to_end)
+- 10b3: defer: slice 10b5 (candle_cli_expired_token_stops_before_any_request)
 - QUAN-357-1: defer: slice 11b0 (bhavcopy_kept_file_is_atomic_and_byte_identical)
 - QUAN-357-2: defer: slice 11b0 (bhavcopy_range_downloads_only_missing_days)
 - QUAN-357-3: defer: slice 11b0 (bhavcopy_range_keeps_a_special_session_on_a_weekend)
