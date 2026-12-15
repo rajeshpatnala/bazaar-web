@@ -259,6 +259,7 @@ fn candle_cli_command_source_reads_no_env_or_secret_files_and_keeps_step_order()
         at("CandleCmdError::Login"),
         at("plan_candle_run("),
         at("refuse_unverified_auction("),
+        at("run_candle_plan("),
         at("fetch_candles("),
     ];
     assert!(
@@ -278,4 +279,30 @@ fn candle_cli_command_source_replaces_only_through_replace_series() {
     assert!(src.contains("replace_series("), "the flag has no caller");
     assert!(!src.contains("replace_candles"), "direct sink replace");
     assert!(src.contains("fetch_candles("), "no append path");
+}
+
+#[test]
+fn candle_cli_real_runner_keeps_fetch_and_replace_apart() {
+    // A swap in KiteRunner would append on the flag and replace without it; the fakes cannot see it.
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
+    let raw = std::fs::read_to_string(path).expect("candle_fetch.rs exists");
+    let src: String = raw
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let imp = &src[src
+        .find("impl<S: CandleSource + CandleSink> CandleRunner for KiteRunner")
+        .expect("KiteRunner impl")..];
+    let f = imp.find("fn fetch(").expect("fn fetch");
+    let r = imp.find("fn replace(").expect("fn replace");
+    assert!(f < r, "fetch comes first in the impl");
+    let tail = &imp[r..];
+    let (fetch_body, replace_body) = (
+        &imp[f..r],
+        &tail[..tail.find("\n    }\n").expect("end of replace")],
+    );
+    assert!(fetch_body.contains("fetch_candles(") && !fetch_body.contains("replace_series("));
+    assert!(replace_body.contains("replace_series(") && !replace_body.contains("fetch_candles("));
 }
