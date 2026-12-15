@@ -290,35 +290,33 @@ async fn bhavcopy_fetch_range_failure_is_an_error_not_a_partial_success() {
 
 #[tokio::test]
 async fn bhavcopy_range_keeps_a_special_session_on_a_weekend() {
-    // Mon 2026-03-02 ..= Mon 2026-03-09, every date served a valid zip. Sat 03-07 carries a live
-    // special session (requested and kept under its year folder); Sun 03-08 carries only a mock
-    // session (never trading: not requested); the holiday 03-03 stays closed. Half-right code
-    // (all weekends, or no special days) fails one side.
-    let special = "\n[[special_session]]\ndate = \"2026-03-07\"\nsegments = [\"equity\"]\n\
-        kind = \"budget\"\nstart = \"11:00\"\nend = \"12:00\"\nlive_data = true\n\
-        source = \"synthetic fixture\"\nverified_on = \"2026-01-01\"\n\
-        \n[[special_session]]\ndate = \"2026-03-08\"\nsegments = [\"equity\"]\n\
-        kind = \"mock\"\nstart = \"11:00\"\nend = \"12:00\"\nlive_data = false\n\
-        source = \"synthetic fixture\"\nverified_on = \"2026-01-01\"\n";
+    // Fri 2026-03-06 ..= Mon 2026-03-16, every date served a valid zip. Sat 03-07 has a live
+    // budget session (in); Sun 03-08 only a mock session (out); Sat 03-14 a session for another
+    // segment only (out); the plain Sun 03-15 is out. Half-right code fails one side.
+    let row = |date: &str, kind: &str, seg: &str, live: bool| {
+        format!(
+            "\n[[special_session]]\ndate = \"{date}\"\nsegments = [\"{seg}\"]\n\
+             kind = \"{kind}\"\nstart = \"11:00\"\nend = \"12:00\"\nlive_data = {live}\n\
+             source = \"synthetic fixture\"\nverified_on = \"2026-01-01\"\n"
+        )
+    };
+    let special = row("2026-03-07", "budget", "equity", true)
+        + &row("2026-03-08", "mock", "equity", false)
+        + &row("2026-03-14", "other", "equity_derivatives", true);
     let cfg = tempfile::tempdir().unwrap();
-    calendar_copy(cfg.path(), |t| t + special);
+    calendar_copy(cfg.path(), |t| t + &special);
     let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
-    for n in 2..=9 {
+    for n in 6..=16 {
         let d = day(2026, 3, n);
         serve(&server, d, 200, day_zip(d)).await;
     }
+    let (from, to) = (day(2026, 3, 6), day(2026, 3, 16));
 
-    let report = bhavcopy_fetch(
-        &client(&server),
-        cfg.path(),
-        data.path(),
-        day(2026, 3, 2),
-        day(2026, 3, 9),
-    )
-    .await
-    .unwrap();
+    let report = bhavcopy_fetch(&client(&server), cfg.path(), data.path(), from, to)
+        .await
+        .unwrap();
 
-    let want: Vec<_> = [2, 4, 5, 6, 7, 9]
+    let want: Vec<_> = [6, 7, 9, 10, 11, 12, 13, 16]
         .iter()
         .map(|n| day(2026, 3, *n))
         .collect();
@@ -327,13 +325,22 @@ async fn bhavcopy_range_keeps_a_special_session_on_a_weekend() {
     assert!(report.refused_kept.is_empty(), "{report:?}");
     let mut paths: Vec<_> = want.iter().map(|d| format!("/{}", zip_name(*d))).collect();
     paths.sort();
-    assert_eq!(requests(&server).await, paths, "03-08 and 03-03 not asked");
+    assert_eq!(requests(&server).await, paths, "8, 14, 15 not asked");
     let sat = day(2026, 3, 7);
     assert_eq!(
         std::fs::read(kept_path(data.path(), sat)).unwrap(),
         day_zip(sat)
     );
-    assert!(!kept_path(data.path(), day(2026, 3, 8)).exists());
+
+    // A second run reads the same 8 days from disk: 0 requests.
+    server.reset().await;
+    let again = bhavcopy_fetch(&client(&server), cfg.path(), data.path(), from, to)
+        .await
+        .unwrap();
+    assert!(requests(&server).await.is_empty());
+    assert_eq!(again.from_disk, want, "{again:?}");
+    assert!(again.downloaded.is_empty(), "{again:?}");
+    assert!(again.refused_kept.is_empty(), "{again:?}");
 }
 
 // ---- Data rules (quant-reviewer): which days are asked for, and what is refused up front ----

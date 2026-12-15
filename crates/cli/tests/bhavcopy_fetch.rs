@@ -42,6 +42,10 @@ async fn bhavcopy_range_downloads_only_missing_days() {
         .await
         .unwrap();
     let kept4 = std::fs::read(kept_path(data.path(), d4)).unwrap();
+    let mtime4 = std::fs::metadata(kept_path(data.path(), d4))
+        .unwrap()
+        .modified()
+        .unwrap();
     server.reset().await; // forget the request count and the mocks
     for d in [d2, d5, d6] {
         serve(&server, d, 200, day_zip(d)).await;
@@ -60,12 +64,33 @@ async fn bhavcopy_range_downloads_only_missing_days() {
     assert_eq!(report.from_disk, [d4]);
     assert!(report.refused_kept.is_empty(), "{report:?}");
     assert_eq!(std::fs::read(kept_path(data.path(), d4)).unwrap(), kept4);
+    assert_eq!(
+        std::fs::metadata(kept_path(data.path(), d4))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        mtime4,
+        "reading rewrote the kept file"
+    );
 
-    // A second run over the same range reads everything from disk: 0 requests.
+    // A second run over the same range reads everything from disk: 0 requests, nothing
+    // rewritten (same tree, same bytes and mtimes), no .tmp.
+    let tree_before = tree(data.path());
+    let mtimes = |data: &std::path::Path| {
+        [d2, d4, d5, d6].map(|d| {
+            std::fs::metadata(kept_path(data, d))
+                .unwrap()
+                .modified()
+                .unwrap()
+        })
+    };
+    let mtimes_before = mtimes(data.path());
     server.reset().await;
     let again = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d2, d6)
         .await
         .unwrap();
+    assert_eq!(tree(data.path()), tree_before);
+    assert_eq!(mtimes(data.path()), mtimes_before, "a read rewrote a file");
     assert!(requests(&server).await.is_empty());
     assert!(again.downloaded.is_empty());
     assert_eq!(again.from_disk, [d2, d4, d5, d6]);
@@ -99,18 +124,17 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
             [format!("bhavcopy/2026/{}", zip_name(d))]
         );
         let report = outcome.unwrap_or_else(|e| panic!("status {status}: expected Ok, got {e}"));
-        assert!(!report.from_disk.contains(&d)); // a refused file is not "read from disk"
+        assert!(report.from_disk.is_empty(), "{report:?}"); // a refused file is not "read from disk"
+        assert!(
+            requests(&server).await.is_empty(),
+            "status {status}: a held day was requested"
+        );
         assert!(
             report.downloaded.is_empty(),
             "damaged file kept, not downloaded: {report:?}"
         );
         assert_eq!(report.refused_kept.len(), 1, "{report:?}");
-        let text = report
-            .refused_kept
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<String>();
-        assert!(text.contains(&zip_name(d)), "names the file: {text}");
+        assert_eq!(report.refused_kept, [file.clone()], "names the file");
     }
 }
 
@@ -123,7 +147,15 @@ async fn bhavcopy_kept_file_is_atomic_failure_between_write_and_rename_leaves_no
     serve(&server, d, 200, day_zip(d)).await;
     let real = kept_path(data.path(), d);
     std::fs::create_dir_all(&real).unwrap();
-    let _ = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
+    let r = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
+        .await
+        .unwrap_or_else(|e| panic!("expected Ok, got {e}"));
+    assert_eq!(r.refused_kept, [real.clone()], "{r:?}");
+    assert!(r.downloaded.is_empty() && r.from_disk.is_empty(), "{r:?}");
+    assert!(
+        requests(&server).await.is_empty(),
+        "a held name was requested"
+    );
     assert!(real.is_dir());
     assert!(
         tree(data.path()).is_empty(),
@@ -168,10 +200,13 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
         .as_ref()
         .unwrap_or_else(|e| panic!("expected Ok, got {e}"));
     // The symlinked file is not read as 5 March prices; it is named as refused.
-    assert!(!r.from_disk.contains(&d), "{r:?}");
+    assert!(r.from_disk.is_empty(), "{r:?}");
     assert!(r.downloaded.is_empty(), "{r:?}");
-    assert_eq!(r.refused_kept.len(), 1, "{r:?}");
-    assert!(refused_names(r).contains(&zip_name(d)), "{r:?}");
+    assert_eq!(r.refused_kept, [real.clone()], "{r:?}");
+    assert!(
+        requests(&server).await.is_empty(),
+        "a held day was requested"
+    );
     assert_eq!(std::fs::read(&precious).unwrap(), b"precious");
     assert!(
         std::fs::symlink_metadata(&real)
@@ -408,11 +443,16 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
         r.downloaded.is_empty(),
         "the day counts as missing, not downloaded over it"
     );
-    assert!(
-        refused_names(&r).contains(&zip_name(d)),
+    assert_eq!(
+        r.refused_kept,
+        [file.clone()],
         "named in refused_kept: {r:?}"
     );
-    assert_eq!(r.refused_kept.len(), 1);
+    assert!(
+        requests(&server).await.is_empty(),
+        "a held day was requested"
+    );
+    assert!(r.from_disk.is_empty(), "{r:?}");
 
     // (b) a symlink at the 5 March name pointing at a valid zip of 4 March.
     #[cfg(unix)]
@@ -436,10 +476,11 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
         let r = outcome.unwrap_or_else(|e| panic!("expected Ok, got {e}"));
         assert!(!r.from_disk.contains(&d));
         assert!(r.downloaded.is_empty());
-        assert_eq!(r.refused_kept.len(), 1, "{r:?}");
+        assert_eq!(r.refused_kept, [file.clone()], "{r:?}");
+        assert!(r.from_disk.is_empty(), "{r:?}");
         assert!(
-            refused_names(&r).contains(&zip_name(d)),
-            "named in refused_kept: {r:?}"
+            requests(&server).await.is_empty(),
+            "a held day was requested"
         );
     }
 }
@@ -544,6 +585,7 @@ fn plant_unsafe(kind: &str, real: &std::path::Path, root: &std::path::Path) {
             std::fs::write(&target, day_zip(d5)).unwrap();
             std::os::unix::fs::symlink(&target, real).unwrap();
         }
+        "dangling symlink" => std::os::unix::fs::symlink(root.join("missing.zip"), real).unwrap(),
         "rows of another day" => std::fs::write(real, day_zip(d4)).unwrap(),
         "not a zip" => std::fs::write(real, b"damaged kept file").unwrap(),
         "empty file" => std::fs::write(real, b"").unwrap(),
@@ -558,6 +600,7 @@ async fn bhavcopy_kept_file_is_refused_on_read_for_every_unsafe_shape() {
     let (d5, d6) = (day(2026, 3, 5), day(2026, 3, 6));
     let kinds = [
         "symlink to a valid zip",
+        "dangling symlink",
         "rows of another day",
         "not a zip",
         "empty file",
@@ -599,6 +642,13 @@ async fn bhavcopy_kept_file_is_refused_on_read_for_every_unsafe_shape() {
                     std::fs::read(root.path().join("valid.zip")).unwrap(),
                     day_zip(d5)
                 );
+            }
+            "dangling symlink" => {
+                assert_eq!(
+                    std::fs::read_link(&real).unwrap(),
+                    root.path().join("missing.zip")
+                );
+                assert!(!root.path().join("missing.zip").exists(), "written through");
             }
             "rows of another day" => {
                 assert_eq!(std::fs::read(&real).unwrap(), day_zip(day(2026, 3, 4)));
@@ -694,4 +744,68 @@ async fn bhavcopy_kept_read_errors_hold_no_secrets_or_outside_paths() {
             assert_eq!(std::fs::read(&real).unwrap(), MARK.as_bytes());
         }
     }
+}
+
+#[tokio::test]
+async fn bhavcopy_range_keeps_going_past_a_refused_kept_day() {
+    // 4 kept good, 5 kept damaged, 6 missing: the refused day is reported, not fetched, and the
+    // later day still downloads.
+    let (d4, d5, d6) = (day(2026, 3, 4), day(2026, 3, 5), day(2026, 3, 6));
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    for d in [d4, d5, d6] {
+        serve(&server, d, 200, day_zip(d)).await;
+    }
+    std::fs::create_dir_all(kept_path(data.path(), d4).parent().unwrap()).unwrap();
+    std::fs::write(kept_path(data.path(), d4), day_zip(d4)).unwrap();
+    std::fs::write(kept_path(data.path(), d5), b"damaged kept file").unwrap();
+    let m = |d| {
+        std::fs::metadata(kept_path(data.path(), d))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let (m4, m5) = (m(d4), m(d5));
+
+    let r = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d4, d6)
+        .await
+        .unwrap();
+
+    assert_eq!(r.from_disk, [d4], "{r:?}");
+    assert_eq!(r.refused_kept, [kept_path(data.path(), d5)], "{r:?}");
+    assert_eq!(r.downloaded, [d6], "{r:?}");
+    assert_eq!(requests(&server).await, [format!("/{}", zip_name(d6))]);
+    assert_eq!(
+        std::fs::read(kept_path(data.path(), d4)).unwrap(),
+        day_zip(d4)
+    );
+    assert_eq!(
+        std::fs::read(kept_path(data.path(), d5)).unwrap(),
+        b"damaged kept file"
+    );
+    assert_eq!((m(d4), m(d5)), (m4, m5), "mtime changed");
+}
+
+#[tokio::test]
+async fn bhavcopy_year_folder_that_is_a_file_fails_closed_on_the_path_rule() {
+    // A regular file where bhavcopy/2026 should be: Err step keep naming the day, 0 requests,
+    // tree unchanged, never Ok.
+    let d = day(2026, 3, 5);
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    serve(&server, d, 200, day_zip(d)).await;
+    std::fs::create_dir_all(data.path().join("bhavcopy")).unwrap();
+    std::fs::write(data.path().join("bhavcopy").join("2026"), b"a file").unwrap();
+    let before = tree(data.path());
+
+    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
+        .await
+        .expect_err("a file in place of the year folder must be Err");
+
+    assert_eq!(err.step(), "keep", "{err}");
+    assert!(err.to_string().contains("2026-03-05"), "{err}");
+    assert!(
+        err.to_string().contains("not a plain folder"),
+        "wrong rule: {err}"
+    );
+    assert!(requests(&server).await.is_empty());
+    assert_eq!(tree(data.path()), before);
 }

@@ -116,11 +116,6 @@ pub fn client_with(server: &MockServer, edit: impl FnOnce(&mut NseSection)) -> B
     BhavcopyClient::for_loopback(&cfg).unwrap()
 }
 
-#[allow(dead_code)] // used by bhavcopy_fetch.rs, not by bhavcopy_fetch_keep.rs
-pub fn refused_names(report: &impl std::fmt::Debug) -> String {
-    format!("{report:?}")
-}
-
 /// Every entry under `dir`, folders included (a folder ends in `/`), sorted: unlike `tree`, an
 /// empty folder left behind is visible.
 pub fn tree_all(dir: &Path) -> Vec<String> {
