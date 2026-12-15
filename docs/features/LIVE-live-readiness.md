@@ -84,7 +84,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
-  `zip_file_name` and `max_download_bytes` (and a `test-util` loopback constructor); new `bhavcopy_kept` store in the cli
+  `zip_file_name` and `max_download_bytes` and `open_nofollow`; new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
   files or dates and nothing calls it yet (part 1 of 3 of the PR 354 split).
 

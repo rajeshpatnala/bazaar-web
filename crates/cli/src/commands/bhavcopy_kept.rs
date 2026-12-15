@@ -62,20 +62,16 @@ pub fn kept_path(data_dir: &Path, day: NaiveDate, name: &str) -> PathBuf {
 }
 
 /// The bytes of a kept regular file, or `None` when it is no file, unreadable or over `limit`
-/// (the download cap `nse.max_download_bytes`).
+/// (the download cap `nse.max_download_bytes`). Opened without following a symlink or waiting
+/// on a pipe; the kind and size are read from the opened handle, not the path.
 pub fn read_kept(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let meta = fs::symlink_metadata(path).ok()?;
+    let file = bazaar_data::bhavcopy::open_nofollow(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > limit {
         return None;
     }
     let mut buf = Vec::new();
-    OpenOptions::new()
-        .read(true)
-        .open(path)
-        .ok()?
-        .take(limit)
-        .read_to_end(&mut buf)
-        .ok()?;
+    file.take(limit).read_to_end(&mut buf).ok()?;
     Some(buf)
 }
 

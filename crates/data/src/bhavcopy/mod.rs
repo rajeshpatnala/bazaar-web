@@ -98,6 +98,25 @@ fn build_url(config: &NseSection, date: NaiveDate, loopback: bool) -> Result<Url
     Ok(url)
 }
 
+/// Open a kept file for reading without following a symlink or waiting on a pipe (the caller
+/// checks the opened handle is a regular file). Fails closed where that cannot be promised.
+pub fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits().cast_signed())
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
 /// Fetches and reads one day's file: one plain request, no redirect, no retry, no disk.
 #[derive(Debug)]
 pub struct BhavcopyClient {
@@ -114,12 +133,6 @@ impl BhavcopyClient {
     /// Test door: allows http and a port, for a mock server on 127.0.0.1.
     #[cfg(test)]
     pub(crate) fn for_loopback_test(config: &NseSection) -> Result<Self, BhavcopyError> {
-        Self::build(config, true)
-    }
-
-    /// Loopback client for other crates' tests (http and a port allowed). Never for real use.
-    #[cfg(feature = "test-util")]
-    pub fn for_loopback(config: &NseSection) -> Result<Self, BhavcopyError> {
         Self::build(config, true)
     }
 

@@ -10,7 +10,7 @@ fn read_kept_refuses_a_directory_and_a_missing_path() {
 
 #[cfg(unix)]
 #[test]
-fn read_kept_refuses_a_symlink_to_a_small_file() {
+fn read_kept_refuses_symlink_swapped_in() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("target.zip");
     std::fs::write(&target, b"small").unwrap();

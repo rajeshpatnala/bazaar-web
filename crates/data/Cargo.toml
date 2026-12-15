@@ -30,11 +30,6 @@ zip.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
-[features]
-default = []
-# A loopback bhavcopy client for other crates' tests only.
-test-util = []
-
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
