@@ -1,6 +1,9 @@
 //! AC-520 guard: the bhavcopy loopback test door (`BhavcopyClient::for_loopback`, feature `test-util`)
 //! must not reach a normal or build dependency, a feature chain, or non-test code.
 //! Manifests are read through `cargo metadata` (no TOML parser, no new dependency).
+//! The compile-time feature gate is the main control; this guard is a second check. The caller
+//! scan is name-based and covers `crates/*/src` only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -18,7 +21,14 @@ fn workspace_root() -> PathBuf {
 
 fn metadata(manifest: &Path) -> Value {
     let out = Command::new(env!("CARGO"))
-        .args(["metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path"])
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
         .arg(manifest)
         .output()
         .expect("cargo metadata starts");
@@ -62,7 +72,12 @@ fn check(meta: &Value) -> (Vec<String>, usize) {
         let is_data = pkg["name"] == "bazaar-data";
         if let Some(features) = pkg["features"].as_object() {
             for (name, entries) in features {
-                for e in entries.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                for e in entries
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
                     let hit = keys
                         .iter()
                         .any(|k| e == format!("{k}/test-util") || e == format!("{k}?/test-util"));
@@ -85,7 +100,11 @@ fn check(meta: &Value) -> (Vec<String>, usize) {
 fn test_door_feature_reaches_no_normal_build() {
     let meta = metadata(&workspace_root().join("Cargo.toml"));
     let (refusals, dev_enabling) = check(&meta);
-    assert!(refusals.is_empty(), "test door reaches a normal build:\n{}", refusals.join("\n"));
+    assert!(
+        refusals.is_empty(),
+        "test door reaches a normal build:\n{}",
+        refusals.join("\n")
+    );
     assert!(
         dev_enabling >= 1,
         "no dev-dependency enables bazaar-data/test-util: the check is reading nothing"
@@ -100,7 +119,10 @@ fn temp_workspace(consumer_toml: &str) -> (tempfile::TempDir, PathBuf) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
     };
-    write("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"data\", \"app\"]\n");
+    write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"data\", \"app\"]\n",
+    );
     write(
         "data/Cargo.toml",
         "[package]\nname = \"bazaar-data\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[features]\ntest-util = []\n",
@@ -108,7 +130,9 @@ fn temp_workspace(consumer_toml: &str) -> (tempfile::TempDir, PathBuf) {
     write("data/src/lib.rs", "");
     write(
         "app/Cargo.toml",
-        &format!("[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n{consumer_toml}"),
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n{consumer_toml}"
+        ),
     );
     write("app/src/lib.rs", "");
     let manifest = root.join("Cargo.toml");
@@ -158,7 +182,9 @@ fn test_door_manifest_check_catches_every_toml_shape() {
         let (_dir, manifest) = temp_workspace(toml);
         let (refusals, _) = check(&metadata(&manifest));
         assert!(
-            refusals.iter().any(|r| r.contains("app/Cargo.toml") && r.contains(rule)),
+            refusals
+                .iter()
+                .any(|r| r.contains("app/Cargo.toml") && r.contains(rule)),
             "shape `{shape}` was not refused with rule {rule} naming app/Cargo.toml: {refusals:?}"
         );
     }
@@ -167,7 +193,10 @@ fn test_door_manifest_check_catches_every_toml_shape() {
         "[dev-dependencies]\nbazaar-data = { path = \"../data\", features = [\"test-util\"] }\n",
     );
     let (refusals, dev) = check(&metadata(&manifest));
-    assert!(refusals.is_empty(), "dev-dependency form was refused: {refusals:?}");
+    assert!(
+        refusals.is_empty(),
+        "dev-dependency form was refused: {refusals:?}"
+    );
     assert_eq!(dev, 1, "dev-dependency form was not counted");
 }
 
@@ -184,11 +213,14 @@ fn has_word(line: &str, word: &str) -> bool {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let rd = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read dir {}: {e}", dir.display()));
+    let rd =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read dir {}: {e}", dir.display()));
     for entry in rd {
         let entry = entry.unwrap_or_else(|e| panic!("cannot read entry in {}: {e}", dir.display()));
         let p = entry.path();
-        let ty = entry.file_type().unwrap_or_else(|e| panic!("cannot stat {}: {e}", p.display()));
+        let ty = entry
+            .file_type()
+            .unwrap_or_else(|e| panic!("cannot stat {}: {e}", p.display()));
         if ty.is_dir() {
             if p.file_name().is_some_and(|n| n == "tests") {
                 continue;
@@ -211,12 +243,18 @@ fn test_door_is_called_only_from_tests() {
     let rd = std::fs::read_dir(&crates)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", crates.display()));
     for entry in rd {
-        let src = entry.unwrap_or_else(|e| panic!("cannot read entry: {e}")).path().join("src");
+        let src = entry
+            .unwrap_or_else(|e| panic!("cannot read entry: {e}"))
+            .path()
+            .join("src");
         if src.is_dir() {
             walk(&src, &mut files);
         }
     }
-    assert!(!files.is_empty(), "no source files found: the scan is reading nothing");
+    assert!(
+        !files.is_empty(),
+        "no source files found: the scan is reading nothing"
+    );
     let mut hits = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f)
@@ -231,8 +269,16 @@ fn test_door_is_called_only_from_tests() {
             if in_definition_file && (t.contains("fn for_loopback") || t.starts_with("//")) {
                 continue;
             }
-            hits.push(format!("{}:{}: for_loopback outside tests", f.display(), i + 1));
+            hits.push(format!(
+                "{}:{}: for_loopback outside tests",
+                f.display(),
+                i + 1
+            ));
         }
     }
-    assert!(hits.is_empty(), "the test door is called from non-test code:\n{}", hits.join("\n"));
+    assert!(
+        hits.is_empty(),
+        "the test door is called from non-test code:\n{}",
+        hits.join("\n")
+    );
 }
