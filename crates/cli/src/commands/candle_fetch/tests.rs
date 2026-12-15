@@ -55,7 +55,6 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
     let read = |name: &str| std::fs::read_to_string(shipped.join(name)).unwrap();
     // A placeholder data.toml loads without any [kite] table (a real one must have it).
     let no_kite = "schema_version = 1\nsource = \"test\"\nplaceholder = true\n".to_owned();
-    // (data.toml, calendar.toml, the data dir is a plain file, the text expected)
     let table: [(Option<String>, Option<String>, bool, &str); 4] = [
         (
             None,
@@ -177,6 +176,5 @@ fn flags_parse_into_the_replace_mode_only_with_the_flag() {
 fn a_fetch_failure_says_earlier_chunks_may_be_stored() {
     let fetch = Err(CandleCmdError::Fetch(CandleFetchError::InvalidRange));
     let text = candle_result_text(&fetch, CandleMode::Append);
-    assert!(text.starts_with("stopped at fetch:"), "{text}");
-    assert!(text.contains("earlier chunks may be stored"), "{text}");
+    assert!(text.starts_with("stopped at fetch:") && text.contains("earlier chunks may be stored"));
 }

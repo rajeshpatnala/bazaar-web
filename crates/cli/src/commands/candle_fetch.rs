@@ -409,7 +409,6 @@ pub async fn fetch_candles_cmd(
     let Ok(client) = KiteClient::new(&kite) else {
         return setup(CandleSetupError("kite client unavailable"));
     };
-    // Configs are read first: a run that stops on bad config never creates the store file.
     let Ok(store) = crate::compose::open_store(&data_dir.join(super::DB_FILE)).await else {
         return setup(CandleSetupError("store unavailable"));
     };
@@ -431,7 +430,6 @@ pub async fn fetch_candles_cmd(
 }
 
 /// The line to print. A failed fetch is not "not run": earlier chunks may already be stored.
-#[must_use]
 fn candle_result_text(result: &Result<CandleReport, CandleCmdError>, mode: CandleMode) -> String {
     match result {
         Ok(r) => format_candle_report(r, mode),
