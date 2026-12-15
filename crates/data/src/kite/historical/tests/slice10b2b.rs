@@ -161,22 +161,28 @@ async fn replace_series_after_corporate_action_is_one_basis() {
 async fn replace_series_failure_leaves_every_old_row_and_field_as_it_was() {
     let high_below_low = json!(["2026-08-12T00:00:00+0530", 100.0, 99.0, 101.0, 100.0, 10]);
     type Setup = fn(&Rig);
-    let cases: Vec<(&str, Setup)> = vec![
-        ("short re-fetch", |r| r.withhold_days(day(8, 10), day(8, 10))),
-        ("empty re-fetch", |r| r.withhold_days(day(8, 3), day(8, 14))),
+    let cases: Vec<(&str, Setup, u8)> = vec![
+        ("short re-fetch", |r| r.withhold_days(day(8, 10), day(8, 10)), 0),
+        ("empty re-fetch", |r| r.withhold_days(day(8, 3), day(8, 14)), 0),
         ("failed re-fetch", |r| {
             r.fault(1, Fault::Reply(ResponseTemplate::new(500)));
         }),
-        ("failed swap", |r| *r.store.fail_replace.lock().unwrap() = true),
+        ("failed swap", |r| *r.store.fail_replace.lock().unwrap() = true, 2),
     ];
-    for (name, setup) in cases {
+    for (name, setup, want) in cases {
         let mut rig = seeded().await;
         rig.config.max_retries = 0;
         let before = all_fields(&rig);
         setup(&rig);
         let result = rig.replace(&request_range()).await;
         let err = result.expect_err(name);
-        assert!(!matches!(err, CandleFetchError::BasisMismatch { .. }), "{name}");
+        let ok = match (&err, want) {
+            (CandleFetchError::Chunk { cause: ChunkCause::BadResponse(_), .. }, 0)
+            | (CandleFetchError::Chunk { cause: ChunkCause::Kite(_), .. }, 1)
+            | (CandleFetchError::Chunk { cause: ChunkCause::Store(_), .. }, 2) => true,
+            _ => false,
+        };
+        assert!(ok, "{name}: wrong variant: {err:?}");
         assert_eq!(all_fields(&rig), before, "{name}: every row and field");
         let text = format!("{err} {err:?}");
         assert!(!text.contains(API_KEY) && !text.contains(ACCESS), "{name}: {text}");
