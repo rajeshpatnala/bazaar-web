@@ -7,7 +7,7 @@ use std::io::Read;
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{InstrumentRepo, RepoError, SAME_DAY_REASON};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use flate2::bufread::GzDecoder;
 use thiserror::Error;
 
@@ -44,6 +44,17 @@ pub enum RefreshError {
     /// The `Clock` reads before the latest import: a snapshot is never back-dated.
     #[error("clock is before the latest import: fetched_on {today} is earlier than {latest}")]
     ClockBehind { today: NaiveDate, latest: NaiveDate },
+    /// Before the configured publish time the dump may still be yesterday's: nothing is
+    /// requested and the day is not used up.
+    #[error("before_publish: instruments are not ready before {ready} IST (now {now})")]
+    BeforePublish { ready: NaiveTime, now: NaiveTime },
+    /// The file holds a contract that expired before today: an old dump, never the master.
+    #[error("stale_file: {symbol} expired on {expiry}, before today ({today})")]
+    StaleFile {
+        symbol: String,
+        expiry: NaiveDate,
+        today: NaiveDate,
+    },
     #[error("could not read the latest import date: {0}")]
     Store(RepoError),
     /// The connection failed, or the body was cut short.
@@ -151,7 +162,12 @@ pub async fn refresh_instruments(
     clock: &dyn Clock,
     limits: &ParseLimits,
 ) -> Result<RefreshReport, RefreshError> {
-    let today = clock.now_ist().date_naive();
+    let now_ist = clock.now_ist();
+    let today = now_ist.date_naive();
+    let (now, ready) = (now_ist.time(), client.instruments_ready_after());
+    if now < ready {
+        return Err(RefreshError::BeforePublish { ready, now });
+    }
     match repo.last_fetched_on().await.map_err(RefreshError::Store)? {
         Some(latest) if latest > today => {
             return Err(RefreshError::ClockBehind { today, latest });
@@ -160,7 +176,7 @@ pub async fn refresh_instruments(
         _ => {}
     }
     let body = client
-        .get_bytes("/instruments", &[], credentials)
+        .get_gzip_bytes("/instruments", credentials)
         .await
         .map_err(|e| match e {
             KiteError::Transport => RefreshError::Interrupted,
@@ -170,6 +186,18 @@ pub async fn refresh_instruments(
     let parsed = parse_instruments(&csv, limits).map_err(RefreshError::Parse)?;
     if parsed.instruments.is_empty() {
         return Err(RefreshError::Empty);
+    }
+    // One expired contract means the whole file is an old dump: refuse it all.
+    if let Some((i, expiry)) = parsed
+        .instruments
+        .iter()
+        .find_map(|i| i.expiry.filter(|e| *e < today).map(|e| (i, e)))
+    {
+        return Err(RefreshError::StaleFile {
+            symbol: i.tradingsymbol.clone(),
+            expiry,
+            today,
+        });
     }
     let summary = repo
         .upsert_instruments_new_day(&parsed.instruments, today)
