@@ -66,6 +66,18 @@ pub enum ExecError {
     Unknown,
     #[error("storage error")]
     Storage,
+    /// P17: the active paper session holds `SESSION_BUY_CAP` lines or more; new buys are refused.
+    #[error("paper session nearly full: new buys are refused until a new paper session")]
+    SessionLineCap,
+    /// P17: past `SESSION_EXIT_CAP` lines a sell must close its whole (symbol, product) pool.
+    #[error("paper session full: a sell must close the whole position")]
+    SessionLineCapPartialExit,
+    /// The active session's line count could not be read: buys are refused, sells are not.
+    #[error("paper session line count unavailable: new buys are refused")]
+    SessionLineCountUnavailable,
+    /// The working book already holds `MAX_WORKING_ORDERS` orders.
+    #[error("too many working orders")]
+    WorkingOrderLimit,
 }
 
 /// The final step of the pipeline; paper and live differ only here.

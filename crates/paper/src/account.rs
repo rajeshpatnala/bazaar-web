@@ -293,6 +293,12 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         }
     }
 
+    /// Lines of the active session (P17 caps), `None` when the count cannot be read.
+    pub async fn session_lines(&self) -> Option<usize> {
+        let n = self.repo.active_session_line_count().await.ok()?;
+        Some(usize::try_from(n).unwrap_or(usize::MAX))
+    }
+
     /// Balances replayed from the current epoch.
     ///
     /// # Errors

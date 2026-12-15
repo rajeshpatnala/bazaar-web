@@ -1,7 +1,8 @@
 //! P17 line bounds of one paper session (BZ-F10-S10 slice 3a). The caps keep a session's ledger
 //! small enough to replay; the read bound is the memory guard on the restore read, set above
-//! anything a legitimate exit can write. None is enforced yet: slice 3a enforces the read bound
-//! (`RestoreError::ReadBound`); slice 3b enforces the caps and `MAX_WORKING_ORDERS` (AC-51).
+//! anything a legitimate exit can write. Restore enforces the read bound
+//! (`RestoreError::ReadBound`); `PaperExecutor` accept and fill enforce the caps and
+//! `MAX_WORKING_ORDERS` (AC-26, AC-51).
 
 /// Active-session lines at which a new buy is refused.
 pub const SESSION_BUY_CAP: usize = 9_000;
