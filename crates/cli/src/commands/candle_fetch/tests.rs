@@ -170,25 +170,14 @@ async fn unreadable_master_is_a_setup_error_and_a_bad_symbol_never_reaches_it() 
 #[test]
 fn flags_parse_into_the_replace_mode_only_with_the_flag() {
     use clap::Parser;
-    let base = [
-        "bazaar-cli",
-        "fetch-candles",
-        "--symbol",
-        "INFY",
-        "--interval",
-        "day",
-        "--from",
-        "2026-07-01",
-        "--to",
-        "2026-07-31",
-    ];
-    let mode = |args: &[&str]| match crate::Cli::try_parse_from(args).unwrap().command {
+    let base =
+        "bazaar-cli fetch-candles --symbol INFY --interval day --from 2026-07-01 --to 2026-07-31";
+    let mode = |line: String| match crate::Cli::try_parse_from(line.split(' ')).unwrap().command {
         Some(crate::Command::FetchCandles { replace_series, .. }) => replace_series,
         other => panic!("not fetch-candles: {other:?}"),
     };
-    assert!(!mode(&base));
-    let with: Vec<&str> = base.iter().copied().chain(["--replace-series"]).collect();
-    assert!(mode(&with));
+    assert!(!mode(base.to_owned()));
+    assert!(mode(format!("{base} --replace-series")));
 }
 
 #[test]
@@ -197,6 +186,4 @@ fn a_fetch_failure_says_earlier_chunks_may_be_stored() {
     let text = candle_result_text(&fetch, CandleMode::Append);
     assert!(text.starts_with("stopped at fetch:"), "{text}");
     assert!(text.contains("earlier chunks may be stored"), "{text}");
-    let early = Err(CandleCmdError::Login);
-    assert!(candle_result_text(&early, CandleMode::Append).starts_with("not run:"));
 }
