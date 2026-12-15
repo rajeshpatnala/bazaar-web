@@ -2123,6 +2123,9 @@ mod tests {
     /// AC-97: a start on a stale master, through the wired server.
     mod stale_master;
 
+    /// AC-505: a watchlist symbol dropped from the master, through the wired server.
+    mod dropped_master;
+
     /// RISK-320-3: `Fresh` lasts one IST date without a restart.
     mod rollover;
 }

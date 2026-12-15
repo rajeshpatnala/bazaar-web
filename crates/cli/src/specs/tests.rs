@@ -73,11 +73,15 @@ async fn unknown_derivative_and_non_equity_symbols_have_no_spec() {
     for s in ["NOPE", "TESTU25JANFUT", "TESTGB", "testeq", ""] {
         assert_eq!(snap.spec(s), None, "{s}");
     }
-    assert_eq!(warnings.len(), 1);
+    // AC-505: NOPE and the future have no NSE row, so they are named as dropped, not counted.
+    let dropped = "2 watchlist symbol(s) are not in the latest instrument import and will be \
+                   refused (NOPE, TESTU25JANFUT; 0 unnamed)";
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
-        warnings[0].starts_with("3 watchlist symbol"),
+        warnings[0].starts_with("1 watchlist symbol"),
         "{warnings:?}"
     );
+    assert_eq!(warnings[1], dropped);
 }
 
 /// AC-97: the stale-master cases.
@@ -216,6 +220,16 @@ impl InstrumentRepo for FlakyGet<'_> {
             return Err(RepoErr::Unavailable);
         }
         self.0.get(ex, s).await
+    }
+    async fn get_dated(
+        &self,
+        ex: &Exchange,
+        s: &str,
+    ) -> Result<Option<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        if s == self.1 {
+            return Err(RepoErr::Unavailable);
+        }
+        self.0.get_dated(ex, s).await
     }
     async fn next_expiry(
         &self,

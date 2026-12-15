@@ -63,6 +63,23 @@ impl InstrumentRepo for Faulty<'_> {
         }
         Ok(Some(r))
     }
+    /// The rows of `get`, dated the latest import.
+    async fn get_dated(
+        &self,
+        ex: &Exchange,
+        s: &str,
+    ) -> Result<Option<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        let Some(fetched_on) = self.store.last_fetched_on().await? else {
+            return Ok(None);
+        };
+        let row = self.get(ex, s).await?;
+        Ok(
+            row.map(|instrument| bazaar_core::ports::InstrumentSnapshot {
+                fetched_on,
+                instrument,
+            }),
+        )
+    }
     async fn next_expiry(
         &self,
         ex: &Exchange,

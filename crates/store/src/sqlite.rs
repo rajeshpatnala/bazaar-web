@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use bazaar_core::error::DomainError;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
-use bazaar_core::ports::{InstrumentRepo, RepoError, UpsertSummary};
+use bazaar_core::ports::{InstrumentRepo, InstrumentSnapshot, RepoError, UpsertSummary};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::migrate::{Migration, MigrationType, Migrator};
@@ -50,6 +50,10 @@ const UPSERT_SNAPSHOT: &str = "INSERT INTO instrument_snapshots (instrument_toke
 
 const GET_INSTRUMENT: &str = "SELECT instrument_token, exchange_token, tradingsymbol, name, \
     exchange, instrument_type, segment, expiry, strike, tick_size, lot_size \
+    FROM instruments WHERE exchange = ? AND tradingsymbol = ?";
+
+const GET_DATED_INSTRUMENT: &str = "SELECT instrument_token, exchange_token, tradingsymbol, name, \
+    exchange, instrument_type, segment, expiry, strike, tick_size, lot_size, fetched_on \
     FROM instruments WHERE exchange = ? AND tradingsymbol = ?";
 
 fn migrator() -> Migrator {
@@ -583,6 +587,25 @@ impl InstrumentRepo for SqliteStore {
             .await
             .map_err(|e| map_err(&e))?;
         row.as_ref().map(to_instrument).transpose()
+    }
+
+    async fn get_dated(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+    ) -> Result<Option<InstrumentSnapshot>, RepoError> {
+        let row = sqlx::query(GET_DATED_INSTRUMENT)
+            .bind(exchange.as_str().to_owned())
+            .bind(norm(tradingsymbol))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| map_err(&e))?;
+        let Some(row) = row else { return Ok(None) };
+        let text: String = row.try_get("fetched_on").map_err(|e| map_err(&e))?;
+        Ok(Some(InstrumentSnapshot {
+            fetched_on: parse_date(&text)?,
+            instrument: to_instrument(&row)?,
+        }))
     }
 
     async fn next_expiry(
