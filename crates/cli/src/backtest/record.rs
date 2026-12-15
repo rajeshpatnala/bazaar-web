@@ -32,18 +32,38 @@ use super::params::{canonical, canonical_sets};
 use super::{AssembleError, Assembly, WalkForwardDraft, params_sha256, trade_date};
 
 /// A walk-forward draft and the provenance printed beside it (slice 15b prints both lists).
+/// Fields are private so no caller swaps in another draft (SEC-370-1).
 #[derive(Debug)]
 pub struct WalkForwardAssembled {
+    draft: WalkForwardDraft,
+    snapshot_dates: Vec<NaiveDate>,
+    lot_skips: Vec<LotSkip>,
+    tried_params: String,
+}
+
+impl WalkForwardAssembled {
     /// The unassessed run, keyed by the strategy table (AC-89); never a record (AC-90).
-    pub draft: WalkForwardDraft,
+    #[must_use]
+    pub const fn draft(&self) -> &WalkForwardDraft {
+        &self.draft
+    }
     /// Real stored dates of every snapshot any run read, in- and out-of-sample, ascending and
     /// distinct (AC-58, AC-85).
-    pub snapshot_dates: Vec<NaiveDate>,
+    #[must_use]
+    pub fn snapshot_dates(&self) -> &[NaiveDate] {
+        &self.snapshot_dates
+    }
     /// Entries skipped for a lot change in the out-of-sample runs, in fold order (AC-58).
-    pub lot_skips: Vec<LotSkip>,
+    #[must_use]
+    pub fn lot_skips(&self) -> &[LotSkip] {
+        &self.lot_skips
+    }
     /// The distinct tried sets' canonical texts joined by `;` (`n=1.5;n=2`): display and
     /// provenance only, never hashed as the record key.
-    pub tried_params: String,
+    #[must_use]
+    pub fn tried_params(&self) -> &str {
+        &self.tried_params
+    }
 }
 
 /// The name the agreed tests and AC-89 use for [`WalkForwardAssembled`].

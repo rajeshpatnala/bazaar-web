@@ -77,7 +77,9 @@ fn walk_forward_draft_visibility_scan() {
                 );
             }
         }
-        if let Some(i) = text.find("struct WalkForwardDraft") {
+        // SEC-370-1: nor can a caller swap the draft inside `WalkForwardAssembled`.
+        for decl in ["struct WalkForwardDraft", "struct WalkForwardAssembled"] {
+            let Some(i) = text.find(decl) else { continue };
             let body = &text[i..];
             let end = body.find('}').unwrap_or(body.len());
             assert!(
@@ -85,7 +87,7 @@ fn walk_forward_draft_visibility_scan() {
                     .lines()
                     .skip(1)
                     .any(|l| l.trim_start().starts_with("pub")),
-                "{}: draft has a pub or pub(..) field (CR-351-2, RISK-351-2)",
+                "{}: {decl} has a pub or pub(..) field (CR-351-2, RISK-351-2)",
                 p.display()
             );
         }
@@ -122,7 +124,8 @@ fn walk_forward_draft_built_only_in_walk_forward() {
             let start = text[..i].rfind('\n').map_or(0, |n| n + 1);
             let line = text[start..].lines().next().unwrap_or("").trim();
             assert!(!line.contains("type ") && !line.contains(" as "), "{line}");
-            let braced = text[i + name.len()..].trim_start().starts_with('{');
+            let borrowed = text[..i].ends_with("-> &");
+            let braced = !borrowed && text[i + name.len()..].trim_start().starts_with('{');
             if braced && line != "impl WalkForwardDraft {" && !line.contains("struct ") {
                 literals.push((p.clone(), i));
             }
@@ -134,7 +137,9 @@ fn walk_forward_draft_built_only_in_walk_forward() {
             let sig = &text[i + 3..];
             let sig = &sig[..sig.find(['{', ';']).unwrap_or(sig.len())];
             let name = sig.split(['(', '<']).next().unwrap_or("").trim();
+            // A borrow of the draft (`WalkForwardAssembled::draft`) cannot be sealed or moved.
             let ret = sig.split_once("->").map_or("", |r| r.1);
+            let ret = ret.replace("&WalkForwardDraft", "");
             assert!(
                 name == "walk_forward"
                     || !ret.contains("WalkForward") && !ret.contains("Assembled"),

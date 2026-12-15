@@ -330,12 +330,12 @@ async fn ac45_walk_forward_record_matches_the_out_of_sample_legs() {
     );
     assert!(run.candidates.contains(&1));
 
-    let r = &run.got.draft;
+    let r = &run.got.draft();
     // AC-89: the record is keyed by the table, the tried sets are provenance only.
     let text = canonical_params_text(ID, &table).unwrap();
     assert_eq!(r.params_text(), text);
     assert_eq!(r.params_sha256(), hash_hex(text.as_bytes()));
-    assert_eq!(run.got.tried_params, "n=1.5;n=2");
+    assert_eq!(run.got.tried_params(), "n=1.5;n=2");
     assert_eq!(r.trials(), 2);
     assert_eq!(r.kind(), RunKind::WalkForward);
     assert_eq!(r.cost_basis(), CostBasis::Approximate);
@@ -381,7 +381,7 @@ async fn walk_forward_skipped_fold_has_no_row_and_keeps_index() {
     let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, Some(1), |_, _, _| {
         Extra::default()
     });
-    let r = &run.got.draft;
+    let r = &run.got.draft();
     let rows: Vec<u32> = r.folds().iter().map(|f| f.index).collect();
     assert_eq!(rows, vec![1, 3, 4]);
     assert_eq!(r.trials(), 2);
@@ -418,14 +418,14 @@ async fn walk_forward_provenance_pools_snapshot_dates_and_lot_skips() {
             _ => Extra::default(),
         }
     });
-    assert_eq!(run.got.snapshot_dates, vec![s0, s1, s2, s3]);
+    assert_eq!(run.got.snapshot_dates(), vec![s0, s1, s2, s3]);
     let bars = a.bars("ABC").unwrap();
     let skip_of = |k: usize| {
         let at = folds[k].oos.start;
         (bar_date(&bars[at + 3]), bar_date(&bars[at + 4]))
     };
     assert_eq!(run.oos_skips, vec![skip_of(0), skip_of(2)], "fixture");
-    assert_eq!(pairs(&run.got.lot_skips), vec![skip_of(0), skip_of(2)]);
+    assert_eq!(pairs(&run.got.lot_skips()), vec![skip_of(0), skip_of(2)]);
 }
 
 #[tokio::test]
@@ -437,7 +437,7 @@ async fn cr_l5_walk_forward_on_a_widened_date_is_approximate() {
         Extra::default()
     });
     assert_eq!(
-        run.got.draft.instrument_basis(),
+        run.got.draft().instrument_basis(),
         InstrumentBasis::Approximate
     );
 }
@@ -455,8 +455,8 @@ async fn walk_forward_closure_gets_the_canonical_set_per_candidate() {
     }
     assert!(run.candidates.contains(&0) && run.candidates.contains(&1));
     // The display text of the tried sets, not the record key.
-    assert_eq!(run.got.tried_params, "n=1.5;n=2");
-    assert_eq!(run.got.draft.trials(), 2);
+    assert_eq!(run.got.tried_params(), "n=1.5;n=2");
+    assert_eq!(run.got.draft().trials(), 2);
 }
 
 #[tokio::test]
@@ -472,7 +472,7 @@ async fn walk_forward_provenance_reports_real_widened_snapshot_date() {
         dates: vec![A],
         skip: false,
     });
-    assert_eq!(run.got.snapshot_dates, vec![late]);
+    assert_eq!(run.got.snapshot_dates(), vec![late]);
 }
 
 /// A walk-forward of `table` over `sets` that must be refused before the closure runs.
@@ -548,7 +548,7 @@ async fn walk_forward_record_keys_by_table_and_keeps_tried_sets() {
         })
     };
     let first = run(&shipped);
-    let r = &first.got.draft;
+    let r = &first.got.draft();
 
     // The record key is the table's canonical text and hash, exactly as a plain record's.
     let text = canonical_params_text(ID, &shipped).unwrap();
@@ -558,26 +558,26 @@ async fn walk_forward_record_keys_by_table_and_keeps_tried_sets() {
     assert_ne!(r.params_text(), "n=1.5;n=2");
     assert_ne!(r.params_sha256(), hash_hex(b"n=1.5;n=2"));
     // Tried sets stay in provenance, never the key; trials count the distinct sets.
-    assert_eq!(first.got.tried_params, "n=1.5;n=2");
+    assert_eq!(first.got.tried_params(), "n=1.5;n=2");
     assert_eq!(r.trials(), 2);
 
     // `enabled` is not part of the key.
     let mut off = shipped.clone();
     off.insert("enabled".into(), toml::Value::Boolean(false));
     let same = run(&off);
-    assert_eq!(same.got.draft.params_text(), r.params_text());
-    assert_eq!(same.got.draft.params_sha256(), r.params_sha256());
+    assert_eq!(same.got.draft().params_text(), r.params_text());
+    assert_eq!(same.got.draft().params_sha256(), r.params_sha256());
 
     // A changed penalty weight (same params, same tried sets) is another key.
     let mut changed = shipped.clone();
     changed["penalty_weight"] = toml::Value::Float(0.4);
     let other = run(&changed);
-    assert_ne!(other.got.draft.params_sha256(), r.params_sha256());
+    assert_ne!(other.got.draft().params_sha256(), r.params_sha256());
     assert_eq!(
-        other.got.draft.params_sha256(),
+        other.got.draft().params_sha256(),
         params_hash(ID, &changed).unwrap()
     );
-    assert_eq!(other.got.tried_params, first.got.tried_params);
+    assert_eq!(other.got.tried_params(), first.got.tried_params());
 }
 
 #[tokio::test]
@@ -671,11 +671,11 @@ async fn sec_t13_walk_forward_table_value_with_a_control_char_is_written_escaped
         let run = walk(&w, &a, &folds, &t, TWO_SETS, None, |_, _, _| {
             Extra::default()
         });
-        let text = run.got.draft.params_text();
+        let text = run.got.draft().params_text();
         assert!(!text.chars().any(char::is_control), "{value:?}: {text:?}");
         // Still keyed by the table and still matched against the tried set n=1.5.
         assert_eq!(text, canonical_params_text(ID, &t).unwrap());
-        assert_eq!(run.got.tried_params, "n=1.5;n=2");
+        assert_eq!(run.got.tried_params(), "n=1.5;n=2");
     }
 }
 
@@ -931,9 +931,12 @@ async fn walk_forward_record_found_by_live_params_hash() {
     let got = done(scripted(&w, &a, "500000", |_, bars, cost| {
         Ok(vec![trade(cost, bars, "50", "0.5")])
     }));
-    assert_eq!(got.draft.params_sha256(), params_hash(ID, &tbl()).unwrap());
-    assert_eq!(got.tried_params, "n=1.5");
-    assert_ne!(got.draft.params_sha256(), hash_hex(b"n=1.5"));
+    assert_eq!(
+        got.draft().params_sha256(),
+        params_hash(ID, &tbl()).unwrap()
+    );
+    assert_eq!(got.tried_params(), "n=1.5");
+    assert_ne!(got.draft().params_sha256(), hash_hex(b"n=1.5"));
 }
 
 #[tokio::test]
