@@ -211,7 +211,7 @@ fn stale_square_off_never_fills_on_a_tick() {
     put_qty(&mut b, Side::Buy, 10, Product::Cnc);
     b.orders.push(sq(72, "ABC", Side::Sell, 10, Product::Mis));
     assert!(tick_fills(&mut b, 0).is_empty(), "flat MIS filled");
-    assert!(tick_fills(&mut b, 1).is_empty());
+    assert!(tick_fills(&mut b, 1).is_empty(), "flat MIS filled on tick 1");
     assert_eq!(b.position("ABC", Product::Cnc), 10, "CNC untouched");
     assert_eq!(b.position("ABC", Product::Mis), 0, "no short opened");
     assert_eq!(b.orders.len(), 1);
@@ -278,7 +278,7 @@ fn stale_square_off_classes_are_replaced_with_the_full_net() {
 }
 
 /// AC-58 raised class on one tick: long 10, square-off SELL 10, a user MIS buy 5 (net 15): a tick
-/// before the next call gives no SquareOff fill, then exactly one SELL 15 replaces it.
+/// before the next call gives no `SquareOff` fill, then exactly one SELL 15 replaces it.
 #[test]
 fn stale_square_off_never_fills_on_a_tick_when_the_net_was_raised() {
     let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
@@ -343,7 +343,8 @@ fn stale_square_off_on_one_symbol_does_not_block_another() {
     assert_eq!(run.queued.len(), 2, "{run:?}");
     let xyz = run.queued.iter().find(|q| q.1 == "XYZ").unwrap().0;
     user_fill(&mut b, Side::Sell, 6); // ABC long 3 -> short 3
-    assert!(run_tick(&mut b, &tick_for("ABC", at(13, 31, 0))).is_empty());
+    let stale = run_tick(&mut b, &tick_for("ABC", at(13, 31, 0)));
+    assert!(stale.is_empty(), "stale square-off filled: {stale:?}");
     let fills = run_tick(&mut b, &tick_for("XYZ", at(13, 31, 0)));
     assert_eq!(fills.len(), 1, "{fills:?}");
     assert_eq!(
@@ -414,7 +415,7 @@ fn stale_square_off_reads_the_mis_net_not_the_cnc_position() {
 /// calls before the square-off time. A tick before the next call does not fill the old
 /// square-off (AC-58 flat-count rule); at the call the carry is gone, `overdue` is false, the old
 /// square-off is replaced (audited `square_off_replaced`), nothing is queued at any call before
-/// the time, and at the time it is queued for the full net. No SquareOff fill ever.
+/// the time, and at the time it is queued for the full net. No `SquareOff` fill ever.
 #[test]
 fn reopened_carried_symbol_drops_its_old_square_off() {
     let (mut b, mut so) = (WorkingBook::default(), SquareOff::new(vt(13, 30)));
@@ -426,11 +427,11 @@ fn reopened_carried_symbol_drops_its_old_square_off() {
     user_fill(&mut b, Side::Sell, 10);
     user_fill(&mut b, Side::Buy, 10);
     assert_eq!(b.position("ABC", Product::Mis), 10);
-    // A tick (market open) between the reopen and the next call must not close today's position.
-    let fills = run_tick(&mut b, &tick_for("ABC", day1(9, 20)));
+    // A tick (in session, 10:01) between the reopen and the next call must not close today's position.
+    let fills = run_tick(&mut b, &tick_for("ABC", day1(10, 1)));
     assert!(fills.is_empty(), "old square-off filled: {fills:?}");
     assert_eq!(b.position("ABC", Product::Mis), 10, "net stays 10");
-    let run = so.on_clock(day1(10, 0), &mut b);
+    let run = so.on_clock(day1(10, 2), &mut b);
     let want = SquareOffRun {
         replaced: vec![old],
         ..SquareOffRun::default()
@@ -479,10 +480,10 @@ fn restored_carry_reopened_same_side_drops_its_square_off() {
     let old = first.queued[0].0;
     user_fill(&mut b, Side::Sell, 10);
     user_fill(&mut b, Side::Buy, 10);
-    let fills = run_tick(&mut b, &tick_for("ABC", at(9, 20, 0)));
+    let fills = run_tick(&mut b, &tick_for("ABC", at(10, 1, 0)));
     assert!(fills.is_empty(), "old square-off filled: {fills:?}");
     assert_eq!(b.position("ABC", Product::Mis), 10);
-    let run = so.on_clock(at(10, 0, 0), &mut b);
+    let run = so.on_clock(at(10, 2, 0), &mut b);
     let want = SquareOffRun {
         replaced: vec![old],
         ..SquareOffRun::default()
@@ -581,9 +582,9 @@ fn flipped_carried_symbol_drops_its_old_square_off() {
     put(&mut b, "ABC", Side::Sell, Product::Mis);
     put(&mut b, "ABC", Side::Sell, Product::Mis); // long 1 -> short 1
     assert_eq!(b.position("ABC", Product::Mis), -1);
-    let fills = run_tick(&mut b, &tick_for("ABC", day1(9, 20)));
+    let fills = run_tick(&mut b, &tick_for("ABC", day1(10, 1)));
     assert!(fills.is_empty(), "{fills:?}");
-    let run = so.on_clock(day1(10, 0), &mut b);
+    let run = so.on_clock(day1(10, 2), &mut b);
     assert_eq!(run.replaced, [abc], "{run:?}");
     assert!(run.queued.is_empty(), "held until the time: {run:?}");
     assert!(run.cancelled.is_empty(), "{run:?}");

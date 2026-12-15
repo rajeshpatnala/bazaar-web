@@ -360,9 +360,10 @@ fn stale_repair_before_time_keeps_working_mis_orders() {
     assert_eq!(later, SquareOffRun::default(), "still held: {later:?}");
     let due = so.on_clock(on(1, 13, 30), &mut b);
     assert_eq!(queued(&due), [("FLIP", 2)], "queued at the time: {due:?}");
+    // The 13:30 call is due: it cancels every working MIS order, order 5 included.
+    assert_eq!(due.cancelled, vec![IntentId(5)], "{due:?}");
     assert!(
-        b.orders
-            .iter()
-            .any(|o| o.id == IntentId(5) && !o.square_off)
+        !b.orders.iter().any(|o| o.id == IntentId(5)),
+        "order 5 is gone from the book"
     );
 }
