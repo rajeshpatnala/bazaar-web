@@ -34,12 +34,12 @@ pub struct CandleArgs<'a> {
 /// The master rows, as the caller loaded them.
 pub type Master = [Row];
 
-/// Run the command: credentials, login, instrument check, plan, then the one fetch.
-/// The caller builds the client and the store; nothing here reads the environment.
+/// Run the command: credentials, login, instrument check, plan, then the one fetch. The
+/// caller builds the client and the store.
 ///
 /// # Errors
 /// [`CandleCmdError`] naming the first step that failed; nothing later ran.
-#[allow(clippy::too_many_arguments)] // the caller's pieces, each one a different thing
+#[allow(clippy::too_many_arguments)] // the caller's pieces
 pub async fn candle_fetch<S: CandleSource + CandleSink>(
     client: &KiteClient,
     config: &KiteSection,
@@ -58,7 +58,7 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
         Ok(Some(t)) if t.is_valid_at(clock.now_ist()) => t,
         _ => return Err(CandleCmdError::Login),
     };
-    // Instrument check and arguments: both before any request.
+    // Instrument check, before any request.
     let plan = plan_candle_run(master, args)?;
     let access_token = session.secret();
     let credentials = KiteCredentials {
@@ -94,7 +94,7 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
     run.map_err(CandleCmdError::Fetch)
 }
 
-/// The steps, in the order they run. A failure names the first one that failed.
+/// The steps, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CandleStep {
     Arguments,
@@ -149,8 +149,7 @@ pub struct CandlePlan {
     pub request: CandleRequest,
 }
 
-/// Check the arguments, then the symbol against `master`. Arguments come first, so a bad
-/// argument is named even with an empty master. Pure: nothing is sent.
+/// Check the arguments first, then the symbol against `master`. Pure: nothing is sent.
 ///
 /// # Errors
 /// `Args` for a malformed value, `Instrument` for a symbol the master does not list as NSE equity.
