@@ -41,3 +41,34 @@ async fn candle_cli_missing_keys_stop_at_credentials_before_any_request() {
     .await;
     assert_eq!(r.unwrap_err().step(), CandleStep::Credentials);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn candle_cli_key_files_but_no_login_stop_at_login_before_any_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let data: DataConfig = config::load(&dir).unwrap();
+    let kite = data.kite.expect("kite section");
+    let calendar = MarketCalendar::from_config(&config::load::<CalendarConfig>(&dir).unwrap());
+    let client = KiteClient::new(&kite).unwrap();
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let secrets = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(secrets.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["kite_api_key", "kite_api_secret"] {
+        let file = secrets.path().join(name);
+        std::fs::write(&file, "fake-value\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let r = candle_fetch(
+        &client,
+        &kite,
+        &calendar,
+        secrets.path(),
+        Arc::new(SystemClock),
+        &store,
+        &[],
+        &ARGS,
+    )
+    .await;
+    assert_eq!(r.unwrap_err().step(), CandleStep::Login);
+}
