@@ -286,6 +286,7 @@ mod tests {
     mod after_time;
     mod carry;
     mod replace;
+    mod same_tick;
 
     fn mis_long(book: &mut WorkingBook, qty: u32) {
         book.specs.insert("ABC".into(), spec());
