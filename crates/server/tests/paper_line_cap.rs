@@ -41,7 +41,7 @@ async fn ac51_nearly_full_alarm_and_buy_refused_at_cap() {
     driver.on_timer().await;
     assert!(!codes(&alarms).contains(&ALARM_SESSION_NEARLY_FULL.to_owned()));
     let mut desk = below.desk(&rt).await;
-    let ok = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    let ok = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "100").await;
     assert_eq!(ok, Ok(()));
 
     let full = Env::new().await;
@@ -58,26 +58,31 @@ async fn ac51_nearly_full_alarm_and_buy_refused_at_cap() {
         .await;
     assert!(codes(&alarms).contains(&ALARM_SESSION_NEARLY_FULL.to_owned()));
     let mut desk = full.desk(&rt).await;
-    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "100").await;
     assert_eq!(got, Err(ExecError::SessionLineCap));
     assert_eq!(rt.paper.working_count(), 0);
-    assert_eq!(full.rows().await, before, "a refused buy writes nothing");
+    // RG-Q3: the pipeline records the order as Rejected (an order row and its own audit rows);
+    // the ledger and the session events are untouched, no fill.
+    let after = full.rows().await;
+    assert_eq!(after.0, before.0, "a refused buy writes no ledger line");
+    assert_eq!(after.2, before.2, "no session event");
+    assert_eq!(after.3, before.3 + 1, "one order row, rejected");
 }
 
 /// Past the exit cap a partial sell is refused by name while the whole pool still exits.
 #[tokio::test]
 async fn cap_refuses_buy_allows_exit_server() {
     let env = Env::new().await;
-    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
     env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
-    let rt = env.start_ok("10,001 lines holding 10 ABC").await;
+    let rt = env.start_ok("10,001 lines holding 100 ABC").await;
     let mut desk = env.desk(&rt).await;
-    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 5, "100").await;
+    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 50, "100").await;
     assert_eq!(part, Err(ExecError::SessionLineCapPartialExit));
-    let full = desk.order(Side::Sell, "ABC", Product::Cnc, 10, "100").await;
+    let full = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
     assert_eq!(full, Ok(()));
     let (driver, _) = env.driver(&rt);
-    driver.on_tick(&env.next_tick("ABC", "99", 1_000_000)).await;
+    driver.on_tick(&env.next_tick("ABC", "101", 1_000_000)).await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
 }
 
@@ -145,9 +150,9 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
     let rt = env.start_ok("restart holding 250 ABC").await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 250);
     let mut desk = env.desk(&rt).await;
-    // Limit 1 against a price of 100: where the entry is accepted (fresh master) it stays working,
+    // Limit 90 against a price of 101: where the entry is accepted (fresh master) it stays working,
     // never fills on the exit tick, so both runs end with the same ledger.
-    let entry = desk.order(Side::Buy, "ABC", Product::Cnc, 5, "1").await;
+    let entry = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "90").await;
     let waiting = usize::from(!stale);
     if stale {
         assert_eq!(
@@ -165,17 +170,21 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
         .await;
     assert_eq!(over, Err(ExecError::InvalidInput("no position to sell")));
     let (rows, cash) = (env.rows().await.0.len(), env.cash().await);
-    assert_eq!(cash, d("100000") - d("25000") - d("10"), "setup");
+    assert_eq!(cash, d("250000") - d("25000") - d("10"), "setup");
     let exit = desk
         .order(Side::Sell, "ABC", Product::Cnc, 250, "100")
         .await;
     assert_eq!(exit, Ok(()));
     let (driver, _) = env.driver(&rt);
     driver
-        .on_tick(&env.next_tick("ABC", "100", 1_000_000))
+        .on_tick(&env.next_tick("ABC", "101", 1_000_000))
         .await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
-    assert_eq!(rt.paper.working_count(), waiting, "only the unfilled entry waits");
+    assert_eq!(
+        rt.paper.working_count(),
+        waiting,
+        "only the unfilled entry waits"
+    );
     let new = env.rows().await.0;
     assert_eq!(new.len(), rows + 2, "one charge and one sell");
     let amount = |r: &String| d(r.split('|').nth(3).unwrap());
@@ -225,7 +234,7 @@ async fn pipeline_buy_at_cap_is_rejected_and_writes_no_ledger_line() {
     let rt = env.start_ok("9,001 lines").await;
     let (before, cash) = (env.rows().await, env.cash().await);
     let mut desk = env.desk(&rt).await;
-    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "100").await;
     assert_eq!(got, Err(ExecError::SessionLineCap));
     let after = env.rows().await;
     assert_eq!(after.0, before.0, "no ledger line, no fill");
@@ -242,19 +251,19 @@ async fn pipeline_buy_at_cap_is_rejected_and_writes_no_ledger_line() {
 #[tokio::test]
 async fn real_store_partial_sell_boundary() {
     let env = Env::new().await;
-    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
     env.fill_to(1, lines(SESSION_EXIT_CAP) - 1).await;
     let rt = env.start_ok("9,999 lines").await;
     let mut desk = env.desk(&rt).await;
-    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 5, "100").await;
+    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 50, "100").await;
     assert_eq!(part, Ok(()), "a partial sell passes below the exit cap");
     drop(rt);
     let env = Env::new().await;
-    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
     env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
     let rt = env.start_ok("10,001 lines").await;
     let mut desk = env.desk(&rt).await;
-    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 5, "100").await;
+    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 50, "100").await;
     assert_eq!(part, Err(ExecError::SessionLineCapPartialExit));
     assert_eq!(rt.paper.working_count(), 0);
 }
@@ -270,7 +279,7 @@ async fn cap_counts_active_session_only_on_the_real_store() {
     env.fill_to(2, 3).await;
     let rt = env.start_ok("P#1 long, P#2 active and short").await;
     let mut desk = env.desk(&rt).await;
-    let ok = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    let ok = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "100").await;
     assert_eq!(ok, Ok(()));
     drop(rt);
     // Reverse: P#1 holds 5 lines, active P#2 holds the buy cap.
@@ -281,7 +290,7 @@ async fn cap_counts_active_session_only_on_the_real_store() {
     env.fill_to(2, lines(SESSION_BUY_CAP) + 1).await;
     let rt = env.start_ok("P#1 short, P#2 active and full").await;
     let mut desk = env.desk(&rt).await;
-    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "100").await;
     assert_eq!(got, Err(ExecError::SessionLineCap));
 }
 
@@ -362,24 +371,24 @@ async fn restored_without_spec_alarm_code_text_and_count() {
     assert!(find(&alarms).is_none(), "{:?}", alarms.snapshot());
 }
 
-/// AC-61 helper: the held `symbol` (10 cnc) restarts, an entry is refused as exit-only, and the
+/// AC-61 helper: the held `symbol` (100 cnc) restarts, an entry is refused as exit-only, and the
 /// approved full exit fills with every figure moving.
 async fn exit_only_exit_fills(env: &Env, symbol: &str) {
     let rt = env
         .start_ok("restart holding a symbol off the watchlists")
         .await;
-    assert_eq!(rt.paper.position(symbol, Product::Cnc), 10);
+    assert_eq!(rt.paper.position(symbol, Product::Cnc), 100);
     let mut desk: Desk = env.desk(&rt).await;
-    let entry = desk.order(Side::Buy, symbol, Product::Cnc, 1, "100").await;
+    let entry = desk.order(Side::Buy, symbol, Product::Cnc, 20, "100").await;
     assert_eq!(entry, Err(ExecError::InvalidInput("exit-only held symbol")));
     let (rows, cash) = (env.rows().await.0.len(), env.cash().await);
     let exit = desk
-        .order(Side::Sell, symbol, Product::Cnc, 10, "100")
+        .order(Side::Sell, symbol, Product::Cnc, 100, "100")
         .await;
     assert_eq!(exit, Ok(()));
     let (driver, _) = env.driver(&rt);
     driver
-        .on_tick(&env.next_tick(symbol, "100", 1_000_000))
+        .on_tick(&env.next_tick(symbol, "101", 1_000_000))
         .await;
     assert_eq!(rt.paper.position(symbol, Product::Cnc), 0);
     let new = env.rows().await.0;
@@ -394,16 +403,16 @@ async fn exit_only_exit_fills(env: &Env, symbol: &str) {
     // The same exit of a symbol that IS on the watchlist books the very same figures.
     let control = Env::new().await;
     control
-        .fill(1, MON, true, "ABC", "cnc", 10, "100", "1")
+        .fill(1, MON, true, "ABC", "cnc", 100, "100", "1")
         .await;
     let rt = control.start_ok("restart holding a watchlist symbol").await;
     let mut desk = control.desk(&rt).await;
     let at = control.rows().await.0.len();
-    let ok = desk.order(Side::Sell, "ABC", Product::Cnc, 10, "100").await;
+    let ok = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
     assert_eq!(ok, Ok(()));
     let (driver, _) = control.driver(&rt);
     driver
-        .on_tick(&control.next_tick("ABC", "100", 1_000_000))
+        .on_tick(&control.next_tick("ABC", "101", 1_000_000))
         .await;
     let rows = control.rows().await.0;
     assert_eq!(rows.len(), at + 2);
@@ -418,7 +427,7 @@ async fn exit_only_exit_fills(env: &Env, symbol: &str) {
 async fn held_off_watchlists() -> Env {
     let env = Env::new().await;
     env.import_master(&["ABC", "XYZ", "QQQ"]).await;
-    env.fill(1, MON, true, "QQQ", "cnc", 10, "100", "1").await;
+    env.fill(1, MON, true, "QQQ", "cnc", 100, "100", "1").await;
     env
 }
 
@@ -460,20 +469,20 @@ async fn exit_of_held_symbol_with_more_watchlist_symbols_than_max_specs_after_re
 #[tokio::test]
 async fn exit_near_replay_cap_never_strands_position_and_restores_flat() {
     let env = Env::new().await;
-    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
-    env.fill(1, MON, true, "XYZ", "mis", 10, "100", "1").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
+    env.fill(1, MON, true, "XYZ", "mis", 100, "100", "1").await;
     env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
     let rt = env.start_ok("10,001 lines, two pools open").await;
     let mut desk = env.desk(&rt).await;
-    let exit = desk.order(Side::Sell, "ABC", Product::Cnc, 10, "100").await;
+    let exit = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
     assert_eq!(exit, Ok(()));
     let (driver, _) = env.driver(&rt);
     driver.on_timer().await; // the MIS carry is overdue: the square-off is queued
     driver
-        .on_tick(&env.next_tick("ABC", "100", 1_000_000))
+        .on_tick(&env.next_tick("ABC", "101", 1_000_000))
         .await;
     driver
-        .on_tick(&env.next_tick("XYZ", "100", 1_000_000))
+        .on_tick(&env.next_tick("XYZ", "101", 1_000_000))
         .await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
     assert_eq!(rt.paper.position("XYZ", Product::Mis), 0);
@@ -490,31 +499,31 @@ async fn exit_near_replay_cap_never_strands_position_and_restores_flat() {
 #[tokio::test]
 async fn exit_near_replay_partial_sell_working_from_before_the_cap() {
     let env = Env::new().await;
-    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
-    env.fill(1, MON, true, "XYZ", "mis", 10, "100", "1").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
+    env.fill(1, MON, true, "XYZ", "mis", 100, "100", "1").await;
     env.fill_to(1, lines(SESSION_BUY_CAP) - 1).await;
     let rt = env.start_ok("8,999 lines, two pools open").await;
     let mut desk = env.desk(&rt).await;
-    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 4, "100").await;
+    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 40, "100").await;
     assert_eq!(part, Ok(()), "a partial sell passes below the cap");
     assert_eq!(rt.paper.working_count(), 1);
     env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await; // the session passes the exit cap
-    let again = desk.order(Side::Sell, "ABC", Product::Cnc, 3, "100").await;
+    let again = desk.order(Side::Sell, "ABC", Product::Cnc, 30, "100").await;
     assert_eq!(
         again,
         Err(ExecError::SessionLineCapPartialExit),
         "a sell that does not close the pool is refused"
     );
-    let rest = desk.order(Side::Sell, "ABC", Product::Cnc, 6, "100").await;
+    let rest = desk.order(Side::Sell, "ABC", Product::Cnc, 60, "100").await;
     assert_eq!(rest, Ok(()), "the rest closes the pool with the working 4");
     assert_eq!(rt.paper.working_count(), 2);
     let (driver, _) = env.driver(&rt);
     driver.on_timer().await; // the MIS carry is overdue: the square-off is queued
     driver
-        .on_tick(&env.next_tick("ABC", "100", 1_000_000))
+        .on_tick(&env.next_tick("ABC", "101", 1_000_000))
         .await;
     driver
-        .on_tick(&env.next_tick("XYZ", "100", 1_000_000))
+        .on_tick(&env.next_tick("XYZ", "101", 1_000_000))
         .await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
     assert_eq!(rt.paper.position("XYZ", Product::Mis), 0);
