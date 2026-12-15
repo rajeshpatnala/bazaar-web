@@ -166,7 +166,7 @@ async fn replace_series_failure_leaves_every_old_row_and_field_as_it_was() {
         ("empty re-fetch", |r| r.withhold_days(day(8, 3), day(8, 14)), 0),
         ("failed re-fetch", |r| {
             r.fault(1, Fault::Reply(ResponseTemplate::new(500)));
-        }),
+        }, 1),
         ("failed swap", |r| *r.store.fail_replace.lock().unwrap() = true, 2),
     ];
     for (name, setup, want) in cases {
