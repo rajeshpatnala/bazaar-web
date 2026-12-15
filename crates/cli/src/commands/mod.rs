@@ -24,7 +24,7 @@ pub use bhavcopy_fetch::bhavcopy_fetch;
 pub use bhavcopy_kept::{FetchError, FetchReport};
 pub use candle_fetch::{
     CandleArgs, CandleCmdError, CandleDeps, CandleMode, CandlePlan, CandleRunner, CandleSetupError,
-    CandleStep, Master, candle_exit_code, candle_fetch, candle_master, fetch_candles_cmd,
+    CandleStep, candle_exit_code, candle_fetch, candle_master, fetch_candles_cmd,
     format_candle_report, plan_candle_run, refuse_unverified_auction, run_candle_plan,
 };
 pub(crate) use check_connections::instruments_state;

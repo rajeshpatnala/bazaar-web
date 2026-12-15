@@ -9,7 +9,9 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Interval;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{CalendarConfig, KiteSection, Phase};
-use bazaar_core::ports::{CandleSink, CandleSource, TokenStore};
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::{CandleSink, CandleSource, InstrumentRepo, TokenStore};
+use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_data::kite::{
     CandleFetchError, CandleReport, CandleRequest, KiteClient, KiteCredentials, fetch_candles,
     replace_series,
@@ -31,9 +33,6 @@ pub struct CandleArgs<'a> {
     pub replace_series: bool,
 }
 
-/// The master rows, as the caller loaded them.
-pub type Master = [Row];
-
 /// What the caller builds: client, settings, calendar file, clock and store.
 pub struct CandleDeps<'a, S> {
     pub client: &'a KiteClient,
@@ -53,10 +52,11 @@ impl<S> std::fmt::Debug for CandleDeps<'_, S> {
 ///
 /// # Errors
 /// [`CandleCmdError`] naming the first step that failed; nothing later ran.
+#[allow(clippy::items_after_statements)] // the runner sits below the steps, so their order reads top-down
 pub async fn candle_fetch<S: CandleSource + CandleSink>(
     deps: &CandleDeps<'_, S>,
     secrets_dir: &Path,
-    master: &Master,
+    master: &[Instrument],
     args: &CandleArgs<'_>,
 ) -> Result<CandleReport, CandleCmdError> {
     let (client, config, store, clock) = (deps.client, deps.config, deps.store, &deps.clock);
@@ -80,33 +80,51 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
         api_key: keys.api_key(),
         access_token,
     };
-    let run = match plan.mode {
-        CandleMode::Append => {
-            fetch_candles(
-                client,
-                config,
-                credentials,
-                &calendar,
-                &**clock,
-                store,
-                &plan.request,
-            )
-            .await
-        }
-        CandleMode::ReplaceSeries => {
-            replace_series(
-                client,
-                config,
-                credentials,
-                &calendar,
-                &**clock,
-                store,
-                &plan.request,
-            )
-            .await
-        }
+    let runner = KiteRunner {
+        client,
+        config,
+        credentials,
+        calendar: &calendar,
+        clock: &**clock,
+        store,
     };
-    run.map_err(CandleCmdError::Fetch)
+    return run_candle_plan(&runner, &plan).await;
+
+    /// The real calls; declared here so the step order above stays checkable in this body.
+    struct KiteRunner<'a, S> {
+        client: &'a KiteClient,
+        config: &'a KiteSection,
+        credentials: KiteCredentials<'a>,
+        calendar: &'a MarketCalendar,
+        clock: &'a dyn Clock,
+        store: &'a S,
+    }
+    impl<S: CandleSource + CandleSink> CandleRunner for KiteRunner<'_, S> {
+        async fn fetch(&self, request: &CandleRequest) -> Result<CandleReport, CandleFetchError> {
+            fetch_candles(
+                self.client,
+                self.config,
+                self.credentials,
+                self.calendar,
+                self.clock,
+                self.store,
+                request,
+            )
+            .await
+        }
+        async fn replace(&self, request: &CandleRequest) -> Result<CandleReport, CandleFetchError> {
+            replace_series(
+                self.client,
+                self.config,
+                self.credentials,
+                self.calendar,
+                self.clock,
+                self.store,
+                request,
+            )
+            .await
+        }
+    }
 }
 
 /// The two calls a checked plan can make, so tests fake them and no request is sent.
@@ -198,8 +216,6 @@ impl CandleCmdError {
     }
 }
 
-use bazaar_core::instrument::{Exchange, Instrument as Row};
-use bazaar_core::segment::{InstrumentKind, Segment};
 
 /// Append the missing bars, or swap the one whole series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,7 +236,7 @@ pub struct CandlePlan {
 /// # Errors
 /// `Args` for a malformed value, `Instrument` for a symbol the master does not list as NSE equity.
 pub fn plan_candle_run(
-    master: &Master,
+    master: &[Instrument],
     args: &CandleArgs<'_>,
 ) -> Result<CandlePlan, CandleCmdError> {
     let bad = CandleCmdError::Args;
@@ -317,7 +333,7 @@ fn interval_of(name: &str) -> Option<Interval> {
 }
 
 /// 0 only when every closed bar of the range is stored and nothing is missing. A gap is 7;
-/// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6).
+/// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6, calendar 9); a setup failure before any request is 1.
 #[must_use]
 pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
     match result {
@@ -345,19 +361,19 @@ pub struct CandleSetupError(pub &'static str);
 ///
 /// # Errors
 /// `CandleSetupError` when the master cannot be read.
-pub async fn candle_master<R: bazaar_core::ports::InstrumentRepo>(
+pub async fn candle_master<R: InstrumentRepo>(
     repo: &R,
     symbol: &str,
-) -> Result<Vec<Row>, CandleSetupError> {
+) -> Result<Vec<Instrument>, CandleSetupError> {
     let err = |_| CandleSetupError("instrument master unreadable");
     let Some(eq) = repo.get(&Exchange::Nse, symbol).await.map_err(err)? else {
         return Ok(Vec::new());
     };
     let mut rows = vec![eq.clone()];
     if repo.is_cash_fno(&eq.tradingsymbol).await.map_err(err)? {
-        rows.push(Row {
+        rows.push(Instrument {
             exchange: Exchange::Nfo,
-            instrument_type: bazaar_core::instrument::InstrumentType::Future,
+            instrument_type: InstrumentType::Future,
             ..eq
         });
     }
@@ -373,7 +389,7 @@ pub async fn fetch_candles_cmd(
     args: &CandleArgs<'_>,
 ) -> (u8, String) {
     let setup = |e: CandleSetupError| (1, format!("not run: {e}"));
-    let Ok(store) = bazaar_store::SqliteStore::open(&data_dir.join(super::DB_FILE)).await else {
+    let Ok(store) = crate::compose::open_store(&data_dir.join(super::DB_FILE)).await else {
         return setup(CandleSetupError("store unavailable"));
     };
     let Ok(data) = bazaar_core::config::load::<bazaar_core::config::DataConfig>(config_dir) else {
@@ -411,4 +427,35 @@ pub async fn fetch_candles_cmd(
         Err(e) => format!("not run: {e}"),
     };
     (code, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
+        let (cfg, data, secrets) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let args = CandleArgs {
+            symbol: "INFY",
+            interval: "day",
+            from: "2026-07-01",
+            to: "2026-07-31",
+            replace_series: true,
+        };
+        // No data.toml in the config dir: setup refuses (1), not a step code, never 0.
+        let (code, text) = fetch_candles_cmd(cfg.path(), data.path(), secrets.path(), &args).await;
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("data.toml unreadable"), "{text}");
+        // A data dir that is a file: the store cannot open.
+        let file = data.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        let (code, text) = fetch_candles_cmd(cfg.path(), &file, secrets.path(), &args).await;
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("store unavailable"), "{text}");
+    }
 }
