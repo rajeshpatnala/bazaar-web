@@ -264,4 +264,4 @@ when an agent runs it, and agents can't edit this file directly. You can always 
 | promote to the release branch / merge the release PR | no (Claude Code asks you) |
 | new dependency or new data store | no |
 | exceeding the budget (task, day, or an agent's max_tokens_per_run) | no |
-| real data stores, credentials, production, deleting data | no (cannot be disabled) |
+| real data stores, credentials, production, deleting data | always (cannot be disabled) |
