@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
 use bazaar_core::ports::{RepoError, UpsertSummary};
-use std::future::Future;
 
 fn row(id: u64, symbol: &str, ty: InstrumentType, exchange: Exchange) -> Instrument {
     Instrument {
@@ -117,21 +116,17 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
     }
 }
 
+type Dead<T> = std::future::Ready<Result<T, RepoError>>;
+fn dead<T>() -> Dead<T> {
+    std::future::ready(Err(RepoError::Unavailable))
+}
 struct DeadRepo;
 impl InstrumentRepo for DeadRepo {
-    fn upsert_instruments(
-        &self,
-        _: &[Instrument],
-        _: NaiveDate,
-    ) -> impl Future<Output = Result<UpsertSummary, RepoError>> + Send {
-        std::future::ready(Err(RepoError::Unavailable))
+    fn upsert_instruments(&self, _: &[Instrument], _: NaiveDate) -> Dead<UpsertSummary> {
+        dead()
     }
-    fn get(
-        &self,
-        _: &Exchange,
-        _: &str,
-    ) -> impl Future<Output = Result<Option<Instrument>, RepoError>> + Send {
-        std::future::ready(Err(RepoError::Unavailable))
+    fn get(&self, _: &Exchange, _: &str) -> Dead<Option<Instrument>> {
+        dead()
     }
     fn next_expiry(
         &self,
@@ -139,17 +134,17 @@ impl InstrumentRepo for DeadRepo {
         _: &str,
         _: &InstrumentType,
         _: NaiveDate,
-    ) -> impl Future<Output = Result<Option<NaiveDate>, RepoError>> + Send {
-        std::future::ready(Err(RepoError::Unavailable))
+    ) -> Dead<Option<NaiveDate>> {
+        dead()
     }
-    fn is_cash_fno(&self, _: &str) -> impl Future<Output = Result<bool, RepoError>> + Send {
-        std::future::ready(Err(RepoError::Unavailable))
+    fn is_cash_fno(&self, _: &str) -> Dead<bool> {
+        dead()
     }
-    fn last_fetched_on(&self) -> impl Future<Output = Result<Option<NaiveDate>, RepoError>> + Send {
-        std::future::ready(Err(RepoError::Unavailable))
+    fn last_fetched_on(&self) -> Dead<Option<NaiveDate>> {
+        dead()
     }
-    fn ping(&self) -> impl Future<Output = Result<(), RepoError>> + Send {
-        std::future::ready(Err(RepoError::Unavailable))
+    fn ping(&self) -> Dead<()> {
+        dead()
     }
 }
 
