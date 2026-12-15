@@ -374,6 +374,7 @@ async fn working_buy_past_cap_waits_for_a_tick_covering_its_remainder() {
     let o = tick_at(&r, "100", u64::from(remainder) * 10, 3).await;
     assert_eq!(o.fills.len(), 1, "{o:?}");
     assert_eq!(o.fills[0].qty, remainder);
+    let fill_price = o.fills[0].price;
     assert_eq!(r.ex.position("ABC", Product::Cnc), 100);
     assert_eq!(r.ex.working_count(), 0);
     assert_eq!(cnt(&r), lines + 2, "one charge line and one buy line");
@@ -389,44 +390,87 @@ async fn working_buy_past_cap_waits_for_a_tick_covering_its_remainder() {
         assert_eq!(tail[0].ref_id, tail[1].ref_id);
     }
     let after = money(&r).await;
-    assert_eq!(
-        after.1,
-        before.1 + super::d("1"),
-        "charges_paid moved by the one charge"
-    );
-    assert!(
-        after.0 < before.0 - super::d("1"),
-        "cash fell by cost and charge"
-    );
+    // Exact money (known-pitfalls 5): cash fell by remainder x fill price plus the charge of 1;
+    // charges_paid and the line count moved by exactly that one fill.
+    let cost = Decimal::from(remainder) * fill_price;
+    assert_eq!(after.0, before.0 - cost - super::d("1"), "cash");
+    assert_eq!(after.1, before.1 + super::d("1"), "charges_paid");
+    assert_eq!(after.2, before.2 + 2, "entries");
+    {
+        let g = lock(&r.ledger.epochs);
+        let tail = &g.last().unwrap()[lines..];
+        assert_eq!(tail[1].amount, -cost, "share cost booked for the remainder");
+    }
     let o = tick_at(&r, "100", 1_000_000, 4).await;
     assert!(o.fills.is_empty(), "never filled twice: {o:?}");
 }
 
 /// RG-Q1: a working sell past the exit cap takes its whole remainder on the next tick whatever
-/// the volume, so no exit is stranded.
+/// the volume, so no exit is stranded. Money moves by exactly that fill, and equals the same sell
+/// of a control session that never reached the cap (known-pitfalls 5).
 #[tokio::test]
 async fn working_sell_past_cap_fills_whole_remainder() {
-    let r = restored_rig(&[("ABC", Product::Cnc, 100, 1)]).await;
-    tick_at(&r, "100", 1000, 0).await;
-    r.ex.accept(&exit(1, 100, Product::Cnc)).await.unwrap();
-    let first = tick_at(&r, "100", 400, 1).await;
-    assert_eq!(first.fills.len(), 1, "{first:?}");
-    let remainder = 100 - first.fills[0].qty;
-    assert!(remainder > 0);
-    pad_to(&r, SESSION_EXIT_CAP + 1);
-    let lines = cnt(&r);
-    let o = tick_at(&r, "100", 10, 2).await; // participation cap of one share
-    assert_eq!(o.fills.len(), 1, "{o:?}");
-    assert_eq!(o.fills[0].qty, remainder);
-    assert_eq!(r.ex.position("ABC", Product::Cnc), 0);
-    assert_eq!(cnt(&r), lines + 2);
-    let g = lock(&r.ledger.epochs);
-    let tail = &g.last().unwrap()[lines..];
+    // (remainder, cash delta, charges delta, entries delta, tail lines of the last fill)
+    async fn run(
+        past_cap: bool,
+    ) -> (
+        u32,
+        Decimal,
+        Decimal,
+        usize,
+        Vec<(String, Decimal)>,
+        Decimal,
+    ) {
+        let r = restored_rig(&[("ABC", Product::Cnc, 100, 1)]).await;
+        tick_at(&r, "100", 1000, 0).await;
+        r.ex.accept(&exit(1, 100, Product::Cnc)).await.unwrap();
+        let first = tick_at(&r, "100", 400, 1).await;
+        assert_eq!(first.fills.len(), 1, "{first:?}");
+        let remainder = 100 - first.fills[0].qty;
+        assert!(remainder > 0);
+        if past_cap {
+            pad_to(&r, SESSION_EXIT_CAP + 1);
+        }
+        let (lines, before) = (cnt(&r), money(&r).await);
+        let o = tick_at(&r, "100", 10, 2).await; // participation cap of one share
+        assert_eq!(o.fills.len(), 1, "{o:?}");
+        assert_eq!(o.fills[0].qty, remainder);
+        assert_eq!(r.ex.position("ABC", Product::Cnc), 0);
+        assert_eq!(cnt(&r), lines + 2);
+        let after = money(&r).await;
+        let g = lock(&r.ledger.epochs);
+        let tail: Vec<_> = g.last().unwrap()[lines..]
+            .iter()
+            .map(|e| (e.kind.clone(), e.amount))
+            .collect();
+        assert_eq!(tail[0].0, "charge");
+        assert_eq!(tail[1].0, "sell");
+        assert_eq!(
+            g.last().unwrap()[lines + 1].fill.as_ref().map(|f| f.qty),
+            Some(remainder)
+        );
+        (
+            remainder,
+            after.0 - before.0,
+            after.1 - before.1,
+            after.2 - before.2,
+            tail,
+            o.fills[0].price,
+        )
+    }
+    let past = run(true).await;
+    let control = run(false).await;
     assert_eq!(
-        (tail[0].kind.as_str(), tail[1].kind.as_str()),
-        ("charge", "sell")
+        past, control,
+        "past the cap the sell books as it does below it"
     );
-    assert_eq!(tail[1].fill.as_ref().map(|f| f.qty), Some(remainder));
+    let (remainder, cash, charges, entries, tail, price) = past;
+    let proceeds = Decimal::from(remainder) * price;
+    assert_eq!(tail[1].1, proceeds, "proceeds of the remainder");
+    assert_eq!(tail[0].1, -super::d("1"), "charge of the fill");
+    assert_eq!(cash, proceeds - super::d("1"), "cash");
+    assert_eq!(charges, super::d("1"), "charges_paid");
+    assert_eq!(entries, 2, "entries");
 }
 
 /// A ledger whose active-session read (the line count) can be made to fail on its own.
@@ -434,16 +478,27 @@ async fn working_sell_past_cap_fills_whole_remainder() {
 struct CountFails {
     inner: Ledger,
     fail: Arc<AtomicBool>,
+    /// Fill-tick mode: a read is refused when the previous call was also a read (no write between),
+    /// so the one read a fill needs works and any extra line-count read on the fill path fails.
+    one_read_per_write: Arc<AtomicBool>,
+    last_was_read: Arc<AtomicBool>,
 }
 impl PaperLedgerRepo for CountFails {
     async fn append(&self, e: LedgerEntry) -> Result<(), RepoError> {
+        self.last_was_read.store(false, Ordering::SeqCst);
         self.inner.append(e).await
     }
     async fn append_many(&self, es: Vec<LedgerEntry>) -> Result<(), RepoError> {
+        self.last_was_read.store(false, Ordering::SeqCst);
         self.inner.append_many(es).await
     }
     async fn current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
         if self.fail.load(Ordering::SeqCst) {
+            return Err(RepoError::Unavailable);
+        }
+        if self.one_read_per_write.load(Ordering::SeqCst)
+            && self.last_was_read.swap(true, Ordering::SeqCst)
+        {
             return Err(RepoError::Unavailable);
         }
         self.inner.current_epoch().await
@@ -472,9 +527,12 @@ async fn cap_unreadable_count() {
     use crate::fill::tests::{at, cal, cfg, tick};
     let ledger = Ledger::default();
     let fail = Arc::new(AtomicBool::new(false));
+    let fill_mode = Arc::new(AtomicBool::new(false));
     let wrapped = CountFails {
         inner: ledger.clone(),
         fail: fail.clone(),
+        one_read_per_write: fill_mode.clone(),
+        last_was_read: Arc::default(),
     };
     let clock = Arc::new(bazaar_core::testutil::FakeClock::at(at(10, 0, 0)));
     let acct = Arc::new(crate::account::PaperAccount::new(
@@ -539,10 +597,125 @@ async fn cap_unreadable_count() {
     clock.set(at(13, 31, 0));
     let run = ex.on_clock().await.square_off;
     assert!(run.failed.is_empty() && run.queued.len() == 1, "{run:?}");
+    // GAP (RG line 6): the count stays unreadable THROUGH the fill tick (the fill's own single
+    // read still works): every exit fills, none waits for the count.
     fail.store(false, Ordering::SeqCst);
-    ex.on_tick(&on(2, 1_000_000, 13, 31)).await;
+    fill_mode.store(true, Ordering::SeqCst);
+    let out = ex.on_tick(&on(2, 1_000_000, 13, 31)).await;
+    assert!(out.rejected.is_empty(), "{out:?}");
+    assert_eq!(
+        out.fills.len(),
+        3,
+        "partial exit, the rest and the square-off: {out:?}"
+    );
     assert_eq!(ex.position("ABC", Product::Cnc), 0);
     assert_eq!(ex.position("ABC", Product::Mis), 0);
+    // Still unreadable after the tick: the buy is still refused by the same variant.
+    fill_mode.store(false, Ordering::SeqCst);
+    fail.store(true, Ordering::SeqCst);
+    assert_eq!(
+        ex.accept(&buy(6)).await,
+        Err(ExecError::SessionLineCountUnavailable)
+    );
+}
+
+/// GAP (RG line 8): `MAX_WORKING_ORDERS` working orders AND past the exit cap together: the
+/// square-off queues for the full net qty and a tick fills it to flat.
+#[tokio::test]
+async fn square_off_at_working_limit_and_past_exit_cap_fills_full_qty() {
+    let r = restored_rig(&[("XYZ", Product::Mis, 5, 1)]).await;
+    tick_at(&r, "100", 1000, 0).await;
+    let mut xyz = crate::fill::tests::tick("100", 1000, 0);
+    xyz.symbol = "XYZ".into();
+    r.ex.on_tick(&xyz).await;
+    for id in 1..=u128::try_from(MAX_WORKING_ORDERS).unwrap() {
+        let kind = OrderKind::Limit(super::d("1"));
+        r.ex.accept(&intent(id, Side::Buy, 5, kind, Product::Cnc))
+            .await
+            .unwrap();
+    }
+    assert_eq!(r.ex.working_count(), MAX_WORKING_ORDERS);
+    pad_to(&r, SESSION_EXIT_CAP + 1);
+    let run = r.ex.on_clock().await.square_off;
+    assert!(run.failed.is_empty(), "{run:?}");
+    assert_eq!(run.queued.len(), 1, "{run:?}");
+    assert_eq!((run.queued[0].1.as_str(), run.queued[0].2), ("XYZ", 5));
+    tick_at(&r, "100", 100_000, 1).await;
+    xyz.at = crate::fill::tests::at(10, 0, 1);
+    let out = r.ex.on_tick(&xyz).await;
+    assert_eq!(out.fills.len(), 1, "{out:?}");
+    assert_eq!(out.fills[0].qty, 5, "full net qty");
+    assert_eq!(r.ex.position("XYZ", Product::Mis), 0);
+}
+
+/// Pads session `idx` (0-based) to `lines` lines, whichever session is active.
+fn pad_epoch(r: &Rig, idx: usize, lines: usize) {
+    let mut g = lock(&r.ledger.epochs);
+    let epoch = u32::try_from(idx + 1).unwrap();
+    let e = &mut g[idx];
+    assert!(e.len() <= lines);
+    let mut i = 800_000u128 + u128::from(epoch) * 100_000;
+    while e.len() < lines {
+        i += 1;
+        let pair = lines - e.len() >= 2;
+        let charge = LedgerEntry {
+            ref_id: Some(i),
+            ..line(epoch, "charge", "-0.01")
+        };
+        if pair {
+            let fill = LedgerFill {
+                symbol: "PAD".into(),
+                qty: 1,
+                product: "cnc".into(),
+            };
+            let trade = LedgerEntry {
+                kind: "buy".into(),
+                fill: Some(fill),
+                ..charge.clone()
+            };
+            e.extend([charge, trade]);
+        } else {
+            e.push(charge);
+        }
+    }
+}
+
+/// Forged as in `store/tests/active_session.rs`: an `opened` event for the LOWER session comes
+/// last, so session 1 is active although session 2 has the higher epoch (never `MAX(epoch)`).
+async fn two_sessions_lower_active() -> Rig {
+    let chain: bazaar_core::ports::ChainFn = |p, _, _| *p;
+    let draft = bazaar_core::ports::AuditDraft {
+        ts_ist_rfc3339: crate::fill::tests::at(10, 0, 0).to_rfc3339(),
+        actor: "t".into(),
+        kind: "paper_reset".into(),
+        payload: "{}".into(),
+    };
+    let r = restored_rig(&[]).await;
+    tick_at(&r, "100", 1000, 0).await;
+    let tail = lock(&r.ledger.epochs).iter().flatten().count() as u64;
+    let n = r
+        .ledger
+        .new_epoch(line(2, "opening", "100000"), tail, draft, chain)
+        .await;
+    assert_eq!(n, Ok(2));
+    r.ledger.forge_event(1);
+    r
+}
+
+#[tokio::test]
+async fn cap_counts_lower_active_session_not_max_epoch() {
+    // Active P#1 past the buy cap, higher non-active P#2 holding 3: refused by the cap rule.
+    let r = two_sessions_lower_active().await;
+    pad_epoch(&r, 0, SESSION_BUY_CAP + 1);
+    pad_epoch(&r, 1, 3);
+    assert_eq!(r.ex.accept(&buy(1)).await, Err(ExecError::SessionLineCap));
+    assert_eq!(r.ex.working_count(), 0);
+    // Active P#1 holding 3, non-active P#2 past the exit cap: a buy is accepted.
+    let r = two_sessions_lower_active().await;
+    pad_epoch(&r, 0, 3);
+    pad_epoch(&r, 1, SESSION_EXIT_CAP + 1);
+    r.ex.accept(&buy(2)).await.unwrap();
+    assert_eq!(r.ex.working_count(), 1);
 }
 
 /// RG-Q3: through the executor directly a refused buy writes no audit row and moves no money.
