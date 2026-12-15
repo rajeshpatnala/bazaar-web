@@ -178,8 +178,8 @@ fn figures(snap: &InstrumentSnapshot, symbol: &str) -> Option<(u32, Decimal, Spe
         .map(|s| (s.lot_size, s.tick_size, s.freshness))
 }
 
-fn want(lot: u32, tick: &str, f: SpecFreshness) -> Option<(u32, Decimal, SpecFreshness)> {
-    Some((lot, tick.parse().unwrap(), f))
+fn want(lot: u32, tick: &str, f: SpecFreshness) -> (u32, Decimal, SpecFreshness) {
+    (lot, tick.parse().unwrap(), f)
 }
 
 /// No spec today and none on the next date.
@@ -250,7 +250,7 @@ async fn watchlist_symbol_dropped_from_master_gets_no_spec() {
 
     let (snap, w) = env.load(19, read(&[])).await;
 
-    assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Fresh));
+    assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)));
     for s in ["NOROW", "LEFTOVER", "NEVER", "NOTEQ"] {
         assert_no_spec(&snap, s);
     }
@@ -269,7 +269,7 @@ async fn ac505_dropped_is_judged_against_the_latest_import_not_the_clock() {
     let env = dropped_env(&["LISTED", "NOROW", "LEFTOVER"]).await;
     let (snap, w) = env.load(27, read(&[])).await;
     assert!(w.contains(&SpecWarning::MasterStale), "setup: {w:?}");
-    assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Stale));
+    assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Stale)));
     assert_no_spec(&snap, "LEFTOVER");
     assert_no_spec(&snap, "NOROW");
     assert_eq!(dropped(&w), ["LEFTOVER", "NOROW"], "{w:?}");
@@ -278,7 +278,7 @@ async fn ac505_dropped_is_judged_against_the_latest_import_not_the_clock() {
     let early = FakeClock::at(Kolkata.with_ymd_and_hms(2026, 11, 19, 0, 30, 0).unwrap());
     let (snap, w) =
         InstrumentSnapshot::load_held(&env.store, env.dir.path(), &early, read(&[])).await;
-    assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Fresh));
+    assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)));
     assert_no_spec(&snap, "LEFTOVER");
     assert_eq!(dropped(&w), ["LEFTOVER", "NOROW"], "{w:?}");
 }
@@ -299,7 +299,7 @@ async fn ac505_unreadable_row_date_gives_no_spec() {
         assert_eq!(n, 1, "setup: {bad}");
         let (snap, w) = env.load(19, read(&[])).await;
         assert_no_spec(&snap, "DAMAGED");
-        assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Fresh), "{bad}");
+        assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)), "{bad}");
         let failed = SpecWarning::StoreReadFailed(vec!["DAMAGED".to_owned()]);
         assert!(w.contains(&failed), "{bad}: {w:?}");
         assert!(not_in_master(&w).is_empty(), "{bad}: {w:?}");
@@ -324,11 +324,11 @@ async fn ac505_row_newer_than_the_latest_import_is_dropped() {
 
     let (snap, w) = env.load(19, read(&[])).await;
     assert_no_spec(&snap, "AHEAD");
-    assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Fresh));
+    assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)));
     assert_eq!(dropped(&w), ["AHEAD"], "{w:?}");
 
     let (snap, w) = env.load(19, read(&["AHEAD"])).await;
-    assert_eq!(figures(&snap, "AHEAD"), want(2, "0.10", ExitOnly));
+    assert_eq!(figures(&snap, "AHEAD"), Some(want(2, "0.10", ExitOnly)));
     assert!(not_in_master(&w).is_empty(), "{w:?}");
 }
 
@@ -347,7 +347,7 @@ async fn ac505_every_spec_loader_drops_the_dropped_symbol() {
     for (loader, snap) in [("load", plain), ("load_typed", typed), ("load_held", held)] {
         assert_eq!(snap.spec("LEFTOVER"), None, "{loader}");
         assert_eq!(snap.spec("NOROW"), None, "{loader}");
-        assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Fresh), "{loader}");
+        assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)), "{loader}");
     }
 }
 
@@ -363,11 +363,11 @@ async fn dropped_and_held_symbol_stays_exit_only() {
         ("LEFTOVER", leftover, "NOROW"),
     ] {
         let (snap, w) = env.load(19, read(&[held])).await;
-        assert_eq!(figures(&snap, held), kept, "{held}");
+        assert_eq!(figures(&snap, held), Some(kept), "{held}");
         let next = snap.spec_on(held, day(20)).map(|s| s.freshness);
         assert_eq!(next, Some(ExitOnly), "{held}");
         assert_no_spec(&snap, other);
-        assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", Fresh));
+        assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", Fresh)));
         let mut named = [other, "NEVER"];
         named.sort_unstable();
         assert_eq!(dropped(&w), named, "held {held}: {w:?}");
@@ -377,8 +377,8 @@ async fn dropped_and_held_symbol_stays_exit_only() {
     // Held with no snapshot at all: HeldNoSpec only. With every dropped symbol held, no
     // NotInMaster warning is left.
     let (snap, w) = env.load(19, read(&["NOROW", "LEFTOVER", "NEVER"])).await;
-    assert_eq!(figures(&snap, "NOROW"), norow);
-    assert_eq!(figures(&snap, "LEFTOVER"), leftover);
+    assert_eq!(figures(&snap, "NOROW"), Some(norow));
+    assert_eq!(figures(&snap, "LEFTOVER"), Some(leftover));
     assert_no_spec(&snap, "NEVER");
     assert_eq!(held_no_spec(&w), ["NEVER"], "{w:?}");
     assert!(not_in_master(&w).is_empty(), "{w:?}");
@@ -390,9 +390,9 @@ async fn dropped_and_held_symbol_stays_exit_only() {
 async fn ac505_unreadable_positions_keep_dropped_symbols_exit_only() {
     let env = dropped_env(&["LISTED", "NOROW", "LEFTOVER"]).await;
     let (snap, w) = env.load(19, HeldSymbols::Unreadable).await;
-    assert_eq!(figures(&snap, "LISTED"), want(1, "0.05", ExitOnly));
-    assert_eq!(figures(&snap, "NOROW"), want(2, "0.10", ExitOnly));
-    assert_eq!(figures(&snap, "LEFTOVER"), want(3, "0.15", ExitOnly));
+    assert_eq!(figures(&snap, "LISTED"), Some(want(1, "0.05", ExitOnly)));
+    assert_eq!(figures(&snap, "NOROW"), Some(want(2, "0.10", ExitOnly)));
+    assert_eq!(figures(&snap, "LEFTOVER"), Some(want(3, "0.15", ExitOnly)));
     assert_eq!(snap.len(), 3);
     assert!(w.contains(&SpecWarning::HeldPositionsUnreadable), "{w:?}");
     assert!(not_in_master(&w).is_empty(), "{w:?}");
@@ -424,7 +424,7 @@ async fn dropped_symbol_back_in_master_loads_fresh() {
             .await
             .unwrap();
         let (snap, w) = env.load(19, read(&[])).await;
-        assert_eq!(figures(&snap, "BACK"), want(7, "0.20", Fresh));
+        assert_eq!(figures(&snap, "BACK"), Some(want(7, "0.20", Fresh)));
         assert!(not_in_master(&w).is_empty(), "leftover {leftover}: {w:?}");
     }
 }
@@ -497,7 +497,7 @@ impl InstrumentRepo for Flaky<'_> {
             return self.inner.last_fetched_on().await;
         }
         self.gave_later.store(true, SeqCst);
-        self.later.clone()
+        self.later
     }
     async fn ping(&self) -> Result<(), RepoError> {
         self.inner.ping().await
@@ -526,7 +526,7 @@ async fn ac505_later_imports_log_read_failure_never_loads_a_dropped_symbol() {
         for good_reads in [0, 1] {
             let repo = Flaky {
                 good_reads,
-                later: later.clone(),
+                later,
                 ..Flaky::new(&env.store)
             };
             let (snap, w) = InstrumentSnapshot::load_held(
