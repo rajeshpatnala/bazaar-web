@@ -264,6 +264,7 @@ fn exec_w(e: &Env, bars: &[Candle], mode: Mode, future_regime: bool, warmup: usi
         capital: d("100000"),
         slippage_multiplier: d("1"),
         warmup,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let regimes = Regimes {
         // The trend at bar i reads closes up to i only (history bars included), so the engine's

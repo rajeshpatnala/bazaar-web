@@ -335,6 +335,75 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
     })
 }
 
+/// Re-fetch the whole range of `request` and swap it into `store` in one step: the one way out of
+/// a [`CandleFetchError::BasisMismatch`] (AC-516). Nothing is written until every chunk is in and
+/// every closed bar of the range is present, so a failed, short or empty re-fetch leaves every
+/// old row as it was. Only this symbol, interval and adjusted flag inside the range change.
+/// Nothing but this function calls `replace_candles`; the owner starts it by name.
+///
+/// # Errors
+/// [`CandleFetchError`]: `Chunk` with `BadResponse` for an empty or short re-fetch or a bad bar,
+/// `Kite` for a failed call, `Store` for a failed swap.
+pub async fn replace_series<S: CandleSource + CandleSink>(
+    client: &KiteClient,
+    config: &KiteSection,
+    credentials: KiteCredentials<'_>,
+    calendar: &MarketCalendar,
+    clock: &dyn Clock,
+    store: &S,
+    request: &CandleRequest,
+) -> Result<CandleReport, CandleFetchError> {
+    let run = start(client, config, credentials, calendar, clock, request)?;
+    let last_day = request.to.min(run.now.date_naive());
+    let whole = |cause| CandleFetchError::Chunk {
+        from: request.from,
+        to: request.to,
+        cause,
+    };
+    let span = Run::span(config, request.interval);
+    let (mut bars, mut skipped_forming, mut skipped_auction) = (Vec::new(), 0, 0);
+    let mut next = Some(request.from);
+    while let Some(from) = next.filter(|day| *day <= last_day) {
+        let to = Run::chunk_end(from, span, last_day);
+        let chunk = run.chunk(from, to, false).await?;
+        skipped_forming += chunk.forming;
+        skipped_auction += chunk.auction;
+        bars.extend(chunk.bars);
+        next = to.succ_opt();
+    }
+    if bars.is_empty() {
+        return Err(whole(bad("the re-fetch returned no closed bars")));
+    }
+    let have: BTreeSet<_> = bars.iter().map(Candle::close_time).collect();
+    let gaps = gaps(&run, &have);
+    if !gaps.is_empty() {
+        return Err(whole(bad(
+            "the re-fetch is missing closed bars of the range",
+        )));
+    }
+    let end = request
+        .to
+        .succ_opt()
+        .ok_or(CalendarError::OutOfRange(request.to))?;
+    let range = CandleRange::new(
+        &request.symbol,
+        request.interval,
+        midnight(request.from)?,
+        midnight(end)? - TimeDelta::seconds(1),
+        run.adjusted,
+    );
+    let stored = store
+        .replace_candles(&range, &bars)
+        .await
+        .map_err(|e| whole(e.into()))?;
+    Ok(CandleReport {
+        stored,
+        skipped_forming,
+        skipped_auction,
+        gaps,
+    })
+}
+
 fn start<'a>(
     client: &'a KiteClient,
     config: &KiteSection,

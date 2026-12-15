@@ -246,6 +246,7 @@ fn spec<'a>(e: &'a Env, bars: &'a [Candle], warmup: usize) -> RunSpec<'a> {
         capital: d("100000"),
         slippage_multiplier: d("1"),
         warmup,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     }
 }
 
@@ -682,6 +683,8 @@ fn run_kind(
     );
     let mut s = spec(&e, &bars, 0);
     s.kind = kind;
+    // These July 2026 dates predate the shipped charge rates (from 2026-11-20): approximate costs.
+    s.cost = CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
     run(&s, &mut every(5), &regimes(&bars), &mut ApproveAll).unwrap()
 }
 

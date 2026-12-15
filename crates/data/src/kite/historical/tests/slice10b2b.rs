@@ -289,6 +289,8 @@ fn replace_series_is_called_only_from_its_own_entry_point_source_scan() {
     assert!(path.ends_with("kite/historical.rs"), "{path:?}");
     let head = text
         .lines()
+        .collect::<Vec<_>>()
+        .into_iter()
         .take(*line)
         .rposition(|l| l.starts_with("pub async fn ") || l.starts_with("async fn ") || l.starts_with("fn ") || l.starts_with("pub fn "))
         .expect("inside a function");

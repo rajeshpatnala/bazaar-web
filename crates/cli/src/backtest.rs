@@ -30,7 +30,7 @@ use bazaar_core::instrument::{Exchange, InstrumentType};
 use bazaar_core::ports::{
     CandleRange, CandleSource, InstrumentHistoryRepo, InstrumentSnapshot, RepoError,
 };
-use bazaar_core::segment::Segment;
+use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
 use bazaar_strategies::Strategy;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone};
@@ -85,9 +85,19 @@ struct Inputs {
     history: InstrumentHistory,
     /// The stored date of the earliest row, when it was re-dated to the run's start.
     widened_from: Option<NaiveDate>,
+    /// The master's current kind; `CashNonFno` (never auction) until [`Assembly::set_kind`].
+    kind: InstrumentKind,
 }
 
 impl Assembly {
+    /// Record the instrument master's current kind of `symbol` (decides the closing-price
+    /// method label of its run, AC-123). An unknown symbol is ignored.
+    pub fn set_kind(&mut self, symbol: &str, kind: InstrumentKind) {
+        if let Some(s) = self.symbols.get_mut(symbol) {
+            s.kind = kind;
+        }
+    }
+
     /// The bars the run sees for `symbol`.
     #[must_use]
     pub fn bars(&self, symbol: &str) -> Option<&[Candle]> {
@@ -170,6 +180,7 @@ impl Assembly {
             capital,
             slippage_multiplier: Decimal::ONE,
             warmup: 0,
+            kind: inputs.kind,
         };
         Ok(bazaar_backtest::engine::run(
             &spec, strategy, regimes, policy,
@@ -462,6 +473,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
             bars,
             history,
             widened_from,
+            kind: InstrumentKind::CashNonFno,
         };
         symbols.insert(name.to_owned(), inputs);
     }
