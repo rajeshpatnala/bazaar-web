@@ -33,7 +33,7 @@ fn listing(symbol: &str, token: u32) -> Instrument {
 /// the shape that loads Fresh without the date check. Written by SQL so it holds whether or not
 /// an import deletes the rows it no longer lists.
 async fn dropped_env() -> Env {
-    let e = env(&["AAA", "DROPA"]).await;
+    let e = env_aged(&["AAA", "DROPA"], 1).await; // first import yesterday, never two on one day
     let today = e.clock.now_ist().date_naive();
     let yesterday = today - chrono::Duration::days(1);
     let store = bazaar_cli::compose::open_store(&e.db).await.unwrap();
