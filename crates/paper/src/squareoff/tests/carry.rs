@@ -188,24 +188,18 @@ fn carried_symbol_flat_clears_overdue_while_todays_mis_open() {
     );
     trade(&mut b, "FLIP", -3, Product::Mis);
     assert_eq!(b.position("FLIP", Product::Mis), -1, "+2 to -1");
-    // FLIP's SELL 2 from 8:00 no longer closes its -1: it is cancelled and BUY 1 queued at once
-    // (CR-305-1); the carry is cleared by the flip.
+    // FLIP's SELL 2 from 8:00 no longer closes its -1: it is cancelled (CR-305-1); the flip
+    // cleared the carry, so its position is today's and waits for the time (AC-59, D2).
     let run = so.on_clock(on(1, 8, 10), &mut b);
     let want = SquareOffRun {
-        cancelled: vec![],
         replaced: vec![flip_sell],
-        queued: vec![(run.queued[0].0, "FLIP".into(), 1)],
-        failed: vec![],
-        overdue: false,
-    };
-    assert_eq!(run, want);
-    // At the square-off time only today's XYZ is queued (FLIP's BUY 1 closes its net and stands).
-    let run = so.on_clock(on(1, 13, 30), &mut b);
-    let want = SquareOffRun {
-        queued: vec![(run.queued[0].0, "XYZ".into(), 1)],
         ..SquareOffRun::default()
     };
     assert_eq!(run, want);
+    // At the square-off time FLIP's BUY 1 and today's XYZ are queued.
+    let run = so.on_clock(on(1, 13, 30), &mut b);
+    assert_eq!(queued(&run), [("FLIP", 1), ("XYZ", 1)], "{run:?}");
+    assert!(run.replaced.is_empty() && !run.overdue, "{run:?}");
     assert_eq!(b.open_positions(Product::Mis).len(), 2);
 }
 
@@ -281,11 +275,11 @@ fn carried_short_clears_only_on_its_own_flip() {
     let run = so.on_clock(on(1, 8, 7), &mut b);
     assert!(run.overdue, "further sell");
     trade(&mut b, "SHORT", 4, Product::Mis);
-    // Its BUY 2 (re-queued at 8:07) no longer closes +2: replaced by SELL 2 (CR-305-1).
+    // Its BUY 2 (re-queued at 8:07) no longer closes +2: replaced (CR-305-1); the flip cleared
+    // the carry, so nothing is queued before the time (AC-59, D2).
     let next = so.on_clock(on(1, 8, 8), &mut b);
     let want = SquareOffRun {
         replaced: vec![run.queued[0].0],
-        queued: vec![(next.queued[0].0, "SHORT".into(), 2)],
         ..SquareOffRun::default()
     };
     assert_eq!(next, want);
@@ -366,9 +360,10 @@ fn stale_repair_before_time_keeps_working_mis_orders() {
     assert_eq!(later, SquareOffRun::default(), "still held: {later:?}");
     let due = so.on_clock(on(1, 13, 30), &mut b);
     assert_eq!(queued(&due), [("FLIP", 2)], "queued at the time: {due:?}");
+    // The 13:30 call is due: it cancels every working MIS order, order 5 included.
+    assert_eq!(due.cancelled, vec![IntentId(5)], "{due:?}");
     assert!(
-        b.orders
-            .iter()
-            .any(|o| o.id == IntentId(5) && !o.square_off)
+        !b.orders.iter().any(|o| o.id == IntentId(5)),
+        "order 5 is gone from the book"
     );
 }
