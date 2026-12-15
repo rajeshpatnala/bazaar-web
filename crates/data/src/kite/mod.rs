@@ -17,6 +17,10 @@ mod retry;
 #[path = "tests/test_server.rs"]
 mod test_server;
 
+#[cfg(test)]
+#[path = "tests/instrument_refresh.rs"]
+mod instrument_refresh;
+
 pub use client::{KiteClient, KiteCredentials};
 pub use error::{ApiErrorType, KiteError};
 pub use historical::{
