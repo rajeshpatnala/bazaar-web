@@ -7,7 +7,7 @@
 //! range: &CandleRange, candles: &[Candle]) -> Result<u64, RepoError>` (the range names symbol,
 //! interval, flag and window; an empty batch is `RepoError::Conflict`). The error variant of a
 //! short or empty re-fetch is not named by the criteria: those cases assert "an error that is
-//! not a BasisMismatch and carries no secret" until the developer names it in the list.
+//! not a `BasisMismatch` and carries no secret" until the developer names it in the list.
 
 use super::*;
 use crate::kite::replace_series;
@@ -63,7 +63,12 @@ impl Rig {
 
     fn put(&self, symbol: &str, c: Candle) {
         self.store.rows.lock().unwrap().insert(
-            (symbol.to_owned(), c.interval(), c.adjusted(), c.close_time()),
+            (
+                symbol.to_owned(),
+                c.interval(),
+                c.adjusted(),
+                c.close_time(),
+            ),
             c,
         );
     }
@@ -101,10 +106,19 @@ async fn seeded() -> Rig {
         rig.put(SYMBOL, old_bar(close, Interval::Day, !flag));
     }
     // In range but not a trading day: stale, must go with the swap.
-    rig.put(SYMBOL, old_bar(ist(day(8, 8), 14, 0, 0), Interval::Day, flag));
+    rig.put(
+        SYMBOL,
+        old_bar(ist(day(8, 8), 14, 0, 0), Interval::Day, flag),
+    );
     // Outside the range, either side: must stay.
-    rig.put(SYMBOL, old_bar(ist(day(8, 2), 14, 0, 0), Interval::Day, flag));
-    rig.put(SYMBOL, old_bar(ist(day(8, 20), 14, 0, 0), Interval::Day, flag));
+    rig.put(
+        SYMBOL,
+        old_bar(ist(day(8, 2), 14, 0, 0), Interval::Day, flag),
+    );
+    rig.put(
+        SYMBOL,
+        old_bar(ist(day(8, 20), 14, 0, 0), Interval::Day, flag),
+    );
     rig
 }
 
@@ -145,8 +159,14 @@ async fn replace_series_after_corporate_action_is_one_basis() {
         .collect();
     assert_eq!(new.len(), in_range.len(), "{new:?}");
     for r in &new {
-        assert_eq!(r.4, [dec("100.5"), dec("102.0"), dec("99.5"), dec("101.05")]);
-        assert!(in_range.contains(&r.3), "stale in-range row survived: {r:?}");
+        assert_eq!(
+            r.4,
+            [dec("100.5"), dec("102.0"), dec("99.5"), dec("101.05")]
+        );
+        assert!(
+            in_range.contains(&r.3),
+            "stale in-range row survived: {r:?}"
+        );
     }
     let outside: Vec<_> = after.iter().filter(|r| !in_range.contains(&r.3)).collect();
     assert_eq!(outside.len(), 2, "{outside:?}");
@@ -159,15 +179,31 @@ async fn replace_series_after_corporate_action_is_one_basis() {
 
 #[tokio::test]
 async fn replace_series_failure_leaves_every_old_row_and_field_as_it_was() {
-    let high_below_low = json!(["2026-08-12T00:00:00+0530", 100.0, 99.0, 101.0, 100.0, 10]);
     type Setup = fn(&Rig);
+    let high_below_low = json!(["2026-08-12T00:00:00+0530", 100.0, 99.0, 101.0, 100.0, 10]);
     let cases: Vec<(&str, Setup, u8)> = vec![
-        ("short re-fetch", |r| r.withhold_days(day(8, 10), day(8, 10)), 0),
-        ("empty re-fetch", |r| r.withhold_days(day(8, 3), day(8, 14)), 0),
-        ("failed re-fetch", |r| {
-            r.fault(1, Fault::Reply(ResponseTemplate::new(500)));
-        }, 1),
-        ("failed swap", |r| *r.store.fail_replace.lock().unwrap() = true, 2),
+        (
+            "short re-fetch",
+            |r| r.withhold_days(day(8, 10), day(8, 10)),
+            0,
+        ),
+        (
+            "empty re-fetch",
+            |r| r.withhold_days(day(8, 3), day(8, 14)),
+            0,
+        ),
+        (
+            "failed re-fetch",
+            |r| {
+                r.fault(1, Fault::Reply(ResponseTemplate::new(500)));
+            },
+            1,
+        ),
+        (
+            "failed swap",
+            |r| *r.store.fail_replace.lock().unwrap() = true,
+            2,
+        ),
     ];
     for (name, setup, want) in cases {
         let mut rig = seeded().await;
@@ -176,16 +212,35 @@ async fn replace_series_failure_leaves_every_old_row_and_field_as_it_was() {
         setup(&rig);
         let result = rig.replace(&request_range()).await;
         let err = result.expect_err(name);
-        let ok = match (&err, want) {
-            (CandleFetchError::Chunk { cause: ChunkCause::BadResponse(_), .. }, 0)
-            | (CandleFetchError::Chunk { cause: ChunkCause::Kite(_), .. }, 1)
-            | (CandleFetchError::Chunk { cause: ChunkCause::Store(_), .. }, 2) => true,
-            _ => false,
-        };
+        let ok = matches!(
+            (&err, want),
+            (
+                CandleFetchError::Chunk {
+                    cause: ChunkCause::BadResponse(_),
+                    ..
+                },
+                0,
+            ) | (
+                CandleFetchError::Chunk {
+                    cause: ChunkCause::Kite(_),
+                    ..
+                },
+                1,
+            ) | (
+                CandleFetchError::Chunk {
+                    cause: ChunkCause::Store(_),
+                    ..
+                },
+                2,
+            )
+        );
         assert!(ok, "{name}: wrong variant: {err:?}");
         assert_eq!(all_fields(&rig), before, "{name}: every row and field");
         let text = format!("{err} {err:?}");
-        assert!(!text.contains(API_KEY) && !text.contains(ACCESS), "{name}: {text}");
+        assert!(
+            !text.contains(API_KEY) && !text.contains(ACCESS),
+            "{name}: {text}"
+        );
     }
     // An invalid bar (high below low) in the re-fetch names the bad-response rule.
     let mut rig = seeded().await;
@@ -221,13 +276,18 @@ async fn replace_series_failed_http_refetch_names_the_kite_chunk_cause() {
 async fn replace_series_swaps_once_with_the_whole_range_in_one_call() {
     let rig = seeded().await;
     rig.replace(&request_range()).await.unwrap();
-    let calls = rig.store.replaces.lock().unwrap();
-    assert_eq!(calls.len(), 1, "one transaction, not one per chunk");
-    let (range, batch) = &calls[0];
-    assert_eq!(range.symbol, SYMBOL);
-    assert_eq!(range.interval, Interval::Day);
-    assert_eq!(range.adjusted, rig.config.historical_adjusted);
-    assert_eq!(batch.len(), daily_closes(SHORT, day(8, 3), day(8, 14)).len());
+    {
+        let calls = rig.store.replaces.lock().unwrap();
+        assert_eq!(calls.len(), 1, "one transaction, not one per chunk");
+        let (range, batch) = &calls[0];
+        assert_eq!(range.symbol, SYMBOL);
+        assert_eq!(range.interval, Interval::Day);
+        assert_eq!(range.adjusted, rig.config.historical_adjusted);
+        assert_eq!(
+            batch.len(),
+            daily_closes(SHORT, day(8, 3), day(8, 14)).len()
+        );
+    }
     // Chunked fetch (span 7 days) still ends in one swap.
     assert!(rig.windows_len_ge(2).await);
 }
@@ -274,7 +334,7 @@ fn replace_series_is_called_only_from_its_own_entry_point_source_scan() {
                 if !["target", "tests", ".git", "node_modules"].contains(&name.as_str()) {
                     stack.push(p);
                 }
-            } else if name.ends_with(".rs") {
+            } else if p.extension().is_some_and(|x| x == "rs") {
                 let text = std::fs::read_to_string(&p).unwrap();
                 for (i, l) in text.lines().enumerate() {
                     if l.contains(".replace_candles(") && !l.trim_start().starts_with("//") {
@@ -292,10 +352,18 @@ fn replace_series_is_called_only_from_its_own_entry_point_source_scan() {
         .collect::<Vec<_>>()
         .into_iter()
         .take(*line)
-        .rposition(|l| l.starts_with("pub async fn ") || l.starts_with("async fn ") || l.starts_with("fn ") || l.starts_with("pub fn "))
+        .rposition(|l| {
+            l.starts_with("pub async fn ")
+                || l.starts_with("async fn ")
+                || l.starts_with("fn ")
+                || l.starts_with("pub fn ")
+        })
         .expect("inside a function");
     assert!(
-        text.lines().nth(head).unwrap().contains("fn replace_series"),
+        text.lines()
+            .nth(head)
+            .unwrap()
+            .contains("fn replace_series"),
         "the swap is called from {:?}",
         text.lines().nth(head)
     );

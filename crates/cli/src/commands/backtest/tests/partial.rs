@@ -551,9 +551,15 @@ fn close_method_change_prints_one_warning_line_for_the_spanning_symbol_only() {
     let lines = auction_lines(&runs);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let line = &lines[0];
-    assert!(line.contains("ABC") && line.contains("2026-08-03"), "{line}");
+    assert!(
+        line.contains("ABC") && line.contains("2026-08-03"),
+        "{line}"
+    );
     assert!(!line.contains("XYZ"), "{line}");
-    assert!(line.to_lowercase().contains("current"), "says the kind is today's: {line}");
+    assert!(
+        line.to_lowercase().contains("current"),
+        "says the kind is today's: {line}"
+    );
 }
 
 #[test]
@@ -569,5 +575,12 @@ fn close_method_change_two_spanning_symbols_are_two_entries_one_line_each_run_to
 
 #[test]
 fn close_method_no_change_prints_no_auction_line() {
-    assert!(auction_lines(&[("ABC", quiet_run(Vec::new())), ("XYZ", quiet_run(Vec::new()))]).is_empty());
+    assert_eq!(
+        auction_lines(&[
+            ("ABC", quiet_run(Vec::new())),
+            ("XYZ", quiet_run(Vec::new()))
+        ])
+        .len(),
+        0
+    );
 }

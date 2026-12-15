@@ -18,7 +18,11 @@ use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Asia::Kolkata;
 
 fn shipped() -> CalendarConfig {
-    load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"))).unwrap()
+    load(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config"
+    )))
+    .unwrap()
 }
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -52,7 +56,11 @@ fn daily_series_spanning_cas_switch_is_labelled() {
     let m = |date| closing_method(date, InstrumentKind::CashFno, &cal);
     // The day before the start, the start day itself, the day after, and far on each side.
     assert_eq!(m(d(2026, 7, 31)), ClosingMethod::PreAuction);
-    assert_eq!(m(d(2026, 8, 2)), ClosingMethod::PreAuction, "the day before");
+    assert_eq!(
+        m(d(2026, 8, 2)),
+        ClosingMethod::PreAuction,
+        "the day before"
+    );
     assert_eq!(m(d(2026, 8, 3)), ClosingMethod::Auction, "the start day");
     assert_eq!(m(d(2026, 8, 4)), ClosingMethod::Auction);
     assert_eq!(m(d(2026, 1, 5)), ClosingMethod::PreAuction);
@@ -67,7 +75,13 @@ fn closing_method_non_fno_kinds_are_never_auction_on_any_date() {
         InstrumentKind::Derivative,
         InstrumentKind::DerivativeExpiringIndex,
     ] {
-        for date in [d(2026, 1, 5), d(2026, 8, 2), d(2026, 8, 3), d(2026, 8, 4), d(2026, 12, 1)] {
+        for date in [
+            d(2026, 1, 5),
+            d(2026, 8, 2),
+            d(2026, 8, 3),
+            d(2026, 8, 4),
+            d(2026, 12, 1),
+        ] {
             assert_eq!(
                 closing_method(date, kind, &cal),
                 ClosingMethod::PreAuction,
@@ -89,7 +103,9 @@ fn closing_method_is_derived_at_read_so_a_calendar_correction_fixes_old_bars() {
     let moved = d(2026, 9, 1);
     let mut changed = 0;
     for s in &mut cfg.session {
-        if s.phase == Phase::ClosingAuction && s.applies_to == AppliesTo::Kind(InstrumentKind::CashFno) {
+        if s.phase == Phase::ClosingAuction
+            && s.applies_to == AppliesTo::Kind(InstrumentKind::CashFno)
+        {
             s.effective_from = moved;
             changed += 1;
         }
@@ -108,7 +124,10 @@ fn closing_method_with_no_auction_row_is_pre_auction_for_every_kind() {
     cfg.session.retain(|s| s.phase != Phase::ClosingAuction);
     let cal = MarketCalendar::from_config(&cfg);
     for kind in ALL_KINDS {
-        assert_eq!(closing_method(d(2026, 12, 1), kind, &cal), ClosingMethod::PreAuction);
+        assert_eq!(
+            closing_method(d(2026, 12, 1), kind, &cal),
+            ClosingMethod::PreAuction
+        );
     }
 }
 
@@ -116,7 +135,11 @@ fn closing_method_with_no_auction_row_is_pre_auction_for_every_kind() {
 fn shipped_calendar_auction_row_leaves_normal_session_unchanged() {
     let cfg = shipped();
     let rows = auction_rows(&cfg);
-    assert_eq!(rows.len(), 1, "exactly one shipped closing-auction row: {rows:?}");
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one shipped closing-auction row: {rows:?}"
+    );
     let row = rows[0];
     assert_eq!(row.segment, Segment::Equity);
     assert_eq!(row.applies_to, AppliesTo::Kind(InstrumentKind::CashFno));
@@ -125,7 +148,11 @@ fn shipped_calendar_auction_row_leaves_normal_session_unchanged() {
     assert_eq!(row.start, NaiveTime::from_hms_opt(15, 30, 0).unwrap());
     assert_eq!(row.end, NaiveTime::from_hms_opt(16, 0, 0).unwrap());
     assert!(row.source.contains("UNVERIFIED"), "{}", row.source);
-    assert!(row.source.contains("O16"), "names the owner input: {}", row.source);
+    assert!(
+        row.source.contains("O16"),
+        "names the owner input: {}",
+        row.source
+    );
 
     // The normal window of every kind is untouched: 09:15 to 15:30.
     for r in cfg.session.iter().filter(|s| s.phase == Phase::Normal) {
@@ -141,17 +168,36 @@ fn shipped_calendar_auction_row_leaves_normal_session_unchanged() {
     let without = MarketCalendar::from_config(&bare);
     for date in [d(2026, 7, 31), d(2026, 8, 3), d(2026, 8, 4), d(2026, 12, 1)] {
         for kind in ALL_KINDS {
-            for (h, mi) in [(9, 14), (9, 15), (12, 0), (15, 29), (15, 30), (15, 59), (16, 0)] {
-                let at = |c: &MarketCalendar| c.session_at(ist(date, h, mi), Segment::Equity, kind).unwrap();
+            for (h, mi) in [
+                (9, 14),
+                (9, 15),
+                (12, 0),
+                (15, 29),
+                (15, 30),
+                (15, 59),
+                (16, 0),
+            ] {
+                let at = |c: &MarketCalendar| {
+                    c.session_at(ist(date, h, mi), Segment::Equity, kind)
+                        .unwrap()
+                };
                 let (a, b) = (at(&with), at(&without));
-                assert_eq!(a == Session::Normal, b == Session::Normal, "{kind:?} {date} {h}:{mi}");
+                assert_eq!(
+                    a == Session::Normal,
+                    b == Session::Normal,
+                    "{kind:?} {date} {h}:{mi}"
+                );
             }
         }
     }
     // Normal ends at 15:30 sharp even on and after the start date.
     let fno = |h, mi| {
-        with.session_at(ist(d(2026, 8, 4), h, mi), Segment::Equity, InstrumentKind::CashFno)
-            .unwrap()
+        with.session_at(
+            ist(d(2026, 8, 4), h, mi),
+            Segment::Equity,
+            InstrumentKind::CashFno,
+        )
+        .unwrap()
     };
     assert_eq!(fno(15, 29), Session::Normal);
     assert_ne!(fno(15, 30), Session::Normal);
@@ -165,9 +211,14 @@ fn f3_record_lists_o16_under_known_limits() {
         "/../../docs/features/F3-kite-data.md"
     ))
     .unwrap();
-    let start = text.find("\n## Known limits").expect("a Known limits section");
+    let start = text
+        .find("\n## Known limits")
+        .expect("a Known limits section");
     let rest = &text[start + 1..];
     let end = rest[3..].find("\n## ").map_or(rest.len(), |i| i + 3);
     let section = &rest[..end];
-    assert!(section.contains("O16"), "O16 is not under Known limits:\n{section}");
+    assert!(
+        section.contains("O16"),
+        "O16 is not under Known limits:\n{section}"
+    );
 }

@@ -76,7 +76,11 @@ async fn seeded() -> SqliteStore {
     for sym in ["ABC", "XYZ"] {
         s.write_candles(
             sym,
-            &[day_bar(5, "50.00", 1), day_bar(6, "51.00", 2), day_bar(7, "52.00", 3)],
+            &[
+                day_bar(5, "50.00", 1),
+                day_bar(6, "51.00", 2),
+                day_bar(7, "52.00", 3),
+            ],
         )
         .await
         .unwrap();
@@ -102,7 +106,12 @@ async fn seeded() -> SqliteStore {
     // The target series has rows inside and outside the range 6..=20.
     s.write_candles(
         "ABC",
-        &[day_bar(2, "1.00", 8), day_bar(8, "2.00", 9), day_bar(10, "3.00", 10), day_bar(25, "4.00", 11)],
+        &[
+            day_bar(2, "1.00", 8),
+            day_bar(8, "2.00", 9),
+            day_bar(10, "3.00", 10),
+            day_bar(25, "4.00", 11),
+        ],
     )
     .await
     .unwrap();
@@ -131,7 +140,10 @@ async fn replace_candles_swaps_the_range_and_keeps_everything_else() {
     assert_eq!(n, 2);
 
     let after = dump(&s, "ABC", Interval::Day, false).await;
-    let closes: Vec<_> = after.iter().map(|c| (c.close_time(), c.close(), c.volume())).collect();
+    let closes: Vec<_> = after
+        .iter()
+        .map(|c| (c.close_time(), c.close(), c.volume()))
+        .collect();
     assert_eq!(
         closes,
         vec![
@@ -175,18 +187,42 @@ async fn replace_candles_refuses_each_bad_batch_with_conflict_and_changes_nothin
         ("empty batch", vec![]),
         (
             "mixed interval",
-            vec![day_bar(8, "9.00", 1), bar(9, "9.00", 1, Interval::Min60, false)],
+            vec![
+                day_bar(8, "9.00", 1),
+                bar(9, "9.00", 1, Interval::Min60, false),
+            ],
         ),
         (
             "mixed flag",
-            vec![day_bar(8, "9.00", 1), bar(9, "9.00", 1, Interval::Day, true)],
+            vec![
+                day_bar(8, "9.00", 1),
+                bar(9, "9.00", 1, Interval::Day, true),
+            ],
         ),
-        ("whole batch on the other flag", vec![bar(8, "9.00", 1, Interval::Day, true)]),
-        ("whole batch on the other interval", vec![bar(8, "9.00", 1, Interval::Min60, false)]),
-        ("bar before the range", vec![day_bar(8, "9.00", 1), day_bar(3, "9.00", 1)]),
-        ("bar after the range", vec![day_bar(8, "9.00", 1), day_bar(21, "9.00", 1)]),
-        ("duplicate close time", vec![day_bar(8, "9.00", 1), day_bar(8, "9.50", 2)]),
-        ("out of order", vec![day_bar(9, "9.00", 1), day_bar(8, "9.00", 1)]),
+        (
+            "whole batch on the other flag",
+            vec![bar(8, "9.00", 1, Interval::Day, true)],
+        ),
+        (
+            "whole batch on the other interval",
+            vec![bar(8, "9.00", 1, Interval::Min60, false)],
+        ),
+        (
+            "bar before the range",
+            vec![day_bar(8, "9.00", 1), day_bar(3, "9.00", 1)],
+        ),
+        (
+            "bar after the range",
+            vec![day_bar(8, "9.00", 1), day_bar(21, "9.00", 1)],
+        ),
+        (
+            "duplicate close time",
+            vec![day_bar(8, "9.00", 1), day_bar(8, "9.50", 2)],
+        ),
+        (
+            "out of order",
+            vec![day_bar(9, "9.00", 1), day_bar(8, "9.00", 1)],
+        ),
     ];
     for (name, batch) in cases {
         let err = s.replace_candles(&range, &batch).await.unwrap_err();
@@ -200,9 +236,16 @@ async fn replace_candles_failed_swap_rolls_back_the_delete_and_every_insert() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
     let s = SqliteStore::open(&path).await.unwrap();
-    s.write_candles("ABC", &[day_bar(6, "51.00", 2), day_bar(7, "52.00", 3), day_bar(30, "9.00", 4)])
-        .await
-        .unwrap();
+    s.write_candles(
+        "ABC",
+        &[
+            day_bar(6, "51.00", 2),
+            day_bar(7, "52.00", 3),
+            day_bar(30, "9.00", 4),
+        ],
+    )
+    .await
+    .unwrap();
     let before = dump(&s, "ABC", Interval::Day, false).await;
     let mut raw = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
         .await
@@ -215,7 +258,11 @@ async fn replace_candles_failed_swap_rolls_back_the_delete_and_every_insert() {
     .execute(&mut raw)
     .await
     .unwrap();
-    let batch = [day_bar(8, "1.00", 1), day_bar(9, "1.00", 2), day_bar(10, "1.00", 999)];
+    let batch = [
+        day_bar(8, "1.00", 1),
+        day_bar(9, "1.00", 2),
+        day_bar(10, "1.00", 999),
+    ];
     assert!(s.replace_candles(&rng("ABC", 6, 20), &batch).await.is_err());
     assert_eq!(dump(&s, "ABC", Interval::Day, false).await, before);
     assert_eq!(
@@ -228,7 +275,9 @@ async fn replace_candles_failed_swap_rolls_back_the_delete_and_every_insert() {
 async fn replace_candles_hostile_symbol_is_data_and_touches_only_itself() {
     let s = seeded().await;
     let evil = "A'; DROP TABLE candles; --";
-    s.write_candles(evil, &[day_bar(8, "5.00", 1)]).await.unwrap();
+    s.write_candles(evil, &[day_bar(8, "5.00", 1)])
+        .await
+        .unwrap();
     let before = everything(&s).await;
     s.replace_candles(&rng(evil, 1, 31), &[day_bar(9, "6.00", 2)])
         .await

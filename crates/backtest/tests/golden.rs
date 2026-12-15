@@ -658,11 +658,7 @@ fn weekday_candles_from(start: &str, n: usize) -> Vec<Candle> {
     out
 }
 
-fn run_kind(
-    start: &str,
-    n: usize,
-    kind: bazaar_core::segment::InstrumentKind,
-) -> RunOutput {
+fn run_kind(start: &str, n: usize, kind: bazaar_core::segment::InstrumentKind) -> RunOutput {
     let mut e = env();
     let bars = weekday_candles_from(start, n);
     e.history = history_from(
@@ -693,13 +689,25 @@ fn daily_series_spanning_cas_switch_is_shown_not_hidden_in_the_run_output() {
     use bazaar_core::segment::InstrumentKind::{CashFno, CashNonFno, Derivative};
     // 27 Jul to 7 Aug: spans the 2026-08-03 start.
     let out = run_kind("2026-07-27", 10, CashFno);
-    assert_eq!(out.close_method_changes.len(), 1, "{:?}", out.close_method_changes);
+    assert_eq!(
+        out.close_method_changes.len(),
+        1,
+        "{:?}",
+        out.close_method_changes
+    );
     let c = &out.close_method_changes[0];
     assert_eq!(c.symbol, "ABC");
-    assert_eq!(c.first_auction_date, NaiveDate::from_str("2026-08-03").unwrap());
+    assert_eq!(
+        c.first_auction_date,
+        NaiveDate::from_str("2026-08-03").unwrap()
+    );
     // The same bars on a non-F&O kind are never labelled auction: empty list.
     for kind in [CashNonFno, Derivative] {
-        assert!(run_kind("2026-07-27", 10, kind).close_method_changes.is_empty(), "{kind:?}");
+        assert_eq!(
+            run_kind("2026-07-27", 10, kind).close_method_changes.len(),
+            0,
+            "{kind:?}"
+        );
     }
 }
 
@@ -707,10 +715,25 @@ fn daily_series_spanning_cas_switch_is_shown_not_hidden_in_the_run_output() {
 fn a_run_wholly_on_one_side_of_the_switch_has_no_change_entry() {
     use bazaar_core::segment::InstrumentKind::CashFno;
     // Ends the day before the start (Fri 31 Jul); the last pre-auction bar is not a break.
-    assert!(run_kind("2026-07-20", 10, CashFno).close_method_changes.is_empty());
+    assert_eq!(
+        run_kind("2026-07-20", 10, CashFno)
+            .close_method_changes
+            .len(),
+        0
+    );
     // Starts on the start day itself (all auction), and well after.
-    assert!(run_kind("2026-08-03", 10, CashFno).close_method_changes.is_empty());
-    assert!(run_kind("2026-09-01", 10, CashFno).close_method_changes.is_empty());
+    assert_eq!(
+        run_kind("2026-08-03", 10, CashFno)
+            .close_method_changes
+            .len(),
+        0
+    );
+    assert_eq!(
+        run_kind("2026-09-01", 10, CashFno)
+            .close_method_changes
+            .len(),
+        0
+    );
     // Exactly two bars: the last pre-auction bar and the first auction bar is a break.
     let two = run_kind("2026-07-31", 2, CashFno);
     assert_eq!(two.close_method_changes.len(), 1);
