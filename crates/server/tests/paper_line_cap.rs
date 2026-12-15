@@ -99,7 +99,10 @@ async fn restored_position_without_spec_alarms() {
             .find(|a| a.code != ALARM_SQUARE_OFF)
             .expect("a no-spec alarm");
         assert!(a.message.contains('2'), "count 2: {a:?}");
-        assert!(!a.message.contains("GONE") && !a.code.contains("GONE"), "{a:?}");
+        assert!(
+            !a.message.contains("GONE") && !a.code.contains("GONE"),
+            "{a:?}"
+        );
         assert!(
             !codes(&alarms).contains(&ALARM_SQUARE_OFF.to_owned()),
             "a CNC position is not an MIS square-off"
@@ -140,12 +143,17 @@ async fn restart_with_open_position_on_stale_master_exit_fills() {
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 250);
     let mut desk = env.desk(&rt).await;
     let entry = desk.order(Side::Buy, "ABC", Product::Cnc, 5, "100").await;
-    assert_eq!(entry, Err(ExecError::InvalidInput("stale instrument master")));
+    assert_eq!(
+        entry,
+        Err(ExecError::InvalidInput("stale instrument master"))
+    );
     assert_eq!(rt.paper.working_count(), 0);
 
     let (rows, cash) = (env.rows().await.0.len(), env.cash().await);
     assert_eq!(cash, d("100000") - d("25000") - d("10"), "setup");
-    let exit = desk.order(Side::Sell, "ABC", Product::Cnc, 250, "100").await;
+    let exit = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 250, "100")
+        .await;
     assert_eq!(exit, Ok(()));
     assert_eq!(rt.paper.working_count(), 1);
     let (driver, _) = env.driver(&rt);
@@ -165,4 +173,269 @@ async fn restart_with_open_position_on_stale_master_exit_fills() {
         env.pool("ABC", "cnc").await,
         (0, Decimal::ZERO, Decimal::ZERO)
     );
+}
+
+// ---- gaps raised by the reviewers (tests-first list, 2026-12-16) ----
+// Assumed names: `ALARM_RESTORED_WITHOUT_SPEC` ("restored_without_spec") re-exported from
+// `bazaar_server::runtime` beside `ALARM_SQUARE_OFF`; text per RG-Q4.
+
+use bazaar_paper::line_cap::RESTORE_READ_BOUND;
+use bazaar_server::runtime::ALARM_RESTORED_WITHOUT_SPEC;
+use restore_common::Desk;
+
+fn no_spec_text(n: usize) -> String {
+    format!("{n} restored positions have no instrument spec and cannot be exited until it loads")
+}
+
+async fn order_states(env: &Env) -> Vec<String> {
+    sqlx::query_scalar("SELECT state FROM orders ORDER BY created_ns")
+        .fetch_all(&env.raw().await)
+        .await
+        .unwrap()
+}
+
+/// RG-Q3 / AC-26: an approved buy at the cap passes the pass-through gate and the paper executor
+/// refuses it: the order ends Rejected, no ledger line, no session event, cash unchanged.
+#[tokio::test]
+async fn pipeline_buy_at_cap_is_rejected_and_writes_no_ledger_line() {
+    let env = Env::new().await;
+    env.fill_to(1, lines(SESSION_BUY_CAP) + 1).await;
+    let rt = env.start_ok("9,001 lines").await;
+    let (before, cash) = (env.rows().await, env.cash().await);
+    let mut desk = env.desk(&rt).await;
+    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    assert_eq!(got, Err(ExecError::SessionLineCap));
+    let after = env.rows().await;
+    assert_eq!(after.0, before.0, "no ledger line, no fill");
+    assert_eq!(after.2, before.2, "no session event");
+    assert_eq!(after.3, before.3 + 1, "the order row exists");
+    let states = order_states(&env).await;
+    assert_eq!(states.len(), 1);
+    assert!(states[0].to_lowercase().contains("reject"), "{states:?}");
+    assert_eq!(env.cash().await, cash);
+    assert_eq!(rt.paper.working_count(), 0);
+}
+
+/// Real store, odd counts: 9,999 lines still allow a partial sell, 10,001 refuse it by name.
+#[tokio::test]
+async fn real_store_partial_sell_boundary() {
+    let env = Env::new().await;
+    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
+    env.fill_to(1, lines(SESSION_EXIT_CAP) - 1).await;
+    let rt = env.start_ok("9,999 lines").await;
+    let mut desk = env.desk(&rt).await;
+    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 5, "100").await;
+    assert_eq!(part, Ok(()), "a partial sell passes below the exit cap");
+    drop(rt);
+    let env = Env::new().await;
+    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
+    env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
+    let rt = env.start_ok("10,001 lines").await;
+    let mut desk = env.desk(&rt).await;
+    let part = desk.order(Side::Sell, "ABC", Product::Cnc, 5, "100").await;
+    assert_eq!(part, Err(ExecError::SessionLineCapPartialExit));
+    assert_eq!(rt.paper.working_count(), 0);
+}
+
+/// Only the active session's lines count (lower session forged active, as in the 2b2 tests).
+#[tokio::test]
+async fn cap_counts_active_session_only_on_the_real_store() {
+    // P#1 flat with 10,001 lines, active P#2 with 3: a buy is accepted.
+    let env = Env::new().await;
+    env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
+    env.forge_line(2, "opening", "100000", TUE).await;
+    env.open_session_event(2).await;
+    env.fill_to(2, 3).await;
+    let rt = env.start_ok("P#1 long, P#2 active and short").await;
+    let mut desk = env.desk(&rt).await;
+    let ok = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    assert_eq!(ok, Ok(()));
+    drop(rt);
+    // Reverse: P#1 holds 5 lines, active P#2 holds the buy cap.
+    let env = Env::new().await;
+    env.fill_to(1, 5).await;
+    env.forge_line(2, "opening", "100000", TUE).await;
+    env.open_session_event(2).await;
+    env.fill_to(2, lines(SESSION_BUY_CAP) + 1).await;
+    let rt = env.start_ok("P#1 short, P#2 active and full").await;
+    let mut desk = env.desk(&rt).await;
+    let got = desk.order(Side::Buy, "ABC", Product::Cnc, 1, "100").await;
+    assert_eq!(got, Err(ExecError::SessionLineCap));
+}
+
+/// The alarm stays on every check after a fill takes the session to the cap, carries no symbol
+/// or amount, and is gone once a near-empty session is the active one.
+#[tokio::test]
+async fn session_nearly_full_alarm_lifecycle() {
+    let env = Env::new().await;
+    env.fill_to(1, lines(SESSION_BUY_CAP) - 1).await;
+    let rt = env.start_ok("8,999 lines").await;
+    let (driver, alarms) = env.driver(&rt);
+    let code = ALARM_SESSION_NEARLY_FULL.to_owned();
+    driver.on_timer().await;
+    assert!(!codes(&alarms).contains(&code));
+    env.fill_to(1, lines(SESSION_BUY_CAP) + 1).await; // the fill that reaches the cap
+    for _ in 0..3 {
+        driver.on_timer().await;
+        let got = alarms.snapshot();
+        let a = got
+            .iter()
+            .find(|a| a.code == code)
+            .expect("alarm on every check");
+        for bad in ["ABC", "XYZ", "ledger", "Rs"] {
+            assert!(!a.message.contains(bad), "{a:?}");
+        }
+    }
+    env.forge_line(2, "opening", "100000", TUE).await;
+    env.open_session_event(2).await;
+    env.fill_to(2, 3).await;
+    driver.on_timer().await;
+    assert!(
+        !codes(&alarms).contains(&code),
+        "absent after a switch to a near-empty session"
+    );
+}
+
+/// AC-55: both positions kept, the alarm is matched by code with the exact text and the count,
+/// on the first and every later check (timer and tick); it follows the specs on a restart.
+#[tokio::test]
+async fn restored_without_spec_alarm_code_text_and_count() {
+    let env = Env::new().await;
+    env.fill(1, MON, true, "GONE", "cnc", 5, "100", "1").await;
+    env.fill(1, MON, true, "GONE2", "mis", 5, "100", "1").await;
+    let rt = env.start_ok("two held without a spec").await;
+    assert_eq!(rt.paper.position("GONE", Product::Cnc), 5);
+    assert_eq!(rt.paper.position("GONE2", Product::Mis), 5);
+    let (driver, alarms) = env.driver(&rt);
+    let find = |alarms: &bazaar_server::state::AlarmBoard| {
+        alarms
+            .snapshot()
+            .into_iter()
+            .find(|a| a.code == ALARM_RESTORED_WITHOUT_SPEC)
+    };
+    assert_eq!(ALARM_RESTORED_WITHOUT_SPEC, "restored_without_spec");
+    for _ in 0..2 {
+        driver.on_timer().await;
+        let a = find(&alarms).expect("alarm on the timer check");
+        assert_eq!(a.message, no_spec_text(2));
+    }
+    driver.on_tick(&env.next_tick("ABC", "100", 1000)).await;
+    assert_eq!(
+        find(&alarms).expect("alarm on the tick check").message,
+        no_spec_text(2)
+    );
+    drop(rt);
+    // One spec loads (GONE is in the master, off every watchlist): the count is 1.
+    env.import_master(&["ABC", "XYZ", "GONE"]).await;
+    let rt = env.start_ok("one spec present").await;
+    let (driver, alarms) = env.driver(&rt);
+    driver.on_timer().await;
+    assert_eq!(find(&alarms).expect("alarm stays").message, no_spec_text(1));
+    drop(rt);
+    // Every spec present: no such alarm.
+    env.import_master(&["ABC", "XYZ", "GONE", "GONE2"]).await;
+    let rt = env.start_ok("both specs present").await;
+    let (driver, alarms) = env.driver(&rt);
+    driver.on_timer().await;
+    assert!(find(&alarms).is_none(), "{:?}", alarms.snapshot());
+}
+
+/// AC-61 helper: the held `symbol` (10 cnc) restarts, an entry is refused as exit-only, and the
+/// approved full exit fills with every figure moving.
+async fn exit_only_exit_fills(env: &Env, symbol: &str) {
+    let rt = env
+        .start_ok("restart holding a symbol off the watchlists")
+        .await;
+    assert_eq!(rt.paper.position(symbol, Product::Cnc), 10);
+    let mut desk: Desk = env.desk(&rt).await;
+    let entry = desk.order(Side::Buy, symbol, Product::Cnc, 1, "100").await;
+    assert_eq!(entry, Err(ExecError::InvalidInput("exit-only held symbol")));
+    let (rows, cash) = (env.rows().await.0.len(), env.cash().await);
+    let exit = desk
+        .order(Side::Sell, symbol, Product::Cnc, 10, "100")
+        .await;
+    assert_eq!(exit, Ok(()));
+    let (driver, _) = env.driver(&rt);
+    driver
+        .on_tick(&env.next_tick(symbol, "100", 1_000_000))
+        .await;
+    assert_eq!(rt.paper.position(symbol, Product::Cnc), 0);
+    let new = env.rows().await.0;
+    assert_eq!(new.len(), rows + 2, "one charge and one sell");
+    let amount = |r: &String| d(r.split('|').nth(3).unwrap());
+    let (charge, sell) = (amount(&new[rows]), amount(&new[rows + 1]));
+    assert!(charge < Decimal::ZERO, "charges debited: {charge}");
+    assert!(sell > Decimal::ZERO, "proceeds {sell}");
+    assert_eq!(env.cash().await, cash + charge + sell);
+    let zero = Decimal::ZERO;
+    assert_eq!(env.pool(symbol, "cnc").await, (0, zero, zero));
+}
+
+async fn held_off_watchlists() -> Env {
+    let env = Env::new().await;
+    env.import_master(&["ABC", "XYZ", "QQQ"]).await;
+    env.fill(1, MON, true, "QQQ", "cnc", 10, "100", "1").await;
+    env
+}
+
+#[tokio::test]
+async fn exit_of_held_symbol_removed_from_watchlist_after_restart() {
+    let env = held_off_watchlists().await; // watchlist holds ABC and XYZ only
+    exit_only_exit_fills(&env, "QQQ").await;
+}
+
+#[tokio::test]
+async fn exit_of_held_symbol_with_unreadable_watchlists_after_restart() {
+    let env = held_off_watchlists().await;
+    env.write_watchlists("this is [not toml");
+    exit_only_exit_fills(&env, "QQQ").await;
+}
+
+#[tokio::test]
+async fn exit_of_held_symbol_with_more_watchlist_symbols_than_max_specs_after_restart() {
+    let env = held_off_watchlists().await;
+    let half = bazaar_cli::specs::MAX_SPECS / 2 + 1;
+    let list = |name: &str, from: usize| {
+        let symbols: Vec<String> = (from..from + half).map(|i| format!("\"S{i}\"")).collect();
+        format!(
+            "[[watchlist]]\nname = \"{name}\"\nsymbols = [{}]\n",
+            symbols.join(",")
+        )
+    };
+    let body = format!(
+        "schema_version = 1\nverified_on = \"2026-01-05\"\nsource = \"test\"\n{}{}",
+        list("a", 0),
+        list("b", half)
+    );
+    env.write_watchlists(&body);
+    exit_only_exit_fills(&env, "QQQ").await;
+}
+
+/// AC-26: past the exit cap a full exit and the MIS square-off still fill, the final count stays
+/// under the read bound and a restart restores a flat book.
+#[tokio::test]
+async fn exit_near_replay_cap_never_strands_position_and_restores_flat() {
+    let env = Env::new().await;
+    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "1").await;
+    env.fill(1, MON, true, "XYZ", "mis", 10, "100", "1").await;
+    env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
+    let rt = env.start_ok("10,001 lines, two pools open").await;
+    let mut desk = env.desk(&rt).await;
+    let exit = desk.order(Side::Sell, "ABC", Product::Cnc, 10, "100").await;
+    assert_eq!(exit, Ok(()));
+    let (driver, _) = env.driver(&rt);
+    driver.on_timer().await; // the MIS carry is overdue: the square-off is queued
+    driver
+        .on_tick(&env.next_tick("ABC", "100", 1_000_000))
+        .await;
+    driver
+        .on_tick(&env.next_tick("XYZ", "100", 1_000_000))
+        .await;
+    assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
+    assert_eq!(rt.paper.position("XYZ", Product::Mis), 0);
+    assert!(env.lines_in(1).await < i64::try_from(RESTORE_READ_BOUND).unwrap());
+    drop(rt);
+    let again = env.start_ok("restart after the exits").await;
+    assert_eq!(again.paper.position("ABC", Product::Cnc), 0);
+    assert_eq!(again.paper.position("XYZ", Product::Mis), 0);
 }

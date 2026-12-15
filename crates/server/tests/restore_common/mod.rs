@@ -152,6 +152,11 @@ impl Env {
             .unwrap();
     }
 
+    /// Replaces the watchlists file with `body` (any text, so an unreadable one is possible).
+    pub fn write_watchlists(&self, body: &str) {
+        std::fs::write(self.cfg.path().join("watchlists.toml"), body).unwrap();
+    }
+
     pub fn set_time(&mut self, (month, day): (u32, u32), h: u32, m: u32) {
         let at = Kolkata.with_ymd_and_hms(2026, month, day, h, m, 0).unwrap();
         self.clock = Arc::new(FakeClock::at(at));
