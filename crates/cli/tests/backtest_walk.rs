@@ -839,6 +839,7 @@ async fn sec_t13_walk_forward_tried_set_with_a_separator_or_control_char_is_refu
 fn scripted(
     w: &World,
     a: &Assembly,
+    capital: &str,
     mut oos: impl FnMut(usize, &[Candle], &CostModel<'_>) -> Result<Vec<Trade>, AssembleError>,
 ) -> Result<Assembled, AssembleError> {
     let charges = config::load::<ChargesConfig>(w.config.path()).unwrap();
@@ -856,7 +857,7 @@ fn scripted(
         1,
         &tbl(),
         &sets,
-        d("500000"),
+        d(capital),
         "it",
         &events,
         &mut |window, _c, _set, bars, _env| {
@@ -887,7 +888,7 @@ fn scripted(
 async fn walk_forward_with_failed_fold_builds_no_record() {
     let (w, a, _) = long_world(&[]).await;
     let mut runs = 0;
-    let e = err(scripted(&w, &a, |k, bars, cost| {
+    let e = err(scripted(&w, &a, "500000", |k, bars, cost| {
         runs += 1;
         if k == 1 {
             return Err(AssembleError::MissingRun {
@@ -907,7 +908,7 @@ async fn walk_forward_with_failed_fold_builds_no_record() {
 #[tokio::test]
 async fn walk_forward_record_found_by_live_params_hash() {
     let (w, a, _) = long_world(&[]).await;
-    let got = done(scripted(&w, &a, |_, bars, cost| {
+    let got = done(scripted(&w, &a, "500000", |_, bars, cost| {
         Ok(vec![trade(cost, bars, "50", "0.5")])
     }));
     assert_eq!(got.draft.params_sha256(), params_hash(ID, &tbl()).unwrap());
@@ -919,7 +920,7 @@ async fn walk_forward_record_found_by_live_params_hash() {
 async fn walk_forward_oos_fold_never_counts_a_signal_from_an_in_sample_bar() {
     let (w, a, _) = long_world(&[]).await;
     let mut runs = 0;
-    let e = err(scripted(&w, &a, |k, bars, cost| {
+    let e = err(scripted(&w, &a, "500000", |k, bars, cost| {
         runs += 1;
         if k == 0 {
             return Ok(vec![trade(cost, bars, "50", "0.5")]);
@@ -937,4 +938,35 @@ async fn walk_forward_oos_fold_never_counts_a_signal_from_an_in_sample_bar() {
         runs, 2,
         "the first fold, entering on its second bar, passed"
     );
+}
+
+#[tokio::test]
+async fn walk_forward_without_positive_capital_or_with_bad_strategy_id_is_refused() {
+    let (w, a, _) = long_world(&[]).await;
+    for capital in ["0", "-1"] {
+        let mut runs = 0;
+        let e = err(scripted(&w, &a, capital, |_, _, _| {
+            runs += 1;
+            Ok(Vec::new())
+        }));
+        assert!(
+            matches!(e, AssembleError::InvalidRequest { field: "capital" }),
+            "{capital}: {e:?}"
+        );
+        assert_eq!(runs, 0, "{capital}");
+    }
+    let sets = [params(&[("n", "1.5")])];
+    for id in [String::new(), "  ".into(), "f".repeat(257)] {
+        let (e, calls) = refused_with(&w, &a, &id, &tbl(), &sets);
+        assert!(
+            matches!(
+                e,
+                AssembleError::InvalidRequest {
+                    field: "strategy_id"
+                }
+            ),
+            "{id:?}: {e:?}"
+        );
+        assert_eq!(calls, 0, "{id:?}");
+    }
 }
