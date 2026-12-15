@@ -84,14 +84,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
 - Slice 10b2b, whole-series replace and closing-price method (AC-123, AC-516, AC-517): `CandleSink::replace_candles`
-  swaps one stored series in a single transaction (refuses by default; bad batches are `Conflict` before it opens);
-  `data::kite::replace_series` fetches first, writes nothing until the whole range is back, then swaps once.
-  `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` session row (never stored);
-  `config/calendar.toml` carries an UNVERIFIED placeholder F&O row from 2026-08-03 (open question O16).
-  `RunOutput.close_method_changes` shows a daily series that spans the switch; the CLI prints one warning line.
-  The auction row never feeds `close_time`, so correcting it rewrites no bar: a daily bar closes at the normal
-  session end, as AC-121 now reads. O16: the F&O auction row is an UNVERIFIED placeholder (F3 Known limits); the
-  kind is the master's current kind. QUAN-322-3 and the resume test are closed in F3 in a later docs PR.
+  swaps one series in one transaction (refuses by default); `data::kite::replace_series` fetches first, then swaps once.
+  `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` row (never stored; it never
+  moves `close_time`, AC-121); the row in `config/calendar.toml` is an UNVERIFIED placeholder (O16, F3 Known limits).
+  The backtest shows a series that spans the switch (`close_method_changes`, one CLI warning). QUAN-322-3 and the
+  resume test are closed in F3 in a later docs PR.
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
