@@ -115,41 +115,6 @@ fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
     Ok(out)
 }
 
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::items_after_test_module)]
-mod tests {
-    use std::io::Write;
-
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
-
-    use super::*;
-
-    fn gz(text: &str) -> Vec<u8> {
-        let mut e = GzEncoder::new(Vec::new(), Compression::default());
-        e.write_all(text.as_bytes()).unwrap();
-        e.finish().unwrap()
-    }
-
-    #[test]
-    fn ac91_trailing_bytes_after_the_gzip_member_are_refused() {
-        let whole = gz("a,b\n1,2\n");
-        assert_eq!(read_gzip(&whole, 1024).unwrap(), b"a,b\n1,2\n");
-        let mut junk = whole.clone();
-        junk.extend_from_slice(b"junk");
-        assert!(matches!(
-            read_gzip(&junk, 1024),
-            Err(RefreshError::GzipTrailingBytes)
-        ));
-        let mut second = whole;
-        second.extend_from_slice(&gz("3,4\n"));
-        assert!(matches!(
-            read_gzip(&second, 1024),
-            Err(RefreshError::GzipTrailingBytes)
-        ));
-    }
-}
-
 /// Download `GET /instruments`, check the file whole, and replace the master through
 /// `upsert_instruments_new_day`, filed under today's IST date.
 ///
@@ -212,4 +177,38 @@ pub async fn refresh_instruments(
         written: summary.written,
         index_rows: parsed.index_rows,
     })
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::io::Write;
+
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    use super::*;
+
+    fn gz(text: &str) -> Vec<u8> {
+        let mut e = GzEncoder::new(Vec::new(), Compression::default());
+        e.write_all(text.as_bytes()).unwrap();
+        e.finish().unwrap()
+    }
+
+    #[test]
+    fn ac91_trailing_bytes_after_the_gzip_member_are_refused() {
+        let whole = gz("a,b\n1,2\n");
+        assert_eq!(read_gzip(&whole, 1024).unwrap(), b"a,b\n1,2\n");
+        let mut junk = whole.clone();
+        junk.extend_from_slice(b"junk");
+        assert!(matches!(
+            read_gzip(&junk, 1024),
+            Err(RefreshError::GzipTrailingBytes)
+        ));
+        let mut second = whole;
+        second.extend_from_slice(&gz("3,4\n"));
+        assert!(matches!(
+            read_gzip(&second, 1024),
+            Err(RefreshError::GzipTrailingBytes)
+        ));
+    }
 }
