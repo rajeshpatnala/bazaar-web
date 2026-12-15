@@ -122,3 +122,4 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
+- 2026-12-15: LIVE 11b0b: `bhavcopy_fetch` in the cli downloads a range of trading days (from `calendar.toml`) into `<data_dir>/bhavcopy/<yyyy>/`; the first failure stops the run naming the day, anything already at a day's real name fails closed (step `keep`) until the re-check slice; test door `BhavcopyClient::for_loopback` behind the `test-util` feature (dev-dependency of cli only, never in default); cli dev-dependency `wiremock` added.
