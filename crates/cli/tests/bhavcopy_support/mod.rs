@@ -5,8 +5,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    unreachable_pub,
-    dead_code
+    unreachable_pub
 )]
 
 use std::path::{Path, PathBuf};
@@ -68,7 +67,7 @@ pub fn nse(server: &MockServer) -> NseSection {
     }
 }
 
-/// Assumed: a loopback-http client behind a `test-util` feature of bazaar-data.
+/// A loopback-http client through the test-only door of bazaar-data.
 pub fn client(server: &MockServer) -> BhavcopyClient {
     BhavcopyClient::for_loopback(&nse(server)).unwrap()
 }
@@ -110,14 +109,11 @@ pub fn tree(dir: &Path) -> Vec<String> {
     out
 }
 
+#[allow(dead_code)] // used by bhavcopy_fetch.rs, not by bhavcopy_fetch_keep.rs
 pub fn client_with(server: &MockServer, edit: impl FnOnce(&mut NseSection)) -> BhavcopyClient {
     let mut cfg = nse(server);
     edit(&mut cfg);
     BhavcopyClient::for_loopback(&cfg).unwrap()
-}
-
-pub fn refused_names(report: &impl std::fmt::Debug) -> String {
-    format!("{report:?}")
 }
 
 /// Every entry under `dir`, folders included (a folder ends in `/`), sorted: unlike `tree`, an

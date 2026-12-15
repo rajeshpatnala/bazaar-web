@@ -75,12 +75,11 @@ pub fn read_kept(path: &Path, limit: u64) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// The year folder must be a real folder (made if missing), never a symlink: the path rule.
-pub fn check_year_dir(data_dir: &Path, day: NaiveDate) -> Result<(), FetchError> {
+/// Read-only path rule: `bhavcopy` and `bhavcopy/<yyyy>` must each be absent or a plain folder,
+/// never a symlink or a file. Creates nothing.
+pub fn check_kept_path_rule(data_dir: &Path, day: NaiveDate) -> Result<(), FetchError> {
     let root = data_dir.join(KEPT_DIR);
     let year = root.join(day.format("%Y").to_string());
-    let plain = |dir: &Path| fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
-    // A symlinked folder is refused before anything is created under it.
     if [&root, &year]
         .iter()
         .any(|d| fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink() || !m.is_dir()))
@@ -91,6 +90,16 @@ pub fn check_year_dir(data_dir: &Path, day: NaiveDate) -> Result<(), FetchError>
             "path rule: kept folder is not a plain folder",
         ));
     }
+    Ok(())
+}
+
+/// The year folder must be a real folder (made if missing), never a symlink: the path rule.
+pub fn check_year_dir(data_dir: &Path, day: NaiveDate) -> Result<(), FetchError> {
+    let root = data_dir.join(KEPT_DIR);
+    let year = root.join(day.format("%Y").to_string());
+    let plain = |dir: &Path| fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    // A symlinked folder is refused before anything is created under it.
+    check_kept_path_rule(data_dir, day)?;
     ensure_data_dir(&year).map_err(|_| fail("keep", Some(day), "path rule: folder unavailable"))?;
     if plain(&root) && plain(&year) {
         Ok(())
