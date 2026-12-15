@@ -92,8 +92,7 @@ struct Inputs {
 }
 
 impl Assembly {
-    /// Record the instrument master's current kind of `symbol` (decides the closing-price
-    /// method label of its run, AC-123). Returns false for a symbol that was not assembled.
+    /// Record the master's current kind of `symbol` (AC-123); false if it was not assembled.
     pub fn set_kind(&mut self, symbol: &str, kind: InstrumentKind) -> bool {
         self.symbols
             .get_mut(symbol)

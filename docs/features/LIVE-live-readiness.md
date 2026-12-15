@@ -88,8 +88,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   `data::kite::replace_series` fetches first, writes nothing until the whole range is back, then swaps once.
   `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` session row (never stored);
   `config/calendar.toml` carries an UNVERIFIED placeholder F&O row from 2026-08-03 (open question O16).
-  `RunSpec.kind` and `RunOutput.close_method_changes` show a daily series that spans the switch; the CLI report
-  prints one warning line. The auction row never feeds `close_time` or the stored daily stamp (15:30), so correcting it rewrites no bar. `replace_series` refuses a series with stored bars outside the range. Details: `F3-kite-data.md`.
+  `RunOutput.close_method_changes` shows a daily series that spans the switch; the CLI prints one warning line.
+  The auction row never feeds `close_time`, so correcting it rewrites no bar. Details: `F3-kite-data.md`.
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept

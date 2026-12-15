@@ -95,8 +95,7 @@ pub struct RunSpec<'a> {
     /// is decided, traded or marked on them (walk-forward gives each window its past bars).
     /// At most `bars.len()`; 0 for a plain run.
     pub warmup: usize,
-    /// The instrument master's current kind of the symbol (not its kind on each past date); it
-    /// decides the closing-price method label (AC-123).
+    /// The master's current kind of the symbol; decides the closing-price method label (AC-123).
     pub kind: InstrumentKind,
 }
 
