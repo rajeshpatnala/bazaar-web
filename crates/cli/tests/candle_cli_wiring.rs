@@ -288,6 +288,82 @@ fn candle_cli_binary_exit_code_names_the_failed_step_and_prints_no_secret() {
     assert!(!text.contains("fake-value"), "{text}");
 }
 
+#[cfg(unix)]
+#[test]
+fn candle_cli_bad_symbol_with_no_key_files_exits_3_credentials_come_first() {
+    use std::process::Command;
+    let empty = private_secrets(false);
+    let long = "A".repeat(33);
+    for symbol in ["infy", long.as_str(), "IN FY"] {
+        let data = tempfile::tempdir().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
+            .arg("--config-dir")
+            .arg(config_dir())
+            .arg("--data-dir")
+            .arg(data.path())
+            .args(["fetch-candles", "--symbol", symbol, "--interval", "day"])
+            .args(["--from", "2026-07-01", "--to", "2026-07-31", "--secrets-dir"])
+            .arg(empty.path())
+            .output()
+            .unwrap();
+        // 3 = credentials; 2 would mean the symbol was checked first.
+        assert_eq!(o.status.code(), Some(3), "{symbol:?}");
+    }
+}
+
+#[test]
+fn candle_cli_unknown_interval_is_a_parser_usage_error() {
+    use clap::Parser;
+    for interval in ["7min", "", "DAY", "1day"] {
+        let r = bazaar_cli::Cli::try_parse_from([
+            "bazaar-cli",
+            "fetch-candles",
+            "--symbol",
+            "INFY",
+            "--interval",
+            interval,
+            "--from",
+            "2026-07-01",
+            "--to",
+            "2026-07-31",
+        ]);
+        let e = r.unwrap_err();
+        assert_eq!(
+            e.kind(),
+            clap::error::ErrorKind::InvalidValue,
+            "{interval:?}"
+        );
+    }
+}
+
+#[test]
+fn candle_cli_sources_never_call_replace_candles_directly() {
+    fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                walk(&p, hits);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                let src = std::fs::read_to_string(&p).unwrap();
+                let code: String = src
+                    .lines()
+                    .map(|l| l.split("//").next().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if code.contains("replace_candles") {
+                    hits.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
+    assert!(hits.is_empty(), "direct sink replace in {hits:?}");
+}
+
 #[test]
 fn candle_cli_fetch_candles_flags_parse() {
     use clap::Parser;
