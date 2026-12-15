@@ -29,8 +29,10 @@ fn flat_and_reopen_on_one_tick_leave_the_old_square_off_unfilled() {
         &crate::fill::tests::cal(),
         &mut b,
     );
-    let got: Vec<(IntentId, Side, u32, FillReason)> =
-        fills.iter().map(|f| (f.id, f.side, f.qty, f.reason)).collect();
+    let got: Vec<(IntentId, Side, u32, FillReason)> = fills
+        .iter()
+        .map(|f| (f.id, f.side, f.qty, f.reason))
+        .collect();
     assert_eq!(
         got,
         [
