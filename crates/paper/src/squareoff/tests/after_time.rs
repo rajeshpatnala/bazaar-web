@@ -37,13 +37,14 @@ fn carried_flip_or_reopen_after_the_time_is_requeued_at_once() {
     fill(&mut b, "RE", -1); // flat ...
     fill(&mut b, "RE", 1); // ... and reopened, same side and qty
     let run = so.on_clock(day(1, 13, 31), &mut b);
-    assert_eq!(
-        run.replaced,
-        vec![carried.queued[0].0, carried.queued[1].0],
-        "{run:?}"
-    );
-    let got: Vec<(&str, u32)> = run.queued.iter().map(|q| (q.1.as_str(), q.2)).collect();
-    assert_eq!(got, [("FLIP", 1), ("RE", 1)], "{run:?}");
+    let ids: Vec<IntentId> = run.queued.iter().map(|q| q.0).collect();
+    assert_eq!(ids.len(), 2, "{run:?}");
+    let want = SquareOffRun {
+        replaced: vec![carried.queued[0].0, carried.queued[1].0],
+        queued: vec![(ids[0], "FLIP".into(), 1), (ids[1], "RE".into(), 1)],
+        ..SquareOffRun::default()
+    };
+    assert_eq!(run, want, "nothing cancelled or failed, not overdue");
     let sides: Vec<Side> = (b.orders.iter().filter(|o| o.square_off))
         .map(|o| o.side)
         .collect();
@@ -52,5 +53,4 @@ fn carried_flip_or_reopen_after_the_time_is_requeued_at_once() {
         [Side::Buy, Side::Sell],
         "BUY 1 closes -1, SELL 1 closes +1"
     );
-    assert!(!run.overdue, "the carry is gone: {run:?}");
 }
