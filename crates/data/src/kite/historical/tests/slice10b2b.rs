@@ -329,7 +329,8 @@ fn replace_series_is_called_only_from_its_own_entry_point_source_scan() {
                 for (i, l) in text.lines().enumerate() {
                     if l.contains("replace_candles(")
                         && !l.contains("fn replace_candles(")
-                        && !l.trim_start().starts_with("//") {
+                        && !l.trim_start().starts_with("//")
+                    {
                         calls.push((p.clone(), i, text.clone()));
                     }
                 }
