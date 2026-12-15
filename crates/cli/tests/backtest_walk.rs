@@ -330,7 +330,7 @@ async fn ac45_walk_forward_record_matches_the_out_of_sample_legs() {
     );
     assert!(run.candidates.contains(&1));
 
-    let r = &run.got.draft();
+    let r = run.got.draft();
     // AC-89: the record is keyed by the table, the tried sets are provenance only.
     let text = canonical_params_text(ID, &table).unwrap();
     assert_eq!(r.params_text(), text);
@@ -381,7 +381,7 @@ async fn walk_forward_skipped_fold_has_no_row_and_keeps_index() {
     let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, Some(1), |_, _, _| {
         Extra::default()
     });
-    let r = &run.got.draft();
+    let r = run.got.draft();
     let rows: Vec<u32> = r.folds().iter().map(|f| f.index).collect();
     assert_eq!(rows, vec![1, 3, 4]);
     assert_eq!(r.trials(), 2);
@@ -425,7 +425,7 @@ async fn walk_forward_provenance_pools_snapshot_dates_and_lot_skips() {
         (bar_date(&bars[at + 3]), bar_date(&bars[at + 4]))
     };
     assert_eq!(run.oos_skips, vec![skip_of(0), skip_of(2)], "fixture");
-    assert_eq!(pairs(&run.got.lot_skips()), vec![skip_of(0), skip_of(2)]);
+    assert_eq!(pairs(run.got.lot_skips()), vec![skip_of(0), skip_of(2)]);
 }
 
 #[tokio::test]
@@ -548,7 +548,7 @@ async fn walk_forward_record_keys_by_table_and_keeps_tried_sets() {
         })
     };
     let first = run(&shipped);
-    let r = &first.got.draft();
+    let r = first.got.draft();
 
     // The record key is the table's canonical text and hash, exactly as a plain record's.
     let text = canonical_params_text(ID, &shipped).unwrap();
