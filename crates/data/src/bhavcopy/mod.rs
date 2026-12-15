@@ -84,9 +84,6 @@ fn build_url(config: &NseSection, date: NaiveDate, loopback: bool) -> Result<Url
     if !url.username().is_empty() || url.password().is_some() {
         return Err(refuse("a login in the address is not allowed"));
     }
-    if url.port().is_some() && !loopback {
-        return Err(refuse("a port in the address is not allowed"));
-    }
     let host = url.host_str().ok_or_else(|| refuse("no host"))?;
     if !config
         .allowed_hosts
@@ -94,6 +91,9 @@ fn build_url(config: &NseSection, date: NaiveDate, loopback: bool) -> Result<Url
         .any(|h| h.eq_ignore_ascii_case(host))
     {
         return Err(refuse("host is not in nse.allowed_hosts"));
+    }
+    if url.port().is_some() && !loopback {
+        return Err(refuse("a port in the address is not allowed"));
     }
     Ok(url)
 }
@@ -115,6 +115,17 @@ impl BhavcopyClient {
     #[cfg(test)]
     pub(crate) fn for_loopback_test(config: &NseSection) -> Result<Self, BhavcopyError> {
         Self::build(config, true)
+    }
+
+    /// Loopback client for other crates' tests (http and a port allowed). Never for real use.
+    #[cfg(feature = "test-util")]
+    pub fn for_loopback(config: &NseSection) -> Result<Self, BhavcopyError> {
+        Self::build(config, true)
+    }
+
+    /// The size a day file may have (`nse.max_download_bytes`); a kept file is held to it too.
+    pub fn max_download_bytes(&self) -> u64 {
+        self.config.max_download_bytes
     }
 
     fn build(config: &NseSection, loopback: bool) -> Result<Self, BhavcopyError> {
@@ -140,10 +151,46 @@ impl BhavcopyClient {
     /// Every row of `date`'s file, or an error and no rows. An error never falls back to an
     /// earlier day's file: the caller sees the failure for exactly the day it asked for.
     pub async fn download(&self, date: NaiveDate) -> Result<Vec<BhavRow>, BhavcopyError> {
+        Ok(self.fetch_checked(date).await?.1)
+    }
+
+    /// The same download, but the exchange's zip bytes come back (to be kept as they are), only
+    /// after they unzip and parse for exactly `date`.
+    pub async fn download_zip(&self, date: NaiveDate) -> Result<Vec<u8>, BhavcopyError> {
+        Ok(self.fetch_checked(date).await?.0)
+    }
+
+    /// Re-check zip bytes kept earlier: they must unzip and parse for exactly `date`.
+    pub fn check_zip(&self, date: NaiveDate, zip: &[u8]) -> Result<(), BhavcopyError> {
+        let url = build_url(&self.config, date, self.loopback)?;
+        parse_bhavcopy(&unzip_bhavcopy(zip, &entry_name(&url))?, date).map(|_| ())
+    }
+
+    /// The file name the exchange gives `date`'s zip, from the address template only.
+    pub fn zip_file_name(&self, date: NaiveDate) -> Result<String, BhavcopyError> {
+        let url = build_url(&self.config, date, self.loopback)?;
+        let name = url.path_segments().and_then(Iterator::last).unwrap_or("");
+        let plain = name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+        if plain && !name.is_empty() && !name.starts_with('.') {
+            Ok(name.to_owned())
+        } else {
+            Err(BhavcopyError::DisallowedUrl {
+                reason: "the file name is not plain",
+            })
+        }
+    }
+
+    async fn fetch_checked(
+        &self,
+        date: NaiveDate,
+    ) -> Result<(Vec<u8>, Vec<BhavRow>), BhavcopyError> {
         let url = build_url(&self.config, date, self.loopback)?;
         let entry = entry_name(&url);
         let zip = self.fetch(url, date).await?;
-        parse_bhavcopy(&unzip_bhavcopy(&zip, &entry)?, date)
+        let rows = parse_bhavcopy(&unzip_bhavcopy(&zip, &entry)?, date)?;
+        Ok((zip, rows))
     }
 
     async fn fetch(&self, url: Url, date: NaiveDate) -> Result<Vec<u8>, BhavcopyError> {
