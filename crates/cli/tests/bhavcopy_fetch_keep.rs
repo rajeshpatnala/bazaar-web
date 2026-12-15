@@ -69,9 +69,9 @@ async fn bhavcopy_kept_file_is_atomic_leaves_nothing_when_parse_fails() {
             .unwrap_err();
         assert_eq!(err.step(), "download"); // assumed accessor
         assert!(
-            tree(data.path()).is_empty(),
+            tree_all(data.path()).is_empty(),
             "left: {:?}",
-            tree(data.path())
+            tree_all(data.path())
         );
     }
 }
@@ -100,7 +100,10 @@ async fn bhavcopy_kept_path_no_traversal() {
             )
             .mount(&server)
             .await;
-        let _ = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
+        let err = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d)
+            .await
+            .expect_err(&format!("{name}: a hostile entry name must be refused"));
+        assert_eq!(err.step(), "download", "{name}: {err}");
         assert!(tree(&outside).is_empty(), "{name}: wrote outside");
         let files = tree(root.path());
         assert!(
@@ -124,9 +127,10 @@ async fn bhavcopy_kept_path_no_traversal() {
         let err = outcome.unwrap_err();
         assert_eq!(err.step(), "keep"); // assumed label
         assert!(
-            err.to_string().contains("path"),
+            err.to_string()
+                .contains("path rule: kept folder is not a plain folder"),
             "names the path rule: {err}"
-        ); // assumed wording
+        );
     }
 }
 
@@ -143,14 +147,19 @@ async fn bhavcopy_cli_host_allow_list() {
             "off-list host",
             "archive.example.test",
             uri.replace("http://", "https://"),
-            "nse.allowed_hosts",
+            "host is not in nse.allowed_hosts",
         ),
-        ("plain http", "127.0.0.1", uri.clone(), "https"),
+        (
+            "plain http",
+            "127.0.0.1",
+            uri.clone(),
+            "only https is allowed",
+        ),
         (
             "user info",
             "127.0.0.1",
             uri.replace("http://", "https://user:pw@"),
-            "login",
+            "a login in the address is not allowed",
         ),
     ];
     for (label, host, base, rule) in cases {
@@ -162,6 +171,7 @@ async fn bhavcopy_cli_host_allow_list() {
         let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d)
             .await
             .unwrap_err();
+        assert_eq!(err.step(), "download", "{label}: {err}");
         assert!(err.to_string().contains(rule), "{label}: {err}");
         assert!(
             requests(&server).await.is_empty(),
@@ -336,6 +346,34 @@ async fn bhavcopy_fetch_fails_closed_on_existing_name() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_fetch_fails_closed_on_dangling_symlink_at_name() {
+    // A symlink whose target does not exist is still "something at the name": Err step "keep",
+    // no request, the link untouched and its target never created.
+    let d = day(2026, 3, 5);
+    let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let data = root.path().join("data");
+    serve(&server, d, 200, day_zip(d)).await;
+    let real = kept_path(&data, d);
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    let missing = root.path().join("missing.zip");
+    std::os::unix::fs::symlink(&missing, &real).unwrap();
+
+    let err = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d)
+        .await
+        .expect_err("a dangling link must be Err, never Ok");
+
+    assert_eq!(err.step(), "keep", "{err}");
+    assert!(err.to_string().contains("2026-03-05"), "{err}");
+    assert!(err.to_string().contains(KEPT), "wrong rule: {err}");
+    assert!(requests(&server).await.is_empty(), "a request went out");
+    let meta = std::fs::symlink_metadata(&real).unwrap();
+    assert!(meta.file_type().is_symlink(), "replaced");
+    assert_eq!(std::fs::read_link(&real).unwrap(), missing);
+    assert!(!missing.exists(), "written through the link");
 }
 
 #[tokio::test]
