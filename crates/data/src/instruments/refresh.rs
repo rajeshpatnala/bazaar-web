@@ -8,7 +8,7 @@ use std::io::Read;
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{InstrumentRepo, RepoError};
 use chrono::NaiveDate;
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use thiserror::Error;
 
 use super::{ParseError, ParseLimits, parse_instruments};
@@ -55,6 +55,9 @@ pub enum RefreshError {
     GzipTruncated,
     #[error("gzip file is not valid")]
     GzipInvalid,
+    /// Bytes remain after the gzip member ends: not the whole file we expect.
+    #[error("gzip file has bytes after its end")]
+    GzipTrailingBytes,
     #[error("decompressed size exceeds {max} bytes")]
     Decompressed { max: usize },
     #[error("file refused: {0}")]
@@ -73,7 +76,6 @@ pub enum RefreshError {
 fn status_hint(e: &KiteError) -> &'static str {
     match e {
         KiteError::RateLimited => " (status 429)",
-        KiteError::LoginRequired => " (status 403)",
         _ => "",
     }
 }
@@ -85,7 +87,8 @@ fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
     let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
     let mut out = Vec::new();
     // Reading to the end also checks the trailer (CRC and length).
-    GzDecoder::new(body)
+    let mut rest = body;
+    GzDecoder::new(&mut rest)
         .take(limit)
         .read_to_end(&mut out)
         .map_err(|e| match e.kind() {
@@ -95,7 +98,45 @@ fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
     if out.len() > max {
         return Err(RefreshError::Decompressed { max });
     }
+    if !rest.is_empty() {
+        return Err(RefreshError::GzipTrailingBytes);
+    }
     Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::io::Write;
+
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    use super::*;
+
+    fn gz(text: &str) -> Vec<u8> {
+        let mut e = GzEncoder::new(Vec::new(), Compression::default());
+        e.write_all(text.as_bytes()).unwrap();
+        e.finish().unwrap()
+    }
+
+    #[test]
+    fn ac91_trailing_bytes_after_the_gzip_member_are_refused() {
+        let whole = gz("a,b\n1,2\n");
+        assert_eq!(read_gzip(&whole, 1024).unwrap(), b"a,b\n1,2\n");
+        let mut junk = whole.clone();
+        junk.extend_from_slice(b"junk");
+        assert!(matches!(
+            read_gzip(&junk, 1024),
+            Err(RefreshError::GzipTrailingBytes)
+        ));
+        let mut second = whole;
+        second.extend_from_slice(&gz("3,4\n"));
+        assert!(matches!(
+            read_gzip(&second, 1024),
+            Err(RefreshError::GzipTrailingBytes)
+        ));
+    }
 }
 
 /// Download `GET /instruments`, check the file whole, and replace the master through
