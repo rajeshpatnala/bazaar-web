@@ -34,9 +34,9 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 
 ## Deferred
 - 15-minute candidate view (defer: F17).
-- CR-264-1: defer: slice 15a (run_assembler_hashes_params_text); helpers done in 15a3, the only-builder part is AC-79 (15a4)
+- CR-264-1: done in 15a4 (PR 338): helpers in 15a3, the only-builder part AC-79 (`run_assembler_hashes_params_text_and_is_the_only_builder_of_run_input`)
 - defer: slice 15a (later_non_equity_snapshot_refused)
-- RISK-309-1 (second half): defer: slice 15a4 (plain_run_is_recorded_not_assessed)
+- RISK-309-1 (second half): done in 15a4 (PR 338, `plain_run_is_recorded_not_assessed`)
 - SEC-297-1: defer: slice 15b1 (check_request_refuses_bidi_and_overlong_symbol), owner Q229 - done in slice 15b0a
 - SEC-297-2: defer: slice 15a2 (read_history_refuses_rows_for_another_symbol), owner Q229
 - RISK-342-2: defer: 15b0 (partial_run_refuses_entries_and_is_not_stored) - done in slice 15b0d

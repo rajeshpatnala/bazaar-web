@@ -23,5 +23,8 @@ Hand check while HELD: `rg -c "\|  \|"` on the plan (no output = no empty answer
 inline python on kit.py and `$` in shell patterns are blocked by guards. Read of `crates/data/**` was denied by the
 relative `Read(./data/**)` deny until PR 245 (absolute path) lands; `rg` on those files still worked.
 Pre-pr (merge-check needs its PASS) is one LLM call fed the WHOLE feature's acceptance criteria plus the diff. When a slice is split (3 into 3a/3b/3c), retag the ACs by sub-slice at split time, or the call marks the other sub-slices' ACs "not met" (PR 254, 2026-12-06).
+UPDATE 2026-12-15: team.md Approvals `plan (before developers start) = no`, so slice-ready no longer HELDs on the plan
+OK after edits; check that row first before telling the manager a fresh OK is needed (owner rules still keep plan
+decisions with the owner: get them through an owner question such as Q287, not a plan-OK record).
 **How to apply:** use the full plan id for owner-OK lookups, `LIVE` for checklist lines; batch plan edits, and tell the manager each edit needs a
 fresh owner plan OK. Never record the OK yourself.
