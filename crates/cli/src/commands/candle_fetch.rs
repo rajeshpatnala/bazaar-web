@@ -228,9 +228,8 @@ fn interval_of(name: &str) -> Option<Interval> {
     })
 }
 
-/// 0 only when every closed bar of the range is stored and nothing is missing. A gap, or a run
-/// is 7, a run that stored nothing new (no gap) is 8: the owner must look at both. Each failed
-/// step has its own code (2 to 6).
+/// 0 only when every closed bar of the range is stored and nothing is missing. A gap is 7;
+/// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6).
 #[must_use]
 pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
     match result {

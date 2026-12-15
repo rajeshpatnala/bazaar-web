@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use bazaar_cli::commands::{CandleArgs, CandleStep, candle_fetch};
+use bazaar_cli::commands::{CandleArgs, CandleStep, candle_fetch, plan_candle_run};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::SystemClock;
 use bazaar_core::config::{self, CalendarConfig, DataConfig};
@@ -18,6 +18,34 @@ const ARGS: CandleArgs<'static> = CandleArgs {
     to: "2026-07-31",
     replace_series: false,
 };
+
+#[test]
+fn candle_cli_kind_is_cash_fno_only_with_derivatives_under_the_name() {
+    use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+    use bazaar_core::segment::{InstrumentKind, Segment};
+    let row = |ty, symbol: &str| Instrument {
+        instrument_token: 1,
+        exchange_token: 1,
+        tradingsymbol: symbol.to_owned(),
+        name: "INFY".to_owned(),
+        exchange: Exchange::Nse,
+        instrument_type: ty,
+        segment: "NSE".to_owned(),
+        expiry: None,
+        strike: None,
+        tick_size: rust_decimal::Decimal::new(5, 2),
+        lot_size: 1,
+    };
+    let plain = [row(InstrumentType::Equity, "INFY")];
+    let both = [
+        row(InstrumentType::Equity, "INFY"),
+        row(InstrumentType::Future, "INFYFUT"),
+    ];
+    let kind = |m: &[Instrument]| plan_candle_run(m, &ARGS).unwrap().request;
+    assert_eq!(kind(&plain).kind, InstrumentKind::CashNonFno);
+    assert_eq!(kind(&both).kind, InstrumentKind::CashFno);
+    assert_eq!(kind(&both).segment, Segment::Equity);
+}
 
 #[tokio::test]
 async fn candle_cli_missing_keys_stop_at_credentials_before_any_request() {
