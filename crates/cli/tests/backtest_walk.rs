@@ -281,7 +281,10 @@ fn walk(
             };
             let lot_skips = if e.skip { vec![skip] } else { vec![] };
             // RISK-370-2: a fake gate reads the calendar once per entry, as `GatePolicy` does.
-            let _asked: Vec<_> = trades.iter().map(|t| (env.events)(t.entry.leg.trade_date)).collect();
+            let _asked: Vec<_> = trades
+                .iter()
+                .map(|t| (env.events)(t.entry.leg.trade_date))
+                .collect();
             if e.skip && window == Window::OutOfSample {
                 oos_skips.push((skip.signal_date, skip.fill_date));
             }
@@ -884,7 +887,9 @@ fn scripted_gated(
                 oos(k - 1, bars, &cost)?
             };
             let asked = trades.iter().filter(|_| gated);
-            let _asked: Vec<_> = asked.map(|t| (env.events)(t.entry.leg.trade_date)).collect();
+            let _asked: Vec<_> = asked
+                .map(|t| (env.events)(t.entry.leg.trade_date))
+                .collect();
             Ok(RunOutput {
                 trades,
                 equity: Vec::new(),

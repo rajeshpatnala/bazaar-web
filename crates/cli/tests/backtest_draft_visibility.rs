@@ -136,18 +136,27 @@ fn walk_forward_draft_built_only_in_walk_forward() {
             let name = sig.split(['(', '<']).next().unwrap_or("").trim();
             let ret = sig.split_once("->").map_or("", |r| r.1);
             assert!(
-                name == "walk_forward" || !ret.contains("WalkForward") && !ret.contains("Assembled"),
+                name == "walk_forward"
+                    || !ret.contains("WalkForward") && !ret.contains("Assembled"),
                 "{}: fn {name} returns a draft: {ret}",
                 p.display()
             );
         }
     }
-    assert_eq!(literals.len(), 1, "draft built outside walk_forward: {literals:?}");
+    assert_eq!(
+        literals.len(),
+        1,
+        "draft built outside walk_forward: {literals:?}"
+    );
     let (p, i) = &literals[0];
     let text = fs::read_to_string(p).unwrap();
     let f = text.find("fn walk_forward(").expect("fn walk_forward");
     let end = f + text[f..].find("\n    }\n").expect("end of walk_forward");
-    assert!(p.ends_with("backtest/record.rs") && (f..end).contains(i), "{}", p.display());
+    assert!(
+        p.ends_with("backtest/record.rs") && (f..end).contains(i),
+        "{}",
+        p.display()
+    );
 }
 
 #[test]
