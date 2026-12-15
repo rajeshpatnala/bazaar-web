@@ -224,7 +224,7 @@ async fn working_order_limit_refuses_new_order_not_square_off() {
 
 #[test]
 fn ac51_caps_are_in_order() {
-    assert!(SESSION_BUY_CAP < SESSION_EXIT_CAP && SESSION_EXIT_CAP < RESTORE_READ_BOUND);
+    const { assert!(SESSION_BUY_CAP < SESSION_EXIT_CAP && SESSION_EXIT_CAP < RESTORE_READ_BOUND) };
 }
 
 // ---- gaps raised by the reviewers (tests-first list, 2026-12-16) ----
@@ -436,7 +436,10 @@ async fn working_sell_past_cap_fills_whole_remainder() {
         assert_eq!(o.fills.len(), 1, "{o:?}");
         let expect = if past_cap { remainder } else { 1 }; // below the cap: participation only (AC-26)
         assert_eq!(o.fills[0].qty, expect);
-        assert_eq!(r.ex.position("ABC", Product::Cnc), i64::from(remainder - expect));
+        assert_eq!(
+            r.ex.position("ABC", Product::Cnc),
+            i64::from(remainder - expect)
+        );
         assert_eq!(cnt(&r), lines + 2);
         let after = money(&r).await;
         let g = lock(&r.ledger.epochs);
@@ -516,9 +519,24 @@ impl PaperLedgerRepo for CountFails {
 /// An unreadable line count refuses a buy with its own variant (not the cap, not `Storage`) and
 /// never blocks an exit. The count is `PaperLedgerRepo::active_session_line_count` (RG-Q7): only it
 /// fails, `current_epoch` works; it stays unreadable through accept AND the fill tick.
-#[tokio::test]
-async fn cap_unreadable_count() {
-    use crate::fill::tests::{at, cal, cfg, tick};
+/// The paper executor over a ledger whose line-count read can fail alone (see `CountFails`).
+struct Unreadable {
+    ex: PaperExecutor<CountFails, Flat, Audit, Specs>,
+    ledger: Ledger,
+    fail: Arc<AtomicBool>,
+    clock: Arc<bazaar_core::testutil::FakeClock>,
+}
+impl Unreadable {
+    fn on(&self, s: u32, vol: u64, h: u32, m: u32) -> Tick {
+        let mut t = crate::fill::tests::tick("100", vol, s);
+        t.at = crate::fill::tests::at(h, m, s);
+        self.clock.set(t.at);
+        t
+    }
+}
+
+async fn unreadable_rig() -> Unreadable {
+    use crate::fill::tests::{at, cal, cfg};
     let ledger = Ledger::default();
     let fail = Arc::new(AtomicBool::new(false));
     let wrapped = CountFails {
@@ -556,12 +574,19 @@ async fn cap_unreadable_count() {
         cfg(),
         sq,
     );
-    let on = |s: u32, vol: u64, h: u32, m: u32| {
-        let mut t = tick("100", vol, s);
-        t.at = at(h, m, s);
-        clock.set(t.at);
-        t
-    };
+    Unreadable {
+        ex,
+        ledger,
+        fail,
+        clock,
+    }
+}
+
+/// Setup while the count reads fine, then the refusals and accepted exits with it unreadable.
+async fn unreadable_accept_phase(u: &Unreadable) {
+    use crate::fill::tests::at;
+    let (ex, ledger, fail, clock) = (&u.ex, &u.ledger, &u.fail, &u.clock);
+    let on = |s: u32, vol: u64, h: u32, m: u32| u.on(s, vol, h, m);
     ex.on_tick(&on(0, 1000, 10, 0)).await;
     // CNC 20 and MIS 10 are bought while the count reads fine.
     ex.accept(&intent(1, Side::Buy, 20, OrderKind::Market, Product::Cnc))
@@ -602,6 +627,12 @@ async fn cap_unreadable_count() {
     clock.set(at(13, 31, 0));
     let run = ex.on_clock().await.square_off;
     assert!(run.failed.is_empty() && run.queued.len() == 1, "{run:?}");
+}
+
+/// The count stays unreadable through a 1-share tick: sells fill whole, the buy takes nothing.
+async fn unreadable_one_share_tick_phase(u: &Unreadable) {
+    let (ex, ledger) = (&u.ex, &u.ledger);
+    let on = |s: u32, vol: u64, h: u32, m: u32| u.on(s, vol, h, m);
     // GAP (RG line 6, RG-Q7): the count stays unreadable THROUGH the fill tick (current_epoch
     // still works): every sell fills its whole remainder; a working buy fills all or nothing.
     let before = lock(&ledger.epochs).last().unwrap().len();
@@ -617,7 +648,11 @@ async fn cap_unreadable_count() {
         out.fills.iter().all(|f| f.side == Side::Sell),
         "the waiting buy took no part-fill: {out:?}"
     );
-    let proceeds: Decimal = out.fills.iter().map(|f| Decimal::from(f.qty) * f.price).sum();
+    let proceeds: Decimal = out
+        .fills
+        .iter()
+        .map(|f| Decimal::from(f.qty) * f.price)
+        .sum();
     let qtys: Vec<u32> = out.fills.iter().map(|f| f.qty).collect();
     for q in [5, 15, 10] {
         assert!(qtys.contains(&q), "sell of {q} fills whole: {qtys:?}");
@@ -625,18 +660,35 @@ async fn cap_unreadable_count() {
     {
         let g = lock(&ledger.epochs);
         let tail = &g.last().unwrap()[before..];
-        assert_eq!(tail.len(), 6, "a charge and a sell line per fill, no buy line");
-        let sum = |k: &str| -> Decimal {
-            tail.iter().filter(|e| e.kind == k).map(|e| e.amount).sum()
-        };
+        assert_eq!(
+            tail.len(),
+            6,
+            "a charge and a sell line per fill, no buy line"
+        );
+        let sum =
+            |k: &str| -> Decimal { tail.iter().filter(|e| e.kind == k).map(|e| e.amount).sum() };
         assert_eq!(sum("charge"), -super::d("3"), "charges, 1 per fill");
         assert_eq!(sum("sell"), proceeds, "proceeds of 5, 15 and 10");
         let cash: Decimal = tail.iter().map(|e| e.amount).sum();
-        assert_eq!(cash, proceeds - super::d("3"), "cash: proceeds less charges");
+        assert_eq!(
+            cash,
+            proceeds - super::d("3"),
+            "cash: proceeds less charges"
+        );
     }
     assert_eq!(ex.position("ABC", Product::Cnc), 0);
     assert_eq!(ex.position("ABC", Product::Mis), 0);
-    assert_eq!(ex.working_count(), 2, "the market buy took nothing from a 1-share tick");
+    assert_eq!(
+        ex.working_count(),
+        2,
+        "the market buy took nothing from a 1-share tick"
+    );
+}
+
+/// A tick that covers the buy fills it whole once, with exactly its buy and charge lines.
+async fn unreadable_whole_buy_phase(u: &Unreadable) {
+    let (ex, ledger) = (&u.ex, &u.ledger);
+    let on = |s: u32, vol: u64, h: u32, m: u32| u.on(s, vol, h, m);
     // A tick that covers 3 shares fills that buy once and whole (the count still unreadable).
     let before_buy = lock(&ledger.epochs).last().unwrap().len();
     let out = ex.on_tick(&on(3, 1000, 13, 31)).await;
@@ -651,12 +703,23 @@ async fn cap_unreadable_count() {
         let tail = &g.last().unwrap()[before_buy..];
         assert_eq!(tail.len(), 2, "one buy line and one charge line: {tail:?}");
         let amount = |k: &str| -> Vec<Decimal> {
-            tail.iter().filter(|e| e.kind == k).map(|e| e.amount).collect()
+            tail.iter()
+                .filter(|e| e.kind == k)
+                .map(|e| e.amount)
+                .collect()
         };
-        assert_eq!(amount("buy"), vec![-(Decimal::from(5u32) * price)], "buy line");
+        assert_eq!(
+            amount("buy"),
+            vec![-(Decimal::from(5u32) * price)],
+            "buy line"
+        );
         assert_eq!(amount("charge"), vec![-super::d("1")], "charge line");
         let total: Decimal = tail.iter().map(|e| e.amount).sum();
-        assert_eq!(total, -(Decimal::from(5u32) * price + super::d("1")), "cash moved");
+        assert_eq!(
+            total,
+            -(Decimal::from(5u32) * price + super::d("1")),
+            "cash moved"
+        );
     }
     let bought: Vec<u32> = out
         .fills
@@ -672,6 +735,12 @@ async fn cap_unreadable_count() {
         ex.accept(&buy(6)).await,
         Err(ExecError::SessionLineCountUnavailable)
     );
+}
+
+/// A working buy bigger than a tick allows never part-fills; its sell fills whole.
+async fn unreadable_big_buy_phase(u: &Unreadable) {
+    let (ex, ledger, fail) = (&u.ex, &u.ledger, &u.fail);
+    let on = |s: u32, vol: u64, h: u32, m: u32| u.on(s, vol, h, m);
     // GAP (code-reviewer): a working buy BIGGER than one tick's volume allows, with the count
     // unreadable on the fill tick: it fills all or nothing, never a part. Tick volume 1000 at
     // 0.1 participation allows 100 shares: freeze caps orders at 100, so volume 100 (cap 10) is used; both are 50.
@@ -697,7 +766,11 @@ async fn cap_unreadable_count() {
     assert_eq!(sells.len(), 1, "{out:?}");
     assert_eq!(sells[0].qty, 50, "the sell fills in full past the tick cap");
     assert_eq!(ex.position("ABC", Product::Cnc), 5);
-    assert_eq!(ex.working_count(), 2, "the big buy and the limit buy still wait");
+    assert_eq!(
+        ex.working_count(),
+        2,
+        "the big buy and the limit buy still wait"
+    );
     let g = lock(&ledger.epochs);
     let tail = &g.last().unwrap()[lines..];
     assert!(
@@ -705,6 +778,17 @@ async fn cap_unreadable_count() {
         "no buy line written: {:?}",
         tail.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
     );
+}
+
+/// An unreadable line count refuses a buy with its own variant (not the cap, not `Storage`) and
+/// never blocks an exit. It stays unreadable through accept AND the fill tick (RG-Q7).
+#[tokio::test]
+async fn cap_unreadable_count() {
+    let u = unreadable_rig().await;
+    unreadable_accept_phase(&u).await;
+    unreadable_one_share_tick_phase(&u).await;
+    unreadable_whole_buy_phase(&u).await;
+    unreadable_big_buy_phase(&u).await;
 }
 
 /// GAP (RG line 8): `MAX_WORKING_ORDERS` working orders AND past the exit cap together: the
@@ -812,7 +896,8 @@ async fn refused_buy_writes_no_audit_row_and_moves_no_money() {
     let r = restored_rig(&[]).await;
     tick_at(&r, "100", 1000, 0).await;
     pad_to(&r, SESSION_BUY_CAP);
-    let (audits, before) = (lock(&r.audit.rows).len(), money(&r).await);
+    let audits = lock(&r.audit.rows).len();
+    let before = money(&r).await;
     assert_eq!(r.ex.accept(&buy(1)).await, Err(ExecError::SessionLineCap));
     assert_eq!(lock(&r.audit.rows).len(), audits);
     assert_eq!(money(&r).await, before);
