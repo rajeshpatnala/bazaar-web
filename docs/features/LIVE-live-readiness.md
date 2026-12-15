@@ -83,6 +83,13 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
+- Slice 10b2b, whole-series replace and closing-price method (AC-123, AC-516, AC-517): `CandleSink::replace_candles`
+  swaps one stored series in a single transaction (refuses by default; bad batches are `Conflict` before it opens);
+  `data::kite::replace_series` fetches first, writes nothing until the whole range is back, then swaps once.
+  `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` session row (never stored);
+  `config/calendar.toml` carries an UNVERIFIED placeholder F&O row from 2026-08-03 (open question O16).
+  `RunSpec.kind` and `RunOutput.close_method_changes` show a daily series that spans the switch; the CLI report
+  prints one warning line. Side effect: the F&O cash close time reads 16:00 from the placeholder date. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
