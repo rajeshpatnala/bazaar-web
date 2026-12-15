@@ -369,14 +369,26 @@ fn one_tick_never_takes_the_mis_net_below_zero() {
     let fills = run_tick(&mut b, &tick_for("ABC", at(13, 31, 0)));
     assert_eq!(fills.len(), 1, "exactly one fill: {fills:?}");
     assert_eq!(
-        (fills[0].id, fills[0].side, fills[0].qty),
-        (IntentId(80), Side::Sell, 5),
+        (
+            fills[0].id,
+            fills[0].side,
+            fills[0].qty,
+            fills[0].reason,
+            fills[0].complete
+        ),
+        (IntentId(80), Side::Sell, 5, FillReason::Market, true),
         "the user's market sell 5 fills: {fills:?}"
     );
     assert_eq!(
         b.position("ABC", Product::Mis),
+        15,
+        "on_tick books nothing: the executor records fills"
+    );
+    b.record(&fills[0]);
+    assert_eq!(
+        b.position("ABC", Product::Mis),
         10,
-        "MIS net after the tick"
+        "MIS net after the recorded fill"
     );
     let sold: i64 = fills.iter().map(|f| i64::from(f.qty)).sum();
     assert!(sold <= 15, "short opened: sold {sold} of net 15: {fills:?}");
