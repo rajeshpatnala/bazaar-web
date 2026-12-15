@@ -83,11 +83,32 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   host, no redirect, no retry, timeout, size caps while streaming and after unzipping), reads the single entry
   in memory and parses it; any failure returns no rows and nothing is written to disk. New dependency `zip`
   (deflate only, pinned). Nothing calls it yet. Details: `F3-kite-data.md`.
+- Slice 10b3, human-run candle command (AC-105, AC-509): `cli::commands::candle_fetch` checks keys, login and the
+  symbol before any request, then calls only `fetch_candles` or (with the replace flag) `replace_series`; exit 0 only
+  for a clean run, one code per step, 7 for a gap, 8 for nothing new stored. Not yet wired to a subcommand or a justfile line
+  (waits for the owner's OK); the end-to-end run is the owner's first real run after O13 and O16 (F3 Known limits).
+- Slice 10b2b, whole-series replace and closing-price method (AC-123, AC-516, AC-517): `CandleSink::replace_candles`
+  swaps one series in one transaction (refuses by default); `data::kite::replace_series` fetches first, then swaps once.
+  `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` row (never stored; it never
+  moves `close_time`, AC-121); the row in `config/calendar.toml` is an UNVERIFIED placeholder (O16, F3 Known limits).
+  The backtest shows a series that spans the switch (`close_method_changes`, one CLI warning). QUAN-322-3 and the
+  resume test are closed in F3 in a later docs PR.
+- Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
+  `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
+  writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
+  files or dates and nothing calls it yet (part 1 of 3 of the PR 354 split).
+- Slice 11b0d, test-only download door (AC-520): `BhavcopyClient::for_loopback` behind a new `test-util` feature of `bazaar-data`, switched on only by the cli dev-dependencies (with `wiremock`), never in a normal build; the loopback guard test also checks every feature and dependency table; test_door_guard checks the resolved manifests and that only tests call the door. Moved unchanged from PR 357, which lands its tests.
+- Slice 11b0, keep the price files (AC-129): a file already kept under a day's name is read (capped by `nse.max_download_bytes`) and checked: good means kept (`from_disk`), bad is `refused_kept` and left alone; the blanket fail-closed refusal is gone. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- 10b3: defer: slice 10b5 (candle_cli_replace_series_dispatch_end_to_end)
+- 10b3: defer: slice 10b5 (candle_cli_expired_token_stops_before_any_request)
+- QUAN-357-1: defer: slice 11b0 (bhavcopy_kept_file_is_atomic_and_byte_identical)
+- QUAN-357-2: defer: slice 11b0 (bhavcopy_range_downloads_only_missing_days)
+- QUAN-357-3: defer: slice 11b0 (bhavcopy_range_keeps_a_special_session_on_a_weekend)
 - defer: slice 21a (missing_source_asof_blocks_entry_naming_rule); 11b bhavcopy_cli_exit_codes covers exit non-zero, nothing written
 - Slice 21a criterion for margins, when they are wired into the gate: `defer: slice 21a (margin_unknown_reason_reaches_the_gate, reduce_only_exit_never_asks_margin, margin_reasked_at_approval_with_order_qty, margin_read_after_logout_sends_nothing)`.
   - The margin port answers a bare `Unavailable` (the reason is only logged); the gate's block must name the reason.
@@ -103,9 +124,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - RISK-307-2 (slice 7 part): the callback answer and the UI read `status()` after `complete`, never `Ok` alone: defer: slice 7 (callback_reply_after_cutoff_says_login_required). Accepted by the owner (Q237).
 - `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`. Closed in slice 10b.
 - Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run. Closed in slice 10b1 for the rule and the config fields; no real entry is listed.
-- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`.
+- Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`. The overlap check is closed in slice 10b2a; the replace follows in slice 10b2b.
 
 ## History
+- 2026-12-15: slice 11b0e (AC-521): `bhavcopy_fetch` in the cli downloads a range of trading days and keeps each zip (anything already at a day's name fails closed, step `keep`), with its two name-check unit tests; moved unchanged from PR 357, which lands its acceptance tests next. Nothing calls it until slice 11b.
+- 2026-12-15: slice 10b2a (AC-508): a resume re-fetches the last stored bar; if open/high/low/close differ, that symbol and interval is refused with `CandleFetchError::BasisMismatch` (date and both closes), nothing is written, other series go on; a failed overlap fetch is never a match; an empty series skips the check. The whole-series replace is 10b2b (AC-516), so a refused series cannot be repaired until then (fails closed).
 - 2026-12-15: slice 10b (AC-504, AC-124, AC-507): the candle fetch stores a bar only once its close plus `kite.bar_settle_secs` (new, unverified until O13: intraday 60, daily 10800) has passed; intraday rows of an F&O stock inside the closing auction are skipped and counted (`skipped_auction`, a repeated stamp refuses the chunk); both ends of a range must lie in covered calendar years; `default_from` gives the default start from `[history]`. Closes `history_range_inside_calendar_years`.
 - 2026-12-11: slice 10b4 (AC-510, AC-512): no regular hours on a special-only day; server start on such a day.
 - 2026-12-11: slice 9a2 (AC-96): an import replaces the stored instrument list.
@@ -117,3 +140,5 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - 2026-12-10: slice 0b: stored trade idea and its fingerprint id (AC-03 to AC-05).
 - 2026-12-10: PR 307: Kite login (slice 6) and its review fixes (QUAN-307-1, SEC-307-1, SEC-307-2).
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
+- 2026-12-15: LIVE 11b0b: `bhavcopy_fetch` in the cli downloads a range of trading days (from `calendar.toml`) into `<data_dir>/bhavcopy/<yyyy>/`; the first failure stops the run naming the day, anything already at a day's real name fails closed (step `keep`) until the re-check slice; test door `BhavcopyClient::for_loopback` behind the `test-util` feature (dev-dependency of cli only, never in default); cli dev-dependency `wiremock` added.
+- 2026-12-15: LIVE 9b0 (AC-522): `InstrumentRepo::upsert_instruments_new_day` refuses a day already imported (`same_day`) inside the replace transaction, so two imports at once give one success; the default body refuses (`same_day_unsupported`); the manual `upsert_instruments` is unchanged.

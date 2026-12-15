@@ -463,11 +463,15 @@ async fn master_rows(conn: &mut SqliteConnection) -> Result<u64, RepoError> {
     u64::try_from(n).map_err(|_| RepoError::Corrupt)
 }
 
-impl InstrumentRepo for SqliteStore {
-    async fn upsert_instruments(
+impl SqliteStore {
+    /// The replace transaction. `new_day_only` makes the day's import-log row the first write,
+    /// so the same-day check and the write lock are one step: of two racing calls one is
+    /// refused `same_day` and nothing of it is written.
+    async fn replace_instruments(
         &self,
         rows: &[Instrument],
         fetched_on: NaiveDate,
+        new_day_only: bool,
     ) -> Result<UpsertSummary, RepoError> {
         // Checked before any write: an empty or bad batch must never wipe or dirty the master.
         if rows.is_empty() {
@@ -479,6 +483,19 @@ impl InstrumentRepo for SqliteStore {
         }
         let day = fmt_date(fetched_on);
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        if new_day_only {
+            let claimed = sqlx::query(
+                "INSERT INTO instrument_imports (fetched_on, row_count) VALUES (?, 0) \
+                 ON CONFLICT (fetched_on) DO NOTHING",
+            )
+            .bind(day.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+            if claimed.rows_affected() == 0 {
+                return Err(RepoError::InvalidArgument("same_day"));
+            }
+        }
         let latest: Option<String> =
             sqlx::query("SELECT MAX(fetched_on) AS latest FROM instrument_imports")
                 .fetch_one(&mut *tx)
@@ -532,6 +549,24 @@ impl InstrumentRepo for SqliteStore {
             master_before,
             master_after,
         })
+    }
+}
+
+impl InstrumentRepo for SqliteStore {
+    async fn upsert_instruments(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.replace_instruments(rows, fetched_on, false).await
+    }
+
+    async fn upsert_instruments_new_day(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.replace_instruments(rows, fetched_on, true).await
     }
 
     async fn get(

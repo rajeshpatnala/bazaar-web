@@ -31,12 +31,14 @@ tokio.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+bazaar-data = { workspace = true, features = ["test-util"] }
 bazaar-core = { workspace = true, features = ["test-util"] }
 bazaar-strategies = { path = "../strategies", features = ["test-util"] }
 tempfile.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+wiremock.workspace = true
 
 [features]
 default = []

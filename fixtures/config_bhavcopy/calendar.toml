@@ -1,0 +1,22 @@
+# Minimal calendar for the bhavcopy range tests: Tue 2026-03-03 is the real NSE Holi holiday
+# (2026). Tests also copy this file with the holiday moved, to prove the days come from the
+# passed config dir and not from a hardcoded list.
+schema_version = 1
+verified_on = "2026-01-05"
+source = "synthetic fixture, not a circular"
+covered_years = [2026]
+
+[[session]]
+segment = "equity"
+applies_to = "all"
+phase = "normal"
+start = "09:15"
+end = "15:30"
+effective_from = "2020-01-01"
+source = "synthetic fixture"
+
+[[holiday]]
+date = "2026-03-03"
+segments = ["equity"]
+kind = "trading"
+name = "Holi"

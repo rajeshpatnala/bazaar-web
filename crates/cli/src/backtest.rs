@@ -21,7 +21,9 @@ use bazaar_backtest::provenance::hash_hex;
 use bazaar_backtest::{
     BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
 };
-use bazaar_core::backtest_run::InstrumentBasis;
+use bazaar_core::backtest_run::{
+    BacktestRunInput, ChargesRange, CostBasis, FoldRow, InstrumentBasis, Pooled, RunKind,
+};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
@@ -30,7 +32,7 @@ use bazaar_core::instrument::{Exchange, InstrumentType};
 use bazaar_core::ports::{
     CandleRange, CandleSource, InstrumentHistoryRepo, InstrumentSnapshot, RepoError,
 };
-use bazaar_core::segment::Segment;
+use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_risk::config::{Baseline, EffectiveLimits, GateConfig};
 use bazaar_strategies::Strategy;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone};
@@ -85,9 +87,19 @@ struct Inputs {
     history: InstrumentHistory,
     /// The stored date of the earliest row, when it was re-dated to the run's start.
     widened_from: Option<NaiveDate>,
+    /// The master's current kind; `CashNonFno` until [`Assembly::set_kind`].
+    kind: InstrumentKind,
 }
 
 impl Assembly {
+    /// Record the master's current kind of `symbol` (AC-123); false if it was not assembled.
+    pub fn set_kind(&mut self, symbol: &str, kind: InstrumentKind) -> bool {
+        self.symbols
+            .get_mut(symbol)
+            .map(|s| s.kind = kind)
+            .is_some()
+    }
+
     /// The bars the run sees for `symbol`.
     #[must_use]
     pub fn bars(&self, symbol: &str) -> Option<&[Candle]> {
@@ -170,6 +182,7 @@ impl Assembly {
             capital,
             slippage_multiplier: Decimal::ONE,
             warmup: 0,
+            kind: inputs.kind,
         };
         Ok(bazaar_backtest::engine::run(
             &spec, strategy, regimes, policy,
@@ -462,6 +475,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
             bars,
             history,
             widened_from,
+            kind: InstrumentKind::CashNonFno,
         };
         symbols.insert(name.to_owned(), inputs);
     }
@@ -477,4 +491,73 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
         charges_sha256,
         backtest_sha256,
     })
+}
+
+/// An unassessed walk-forward: every figure of the run record except a verdict and a creation
+/// time, read-only. Nothing turns it into a record, an input or a store row (AC-90). Private to
+/// `backtest`, with private accessors, until slice 15a returns it.
+#[derive(Debug)]
+#[expect(dead_code, reason = "slice 15a's walk-forward builds it")]
+struct WalkForwardDraft {
+    input: BacktestRunInput,
+}
+
+#[expect(dead_code, reason = "slice 15a's walk-forward reads it")]
+impl WalkForwardDraft {
+    /// Canonical text of the strategy table (AC-89).
+    fn params_text(&self) -> &str {
+        &self.input.params_text
+    }
+    /// SHA-256 of the params text.
+    fn params_sha256(&self) -> &str {
+        &self.input.params_sha256
+    }
+    /// Run kind (always `WalkForward`).
+    const fn kind(&self) -> RunKind {
+        self.input.kind
+    }
+    /// First data date.
+    const fn data_from(&self) -> NaiveDate {
+        self.input.data_from
+    }
+    /// Last data date.
+    const fn data_to(&self) -> NaiveDate {
+        self.input.data_to
+    }
+    /// Universe label (the one symbol).
+    fn universe(&self) -> &str {
+        &self.input.universe
+    }
+    /// Charge-rate basis.
+    const fn cost_basis(&self) -> CostBasis {
+        self.input.cost_basis
+    }
+    /// Lot/tick basis.
+    const fn instrument_basis(&self) -> InstrumentBasis {
+        self.input.instrument_basis
+    }
+    /// SHA-256 of `charges.toml`.
+    fn charges_config_sha256(&self) -> &str {
+        &self.input.charges_config_sha256
+    }
+    /// SHA-256 of `backtest.toml`.
+    fn backtest_config_sha256(&self) -> &str {
+        &self.input.backtest_config_sha256
+    }
+    /// Charges range used.
+    const fn charges(&self) -> ChargesRange {
+        self.input.charges
+    }
+    /// Distinct parameter sets tried.
+    const fn trials(&self) -> u32 {
+        self.input.trials
+    }
+    /// One row per out-of-sample run, fold numbers kept.
+    fn folds(&self) -> &[FoldRow] {
+        &self.input.folds
+    }
+    /// Pooled out-of-sample figures.
+    const fn pooled(&self) -> &Pooled {
+        &self.input.pooled
+    }
 }

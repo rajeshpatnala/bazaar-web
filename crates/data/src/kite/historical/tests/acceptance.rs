@@ -51,7 +51,10 @@ const ACCESS: &str = "ACCESSsentinel0042";
 
 // ---------------------------------------------------------------- calendar, clock
 
+mod overlap_range;
 mod slice10b;
+mod slice10b2;
+mod slice10b2b;
 mod slice10b_more;
 
 const SHORT_DAY: &str = include_str!("../../../../../../fixtures/config/calendar.toml");
@@ -284,6 +287,10 @@ struct MemStore {
     writes: Mutex<Vec<Vec<Candle>>>,
     /// The write with this index (0 = first) fails and stores nothing.
     fail_write: Mutex<Option<usize>>,
+    /// When set, `replace_candles` fails and changes nothing (slice 10b2b).
+    fail_replace: Mutex<bool>,
+    /// Every call to `replace_candles`: (range, batch). Fetch, resume and retry never add one.
+    replaces: Mutex<Vec<(CandleRange, Vec<Candle>)>>,
 }
 
 impl MemStore {
@@ -319,6 +326,39 @@ impl CandleSink for MemStore {
                 c.close_time(),
             );
             rows.insert(key, c.clone());
+        }
+        Ok(candles.len() as u64)
+    }
+
+    /// Reference swap (slice 10b2b, AC-516): refuses an empty batch or any bar outside the
+    /// range's symbol-interval-flag-window, else swaps in one step.
+    async fn replace_candles(
+        &self,
+        range: &CandleRange,
+        candles: &[Candle],
+    ) -> Result<u64, RepoError> {
+        self.replaces
+            .lock()
+            .unwrap()
+            .push((range.clone(), candles.to_vec()));
+        if candles.is_empty() || candles.iter().any(|c| !range.contains(c)) {
+            return Err(RepoError::Conflict);
+        }
+        if *self.fail_replace.lock().unwrap() {
+            return Err(RepoError::Other);
+        }
+        let mut rows = self.rows.lock().unwrap();
+        rows.retain(|k, c| !(k.0 == range.symbol && range.contains(c)));
+        for c in candles {
+            rows.insert(
+                (
+                    range.symbol.clone(),
+                    c.interval(),
+                    c.adjusted(),
+                    c.close_time(),
+                ),
+                c.clone(),
+            );
         }
         Ok(candles.len() as u64)
     }

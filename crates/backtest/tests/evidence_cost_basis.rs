@@ -126,6 +126,7 @@ fn backtest_evidence_carries_run_cost_basis() {
                 order_cap_skips: 0,
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
+                close_method_changes: Vec::new(),
             })
         })
         .unwrap();
