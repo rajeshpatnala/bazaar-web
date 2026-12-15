@@ -93,11 +93,16 @@ struct FakeRepo {
     /// `true`: the next write fails with `Other` (a read-only disk), nothing changes.
     fail: Mutex<bool>,
     writes: Mutex<u32>,
+    /// Calls to the plain `upsert_instruments`: the refresh must never use it (always 0).
+    plain_calls: Mutex<u32>,
 }
 
 impl FakeRepo {
     fn state(&self) -> State {
         self.state.lock().unwrap().clone()
+    }
+    fn plain_calls(&self) -> u32 {
+        *self.plain_calls.lock().unwrap()
     }
     fn writes(&self) -> u32 {
         *self.writes.lock().unwrap()
@@ -147,6 +152,7 @@ impl InstrumentRepo for FakeRepo {
         rows: &[Instrument],
         fetched_on: NaiveDate,
     ) -> Result<UpsertSummary, RepoError> {
+        *self.plain_calls.lock().unwrap() += 1;
         self.write(rows, fetched_on, false)
     }
     async fn upsert_instruments_new_day(
@@ -278,6 +284,10 @@ impl Rig {
             access_token: &self.token,
         };
         let r = refresh_instruments(&self.client, creds, &self.repo, &self.clock, limits).await;
+        // Every successful refresh wrote only through `upsert_instruments_new_day`.
+        if r.is_ok() {
+            assert_eq!(self.repo.plain_calls(), 0, "refresh used the plain upsert");
+        }
         r.map_err(|e| {
             // Never a secret in any error text (Display, Debug, or the source chain).
             let mut all = format!("{e} || {e:?}");
@@ -991,6 +1001,7 @@ async fn instrument_refresh_two_at_once_one_wins() {
         (Err(a), Err(b)) => panic!("neither succeeded: {a} / {b}"),
     };
     assert_says(&loser, &["same day"]);
+    assert_eq!(rig_a.repo.plain_calls(), 0, "refresh used the plain upsert");
     let s = rig_a.repo.state();
     assert_eq!(s.imports, [date(11)], "imported once");
     let master: Vec<_> = s.master.iter().map(|i| i.tradingsymbol.as_str()).collect();
@@ -1007,4 +1018,48 @@ async fn instrument_refresh_two_at_once_one_wins() {
         snap, winner_syms,
         "the day's snapshot is the winner's file, row for row"
     );
+}
+
+#[tokio::test]
+async fn instrument_refresh_loses_to_an_import_made_during_its_download() {
+    // Rows for the direct import come from a throwaway rig (one symbol, ZZZ).
+    let other_server = serve(ok_body(gz(&csv(&[good(9, "ZZZ")])))).await;
+    let other = Rig::new(&cfg(&other_server.uri(), BIG, 10));
+    other.run(&ParseLimits::default()).await.unwrap();
+    let direct_rows = other.repo.state().master;
+    assert_eq!(direct_rows.len(), 1);
+
+    // The refresh passes the early check (nothing imported), then spends 600 ms downloading.
+    let slow =
+        ok_body(gz(&csv(&[good(1, "AAA"), good(2, "BBB")]))).set_delay(Duration::from_millis(600));
+    let server = serve(slow).await;
+    let rig = Rig::new(&cfg(&server.uri(), BIG, 10));
+    let limits = ParseLimits::default();
+    let creds = KiteCredentials {
+        api_key: &rig.key,
+        access_token: &rig.token,
+    };
+    let (refreshed, direct) = tokio::join!(
+        refresh_instruments(&rig.client, creds, &rig.repo, &rig.clock, &limits),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            rig.repo
+                .upsert_instruments_new_day(&direct_rows, date(11))
+                .await
+        },
+    );
+    direct.unwrap();
+    let err = refreshed.unwrap_err().to_string().to_lowercase();
+    assert_says(&err, &["same day"]);
+    let s = rig.repo.state();
+    assert_eq!(s.imports, [date(11)], "only the direct import");
+    let master: Vec<_> = s.master.iter().map(|i| i.tradingsymbol.as_str()).collect();
+    assert_eq!(master, ["ZZZ"]);
+    let snap: Vec<_> = s
+        .snapshots
+        .iter()
+        .map(|(_, i)| i.tradingsymbol.as_str())
+        .collect();
+    assert_eq!(snap, ["ZZZ"]);
+    assert_eq!(rig.repo.plain_calls(), 0);
 }
