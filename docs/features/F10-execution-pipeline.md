@@ -221,6 +221,10 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - PR 330 deferred tests taken here: TS-330-1 `refused_seed_keeps_the_seeded_carry`, TS-330-2 `requeued_stale_square_off_keeps_the_users_working_mis_order`.
 - AC-62, AC-63 (RISK-327-1 one-read half, done): `build` passes `load_held` the held symbols of that same restore (one ledger read); `runtime::held_symbols` stays for its AC-119 tests, with no caller in `build`. A restored off-watchlist MIS squares off on its exit-only spec.
 
+## BZ-F10-S10 slice 3f (stale square-off guards; AC-58/59)
+- One rule on the tick and the clock path (`fill::closes_net`): a square-off closes only the position it was queued for. `WorkingOrder::flats` keeps the symbol's MIS flat count at queue time; the square-off fills or is kept only while that count is unchanged and its side and unfilled qty close the MIS net. `on_tick` keeps a running MIS net and flat count per symbol, so fills on one tick see each other. A stale one never fills; the next clock call replaces it (`square_off_replaced`).
+- A carried symbol flat (and reopened) or flipped since has its old square-off replaced and nothing queued before the square-off time (D2); a stale square-off of a symbol not carried is still re-queued at once.
+
 ## Deferred
 - Done in 3a (PR 312): RISK-327-1 (one-read half, from LIVE 9a1h PR 327): held symbols and the restored book come from one read: defer: slice F10-slice10 3a as AC-63 (held_symbols_come_from_the_restored_book, over_bound_old_session_with_open_position_serves_no_entry). CR-327-1/2: backlog.
 - BZ-F10-S10 slice 3b (from LIVE 9a1, risk-guardian): `defer: slice F10-slice10 3b (restart_with_open_position_on_stale_master_exit_fills)` - file-DB server restart with an open Rs 25,000 CNC position on a stale master; the approved reduce_only exit fills with cash, qty, charges and realised P&L asserted; an entry stays refused naming the stale master.
