@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Interval;
 use bazaar_core::clock::Clock;
-use bazaar_core::config::KiteSection;
+use bazaar_core::config::{CalendarConfig, KiteSection, Phase};
 use bazaar_core::ports::{CandleSink, CandleSource, TokenStore};
 use bazaar_data::kite::{
     CandleFetchError, CandleReport, CandleRequest, KiteClient, KiteCredentials, fetch_candles,
@@ -34,24 +34,32 @@ pub struct CandleArgs<'a> {
 /// The master rows, as the caller loaded them.
 pub type Master = [Row];
 
-/// Run the command: credentials, login, instrument check, plan, then the one fetch. The
-/// caller builds the client and the store.
+/// What the caller builds: client, settings, calendar file, clock and store.
+pub struct CandleDeps<'a, S> {
+    pub client: &'a KiteClient,
+    pub config: &'a KiteSection,
+    pub calendar: &'a CalendarConfig,
+    pub clock: Arc<dyn Clock>,
+    pub store: &'a S,
+}
+
+/// Run the command: calendar, credentials, login, instrument check, plan, then the one fetch.
 ///
 /// # Errors
 /// [`CandleCmdError`] naming the first step that failed; nothing later ran.
-#[allow(clippy::too_many_arguments)] // the caller's pieces
 pub async fn candle_fetch<S: CandleSource + CandleSink>(
-    client: &KiteClient,
-    config: &KiteSection,
-    calendar: &MarketCalendar,
+    deps: &CandleDeps<'_, S>,
     secrets_dir: &Path,
-    clock: Arc<dyn Clock>,
-    store: &S,
     master: &Master,
     args: &CandleArgs<'_>,
 ) -> Result<CandleReport, CandleCmdError> {
+    let (client, config, store, clock) = (deps.client, deps.config, deps.store, &deps.clock);
+    if deps.calendar.placeholder {
+        return Err(CandleCmdError::Calendar("calendar.toml is a placeholder"));
+    }
+    let calendar = MarketCalendar::from_config(deps.calendar);
     let keys = read_credentials(secrets_dir).map_err(|_| CandleCmdError::Credentials)?;
-    let held = FileTokenStore::new(secrets_dir.to_path_buf(), Arc::clone(&clock))
+    let held = FileTokenStore::new(secrets_dir.to_path_buf(), Arc::clone(clock))
         .load()
         .await;
     let session = match held {
@@ -60,6 +68,7 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
     };
     // Instrument check, before any request.
     let plan = plan_candle_run(master, args)?;
+    refuse_unverified_auction(deps.calendar, &plan.request)?;
     let access_token = session.secret();
     let credentials = KiteCredentials {
         api_key: keys.api_key(),
@@ -71,8 +80,8 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
                 client,
                 config,
                 credentials,
-                calendar,
-                &*clock,
+                &calendar,
+                &**clock,
                 store,
                 &plan.request,
             )
@@ -83,8 +92,8 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
                 client,
                 config,
                 credentials,
-                calendar,
-                &*clock,
+                &calendar,
+                &**clock,
                 store,
                 &plan.request,
             )
@@ -98,6 +107,8 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CandleStep {
     Arguments,
+    /// `calendar.toml` is a placeholder, or the auction row is still unverified.
+    Calendar,
     Credentials,
     Login,
     Instrument,
@@ -109,6 +120,8 @@ pub enum CandleStep {
 pub enum CandleCmdError {
     #[error("bad argument {0}")]
     Args(&'static str),
+    #[error("calendar: {0}")]
+    Calendar(&'static str),
     #[error("the Kite key files are missing or not private")]
     Credentials,
     #[error("no valid Kite login; log in again")]
@@ -124,6 +137,7 @@ impl CandleCmdError {
     pub const fn step(&self) -> CandleStep {
         match self {
             Self::Args(_) => CandleStep::Arguments,
+            Self::Calendar(_) => CandleStep::Calendar,
             Self::Credentials => CandleStep::Credentials,
             Self::Login => CandleStep::Login,
             Self::Instrument => CandleStep::Instrument,
@@ -211,6 +225,31 @@ pub fn plan_candle_run(
     })
 }
 
+/// A cash F&O request is refused while the closing-auction row that covers its range still
+/// has an UNVERIFIED source (O16): the daily close method would rest on a guess.
+///
+/// # Errors
+/// `Calendar` when such a row overlaps the request's dates.
+pub fn refuse_unverified_auction(
+    cfg: &CalendarConfig,
+    request: &CandleRequest,
+) -> Result<(), CandleCmdError> {
+    let open = cfg.session.iter().any(|s| {
+        s.segment == Segment::Equity
+            && s.phase == Phase::ClosingAuction
+            && s.applies_to.covers(request.kind)
+            && s.effective_from <= request.to
+            && s.effective_to.is_none_or(|t| t >= request.from)
+            && s.source.contains("UNVERIFIED")
+    });
+    if open && request.kind == InstrumentKind::CashFno {
+        return Err(CandleCmdError::Calendar(
+            "closing-auction row is unverified (O16)",
+        ));
+    }
+    Ok(())
+}
+
 fn interval_of(name: &str) -> Option<Interval> {
     Some(match name {
         "minute" => Interval::Min1,
@@ -239,6 +278,7 @@ pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
             CandleStep::Login => 4,
             CandleStep::Instrument => 5,
             CandleStep::Fetch => 6,
+            CandleStep::Calendar => 9,
         },
     }
 }
