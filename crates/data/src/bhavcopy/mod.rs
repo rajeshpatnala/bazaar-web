@@ -117,7 +117,7 @@ impl BhavcopyClient {
         Self::build(config, true)
     }
 
-    /// Loopback client for other crates' tests (http and a port allowed). Never for real use.
+    /// Test door for other crates' tests (feature `test-util`): http and a port allowed.
     #[cfg(feature = "test-util")]
     pub fn for_loopback(config: &NseSection) -> Result<Self, BhavcopyError> {
         Self::build(config, true)
@@ -240,3 +240,7 @@ mod parse_tests;
 #[cfg(test)]
 #[path = "tests/download.rs"]
 mod acceptance;
+
+#[cfg(test)]
+#[path = "tests/zip_keep.rs"]
+mod zip_keep_tests;

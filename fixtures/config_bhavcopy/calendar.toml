@@ -1,4 +1,6 @@
-# Fictional minimal calendar for the bhavcopy range tests: Tue 2026-03-03 is a holiday.
+# Minimal calendar for the bhavcopy range tests: Tue 2026-03-03 is the real NSE Holi holiday
+# (2026). Tests also copy this file with the holiday moved, to prove the days come from the
+# passed config dir and not from a hardcoded list.
 schema_version = 1
 verified_on = "2026-01-05"
 source = "synthetic fixture, not a circular"
@@ -17,4 +19,4 @@ source = "synthetic fixture"
 date = "2026-03-03"
 segments = ["equity"]
 kind = "trading"
-name = "Fictional Tuesday holiday"
+name = "Holi"

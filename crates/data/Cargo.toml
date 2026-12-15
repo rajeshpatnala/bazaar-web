@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Test doors (loopback http for a mock server). Never in `default`; only dev-dependencies enable it.
+test-util = []
+
 [dependencies]
 bazaar-core.workspace = true
 chrono.workspace = true

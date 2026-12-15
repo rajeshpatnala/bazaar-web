@@ -1,0 +1,18 @@
+---
+name: split-arithmetic
+description: How pre-pr "counted lines" are computed (kit size_split) and the safety globs that force the 300 cap; do the sum before promising an N-PR split
+metadata:
+  type: feedback
+---
+
+Before you promise a split into N PRs, add up the whole change the way pre-pr counts it: counted = production lines
+in full + test files and `fixtures/**` at half; lock files and docs count 0 (kit.py `size_split`). Inline
+`#[cfg(test)] mod tests` in a src file counts in **full**. Shared test helpers are paid once, in the first PR that
+adds them. Any `**/Cargo.toml` or `crates/cli/**` edit is a risk-guardian safety path, so the cap is 300 (375 only
+after a review on that branch).
+
+**Why:** on 2026-12-15 the owner asked to split PR 354 into two parts, but ~830 counted lines can't fit in 2 x 300.
+Signed tests are never trimmed to fit, so the plan needed three parts plus a fourth as a fallback (handoff
+LIVE-s11b0-split.md).
+**How to apply:** when you plan or split a slice, write down per-part counted estimates and the leftover margin.
+If the margin is under ~20 lines, define the fallback part in the same owner question.
