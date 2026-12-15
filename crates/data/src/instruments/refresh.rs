@@ -49,8 +49,8 @@ pub enum RefreshError {
     /// The connection failed, or the body was cut short.
     #[error("download interrupted, the file may be truncated")]
     Interrupted,
-    #[error("download failed: {0}")]
-    Download(KiteError),
+    #[error("download failed: {error}{}", status_hint(.error))]
+    Download { error: KiteError },
     #[error("gzip file is truncated")]
     GzipTruncated,
     #[error("gzip file is not valid")]
@@ -67,6 +67,15 @@ pub enum RefreshError {
     StoreRefused(&'static str),
     #[error("store write failed: {0}")]
     StoreWrite(RepoError),
+}
+
+/// The HTTP status behind errors whose own text does not give it.
+fn status_hint(e: &KiteError) -> &'static str {
+    match e {
+        KiteError::RateLimited => " (status 429)",
+        KiteError::LoginRequired => " (status 403)",
+        _ => "",
+    }
 }
 
 fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
@@ -114,7 +123,7 @@ pub async fn refresh_instruments(
         .await
         .map_err(|e| match e {
             KiteError::Transport => RefreshError::Interrupted,
-            other => RefreshError::Download(other),
+            error => RefreshError::Download { error },
         })?;
     let csv = read_gzip(&body, limits.max_bytes)?;
     let parsed = parse_instruments(&csv, limits).map_err(RefreshError::Parse)?;
