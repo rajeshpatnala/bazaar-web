@@ -93,6 +93,9 @@ mod warnings;
 /// RISK-320-1: held symbols off the watchlists.
 mod held;
 
+/// CR-372-2: a dropped symbol is counted once.
+mod dropped_count;
+
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
     let data = tempfile::tempdir().unwrap();

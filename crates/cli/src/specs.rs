@@ -204,10 +204,11 @@ impl InstrumentSnapshot {
             for spec in snap.specs.values_mut() {
                 spec.freshness = SpecFreshness::ExitOnly;
             }
-            // CR-332-1: with positions unknown a dropped symbol counts as refused for entry.
-            count_unusable(&mut warnings, absent.len());
             warnings.push(SpecWarning::HeldPositionsUnreadable);
-            (snap.load_dropped(repo, absent, master_on, today, &mut warnings)).await;
+            let given = (snap.load_dropped(repo, absent, master_on, today, &mut warnings)).await;
+            // CR-332-1, CR-372-2: a dropped symbol given an exit-only spec counts as refused for
+            // entry; one left without a spec is named in `WatchedNoSpec` only, never counted twice.
+            count_unusable(&mut warnings, given);
             return (snap, warnings);
         };
         // Held names are stored text: one failing the ledger's symbol rule is counted, never shown.
@@ -243,7 +244,8 @@ impl InstrumentSnapshot {
 
     /// AC-511: with the positions unknown, any watchlist symbol may be held, so one gone from the
     /// master (`absent`) gets the exit-only spec a held symbol would. One left without a spec, or
-    /// whose master row could not be read, is named in [`SpecWarning::WatchedNoSpec`].
+    /// whose master row could not be read, is named in [`SpecWarning::WatchedNoSpec`]. Returns how
+    /// many were given a spec.
     async fn load_dropped<R: InstrumentRepo + InstrumentHistoryRepo>(
         &mut self,
         repo: &R,
@@ -251,12 +253,12 @@ impl InstrumentSnapshot {
         master_on: Option<NaiveDate>,
         today: NaiveDate,
         warnings: &mut Vec<SpecWarning>,
-    ) {
+    ) -> usize {
         let failed = read_failed(warnings);
         let (ok, bad): (BTreeSet<String>, BTreeSet<String>) = (absent.into_iter())
             .chain(failed.iter().cloned())
             .partition(|s| held_name_ok(s));
-        let mut missed = Vec::new();
+        let (mut missed, mut given) = (Vec::new(), 0);
         for sym in ok {
             let spec = match master_on {
                 Some(on) if !failed.contains(&sym) => held_spec(repo, self, &sym, on, today).await,
@@ -264,11 +266,13 @@ impl InstrumentSnapshot {
             };
             if let Some(spec) = spec {
                 self.specs.insert(sym, spec);
+                given += 1;
             } else {
                 missed.push(sym);
             }
         }
         warn_no_spec(warnings, &missed, bad.len(), SpecWarning::WatchedNoSpec);
+        given
     }
 }
 
