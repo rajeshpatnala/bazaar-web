@@ -89,7 +89,11 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` session row (never stored);
   `config/calendar.toml` carries an UNVERIFIED placeholder F&O row from 2026-08-03 (open question O16).
   `RunOutput.close_method_changes` shows a daily series that spans the switch; the CLI prints one warning line.
-  The auction row never feeds `close_time`, so correcting it rewrites no bar. Details: `F3-kite-data.md`.
+  The auction row never feeds `close_time`, so correcting it rewrites no bar: a daily bar closes at the normal
+  session end (14:00 in the test calendar), as AC-121 now reads. O16: the F&O closing-auction row (15:30-16:00 from
+  2026-08-03) is an UNVERIFIED placeholder until the owner confirms it against an NSE circular; the kind used is the
+  master's current kind, so a symbol that left F&O is not flagged. Deferred closings (QUAN-322-3, the resume test
+  `resume_after_corporate_action_never_mixes_bases`) are marked in F3 in a later docs PR.
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
