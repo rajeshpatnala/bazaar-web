@@ -1,4 +1,4 @@
-//! `candles` (HUMAN-RUN): fetch one symbol's candles through the data crate, or swap one whole
+//! `fetch-candles` (HUMAN-RUN): fetch one symbol's candles through the data crate, or swap one whole
 //! series after a corporate action. It never fetches or writes on its own: it only calls
 //! `fetch_candles` and `replace_series`, and no request leaves before the checks pass.
 
@@ -9,7 +9,9 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Interval;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{CalendarConfig, KiteSection, Phase};
-use bazaar_core::ports::{CandleSink, CandleSource, TokenStore};
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::{CandleSink, CandleSource, InstrumentRepo, TokenStore};
+use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_data::kite::{
     CandleFetchError, CandleReport, CandleRequest, KiteClient, KiteCredentials, fetch_candles,
     replace_series,
@@ -31,9 +33,6 @@ pub struct CandleArgs<'a> {
     pub replace_series: bool,
 }
 
-/// The master rows, as the caller loaded them.
-pub type Master = [Row];
-
 /// What the caller builds: client, settings, calendar file, clock and store.
 pub struct CandleDeps<'a, S> {
     pub client: &'a KiteClient,
@@ -53,10 +52,11 @@ impl<S> std::fmt::Debug for CandleDeps<'_, S> {
 ///
 /// # Errors
 /// [`CandleCmdError`] naming the first step that failed; nothing later ran.
+#[allow(clippy::items_after_statements)] // the runner sits below the steps, so their order reads top-down
 pub async fn candle_fetch<S: CandleSource + CandleSink>(
     deps: &CandleDeps<'_, S>,
     secrets_dir: &Path,
-    master: &Master,
+    master: &[Instrument],
     args: &CandleArgs<'_>,
 ) -> Result<CandleReport, CandleCmdError> {
     let (client, config, store, clock) = (deps.client, deps.config, deps.store, &deps.clock);
@@ -80,33 +80,97 @@ pub async fn candle_fetch<S: CandleSource + CandleSink>(
         api_key: keys.api_key(),
         access_token,
     };
-    let run = match plan.mode {
-        CandleMode::Append => {
+    let runner = KiteRunner {
+        client,
+        config,
+        credentials,
+        calendar: &calendar,
+        clock: &**clock,
+        store,
+    };
+    return run_candle_plan(&runner, &plan).await;
+
+    /// The real calls; declared here so the step order above stays checkable in this body.
+    struct KiteRunner<'a, S> {
+        client: &'a KiteClient,
+        config: &'a KiteSection,
+        credentials: KiteCredentials<'a>,
+        calendar: &'a MarketCalendar,
+        clock: &'a dyn Clock,
+        store: &'a S,
+    }
+    impl<S: CandleSource + CandleSink> CandleRunner for KiteRunner<'_, S> {
+        async fn fetch(&self, request: &CandleRequest) -> Result<CandleReport, CandleFetchError> {
             fetch_candles(
-                client,
-                config,
-                credentials,
-                &calendar,
-                &**clock,
-                store,
-                &plan.request,
+                self.client,
+                self.config,
+                self.credentials,
+                self.calendar,
+                self.clock,
+                self.store,
+                request,
             )
             .await
         }
-        CandleMode::ReplaceSeries => {
+        async fn replace(&self, request: &CandleRequest) -> Result<CandleReport, CandleFetchError> {
             replace_series(
-                client,
-                config,
-                credentials,
-                &calendar,
-                &**clock,
-                store,
-                &plan.request,
+                self.client,
+                self.config,
+                self.credentials,
+                self.calendar,
+                self.clock,
+                self.store,
+                request,
             )
             .await
         }
+    }
+}
+
+/// The two calls a checked plan can make, so tests fake them and no request is sent.
+pub trait CandleRunner: Send + Sync {
+    /// Append the missing bars (no flag).
+    fn fetch(
+        &self,
+        request: &CandleRequest,
+    ) -> impl std::future::Future<Output = Result<CandleReport, CandleFetchError>> + Send;
+    /// Swap the whole series (only with `--replace-series`).
+    fn replace(
+        &self,
+        request: &CandleRequest,
+    ) -> impl std::future::Future<Output = Result<CandleReport, CandleFetchError>> + Send;
+}
+
+/// Make the one call the plan's mode names: never both, never the other one.
+///
+/// # Errors
+/// `Fetch` carrying the runner's error.
+pub async fn run_candle_plan<R: CandleRunner>(
+    runner: &R,
+    plan: &CandlePlan,
+) -> Result<CandleReport, CandleCmdError> {
+    let run = match plan.mode {
+        CandleMode::Append => runner.fetch(&plan.request).await,
+        CandleMode::ReplaceSeries => runner.replace(&plan.request).await,
     };
     run.map_err(CandleCmdError::Fetch)
+}
+
+/// The report in words: the counts are the report's own, and "replaced" is said only for a
+/// replace run.
+#[must_use]
+pub fn format_candle_report(report: &CandleReport, mode: CandleMode) -> String {
+    let verb = match mode {
+        CandleMode::Append => "stored",
+        CandleMode::ReplaceSeries => "replaced the series, stored",
+    };
+    format!(
+        "{verb} {} bars; skipped {} forming, {} auction; {} gaps",
+        report.stored,
+        report.skipped_forming,
+        report.skipped_auction,
+        report.gaps.len()
+    )
 }
 
 /// The steps, in the order they run.
@@ -152,9 +216,6 @@ impl CandleCmdError {
     }
 }
 
-use bazaar_core::instrument::{Exchange, Instrument as Row};
-use bazaar_core::segment::{InstrumentKind, Segment};
-
 /// Append the missing bars, or swap the one whole series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandleMode {
@@ -174,17 +235,12 @@ pub struct CandlePlan {
 /// # Errors
 /// `Args` for a malformed value, `Instrument` for a symbol the master does not list as NSE equity.
 pub fn plan_candle_run(
-    master: &Master,
+    master: &[Instrument],
     args: &CandleArgs<'_>,
 ) -> Result<CandlePlan, CandleCmdError> {
     let bad = CandleCmdError::Args;
     let symbol = args.symbol;
-    let well_formed = !symbol.is_empty()
-        && symbol.len() <= 32
-        && symbol
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"_-&".contains(&b));
-    if !well_formed {
+    if !symbol_well_formed(symbol) {
         return Err(bad("--symbol"));
     }
     let interval = interval_of(args.interval).ok_or(bad("--interval"))?;
@@ -256,6 +312,14 @@ pub fn refuse_unverified_auction(
     Ok(())
 }
 
+fn symbol_well_formed(symbol: &str) -> bool {
+    !symbol.is_empty()
+        && symbol.len() <= 32
+        && symbol
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"_-&".contains(&b))
+}
+
 fn interval_of(name: &str) -> Option<Interval> {
     Some(match name {
         "minute" => Interval::Min1,
@@ -271,7 +335,8 @@ fn interval_of(name: &str) -> Option<Interval> {
 }
 
 /// 0 only when every closed bar of the range is stored and nothing is missing. A gap is 7;
-/// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6).
+/// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6, calendar 9); a setup failure before any request is 1.
+/// Code 1 sits outside the 2 to 9 table; clap's usage errors also exit 2, like `Args`.
 #[must_use]
 pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
     match result {
@@ -288,3 +353,92 @@ pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
         },
     }
 }
+
+/// Why the command could not even start: nothing was requested. Exit code 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("setup failed: {0}")]
+pub struct CandleSetupError(pub &'static str);
+
+/// The master rows the plan needs for one symbol: its NSE equity row and, when the master lists
+/// derivatives under its name, one stand-in derivative row so the plan sees cash F&O (the
+/// stand-in is never stored or sent). A malformed symbol never reaches the repo: no rows.
+///
+/// # Errors
+/// `CandleSetupError` when the master cannot be read.
+pub async fn candle_master<R: InstrumentRepo>(
+    repo: &R,
+    symbol: &str,
+) -> Result<Vec<Instrument>, CandleSetupError> {
+    if !symbol_well_formed(symbol) {
+        return Ok(Vec::new());
+    }
+    let err = |_| CandleSetupError("instrument master unreadable");
+    let Some(eq) = repo.get(&Exchange::Nse, symbol).await.map_err(err)? else {
+        return Ok(Vec::new());
+    };
+    let mut rows = vec![eq.clone()];
+    if repo.is_cash_fno(&eq.tradingsymbol).await.map_err(err)? {
+        rows.push(Instrument {
+            exchange: Exchange::Nfo,
+            instrument_type: InstrumentType::Future,
+            name: eq.tradingsymbol.clone(), // a derivative's name is its underlying
+            ..eq
+        });
+    }
+    Ok(rows)
+}
+
+/// Load configs, the master and the store, then run the command; the exit code follows the
+/// result alone. Prints nothing itself: returns the code and the line to print.
+pub async fn fetch_candles_cmd(
+    config_dir: &Path,
+    data_dir: &Path,
+    secrets_dir: &Path,
+    args: &CandleArgs<'_>,
+) -> (u8, String) {
+    let setup = |e: CandleSetupError| (1, format!("not run: {e}"));
+    let Ok(data) = bazaar_core::config::load::<bazaar_core::config::DataConfig>(config_dir) else {
+        return setup(CandleSetupError("data.toml unreadable"));
+    };
+    let Ok(calendar) = bazaar_core::config::load::<CalendarConfig>(config_dir) else {
+        return setup(CandleSetupError("calendar.toml unreadable"));
+    };
+    let Some(kite) = data.kite else {
+        return setup(CandleSetupError("data.toml has no kite section"));
+    };
+    let Ok(client) = KiteClient::new(&kite) else {
+        return setup(CandleSetupError("kite client unavailable"));
+    };
+    let Ok(store) = crate::compose::open_store(&data_dir.join(super::DB_FILE)).await else {
+        return setup(CandleSetupError("store unavailable"));
+    };
+    let master = match candle_master(&store, args.symbol).await {
+        Ok(m) => m,
+        Err(e) => return setup(e),
+    };
+    let deps = CandleDeps {
+        client: &client,
+        config: &kite,
+        calendar: &calendar,
+        clock: Arc::new(bazaar_core::clock::SystemClock),
+        store: &store,
+    };
+    let result = candle_fetch(&deps, secrets_dir, &master, args).await;
+    let code = candle_exit_code(&result);
+    let mode = plan_candle_run(&master, args).map_or(CandleMode::Append, |p| p.mode);
+    (code, candle_result_text(&result, mode))
+}
+
+/// The line to print. A failed fetch is not "not run": earlier chunks may already be stored.
+fn candle_result_text(result: &Result<CandleReport, CandleCmdError>, mode: CandleMode) -> String {
+    match result {
+        Ok(r) => format_candle_report(r, mode),
+        Err(e) if e.step() == CandleStep::Fetch => {
+            format!("stopped at fetch: {e} (earlier chunks may be stored)")
+        }
+        Err(e) => format!("not run: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

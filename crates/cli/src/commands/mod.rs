@@ -23,8 +23,9 @@ pub use backtest::{BacktestArgs, BacktestCmdError, CliRegimes, RegimesError, bac
 pub use bhavcopy_fetch::bhavcopy_fetch;
 pub use bhavcopy_kept::{FetchError, FetchReport};
 pub use candle_fetch::{
-    CandleArgs, CandleCmdError, CandleDeps, CandleMode, CandlePlan, CandleStep, Master,
-    candle_exit_code, candle_fetch, plan_candle_run, refuse_unverified_auction,
+    CandleArgs, CandleCmdError, CandleDeps, CandleMode, CandlePlan, CandleRunner, CandleSetupError,
+    CandleStep, candle_exit_code, candle_fetch, candle_master, fetch_candles_cmd,
+    format_candle_report, plan_candle_run, refuse_unverified_auction, run_candle_plan,
 };
 pub(crate) use check_connections::instruments_state;
 pub use check_connections::{CheckReport, check_connections};

@@ -75,6 +75,10 @@ fn candle_cli_exit_codes() {
     // Every error names its step and maps to non-zero.
     let errors = [
         (CandleCmdError::Args("--interval"), CandleStep::Arguments),
+        (
+            CandleCmdError::Calendar("placeholder"),
+            CandleStep::Calendar,
+        ),
         (CandleCmdError::Credentials, CandleStep::Credentials),
         (CandleCmdError::Login, CandleStep::Login),
         (CandleCmdError::Instrument, CandleStep::Instrument),
@@ -90,8 +94,10 @@ fn candle_cli_exit_codes() {
         assert_ne!(code, 0);
         codes.push(code);
     }
-    // The steps and a gap are told apart by their exit code.
+    // The steps, a gap and the empty reply are told apart by their exit code (0 and 2 to 9).
     codes.push(candle_exit_code(&Ok(report(1, 1))));
+    codes.push(candle_exit_code(&Ok(report(0, 0))));
+    codes.push(candle_exit_code(&Ok(report(1, 0))));
     let mut unique = codes.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -224,26 +230,42 @@ fn candle_cli_no_error_variant_can_hold_a_token() {
 fn candle_cli_command_source_reads_no_env_or_secret_files_and_keeps_step_order() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
-    let src = std::fs::read_to_string(path).expect("candle_fetch.rs exists");
+    let raw = std::fs::read_to_string(path).expect("candle_fetch.rs exists");
+    // Comments and doc lines never count: strip them before every scan (CR-365-5).
+    let src: String = raw
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
     for banned in ["env::var", "std::env", "dotenv", ".env", "File::open"] {
         assert!(!src.contains(banned), "the command file uses `{banned}`");
     }
     for banned in ["access_token:", "api_secret:", "token:"] {
         assert!(!src.contains(banned), "a token parameter `{banned}`");
     }
-    // Order in the file: credentials, login, instrument check, plan, then the first fetch.
+    // Only the body of `candle_fetch`, anchored on the error variants it returns (CR-365-9):
+    // calendar, credentials, login, then plan (instrument), the auction refusal, the first fetch.
+    let start = src.find("fn candle_fetch").expect("candle_fetch exists");
+    let body = &src[start..];
+    let body = &body[..body.find("\n}\n").expect("end of candle_fetch")];
     let at = |needle: &str| {
-        src.find(needle)
-            .unwrap_or_else(|| panic!("`{needle}` missing in candle_fetch.rs"))
+        body.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` missing in candle_fetch"))
     };
-    let (cred, login, instr, plan, fetch) = (
+    let order = [
+        at("CandleCmdError::Calendar("),
         at("read_credentials("),
-        at("Login"),
-        at("Instrument"),
+        at("CandleCmdError::Credentials"),
+        at("CandleCmdError::Login"),
         at("plan_candle_run("),
+        at("refuse_unverified_auction("),
+        at("run_candle_plan("),
         at("fetch_candles("),
+    ];
+    assert!(
+        order.windows(2).all(|w| w[0] < w[1]),
+        "step order: {order:?}"
     );
-    assert!(cred < login && login < instr && instr < plan && plan < fetch);
 }
 
 #[test]
@@ -257,4 +279,30 @@ fn candle_cli_command_source_replaces_only_through_replace_series() {
     assert!(src.contains("replace_series("), "the flag has no caller");
     assert!(!src.contains("replace_candles"), "direct sink replace");
     assert!(src.contains("fetch_candles("), "no append path");
+}
+
+#[test]
+fn candle_cli_real_runner_keeps_fetch_and_replace_apart() {
+    // A swap in KiteRunner would append on the flag and replace without it; the fakes cannot see it.
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
+    let raw = std::fs::read_to_string(path).expect("candle_fetch.rs exists");
+    let src: String = raw
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let imp = &src[src
+        .find("impl<S: CandleSource + CandleSink> CandleRunner for KiteRunner")
+        .expect("KiteRunner impl")..];
+    let f = imp.find("fn fetch(").expect("fn fetch");
+    let r = imp.find("fn replace(").expect("fn replace");
+    assert!(f < r, "fetch comes first in the impl");
+    let tail = &imp[r..];
+    let (fetch_body, replace_body) = (
+        &imp[f..r],
+        &tail[..tail.find("\n    }\n").expect("end of replace")],
+    );
+    assert!(fetch_body.contains("fetch_candles(") && !fetch_body.contains("replace_series("));
+    assert!(replace_body.contains("replace_series(") && !replace_body.contains("fetch_candles("));
 }
