@@ -70,6 +70,12 @@ fn cash_fno_fetch_refused_while_auction_row_unverified() {
     let after = fno_request("2026-08-03", "2026-08-10");
     let e = refuse_unverified_auction(&cfg, &after).unwrap_err();
     assert_eq!(e.step(), CandleStep::Calendar, "{e:?}");
+    assert_eq!(bazaar_cli::commands::candle_exit_code(&Err(e)), 9);
+    let mut lower = cfg.clone();
+    for s in &mut lower.session {
+        s.source = s.source.to_lowercase();
+    }
+    assert!(refuse_unverified_auction(&lower, &after).is_err());
     // Before the row starts, or for a non-F&O kind, nothing is refused.
     assert!(refuse_unverified_auction(&cfg, &fno_request("2026-07-01", "2026-07-31")).is_ok());
     let mut plain = after.clone();

@@ -246,7 +246,7 @@ pub fn refuse_unverified_auction(
             && s.applies_to.covers(request.kind)
             && s.effective_from <= request.to
             && s.effective_to.is_none_or(|t| t >= request.from)
-            && s.source.contains("UNVERIFIED")
+            && s.source.to_ascii_uppercase().contains("UNVERIFIED")
     });
     if open && request.kind == InstrumentKind::CashFno {
         return Err(CandleCmdError::Calendar(
