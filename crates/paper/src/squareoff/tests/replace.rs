@@ -367,6 +367,17 @@ fn one_tick_never_takes_the_mis_net_below_zero() {
     b.orders.push(user);
     b.orders.push(sq(81, "ABC", Side::Sell, 15, Product::Mis));
     let fills = run_tick(&mut b, &tick_for("ABC", at(13, 31, 0)));
+    assert_eq!(fills.len(), 1, "exactly one fill: {fills:?}");
+    assert_eq!(
+        (fills[0].id, fills[0].side, fills[0].qty),
+        (IntentId(80), Side::Sell, 5),
+        "the user's market sell 5 fills: {fills:?}"
+    );
+    assert_eq!(
+        b.position("ABC", Product::Mis),
+        10,
+        "MIS net after the tick"
+    );
     let sold: i64 = fills.iter().map(|f| i64::from(f.qty)).sum();
     assert!(sold <= 15, "short opened: sold {sold} of net 15: {fills:?}");
     assert!(
@@ -576,4 +587,15 @@ fn flipped_carried_symbol_drops_its_old_square_off() {
         .map(|q| q.2)
         .collect();
     assert_eq!(abc_q, [1], "{due:?}");
+    let abc_id = due.queued.iter().find(|q| q.1 == "ABC").unwrap().0;
+    let queued = b
+        .orders
+        .iter()
+        .find(|o| o.id == abc_id)
+        .expect("13:30 order in the book");
+    assert_eq!(
+        (queued.side, queued.qty, queued.square_off),
+        (Side::Buy, 1, true),
+        "flipped short 1 is closed by a square-off Buy 1: {queued:?}"
+    );
 }
