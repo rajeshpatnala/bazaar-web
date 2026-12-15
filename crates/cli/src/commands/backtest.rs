@@ -345,7 +345,9 @@ async fn partial_run(
     };
     // The master's current kind decides the closing-price label (AC-123); an unreadable master is an error.
     for symbol in cash_fno_symbols(&store, &req.universe).await? {
-        assembly.set_kind(&symbol, InstrumentKind::CashFno);
+        if !assembly.set_kind(&symbol, InstrumentKind::CashFno) {
+            return Err(BacktestCmdError::UnknownSymbol);
+        }
     }
     let index_bars = match given {
         Some(_) => Vec::new(),
@@ -515,9 +517,9 @@ fn report(
         .collect();
     if !changes.is_empty() {
         lines.push(format!(
-            "warning: closing price method changes inside the range (closing auction starts): {}; \
-             daily closes before and after are not like for like; kind is the instrument master's \
-             current kind",
+            "warning: closing price method changes inside the range (closing auction starts; the start date is an unverified placeholder, owner input O16): \
+             {}; daily closes before and after are not like for like; kind is the instrument \
+             master's current kind, so a symbol that left F&O is not flagged",
             changes.join(", ")
         ));
     }

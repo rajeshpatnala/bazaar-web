@@ -89,7 +89,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   `core::calendar::closing_method` reads Auction vs PreAuction from a `closing_auction` session row (never stored);
   `config/calendar.toml` carries an UNVERIFIED placeholder F&O row from 2026-08-03 (open question O16).
   `RunSpec.kind` and `RunOutput.close_method_changes` show a daily series that spans the switch; the CLI report
-  prints one warning line. Side effect: the F&O cash close time reads 16:00 from the placeholder date. Details: `F3-kite-data.md`.
+  prints one warning line. The auction row never feeds `close_time` or the stored daily stamp (15:30), so correcting it rewrites no bar. `replace_series` refuses a series with stored bars outside the range. Details: `F3-kite-data.md`.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).

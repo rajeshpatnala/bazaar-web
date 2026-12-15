@@ -7,7 +7,7 @@
 //!
 //! Kite stamps a bar with its start; the store keys it by close time. An intraday bar closes at
 //! start plus the interval, cut at the end of the normal session. A daily bar closes at the
-//! calendar's close of the day, after any closing auction. The calendar says which bars should
+//! calendar's close of the day (the normal session end; a closing-auction row never moves it). The calendar says which bars should
 //! exist, and a row that is not one of them refuses the whole reply. A day whose only trading is a
 //! special session (muhurat and the like, not a mock) takes its bars from that session's listed
 //! hours; without hours, or beside regular trading, it is an error.
@@ -338,7 +338,8 @@ pub async fn fetch_candles<S: CandleSource + CandleSink>(
 /// Re-fetch the whole range of `request` and swap it into `store` in one step: the one way out of
 /// a [`CandleFetchError::BasisMismatch`] (AC-516). Nothing is written until every chunk is in and
 /// every closed bar of the range is present, so a failed, short or empty re-fetch leaves every
-/// old row as it was. Only this symbol, interval and adjusted flag inside the range change.
+/// old row as it was. A series with stored bars outside the range is refused before any fetch.
+/// Only this symbol, interval and adjusted flag inside the range change.
 /// Nothing but this function calls `replace_candles`; the owner starts it by name.
 ///
 /// # Errors
@@ -360,6 +361,25 @@ pub async fn replace_series<S: CandleSource + CandleSink>(
         to: request.to,
         cause,
     };
+    // A swap of part of a series would leave old-basis bars next to new ones: refuse, no fetch.
+    let all = CandleRange::new(
+        &request.symbol,
+        request.interval,
+        midnight(NaiveDate::default())?,
+        run.now,
+        run.adjusted,
+    );
+    let outside = store
+        .read_candles(&all)
+        .await
+        .map_err(|e| whole(e.into()))?
+        .iter()
+        .any(|c| !(request.from..=request.to).contains(&c.close_time().date_naive()));
+    if outside {
+        return Err(whole(bad(
+            "stored bars of this series lie outside the range: replace must cover the whole series",
+        )));
+    }
     let span = Run::span(config, request.interval);
     let (mut bars, mut skipped_forming, mut skipped_auction) = (Vec::new(), 0, 0);
     let mut next = Some(request.from);
@@ -572,7 +592,7 @@ fn slots(
         };
         let (open, end) = (open.with_timezone(&Kolkata), end.with_timezone(&Kolkata));
         match request.interval.minutes() {
-            // Kite stamps a daily bar 00:00. Its closing price exists only after any auction.
+            // Kite stamps a daily bar 00:00. Stamped at the normal-session end, never the auction row's.
             None => {
                 // `close_time` would also count regular hours, which a special day does not run.
                 let close = match special {

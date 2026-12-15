@@ -92,7 +92,7 @@ fn request_range() -> CandleRequest {
 
 /// Daily bars for 3 to 14 Aug on the old basis, plus bystanders that must never change:
 /// other symbol, other interval, other adjusted flag (two rows each), a stale in-range row
-/// the new Kite no longer has (a Saturday close), and bars just outside the range.
+/// the new Kite no longer has (a Saturday close), and nothing outside the range (that is refused).
 async fn seeded() -> Rig {
     let rig = rig().await;
     let flag = rig.config.historical_adjusted;
@@ -109,15 +109,6 @@ async fn seeded() -> Rig {
     rig.put(
         SYMBOL,
         old_bar(ist(day(8, 8), 14, 0, 0), Interval::Day, flag),
-    );
-    // Outside the range, either side: must stay.
-    rig.put(
-        SYMBOL,
-        old_bar(ist(day(8, 2), 14, 0, 0), Interval::Day, flag),
-    );
-    rig.put(
-        SYMBOL,
-        old_bar(ist(day(8, 20), 14, 0, 0), Interval::Day, flag),
     );
     rig
 }
@@ -151,8 +142,8 @@ async fn replace_series_after_corporate_action_is_one_basis() {
 
     let after = series(&rig);
     let in_range = daily_closes(SHORT, day(8, 3), day(8, 14));
-    // Every bar of the range is on the new basis, the stale Saturday row is gone, the two bars
-    // outside the range are exactly as they were.
+    // Every bar of the range is on the new basis, the stale Saturday row is gone, and no
+    // old-basis row is left anywhere in the series.
     let new: Vec<_> = after
         .iter()
         .filter(|r| r.3 >= in_range[0] && r.3 <= *in_range.last().unwrap())
@@ -169,8 +160,7 @@ async fn replace_series_after_corporate_action_is_one_basis() {
         );
     }
     let outside: Vec<_> = after.iter().filter(|r| !in_range.contains(&r.3)).collect();
-    assert_eq!(outside.len(), 2, "{outside:?}");
-    assert!(outside.iter().all(|r| r.4[3] == dec("101.00") && r.5 == 7));
+    assert_eq!(outside.len(), 0, "an old-basis row is left: {outside:?}");
     // Other symbols, intervals and flags: identical rows.
     assert_eq!(bystanders(all_fields(&rig), flag), bystanders(before, flag));
     // And the next resume goes on (one basis now).
@@ -405,4 +395,30 @@ async fn replace_series_refusal_and_success_carry_no_secret() {
     assert!(!text.to_lowercase().contains("authorization"), "{text}");
     // No request line or header was copied into it either.
     assert!(!text.contains("token "), "{text}");
+}
+
+#[tokio::test]
+async fn replace_series_refuses_or_widens_when_old_basis_rows_lie_outside_the_range() {
+    let flag = {
+        let rig = seeded().await;
+        rig.config.historical_adjusted
+    };
+    for (d, h) in [(day(8, 2), 14), (day(8, 20), 14)] {
+        let rig = seeded().await;
+        rig.put(SYMBOL, old_bar(ist(d, h, 0, 0), Interval::Day, flag));
+        let before = all_fields(&rig);
+        let err = rig.replace(&request_range()).await.expect_err("refused");
+        assert!(
+            matches!(
+                err,
+                CandleFetchError::Chunk {
+                    cause: ChunkCause::BadResponse(_),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(all_fields(&rig), before, "{d}: nothing changed");
+        assert_eq!(rig.store.replaces.lock().unwrap().len(), 0, "no swap tried");
+    }
 }

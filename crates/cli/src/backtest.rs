@@ -91,11 +91,12 @@ struct Inputs {
 
 impl Assembly {
     /// Record the instrument master's current kind of `symbol` (decides the closing-price
-    /// method label of its run, AC-123). An unknown symbol is ignored.
-    pub fn set_kind(&mut self, symbol: &str, kind: InstrumentKind) {
-        if let Some(s) = self.symbols.get_mut(symbol) {
-            s.kind = kind;
-        }
+    /// method label of its run, AC-123). Returns false for a symbol that was not assembled.
+    pub fn set_kind(&mut self, symbol: &str, kind: InstrumentKind) -> bool {
+        self.symbols
+            .get_mut(symbol)
+            .map(|s| s.kind = kind)
+            .is_some()
     }
 
     /// The bars the run sees for `symbol`.

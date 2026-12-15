@@ -24,7 +24,8 @@ pub enum Session {
 }
 
 /// How a daily bar's closing price is set (AC-123). Derived at read from the calendar, never
-/// stored: correcting the closing-auction row relabels old bars with no rewrite.
+/// stored: correcting the closing-auction row relabels old bars with no rewrite, because the row
+/// never feeds `close_time` or a bar's stored stamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClosingMethod {
     /// The weighted price of the last half hour (before the closing auction applies).
@@ -246,7 +247,8 @@ impl MarketCalendar {
 
     /// End of the last session of the day for the segment and kind: option expiry time and
     /// bar cut-off. A special session extends a regular day if it ends later; on a weekend or
-    /// holiday it is the only session, so its end is the close.
+    /// holiday it is the only session, so its end is the close. A closing-auction window never moves
+    /// it: only `closing_method` reads that row, so correcting it rewrites no stored bar.
     ///
     /// # Errors
     /// `OutOfRange`, `NotTradingDay`, or `NoSession` when no window applies or a special session
@@ -263,7 +265,9 @@ impl MarketCalendar {
         let on_regular_day = self.is_regular_day(d, seg);
         let regular = self
             .windows(d, seg, kind)
-            .filter(|w| on_regular_day && w.phase != Phase::PostClose)
+            .filter(|w| {
+                on_regular_day && w.phase != Phase::PostClose && w.phase != Phase::ClosingAuction
+            })
             .map(|w| w.end)
             .max();
         let no_session = CalendarError::NoSession {
@@ -414,11 +418,12 @@ mod tests {
         assert_eq!(at(7, 1, 14, 30), Session::Closed);
         let fno = c.close_time(d(1, 6), S::Equity, K::CashFno).unwrap();
         let non_fno = c.close_time(d(1, 6), S::Equity, K::CashNonFno).unwrap();
-        assert_eq!(fno, ist(1, 6, 14, 20, 0));
+        // The auction window never moves the close (it only labels the closing price).
+        assert_eq!(fno, ist(1, 6, 14, 0, 0));
         assert_eq!(non_fno, ist(1, 6, 14, 0, 0));
         assert_eq!(
             c.close_time(d(7, 1), S::Equity, K::CashFno).unwrap(),
-            ist(7, 1, 14, 30, 0)
+            ist(7, 1, 14, 0, 0)
         );
     }
 

@@ -182,7 +182,7 @@ fn candle_expected_intraday_bar_count_follows_the_interval_ac121() {
 /// to 30 June and 14:30 from 1 July.
 #[test]
 fn candle_expected_bars_end_with_the_normal_session_not_the_auction_ac121() {
-    for (date, auction_end) in [("2026-06-30", "14:20"), ("2026-08-03", "14:30")] {
+    for (date, auction_end) in [("2026-06-30", "14:00"), ("2026-08-03", "14:00")] {
         let mut ask = request(Interval::Day, date, date);
         ask.kind = InstrumentKind::CashFno;
         assert_eq!(
@@ -202,8 +202,8 @@ fn candle_daily_bar_closes_at_calendar_close_time_incl_auction() {
     // One request across the change of auction hours: each day takes its own end.
     let mut ask = request(Interval::Day, "2026-06-30", "2026-07-01");
     ask.kind = InstrumentKind::CashFno;
-    let mut want = day_slots("2026-06-30", &[("00:00", "14:20")]);
-    want.extend(day_slots("2026-07-01", &[("00:00", "14:30")]));
+    let mut want = day_slots("2026-06-30", &[("00:00", "14:00")]);
+    want.extend(day_slots("2026-07-01", &[("00:00", "14:00")]));
     assert_eq!(expected(SHORT, &ask).unwrap(), want);
 
     // Every trading day of the fixture year, for every kind that has hours: the daily bar closes
