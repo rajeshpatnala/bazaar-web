@@ -211,7 +211,10 @@ fn stale_square_off_never_fills_on_a_tick() {
     put_qty(&mut b, Side::Buy, 10, Product::Cnc);
     b.orders.push(sq(72, "ABC", Side::Sell, 10, Product::Mis));
     assert!(tick_fills(&mut b, 0).is_empty(), "flat MIS filled");
-    assert!(tick_fills(&mut b, 1).is_empty(), "flat MIS filled on tick 1");
+    assert!(
+        tick_fills(&mut b, 1).is_empty(),
+        "flat MIS filled on tick 1"
+    );
     assert_eq!(b.position("ABC", Product::Cnc), 10, "CNC untouched");
     assert_eq!(b.position("ABC", Product::Mis), 0, "no short opened");
     assert_eq!(b.orders.len(), 1);
