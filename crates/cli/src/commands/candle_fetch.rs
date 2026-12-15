@@ -106,19 +106,6 @@ pub enum CandleStep {
     Fetch,
 }
 
-impl CandleStep {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Arguments => "arguments",
-            Self::Credentials => "credentials",
-            Self::Login => "login",
-            Self::Instrument => "instrument",
-            Self::Fetch => "fetch",
-        }
-    }
-}
-
 /// A failed run. Carries no typed value and no secret: only a flag name or the fetch error.
 #[derive(Debug, Error)]
 pub enum CandleCmdError {
@@ -264,21 +251,18 @@ pub fn candle_summary(
     args: &CandleArgs<'_>,
     result: &Result<CandleReport, CandleCmdError>,
 ) -> String {
+    let verb = if args.replace_series {
+        "replaced"
+    } else {
+        "stored"
+    };
     match result {
         Ok(r) => format!(
-            "{} {} {}: {} bars, {} forming and {} auction skipped, {} gaps",
-            if args.replace_series {
-                "replaced"
-            } else {
-                "stored"
-            },
+            "{verb} {}: {} bars, {} gaps",
             args.symbol,
-            args.interval,
             r.stored,
-            r.skipped_forming,
-            r.skipped_auction,
             r.gaps.len()
         ),
-        Err(e) => format!("failed at step {}: {e}", e.step().name()),
+        Err(e) => format!("failed at step {:?}: {e}", e.step()),
     }
 }

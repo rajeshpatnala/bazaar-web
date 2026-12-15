@@ -45,12 +45,12 @@ async fn candle_cli_missing_keys_stop_at_credentials_before_any_request() {
 #[test]
 fn candle_cli_summary_names_the_step_or_the_counts() {
     let failed = candle_summary(&ARGS, &Err(CandleCmdError::Login));
-    assert!(failed.starts_with("failed at step login"), "{failed}");
+    assert!(failed.starts_with("failed at step Login"), "{failed}");
     let fetch = candle_summary(
         &ARGS,
         &Err(CandleCmdError::Fetch(CandleFetchError::InvalidRange)),
     );
-    assert!(fetch.starts_with("failed at step fetch"), "{fetch}");
+    assert!(fetch.starts_with("failed at step Fetch"), "{fetch}");
     let ok = candle_summary(
         &CandleArgs {
             replace_series: true,
@@ -63,8 +63,5 @@ fn candle_cli_summary_names_the_step_or_the_counts() {
             gaps: vec![],
         }),
     );
-    assert_eq!(
-        ok,
-        "replaced INFY day: 5 bars, 1 forming and 2 auction skipped, 0 gaps"
-    );
+    assert_eq!(ok, "replaced INFY: 5 bars, 0 gaps");
 }
