@@ -108,7 +108,6 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
             "case {i}: {text}"
         );
         assert!(text.contains(want), "case {i}: {text}");
-        // A refusal on config never created the store file.
         if !data_is_file {
             assert!(
                 !data.path().join(super::super::DB_FILE).exists(),
@@ -158,7 +157,6 @@ impl InstrumentRepo for DeadRepo {
 async fn unreadable_master_is_a_setup_error_and_a_bad_symbol_never_reaches_it() {
     let e = candle_master(&DeadRepo, "INFY").await.unwrap_err();
     assert_eq!(e, CandleSetupError("instrument master unreadable"));
-    // A malformed symbol is not looked up at all (the dead repo would fail it).
     for bad in ["", "infy", "A'; DROP TABLE x;--", &"A".repeat(33)] {
         assert!(
             candle_master(&DeadRepo, bad).await.unwrap().is_empty(),

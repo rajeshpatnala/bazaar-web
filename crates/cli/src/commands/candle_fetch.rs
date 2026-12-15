@@ -312,7 +312,6 @@ pub fn refuse_unverified_auction(
     Ok(())
 }
 
-/// Upper-case letters, digits and `_-&`, 1 to 32 bytes: all that may reach the master lookup.
 fn symbol_well_formed(symbol: &str) -> bool {
     !symbol.is_empty()
         && symbol.len() <= 32
@@ -337,8 +336,7 @@ fn interval_of(name: &str) -> Option<Interval> {
 
 /// 0 only when every closed bar of the range is stored and nothing is missing. A gap is 7;
 /// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6, calendar 9); a setup failure before any request is 1.
-/// Code 1 is this command's own and sits outside the 2 to 9 table; clap's own usage errors
-/// also exit 2, the same as a bad argument found here.
+/// Code 1 sits outside the 2 to 9 table; clap's usage errors also exit 2, like `Args`.
 #[must_use]
 pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
     match result {
@@ -362,10 +360,8 @@ pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
 pub struct CandleSetupError(pub &'static str);
 
 /// The master rows the plan needs for one symbol: its NSE equity row and, when the master lists
-/// derivatives under its name, one stand-in derivative row so the plan sees cash F&O. The
-/// stand-in only marks the symbol as cash F&O for `plan_candle_run`; it is never stored or sent
-/// (its lot size and expiry are not real). A malformed symbol never reaches the repo: no rows,
-/// so the plan refuses it later, after the credential check.
+/// derivatives under its name, one stand-in derivative row so the plan sees cash F&O (the
+/// stand-in is never stored or sent). A malformed symbol never reaches the repo: no rows.
 ///
 /// # Errors
 /// `CandleSetupError` when the master cannot be read.
@@ -430,7 +426,6 @@ pub async fn fetch_candles_cmd(
     };
     let result = candle_fetch(&deps, secrets_dir, &master, args).await;
     let code = candle_exit_code(&result);
-    // The mode that chose the call: the plan's own, not the flag read again.
     let mode = plan_candle_run(&master, args).map_or(CandleMode::Append, |p| p.mode);
     (code, candle_result_text(&result, mode))
 }
