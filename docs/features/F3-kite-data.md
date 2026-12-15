@@ -89,6 +89,8 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - 2026-12-11: BZ-407 part one, step 1 of 3 (LIVE slice 10a): `kite.historical_adjusted` and `bars::normal_window`.
 - 2026-12-11: BZ-407 part one, step 2 of 3 (LIVE slice 10a2): expected-bar list and reply checks (`kite/historical.rs`).
 - 2026-12-11: BZ-407 part one, step 3 of 3 (LIVE slice 10a): historical candle fetch and gap report (`kite/historical.rs`).
+- 2026-12-15: BZ-407 part two-b (LIVE slice 10b): settle window (`kite.bar_settle_secs`, unverified), closing-auction rows skipped and counted, range ends inside covered years, `default_from`.
+- 2026-12-15: BZ-407 part three-a (LIVE slice 10b2a): resume over stored bars first re-fetches the last one; a differing open/high/low/close refuses that series with `CandleFetchError::BasisMismatch`, writes nothing (`kite/historical.rs`). The whole-series replace is 10b2b; until then a refused series cannot be repaired (fails closed).
 - 2026-12-11: BZ-407 part two-a (LIVE slice 10b1): special-session hours (`core/src/calendar.rs`, `kite/historical.rs`).
 - 2026-12-11: special-only day shows no regular hours (LIVE slice 10b4: `core/src/calendar.rs`, `server/src/runtime.rs`).
 - 2026-12-10: BZ-406a2 login (LIVE slice 6): Kite login link and token exchange (`kite/login.rs`); `data` now uses the workspace crates `sha2`, `subtle`, `getrandom`.

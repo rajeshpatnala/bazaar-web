@@ -1,7 +1,7 @@
 //! Tests first for slice 15b0c (AC-109): the run helpers of the backtest command. Written from
 //! the acceptance criterion. Names assumed (see the shared list): `build_strategy(&StrategiesConfig,
 //! &str)`, `probe_no_bars(&source, &[String], from, to, plain: AssembleError) -> BacktestCmdError`
-//! (async), `RefuseAllEntries`, `UnknownRegimes` (unit structs), `NoStore` and `UnknownSymbol`
+//! (async), `RefuseAllEntries` (unit struct), `NoStore` and `UnknownSymbol`
 //! unit variants, `NoBars(String)`, `Store(&'static str)`.
 #![allow(
     clippy::panic,
@@ -462,14 +462,24 @@ fn built_strategy_signals_carry_the_live_params_hash() {
 }
 
 #[test]
-fn ac109_the_placeholder_regime_source_gives_no_context() {
+fn stored_regimes_need_the_index_day_and_answer_only_for_their_own_bars() {
     let bars = testkit::bars(&[(100, 101, 99, 100, 10); 5], true);
     let inst = testkit::instrument("0.05".parse().unwrap());
     let cal: MarketCalendar = testkit::calendar();
     let portfolio = PortfolioView::default();
-    let r = UnknownRegimes;
-    for end in 0..5 {
-        let view = DataView::ending_at(&bars, end).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let cfg = bazaar_core::config::load::<StrategiesConfig>(&dir).unwrap();
+    let p = bazaar_regime::RegimeParams::from_config(&cfg).unwrap();
+    // The index lacks the stock's last day: refused, naming the day.
+    let err = CliRegimes::new(&p, &bars[..4], &bars).unwrap_err();
+    let last = crate::backtest::trade_date(&bars[4]);
+    assert!(matches!(err, RegimesError::NoIndexBar(d) if d == last));
+    let r = CliRegimes::new(&p, &bars, &bars).unwrap();
+    for end in 0..4 {
+        let own = DataView::ending_at(&bars, end).unwrap();
+        assert!(r.context(&own, &inst, &portfolio, &cal).is_some());
+        // A view over other bars (its last bar is not the one at that position): no regime.
+        let view = DataView::ending_at(&bars[1..], end).unwrap();
         assert!(
             r.context(&view, &inst, &portfolio, &cal).is_none(),
             "decision bar {end}"
@@ -488,7 +498,6 @@ fn ac109_backtest_helpers_stay_private_and_offline() {
             "build_strategy",
             "probe_no_bars",
             "RefuseAllEntries",
-            "UnknownRegimes",
             "config_error",
         ] {
             assert!(!text.contains(name), "{f} references {name}");

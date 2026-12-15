@@ -22,6 +22,7 @@ unverified = [
   "kite.historical_adjusted",
   "nse.allowed_hosts", "nse.bhavcopy_url_template", "nse.banlist_url_template",
   "nse.max_download_bytes", "staleness", "history", "kite.quote_per_sec",
+  "kite.bar_settle_secs",
 ]
 
 [kite]
@@ -67,6 +68,12 @@ min15 = 200
 min30 = 200
 min60 = 400
 day = 2000
+
+# Seconds after a bar closes before it is stored (Kite may still revise it). A working guess, not
+# a Kite fact. source: none yet. verified_on: not verified; stays in `unverified` until O13.
+[kite.bar_settle_secs]
+intraday = 60
+daily = 10800
 
 [nse]
 allowed_hosts = ["nsearchives.nseindia.com"]
