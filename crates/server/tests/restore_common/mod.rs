@@ -26,13 +26,13 @@ use bazaar_core::ports::{
 use bazaar_core::testutil::FakeClock;
 use bazaar_execution::audit::chain_hash;
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
+use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned, RiskGateAdapter};
 use bazaar_execution::killswitch::{EngageCounter, KillSwitch, ReleaseError};
 use bazaar_execution::pipeline::{
     GateOutcome, GatePort, Guarded, Pipeline, PipelineConfig, PipelineHandle,
 };
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product};
 use bazaar_paper::cost_pool::replay::{ReplayLine, replay_pools};
-use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned, RiskGateAdapter};
 use bazaar_paper::executor::TickOutcome;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::restore::RestoreError;
@@ -44,7 +44,6 @@ use bazaar_risk::rules::exposure::ExposureInputs;
 use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{Side, Tri};
-use std::collections::BTreeMap;
 use bazaar_server::runtime::{Driver, Paper, Runtime, StartError, start};
 use bazaar_server::state::AlarmBoard;
 use bazaar_store::SqliteStore;
@@ -54,6 +53,7 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
+use std::collections::BTreeMap;
 
 const RISK: &str = include_str!("../../../../fixtures/config/risk.toml");
 

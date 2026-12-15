@@ -1,7 +1,8 @@
 //! F10 slice 10 / 3b: AC-51 (alarm `session_nearly_full`), AC-26 (cap through the pipeline),
 //! AC-55 (restored position without a spec alarms) and AC-60 (restart on a stale master, exit
-//! fills). The gate is the pass-through `desk`, so the executor's own checks decide; the gate's
-//! stale-master verdicts are covered by the LIVE 9a1 tests.
+//! fills). Most tests use the pass-through `desk`, so the executor's own checks decide; AC-60's
+//! exit goes through the real gate (`desk_real_gate`), its entry stays on the pass-through desk
+//! (the real-gate entry refusal is a LIVE 9a1 test).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod restore_common;
@@ -79,10 +80,14 @@ async fn cap_refuses_buy_allows_exit_server() {
     let mut desk = env.desk(&rt).await;
     let part = desk.order(Side::Sell, "ABC", Product::Cnc, 50, "100").await;
     assert_eq!(part, Err(ExecError::SessionLineCapPartialExit));
-    let full = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
+    let full = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
     assert_eq!(full, Ok(()));
     let (driver, _) = env.driver(&rt);
-    driver.on_tick(&env.next_tick("ABC", "101", 1_000_000)).await;
+    driver
+        .on_tick(&env.next_tick("ABC", "101", 1_000_000))
+        .await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
 }
 
@@ -134,8 +139,6 @@ async fn restored_mis_without_spec_still_raises_square_off_alarm() {
     assert!(codes(&alarms).contains(&ALARM_SQUARE_OFF.to_owned()));
     assert!(alarms.snapshot().len() >= 2, "{:?}", alarms.snapshot());
 }
-
-const REALISED: Decimal = Decimal::ZERO;
 
 /// What one full exit of the 250 ABC leaves behind: (charge, proceeds, cash after, pool).
 type ExitFigures = (Decimal, Decimal, Decimal, (u32, Decimal, Decimal));
@@ -198,7 +201,10 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
     // Realised P&L of the round trip: proceeds less cost, the buy charge and the sell charge.
     let realised = sell - d("25000") - d("10") + charge;
     assert_eq!(realised, env.cash().await - d("100000"), "realised P&L");
-    assert_eq!(realised, REALISED, "realised P&L figure");
+    assert_eq!(
+        (charge, sell, realised),
+        (d("-41.28"), d("25000"), d("-51.28"))
+    );
     (charge, sell, env.cash().await, env.pool("ABC", "cnc").await)
 }
 
@@ -416,7 +422,9 @@ async fn exit_only_exit_fills(env: &Env, symbol: &str) {
     let rt = control.start_ok("restart holding a watchlist symbol").await;
     let mut desk = control.desk(&rt).await;
     let at = control.rows().await.0.len();
-    let ok = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
+    let ok = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
     assert_eq!(ok, Ok(()));
     let (driver, _) = control.driver(&rt);
     driver
@@ -482,7 +490,9 @@ async fn exit_near_replay_cap_never_strands_position_and_restores_flat() {
     env.fill_to(1, lines(SESSION_EXIT_CAP) + 1).await;
     let rt = env.start_ok("10,001 lines, two pools open").await;
     let mut desk = env.desk(&rt).await;
-    let exit = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
+    let exit = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
     assert_eq!(exit, Ok(()));
     let (driver, _) = env.driver(&rt);
     driver.on_timer().await; // the MIS carry is overdue: the square-off is queued
