@@ -76,8 +76,9 @@ async fn fetch_day(
     let real = kept_path(data_dir, day, &name);
     // Anything at the real name (file, folder, symlink, even a dangling one) is never read,
     // replaced or counted as done.
-    if fs::symlink_metadata(&real).is_ok() {
-        return Err(fail("keep", Some(day), KEPT));
+    match fs::symlink_metadata(&real) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(fail("keep", Some(day), KEPT)),
     }
     let bytes = client
         .download_zip(day)
