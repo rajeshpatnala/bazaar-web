@@ -17,6 +17,7 @@ mod kit;
 
 use bazaar_cli::commands::bhavcopy_fetch; // assumed
 use bazaar_data::bhavcopy::BhavcopyClient;
+use chrono::NaiveDate;
 use kit::{CSV, Member, day, zip};
 use std::time::Duration;
 use wiremock::matchers::{method, path};
@@ -166,7 +167,7 @@ async fn bhavcopy_cli_host_allow_list() {
             requests(&server).await.is_empty(),
             "{label}: a request went out"
         );
-        assert!(tree(data.path()).is_empty(), "{label}");
+        assert!(tree_all(data.path()).is_empty(), "{label}");
     }
 }
 
@@ -189,7 +190,7 @@ async fn bhavcopy_cli_host_allow_list_redirect_off_the_list_is_not_followed() {
         requests(&other).await.is_empty(),
         "the redirect target was contacted"
     );
-    assert!(tree(data.path()).is_empty());
+    assert!(tree_all(data.path()).is_empty());
 }
 
 #[tokio::test]
@@ -394,4 +395,124 @@ async fn bhavcopy_fetch_existing_name_fails_closed_until_recheck() {
         std::fs::read(kept_path(data.path(), d4)).unwrap(),
         day_zip(d4)
     );
+}
+
+// ---- Data rules (quant-reviewer): which days are asked for, and what is refused up front ----
+
+/// The fixture calendar copied into `dir` with `edit` applied to its text.
+fn calendar_copy(dir: &std::path::Path, edit: impl FnOnce(String) -> String) {
+    let text = std::fs::read_to_string(config_dir().join("calendar.toml")).unwrap();
+    std::fs::write(dir.join("calendar.toml"), edit(text)).unwrap();
+}
+
+#[tokio::test]
+async fn bhavcopy_fetch_requests_only_trading_days_of_the_config_calendar() {
+    // Mon 2026-03-02 ..= Mon 2026-03-09, EVERY date served a valid zip, so a code that asks for
+    // the holiday (03-03) or the weekend (03-07, 03-08) would happily keep them.
+    let (from, to) = (day(2026, 3, 2), day(2026, 3, 9));
+    let all: Vec<_> = (2..=9).map(|n| day(2026, 3, n)).collect();
+
+    // Case 1: the fixture calendar (holiday 03-03).
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    for d in &all {
+        serve(&server, *d, 200, day_zip(*d)).await;
+    }
+    let report = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), from, to)
+        .await
+        .unwrap();
+    let want: Vec<_> = [2, 4, 5, 6, 9].iter().map(|n| day(2026, 3, *n)).collect();
+    assert_eq!(report.downloaded, want, "downloaded, in order");
+    assert!(report.from_disk.is_empty(), "{report:?}");
+    assert!(report.refused_kept.is_empty(), "{report:?}");
+    let mut paths: Vec<_> = want.iter().map(|d| format!("/{}", zip_name(*d))).collect();
+    paths.sort();
+    assert_eq!(requests(&server).await, paths, "only those days requested");
+    let mut files: Vec<_> = want
+        .iter()
+        .map(|d| format!("bhavcopy/2026/{}", zip_name(*d)))
+        .collect();
+    files.sort();
+    assert_eq!(tree(data.path()), files);
+    for d in &want {
+        assert_eq!(
+            std::fs::read(kept_path(data.path(), *d)).unwrap(),
+            day_zip(*d),
+            "{d}"
+        );
+    }
+
+    // Case 2: the holiday moved to 03-05 in a copied config dir: the days follow the file.
+    let cfg = tempfile::tempdir().unwrap();
+    calendar_copy(cfg.path(), |t| t.replace("2026-03-03", "2026-03-05"));
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    for d in &all {
+        serve(&server, *d, 200, day_zip(*d)).await;
+    }
+    let report = bhavcopy_fetch(&client(&server), cfg.path(), data.path(), from, to)
+        .await
+        .unwrap();
+    let want: Vec<_> = [2, 3, 4, 6, 9].iter().map(|n| day(2026, 3, *n)).collect();
+    assert_eq!(
+        report.downloaded, want,
+        "calendar must come from config_dir"
+    );
+    let asked = requests(&server).await;
+    assert!(asked.contains(&format!("/{}", zip_name(day(2026, 3, 3)))));
+    assert!(!asked.contains(&format!("/{}", zip_name(day(2026, 3, 5)))));
+    assert_eq!(asked.len(), 5, "{asked:?}");
+}
+
+#[tokio::test]
+async fn bhavcopy_fetch_refuses_bad_arguments_and_calendar_before_any_request() {
+    // Each case: every date served 200, yet no request, and nothing at all made under data_dir
+    // (tree_all lists folders; `tree` skips empty ones).
+    let ok_range = (day(2026, 3, 4), day(2026, 3, 5));
+    let no_calendar = tempfile::tempdir().unwrap();
+    let placeholder = tempfile::tempdir().unwrap();
+    calendar_copy(placeholder.path(), |t| {
+        t.replace("verified_on = \"2026-01-05\"\n", "placeholder = true\n")
+    });
+    let fixture = config_dir();
+    let cases: [(&str, &std::path::Path, (NaiveDate, NaiveDate), &str); 4] = [
+        (
+            "from after to",
+            &fixture,
+            (day(2026, 3, 6), day(2026, 3, 5)),
+            "arguments",
+        ),
+        ("no calendar.toml", no_calendar.path(), ok_range, "config"),
+        (
+            "placeholder calendar",
+            placeholder.path(),
+            ok_range,
+            "config",
+        ),
+        (
+            "year outside covered_years",
+            &fixture,
+            (day(2027, 1, 4), day(2027, 1, 5)),
+            "config",
+        ),
+    ];
+    for (case, cfg, (from, to), step) in cases {
+        let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        for n in 1..=31 {
+            for (y, m) in [(2026, 3), (2027, 1)] {
+                let d = day(y, m, n);
+                serve(&server, d, 200, day_zip(d)).await;
+            }
+        }
+        let res = bhavcopy_fetch(&client(&server), cfg, data.path(), from, to).await;
+        let err = res.expect_err(&format!("{case}: must be Err, never an empty Ok"));
+        assert_eq!(err.step(), step, "{case}: wrong rule: {err}");
+        assert!(
+            requests(&server).await.is_empty(),
+            "{case}: a request went out"
+        );
+        assert!(
+            tree_all(data.path()).is_empty(),
+            "{case}: something was made: {:?}",
+            tree_all(data.path())
+        );
+    }
 }

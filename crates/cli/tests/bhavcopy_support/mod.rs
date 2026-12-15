@@ -74,7 +74,7 @@ pub fn client(server: &MockServer) -> BhavcopyClient {
 }
 
 pub fn config_dir() -> PathBuf {
-    fixture_path("config_bhavcopy") // 2026-03-03 is a holiday here
+    fixture_path("config_bhavcopy") // 2026-03-03 (real Holi holiday) is the only holiday here
 }
 
 pub async fn requests(server: &MockServer) -> Vec<String> {
@@ -118,4 +118,28 @@ pub fn client_with(server: &MockServer, edit: impl FnOnce(&mut NseSection)) -> B
 
 pub fn refused_names(report: &impl std::fmt::Debug) -> String {
     format!("{report:?}")
+}
+
+/// Every entry under `dir`, folders included (a folder ends in `/`), sorted: unlike `tree`, an
+/// empty folder left behind is visible.
+pub fn tree_all(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, at: &Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(at) else {
+            return;
+        };
+        for e in rd {
+            let p = e.unwrap().path();
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            if p.is_dir() {
+                out.push(format!("{rel}/"));
+                walk(base, &p, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
 }
