@@ -1,7 +1,8 @@
 //! Offline subcommands, one file each: `import-instruments`, `check-connections`,
 //! `history-checkpoint` and the print-only `backtest`.
 //!
-//! No network and no secret is touched. Failures are reported as short categories only (no
+//! No secret is touched, and no network except `bhavcopy_fetch`, which asks only hosts in
+//! `nse.allowed_hosts`. Failures are reported as short categories only (no
 //! paths, SQL or file contents). Time comes from the `Clock` passed in.
 
 mod audit_anchor;
