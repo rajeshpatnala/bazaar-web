@@ -1,6 +1,11 @@
 //! Slice 11b0a (AC-518): `download_zip` hands back exactly the served zip, and `check_zip`
 //! accepts it for its own day only.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::duplicate_mod)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::duplicate_mod
+)]
 
 #[allow(dead_code, unreachable_pub, clippy::duplicate_mod)]
 #[path = "../../../tests/common/bhavcopy_kit.rs"]
@@ -74,24 +79,315 @@ fn bhavcopy_url_production_refuses_a_port_ac111() {
     );
 }
 
+/// One loopback "door": a fn that can switch loopback (http, ports) on. `gated` says whether it
+/// carries `#[cfg(test)]` or a `test-util` feature gate within 4 lines above the `fn`.
+#[derive(Debug)]
+struct Door {
+    line: usize,
+    fn_name: String,
+    gated: bool,
+}
+
+/// Arguments of the call whose `(` is at byte `open` of `lines[i]`, split at top-level commas.
+fn call_args(lines: &[&str], i: usize, open: usize) -> Vec<String> {
+    let (mut depth, mut args, mut cur) = (0i32, Vec::new(), String::new());
+    let mut j = i;
+    let mut text = lines[i][open..].to_owned();
+    loop {
+        for ch in text.chars() {
+            match ch {
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    if depth > 1 {
+                        cur.push(ch);
+                    }
+                }
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        args.push(cur.trim().to_owned());
+                        return args;
+                    }
+                    cur.push(ch);
+                }
+                ',' if depth == 1 => args.push(std::mem::take(&mut cur).trim().to_owned()),
+                _ if depth >= 1 => cur.push(ch),
+                _ => {}
+            }
+        }
+        j += 1;
+        if j >= lines.len() {
+            return args;
+        }
+        text = lines[j].to_owned();
+        cur.push(' ');
+    }
+}
+
+/// Every fn (except `fn build` itself, which only stores what it is given) that passes anything
+/// but the literal `false` as the loopback value: `build(c, X)`, `Self::build(c, X)`,
+/// `build_url(c, d, X)` (X may be `self.loopback`), or a struct literal `loopback: X` / shorthand.
+fn doors(text: &str) -> Vec<Door> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<Door> = Vec::new();
+    for i in 0..lines.len() {
+        let code = lines[i].trim();
+        if code.starts_with("//") || code.contains("fn build(") || code.contains("fn build_url(") {
+            continue;
+        }
+        let mut risky = false;
+        for (name, idx, allow_self) in [("build(", 1usize, false), ("build_url(", 2, true)] {
+            let mut at = 0;
+            while let Some(k) = lines[i][at..].find(name) {
+                let pos = at + k;
+                at = pos + name.len();
+                let before = lines[i][..pos].chars().last();
+                // A builder's `.build()` or `rebuild(` is not a call to ours.
+                if before == Some('.') || before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let args = call_args(&lines, i, pos + name.len() - 1);
+                if let Some(a) = args.get(idx) {
+                    risky |= !(a == "false" || (allow_self && a == "self.loopback"));
+                }
+            }
+        }
+        // Struct literal field `loopback: X` or shorthand `loopback` (after `{`, `,` or line start).
+        let mut at = 0;
+        while let Some(k) = code[at..].find("loopback") {
+            let pos = at + k;
+            at = pos + "loopback".len();
+            let prev = code[..pos].trim_end().chars().last();
+            if !matches!(prev, None | Some('{' | ',')) {
+                continue;
+            }
+            let rest = code[at..].trim_start();
+            if let Some(v) = rest.strip_prefix(':') {
+                let v = v.split([',', '}']).next().unwrap_or("").trim();
+                risky |= v != "bool" && v != "false";
+            } else if rest.is_empty() || rest.starts_with([',', '}']) {
+                risky = true;
+            }
+        }
+        if !risky {
+            continue;
+        }
+        // The enclosing fn search includes line i, so a one-line fn is found.
+        let Some(fn_at) = lines[..=i].iter().rposition(|l| l.contains("fn ")) else {
+            out.push(Door {
+                line: i + 1,
+                fn_name: "<none>".into(),
+                gated: false,
+            });
+            continue;
+        };
+        let name = lines[fn_at]
+            .split("fn ")
+            .nth(1)
+            .and_then(|r| r.split(['(', '<']).next())
+            .unwrap_or("?")
+            .trim()
+            .to_owned();
+        if name == "build" {
+            continue;
+        }
+        // Only the attribute/doc lines directly above this fn count (not an earlier fn's gate).
+        let gated = lines[..fn_at]
+            .iter()
+            .rev()
+            .map(|l| l.trim())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
+            .any(|l| {
+                l == "#[cfg(test)]"
+                    || l == "#[cfg(feature = \"test-util\")]"
+                    || l == "#[cfg(any(test, feature = \"test-util\"))]"
+            });
+        if !out.iter().any(|d| d.fn_name == name) {
+            out.push(Door {
+                line: fn_at + 1,
+                fn_name: name,
+                gated,
+            });
+        }
+    }
+    out
+}
+
+fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests/zip_keep.rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// Rule broken by one manifest line, or None. `table` is the current `[..]` header.
+fn manifest_rule(is_data: bool, table: &str, line: &str) -> Option<&'static str> {
+    let l = line.trim();
+    if l.starts_with('#') {
+        return None;
+    }
+    if table == "[features]" {
+        if l.contains("bazaar-data/test-util") || l.contains("bazaar-data?/test-util") {
+            return Some("a [features] line enables bazaar-data/test-util");
+        }
+        if is_data && l.contains("test-util") && !l.starts_with("test-util") {
+            return Some(
+                "in bazaar-data [features] only the `test-util = [..]` line may name test-util",
+            );
+        }
+    }
+    let normal = !table.contains("dev-dependencies") && table.contains("dependencies");
+    let on_data = l.contains("bazaar-data") || table.contains("bazaar-data");
+    if normal && on_data && l.contains("test-util") {
+        return Some("a non-dev dependency table enables test-util on bazaar-data");
+    }
+    None
+}
+
+fn scan_manifest(is_data: bool, text: &str) -> Vec<(String, &'static str)> {
+    let mut table = String::new();
+    let mut hits = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') && !l.starts_with("[\"") && !l.starts_with("['") && !l.contains('=') {
+            table = l.to_owned();
+            continue;
+        }
+        if let Some(rule) = manifest_rule(is_data, &table, line) {
+            hits.push((l.to_owned(), rule));
+        }
+    }
+    hits
+}
+
+#[test]
+fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
+    // The guard's own scanner on synthetic text: each bad shape is refused, legal ones pass.
+    let bad = [
+        "pub fn with_http(c: &C, allow: bool) -> R {\n    Self::build(c, allow)\n}\n",
+        "pub fn from_cfg(c: &C) -> R {\n    Self::build(c, c.allow_http)\n}\n",
+        "pub fn multi(c: &C) -> R {\n    Self::build(\n        c,\n        true,\n    )\n}\n",
+        "pub fn lit(c: &C) -> Self {\n    Self { loopback: true, x }\n}\n",
+        "pub fn short(c: &C, loopback: bool) -> Self {\n    Self {\n        loopback,\n    }\n}\n",
+        "pub fn url(&self, d: D) -> R {\n    build_url(&self.config, d, true)\n}\n",
+        "#[cfg(test)]\nfn a() {}\npub fn one_line() -> R { Self::build(c, true) }\n",
+    ];
+    for (n, text) in bad.iter().enumerate() {
+        let d = doors(text);
+        assert!(
+            d.iter().any(|d| !d.gated),
+            "case {n} not caught: {d:?}\n{text}"
+        );
+    }
+    let good = [
+        "pub fn new(c: &C) -> R {\n    Self::build(c, false)\n}\n",
+        "fn check(&self, d: D) -> R {\n    build_url(&self.config, d, self.loopback)\n}\n",
+        "fn build(c: &C, loopback: bool) -> R {\n    Ok(Self {\n        loopback,\n    })\n}\n",
+        "struct S {\n    loopback: bool,\n}\n",
+        "#[cfg(feature = \"test-util\")]\npub fn for_loopback(c: &C) -> R {\n    Self::build(c, true)\n}\n",
+    ];
+    for (n, text) in good.iter().enumerate() {
+        let d = doors(text);
+        assert!(
+            d.iter().all(|d| d.gated),
+            "good case {n} flagged: {d:?}\n{text}"
+        );
+    }
+    let bad_manifests = [
+        (
+            false,
+            "[features]\ndefault = [\n    \"test-util\",\n]\nlive-trading = [\"x\", \"bazaar-data/test-util\"]\n",
+        ),
+        (
+            false,
+            "[features]\ndefault = [\"x\"]\nx = [\"bazaar-data?/test-util\"]\n",
+        ),
+        (
+            true,
+            "[features]\ndefault = [\n    \"a\",\n    \"test-util\",\n]\ntest-util = []\n",
+        ),
+        (
+            true,
+            "[features]\ndefault = [\"x\"]\nx = [\"test-util\"]\ntest-util = []\n",
+        ),
+        (
+            false,
+            "[dependencies]\nbazaar-data = { path = \"../data\", features = [\"test-util\"] }\n",
+        ),
+        (
+            false,
+            "[target.'cfg(unix)'.dependencies]\nbazaar-data = { path = \"../data\", features = [\"test-util\"] }\n",
+        ),
+        (
+            false,
+            "[build-dependencies.bazaar-data]\npath = \"../data\"\nfeatures = [\"test-util\"]\n",
+        ),
+    ];
+    for (n, (is_data, text)) in bad_manifests.iter().enumerate() {
+        assert!(
+            !scan_manifest(*is_data, text).is_empty(),
+            "manifest case {n} not caught\n{text}"
+        );
+    }
+    let good_manifests = [
+        (true, "[features]\ndefault = []\ntest-util = []\n"),
+        (
+            false,
+            "[features]\ndefault = []\n[dev-dependencies]\nbazaar-data = { path = \"../data\", features = [\"test-util\"] }\n",
+        ),
+    ];
+    for (n, (is_data, text)) in good_manifests.iter().enumerate() {
+        assert!(
+            scan_manifest(*is_data, text).is_empty(),
+            "good manifest {n} flagged"
+        );
+    }
+}
+
 #[test]
 fn every_loopback_constructor_is_test_only() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bhavcopy/mod.rs");
-    let text = std::fs::read_to_string(path).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    let callers: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].contains("Self::build(config, true)"))
-        .collect();
-    assert_eq!(callers.len(), 1, "exactly one loopback constructor");
-    let fn_at = lines[..callers[0]]
-        .iter()
-        .rposition(|l| l.contains("fn "))
-        .unwrap();
+    // Slice 11b0b (AC-519): every fn under src/bhavcopy (all folders) that can turn loopback on
+    // (literal, pass-through or config-driven) carries #[cfg(test)] or a test-util gate; and no
+    // manifest enables bazaar-data/test-util outside [dev-dependencies] or through [features].
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    rs_files(&root.join("src/bhavcopy"), &mut sources);
+    assert!(sources.len() >= 3, "scan found too few files: {sources:?}");
+    let mut found = 0;
+    for path in &sources {
+        for d in doors(&std::fs::read_to_string(path).unwrap()) {
+            found += 1;
+            assert!(
+                d.gated,
+                "{}:{}: fn {} can turn loopback on and must sit under #[cfg(test)] or #[cfg(feature = \"test-util\")]",
+                path.display(),
+                d.line,
+                d.fn_name
+            );
+        }
+    }
     assert!(
-        lines[fn_at.saturating_sub(3)..fn_at]
-            .iter()
-            .any(|l| l.trim() == "#[cfg(test)]"),
-        "the loopback constructor must sit under #[cfg(test)]"
+        found >= 2,
+        "both loopback constructors (for_loopback_test, for_loopback) must be found, got {found}"
     );
-    assert!(!text.contains("feature = \"test-util\""), "no feature door");
+
+    let ws = root.join("../..");
+    let mut manifests = vec![(false, ws.join("Cargo.toml"))];
+    for entry in std::fs::read_dir(ws.join("crates")).unwrap() {
+        let dir = entry.unwrap().path();
+        let m = dir.join("Cargo.toml");
+        if m.exists() {
+            manifests.push((dir.ends_with("data"), m));
+        }
+    }
+    for (is_data, m) in manifests {
+        let text = std::fs::read_to_string(&m).unwrap();
+        if let Some((line, rule)) = scan_manifest(is_data, &text).into_iter().next() {
+            panic!("{}: `{line}`: {rule}", m.display());
+        }
+    }
 }
