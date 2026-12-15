@@ -118,34 +118,33 @@ async fn main() -> ExitCode {
             };
             print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
         }
-        Some(Command::FetchCandles {
-            symbol,
-            interval,
-            from,
-            to,
-            secrets_dir,
-            replace_series,
-        }) => {
-            let args = CandleArgs {
-                symbol: &symbol,
-                interval: &interval,
-                from: &from,
-                to: &to,
-                replace_series,
-            };
-            run_fetch_candles(&cli.config_dir, &cli.data_dir, &secrets_dir, &args).await
+        Some(cmd @ Command::FetchCandles { .. }) => {
+            run_fetch_candles(&cli.config_dir, &cli.data_dir, &cmd).await
         }
     }
 }
 
 /// The exit code follows the command's result alone: 0 only for a clean, complete run.
-async fn run_fetch_candles(
-    config_dir: &Path,
-    data_dir: &Path,
-    secrets_dir: &Path,
-    args: &CandleArgs<'_>,
-) -> ExitCode {
-    let (code, text) = fetch_candles_cmd(config_dir, data_dir, secrets_dir, args).await;
+async fn run_fetch_candles(config_dir: &Path, data_dir: &Path, cmd: &Command) -> ExitCode {
+    let Command::FetchCandles {
+        symbol,
+        interval,
+        from,
+        to,
+        secrets_dir,
+        replace_series,
+    } = cmd
+    else {
+        return ExitCode::FAILURE;
+    };
+    let args = CandleArgs {
+        symbol,
+        interval,
+        from,
+        to,
+        replace_series: *replace_series,
+    };
+    let (code, text) = fetch_candles_cmd(config_dir, data_dir, secrets_dir, &args).await;
     if code == 0 {
         println!("{text}");
     } else {
