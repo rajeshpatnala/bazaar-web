@@ -178,7 +178,12 @@ impl SquareOff {
         }
         // AC-59: a carry dropped by its own flat or flip holds a position opened today; its stale
         // square-off is replaced below but nothing is queued for it before the square-off time.
-        let was_carried: Vec<String> = self.carried.keys().cloned().collect();
+        // From the time on it is re-queued at once like any other stale square-off.
+        let was_carried: Vec<String> = if now.time() < self.at {
+            self.carried.keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
         self.carried
             .retain(|s, n| open.iter().any(|(o, _, f)| o == s && f == n));
         // Working MIS orders are cancelled and every open symbol queued only on a due or new-date
@@ -276,6 +281,7 @@ mod tests {
     use crate::fill::{FillReason, FillSimulator, SimFill};
     use chrono::TimeZone;
 
+    mod after_time;
     mod carry;
     mod replace;
 

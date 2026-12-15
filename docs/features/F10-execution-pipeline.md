@@ -223,7 +223,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 
 ## BZ-F10-S10 slice 3f (stale square-off guards; AC-58/59)
 - One rule on the tick and the clock path (`fill::closes_net`): a square-off closes only the position it was queued for. `WorkingOrder::flats` keeps the symbol's MIS flat count at queue time; the square-off fills or is kept only while that count is unchanged and its side and unfilled qty close the MIS net. `on_tick` keeps a running MIS net and flat count per symbol, so fills on one tick see each other. A stale one never fills; the next clock call replaces it (`square_off_replaced`).
-- A carried symbol flat (and reopened) or flipped since has its old square-off replaced and nothing queued before the square-off time (D2); a stale square-off of a symbol not carried is still re-queued at once.
+- A carried symbol flat (and reopened) or flipped since has its old square-off replaced and nothing queued before the square-off time (D2); from the time on, and for a symbol not carried, a stale square-off is re-queued at once (`carried_flip_or_reopen_after_the_time_is_requeued_at_once`).
 
 ## Deferred
 - Done in 3a (PR 312): RISK-327-1 (one-read half, from LIVE 9a1h PR 327): held symbols and the restored book come from one read: defer: slice F10-slice10 3a as AC-63 (held_symbols_come_from_the_restored_book, over_bound_old_session_with_open_position_serves_no_entry). CR-327-1/2: backlog.
