@@ -473,35 +473,28 @@ async fn working_sell_past_cap_fills_whole_remainder() {
     assert_eq!(entries, 2, "entries");
 }
 
-/// A ledger whose active-session read (the line count) can be made to fail on its own.
+/// A ledger whose line-count read (`active_session_line_count`) can be made to fail on its own:
+/// `current_epoch` (the funds and fill reads) keeps working.
 #[derive(Clone)]
 struct CountFails {
     inner: Ledger,
     fail: Arc<AtomicBool>,
-    /// Fill-tick mode: a read is refused when the previous call was also a read (no write between),
-    /// so the one read a fill needs works and any extra line-count read on the fill path fails.
-    one_read_per_write: Arc<AtomicBool>,
-    last_was_read: Arc<AtomicBool>,
 }
 impl PaperLedgerRepo for CountFails {
     async fn append(&self, e: LedgerEntry) -> Result<(), RepoError> {
-        self.last_was_read.store(false, Ordering::SeqCst);
         self.inner.append(e).await
     }
     async fn append_many(&self, es: Vec<LedgerEntry>) -> Result<(), RepoError> {
-        self.last_was_read.store(false, Ordering::SeqCst);
         self.inner.append_many(es).await
     }
     async fn current_epoch(&self) -> Result<Vec<LedgerEntry>, RepoError> {
+        self.inner.current_epoch().await
+    }
+    async fn active_session_line_count(&self) -> Result<u64, RepoError> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(RepoError::Unavailable);
         }
-        if self.one_read_per_write.load(Ordering::SeqCst)
-            && self.last_was_read.swap(true, Ordering::SeqCst)
-        {
-            return Err(RepoError::Unavailable);
-        }
-        self.inner.current_epoch().await
+        self.inner.active_session_line_count().await
     }
     async fn lines_since(
         &self,
@@ -521,18 +514,16 @@ impl PaperLedgerRepo for CountFails {
 }
 
 /// An unreadable line count refuses a buy with its own variant (not the cap, not `Storage`) and
-/// never blocks an exit. Assumed: the count is read through `current_epoch`, before funds.
+/// never blocks an exit. The count is `PaperLedgerRepo::active_session_line_count` (RG-Q7): only it
+/// fails, `current_epoch` works; it stays unreadable through accept AND the fill tick.
 #[tokio::test]
 async fn cap_unreadable_count() {
     use crate::fill::tests::{at, cal, cfg, tick};
     let ledger = Ledger::default();
     let fail = Arc::new(AtomicBool::new(false));
-    let fill_mode = Arc::new(AtomicBool::new(false));
     let wrapped = CountFails {
         inner: ledger.clone(),
         fail: fail.clone(),
-        one_read_per_write: fill_mode.clone(),
-        last_was_read: Arc::default(),
     };
     let clock = Arc::new(bazaar_core::testutil::FakeClock::at(at(10, 0, 0)));
     let acct = Arc::new(crate::account::PaperAccount::new(
@@ -582,6 +573,16 @@ async fn cap_unreadable_count() {
     ex.on_tick(&on(1, 1_000_000, 10, 0)).await;
     assert_eq!(ex.position("ABC", Product::Cnc), 20);
     assert_eq!(ex.position("ABC", Product::Mis), 10);
+    // A limit buy far below the price waits through the failing tick: it never part-fills.
+    ex.accept(&intent(
+        7,
+        Side::Buy,
+        3,
+        OrderKind::Limit(super::d("1")),
+        Product::Cnc,
+    ))
+    .await
+    .unwrap();
     let lines = lock(&ledger.epochs).last().unwrap().len();
     fail.store(true, Ordering::SeqCst);
     let got = ex.accept(&buy(3)).await;
@@ -591,16 +592,14 @@ async fn cap_unreadable_count() {
         lines,
         "nothing written"
     );
-    assert_eq!(ex.working_count(), 0);
+    assert_eq!(ex.working_count(), 1, "only the waiting limit buy");
     ex.accept(&exit(4, 5, Product::Cnc)).await.unwrap(); // partial exit
     ex.accept(&exit(5, 15, Product::Cnc)).await.unwrap(); // the rest
     clock.set(at(13, 31, 0));
     let run = ex.on_clock().await.square_off;
     assert!(run.failed.is_empty() && run.queued.len() == 1, "{run:?}");
-    // GAP (RG line 6): the count stays unreadable THROUGH the fill tick (the fill's own single
-    // read still works): every exit fills, none waits for the count.
-    fail.store(false, Ordering::SeqCst);
-    fill_mode.store(true, Ordering::SeqCst);
+    // GAP (RG line 6, RG-Q7): the count stays unreadable THROUGH the fill tick (current_epoch
+    // still works): every sell fills its whole remainder; a working buy fills all or nothing.
     let out = ex.on_tick(&on(2, 1_000_000, 13, 31)).await;
     assert!(out.rejected.is_empty(), "{out:?}");
     assert_eq!(
@@ -608,11 +607,13 @@ async fn cap_unreadable_count() {
         3,
         "partial exit, the rest and the square-off: {out:?}"
     );
+    assert!(
+        out.fills.iter().all(|f| f.side == Side::Sell),
+        "the waiting buy took no part-fill: {out:?}"
+    );
     assert_eq!(ex.position("ABC", Product::Cnc), 0);
     assert_eq!(ex.position("ABC", Product::Mis), 0);
     // Still unreadable after the tick: the buy is still refused by the same variant.
-    fill_mode.store(false, Ordering::SeqCst);
-    fail.store(true, Ordering::SeqCst);
     assert_eq!(
         ex.accept(&buy(6)).await,
         Err(ExecError::SessionLineCountUnavailable)

@@ -131,7 +131,7 @@ async fn restored_mis_without_spec_still_raises_square_off_alarm() {
 }
 
 /// What one full exit of the 250 ABC leaves behind: (charge, proceeds, cash after, pool).
-type ExitFigures = (Decimal, Decimal, Decimal, (i64, Decimal, Decimal));
+type ExitFigures = (Decimal, Decimal, Decimal, (u32, Decimal, Decimal));
 
 /// Restart with Rs 25,000 of CNC (250 at 100, charge 10) and exit all of it on the next tick.
 /// `stale`: the master was last imported yesterday and today's was not stored.
@@ -145,13 +145,19 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
     let rt = env.start_ok("restart holding 250 ABC").await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 250);
     let mut desk = env.desk(&rt).await;
-    let entry = desk.order(Side::Buy, "ABC", Product::Cnc, 5, "100").await;
+    // Limit 1 against a price of 100: where the entry is accepted (fresh master) it stays working,
+    // never fills on the exit tick, so both runs end with the same ledger.
+    let entry = desk.order(Side::Buy, "ABC", Product::Cnc, 5, "1").await;
+    let waiting = usize::from(!stale);
     if stale {
         assert_eq!(
             entry,
             Err(ExecError::InvalidInput("stale instrument master"))
         );
         assert_eq!(rt.paper.working_count(), 0);
+    } else {
+        assert_eq!(entry, Ok(()), "a fresh master accepts the entry");
+        assert_eq!(rt.paper.working_count(), 1);
     }
     // The reduce-only flag alone is no proof: held + 1 is refused on either master.
     let over = desk
@@ -169,7 +175,7 @@ async fn exit_on_master(stale: bool) -> ExitFigures {
         .on_tick(&env.next_tick("ABC", "100", 1_000_000))
         .await;
     assert_eq!(rt.paper.position("ABC", Product::Cnc), 0);
-    assert_eq!(rt.paper.working_count(), 0);
+    assert_eq!(rt.paper.working_count(), waiting, "only the unfilled entry waits");
     let new = env.rows().await.0;
     assert_eq!(new.len(), rows + 2, "one charge and one sell");
     let amount = |r: &String| d(r.split('|').nth(3).unwrap());
