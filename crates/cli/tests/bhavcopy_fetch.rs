@@ -74,9 +74,9 @@ async fn bhavcopy_range_downloads_only_missing_days() {
     );
 
     // A second run over the same range reads everything from disk: 0 requests, nothing
-    // rewritten (same tree, same bytes and mtimes), no .tmp.
+    // rewritten (same tree, same bytes and mtime_all), no .tmp.
     let tree_before = tree(data.path());
-    let mtimes = |data: &std::path::Path| {
+    let mtime_all = |data: &std::path::Path| {
         [d2, d4, d5, d6].map(|d| {
             std::fs::metadata(kept_path(data, d))
                 .unwrap()
@@ -84,13 +84,17 @@ async fn bhavcopy_range_downloads_only_missing_days() {
                 .unwrap()
         })
     };
-    let mtimes_before = mtimes(data.path());
+    let mtimes_before = mtime_all(data.path());
     server.reset().await;
     let again = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d2, d6)
         .await
         .unwrap();
     assert_eq!(tree(data.path()), tree_before);
-    assert_eq!(mtimes(data.path()), mtimes_before, "a read rewrote a file");
+    assert_eq!(
+        mtime_all(data.path()),
+        mtimes_before,
+        "a read rewrote a file"
+    );
     assert!(requests(&server).await.is_empty());
     assert!(again.downloaded.is_empty());
     assert_eq!(again.from_disk, [d2, d4, d5, d6]);
@@ -134,7 +138,11 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
             "damaged file kept, not downloaded: {report:?}"
         );
         assert_eq!(report.refused_kept.len(), 1, "{report:?}");
-        assert_eq!(report.refused_kept, [file.clone()], "names the file");
+        assert_eq!(
+            report.refused_kept,
+            std::slice::from_ref(&file),
+            "names the file"
+        );
     }
 }
 
@@ -150,7 +158,7 @@ async fn bhavcopy_kept_file_is_atomic_failure_between_write_and_rename_leaves_no
     let r = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
         .await
         .unwrap_or_else(|e| panic!("expected Ok, got {e}"));
-    assert_eq!(r.refused_kept, [real.clone()], "{r:?}");
+    assert_eq!(r.refused_kept, std::slice::from_ref(&real), "{r:?}");
     assert!(r.downloaded.is_empty() && r.from_disk.is_empty(), "{r:?}");
     assert!(
         requests(&server).await.is_empty(),
@@ -202,7 +210,7 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
     // The symlinked file is not read as 5 March prices; it is named as refused.
     assert!(r.from_disk.is_empty(), "{r:?}");
     assert!(r.downloaded.is_empty(), "{r:?}");
-    assert_eq!(r.refused_kept, [real.clone()], "{r:?}");
+    assert_eq!(r.refused_kept, std::slice::from_ref(&real), "{r:?}");
     assert!(
         requests(&server).await.is_empty(),
         "a held day was requested"
@@ -445,7 +453,7 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
     );
     assert_eq!(
         r.refused_kept,
-        [file.clone()],
+        std::slice::from_ref(&file),
         "named in refused_kept: {r:?}"
     );
     assert!(
@@ -476,7 +484,7 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
         let r = outcome.unwrap_or_else(|e| panic!("expected Ok, got {e}"));
         assert!(!r.from_disk.contains(&d));
         assert!(r.downloaded.is_empty());
-        assert_eq!(r.refused_kept, [file.clone()], "{r:?}");
+        assert_eq!(r.refused_kept, std::slice::from_ref(&file), "{r:?}");
         assert!(r.from_disk.is_empty(), "{r:?}");
         assert!(
             requests(&server).await.is_empty(),
@@ -623,7 +631,7 @@ async fn bhavcopy_kept_file_is_refused_on_read_for_every_unsafe_shape() {
         // The other day still runs; this one is named, never read, never downloaded over.
         assert_eq!(r.downloaded, [d6], "{kind}: {r:?}");
         assert!(r.from_disk.is_empty(), "{kind}: read as good: {r:?}");
-        assert_eq!(r.refused_kept, [real.clone()], "{kind}: {r:?}");
+        assert_eq!(r.refused_kept, std::slice::from_ref(&real), "{kind}: {r:?}");
         assert_eq!(
             requests(&server).await,
             [format!("/{}", zip_name(d6))],
