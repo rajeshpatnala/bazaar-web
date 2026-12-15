@@ -1,8 +1,6 @@
 //! `candles` (HUMAN-RUN): fetch one symbol's candles through the data crate, or swap one whole
 //! series after a corporate action. It never fetches or writes on its own: it only calls
 //! `fetch_candles` and `replace_series`, and no request leaves before the checks pass.
-//!
-//! Exit codes (one per step, see [`candle_exit_code`]): 0 only for a clean run.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -33,7 +31,7 @@ pub struct CandleArgs<'a> {
     pub replace_series: bool,
 }
 
-/// Everything the master can say about the symbol, as the caller loaded it.
+/// The master rows, as the caller loaded them.
 pub type Master = [Row];
 
 /// Run the command: credentials, login, instrument check, plan, then the one fetch.
