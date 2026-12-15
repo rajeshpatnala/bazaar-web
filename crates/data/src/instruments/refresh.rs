@@ -6,7 +6,7 @@ use std::fmt;
 use std::io::Read;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::{InstrumentRepo, RepoError};
+use bazaar_core::ports::{InstrumentRepo, RepoError, SAME_DAY_REASON};
 use chrono::NaiveDate;
 use flate2::bufread::GzDecoder;
 use thiserror::Error;
@@ -47,7 +47,7 @@ pub enum RefreshError {
     #[error("could not read the latest import date: {0}")]
     Store(RepoError),
     /// The connection failed, or the body was cut short.
-    #[error("download interrupted, the file may be truncated")]
+    #[error("connection failed or download interrupted, the file may be truncated")]
     Interrupted,
     #[error("download failed: {error}{}", status_hint(.error))]
     Download { error: KiteError },
@@ -56,7 +56,7 @@ pub enum RefreshError {
     #[error("gzip file is not valid")]
     GzipInvalid,
     /// Bytes remain after the gzip member ends: not the whole file we expect.
-    #[error("gzip file has bytes after its end")]
+    #[error("gzip file is not valid: trailing data after its end")]
     GzipTrailingBytes,
     #[error("decompressed size exceeds {max} bytes")]
     Decompressed { max: usize },
@@ -175,7 +175,7 @@ pub async fn refresh_instruments(
         .upsert_instruments_new_day(&parsed.instruments, today)
         .await
         .map_err(|e| match e {
-            RepoError::InvalidArgument("same_day") => RefreshError::SameDay(today),
+            RepoError::InvalidArgument(SAME_DAY_REASON) => RefreshError::SameDay(today),
             RepoError::InvalidArgument(why) => RefreshError::StoreRefused(why),
             other => RefreshError::StoreWrite(other),
         })?;
