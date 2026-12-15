@@ -126,7 +126,7 @@ If one of these seems to have no effect, it may need to be set in your shell bef
 |---|---|---|
 | `work_mode` | `worktrees` | `worktrees`: developers run in parallel, each in its own git worktree. `in-place`: one developer at a time in your checkout, for repos where worktrees fail. `just preflight` recommends one; switch with `just work-mode in-place` |
 | `max_review_rounds` | 3 | Fix-and-recheck rounds before the manager asks you; merge-check refuses a PR past it until you OK the extra rounds (the manager asks for "up to round N"; `just owner-ok rounds <pr> --quote "<your reply>"`); `-` = no limit |
-| `max_slice_changed_lines` | 500 | Largest piece of work one developer gets |
+| `max_slice_changed_lines` | 800 | Largest piece of work one developer gets |
 | `risky_slice_max_lines` | 300 | Lower limit for a slice marked live path or touching money/live-trading paths (the safety reviewers' paths); owner, 2026-12-06 |
 | `risky_slice_fix_buffer_lines` | 75 | Extra lines that lower limit allows once the change has had a review, for the fixes; owner, 2026-12-10 |
 | `approve_with_minors` | `pass` | `pass`: "APPROVE WITH MINORS" (PASS / SIGN-OFF WITH MINORS) counts as approving; its open minor points go to the backlog. Security points and any blocker/high/major or unrecorded safety point still block; a risk review's minor/nit passes only as `defer: backlog (owner Qn)` after the owner answered Qn (asked with that finding id) with the accept option; the reviewer's own `defer: backlog` never counts. `block`: as before |

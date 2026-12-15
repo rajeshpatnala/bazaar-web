@@ -53,6 +53,9 @@ def team_md() -> str:
     # 2026-11-30: the owner's plan OK and dependency OK are switched on by their own tests
     text = re.sub(r"^\|\s*plan \(before developers start\)\s*\|[^|]*\|", "| plan (before developers start) | no |", text, flags=re.M)
     text = re.sub(r"^\|\s*new dependency or new data store\s*\|[^|]*\|", "| new dependency or new data store | no |", text, flags=re.M)
+    # the project's live owner settings must not change what the tests expect: pin the three the tests rely on
+    for key, val in (("owner_wait", "hold-dependent"), ("owner_ok_rule_changes", "yes"), ("max_slice_changed_lines", "500")):
+        text = re.sub(rf"^\|\s*{key}\s*\|[^|]*\|", f"| {key} | {val} |", text, flags=re.M)
     return re.sub(r"^\|\s*minor_policy\s*\|[^|]*\|", "| minor_policy | fix |", text, flags=re.M)
 
 
@@ -3518,7 +3521,10 @@ class ShippedDefaultsTests(Base):
         if not src.exists():
             src = REPO / ".agents" / "team.md.tmpl"
         text = src.read_text().replace("{{INTEGRATION_BRANCH}}", "develop").replace("{{RELEASE_BRANCH}}", "main")
-        self.r.write(".agents/team.md", text)  # no test overrides at all
+        # only the owner's live settings are pinned, so the project's own choices don't change what the tests expect
+        for key, val in (("owner_wait", "hold-dependent"), ("owner_ok_rule_changes", "yes"), ("max_slice_changed_lines", "500")):
+            text = re.sub(rf"^\|\s*{key}\s*\|[^|]*\|", f"| {key} | {val} |", text, flags=re.M)
+        self.r.write(".agents/team.md", text)  # no other test overrides
         self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + ".agents/owner-questions.md\n.agents/decisions.md\n")
         self.r.commit("chore: shipped team settings")
         self.r.write(".agents/plans/F1.md", PLAN_AC)
