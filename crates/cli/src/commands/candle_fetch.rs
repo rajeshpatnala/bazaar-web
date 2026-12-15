@@ -240,12 +240,7 @@ pub fn plan_candle_run(
 ) -> Result<CandlePlan, CandleCmdError> {
     let bad = CandleCmdError::Args;
     let symbol = args.symbol;
-    let well_formed = !symbol.is_empty()
-        && symbol.len() <= 32
-        && symbol
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"_-&".contains(&b));
-    if !well_formed {
+    if !symbol_well_formed(symbol) {
         return Err(bad("--symbol"));
     }
     let interval = interval_of(args.interval).ok_or(bad("--interval"))?;
@@ -317,6 +312,15 @@ pub fn refuse_unverified_auction(
     Ok(())
 }
 
+/// Upper-case letters, digits and `_-&`, 1 to 32 bytes: all that may reach the master lookup.
+fn symbol_well_formed(symbol: &str) -> bool {
+    !symbol.is_empty()
+        && symbol.len() <= 32
+        && symbol
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"_-&".contains(&b))
+}
+
 fn interval_of(name: &str) -> Option<Interval> {
     Some(match name {
         "minute" => Interval::Min1,
@@ -333,6 +337,8 @@ fn interval_of(name: &str) -> Option<Interval> {
 
 /// 0 only when every closed bar of the range is stored and nothing is missing. A gap is 7;
 /// a run that stored nothing new (no gap) is 8. Each failed step has its own code (2 to 6, calendar 9); a setup failure before any request is 1.
+/// Code 1 is this command's own and sits outside the 2 to 9 table; clap's own usage errors
+/// also exit 2, the same as a bad argument found here.
 #[must_use]
 pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
     match result {
@@ -356,7 +362,10 @@ pub fn candle_exit_code(result: &Result<CandleReport, CandleCmdError>) -> u8 {
 pub struct CandleSetupError(pub &'static str);
 
 /// The master rows the plan needs for one symbol: its NSE equity row and, when the master lists
-/// derivatives under its name, one stand-in derivative row so the plan sees cash F&O.
+/// derivatives under its name, one stand-in derivative row so the plan sees cash F&O. The
+/// stand-in only marks the symbol as cash F&O for `plan_candle_run`; it is never stored or sent
+/// (its lot size and expiry are not real). A malformed symbol never reaches the repo: no rows,
+/// so the plan refuses it later, after the credential check.
 ///
 /// # Errors
 /// `CandleSetupError` when the master cannot be read.
@@ -364,6 +373,9 @@ pub async fn candle_master<R: InstrumentRepo>(
     repo: &R,
     symbol: &str,
 ) -> Result<Vec<Instrument>, CandleSetupError> {
+    if !symbol_well_formed(symbol) {
+        return Ok(Vec::new());
+    }
     let err = |_| CandleSetupError("instrument master unreadable");
     let Some(eq) = repo.get(&Exchange::Nse, symbol).await.map_err(err)? else {
         return Ok(Vec::new());
@@ -389,9 +401,6 @@ pub async fn fetch_candles_cmd(
     args: &CandleArgs<'_>,
 ) -> (u8, String) {
     let setup = |e: CandleSetupError| (1, format!("not run: {e}"));
-    let Ok(store) = crate::compose::open_store(&data_dir.join(super::DB_FILE)).await else {
-        return setup(CandleSetupError("store unavailable"));
-    };
     let Ok(data) = bazaar_core::config::load::<bazaar_core::config::DataConfig>(config_dir) else {
         return setup(CandleSetupError("data.toml unreadable"));
     };
@@ -403,6 +412,10 @@ pub async fn fetch_candles_cmd(
     };
     let Ok(client) = KiteClient::new(&kite) else {
         return setup(CandleSetupError("kite client unavailable"));
+    };
+    // Configs are read first: a run that stops on bad config never creates the store file.
+    let Ok(store) = crate::compose::open_store(&data_dir.join(super::DB_FILE)).await else {
+        return setup(CandleSetupError("store unavailable"));
     };
     let master = match candle_master(&store, args.symbol).await {
         Ok(m) => m,
@@ -416,17 +429,25 @@ pub async fn fetch_candles_cmd(
         store: &store,
     };
     let result = candle_fetch(&deps, secrets_dir, &master, args).await;
-    let mode = if args.replace_series {
-        CandleMode::ReplaceSeries
-    } else {
-        CandleMode::Append
-    };
     let code = candle_exit_code(&result);
-    let text = match result {
-        Ok(r) => format_candle_report(&r, mode),
+    // The mode that chose the call: the plan's own, not the flag read again.
+    let mode = plan_candle_run(&master, args).map_or(CandleMode::Append, |p| p.mode);
+    (code, candle_result_text(&result, mode))
+}
+
+/// The line to print. A failed fetch is not "not run": earlier chunks may already be stored.
+#[must_use]
+fn candle_result_text(
+    result: &Result<CandleReport, CandleCmdError>,
+    mode: CandleMode,
+) -> String {
+    match result {
+        Ok(r) => format_candle_report(r, mode),
+        Err(e) if e.step() == CandleStep::Fetch => {
+            format!("stopped at fetch: {e} (earlier chunks may be stored)")
+        }
         Err(e) => format!("not run: {e}"),
-    };
-    (code, text)
+    }
 }
 
 #[cfg(test)]
