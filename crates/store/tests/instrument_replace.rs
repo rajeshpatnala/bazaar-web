@@ -498,7 +498,13 @@ async fn new_day_import_on_a_fresh_day_succeeds() {
     assert_eq!(done.written, 2);
     assert_eq!(e.symbols().await, ["NSE:ADDED", "NSE:KEPT"]);
     assert_eq!(e.snapshot_of(5).await, day5);
-    assert_eq!(e.snapshot_of(6).await.len(), 2);
+    let (master, snap) = (e.rows(MASTER).await, e.snapshot_of(6).await);
+    for lines in [&master, &snap] {
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (added, kept) = (&lines[0], &lines[1]);
+        assert!(added.contains("'ADDED'") && added.contains("'0.05'|1"), "{added}");
+        assert!(kept.contains("'KEPT'") && kept.contains("'0.10'|25"), "{kept}");
+    }
     assert_eq!(e.import_log().await, ["2031-01-05:2", "2031-01-06:2"]);
 }
 
@@ -508,19 +514,21 @@ async fn new_day_empty_or_older_import_keeps_refusals() {
     e.import(&[nse("AAA", 1)], 5).await;
     let before = e.dump().await;
 
-    let empty = e.new_day(&[], 6).await;
-    assert_ne!(empty, SAME_DAY);
-    assert!(
-        matches!(empty, Err(RepoError::InvalidArgument(_))),
-        "{empty:?}"
-    );
-    let older = e.new_day(&[nse("AAA", 1)], 4).await;
-    assert_ne!(older, SAME_DAY);
-    assert!(
-        matches!(older, Err(RepoError::InvalidArgument(_))),
-        "{older:?}"
-    );
-    assert_eq!(e.dump().await, before);
+    let mut no_lot = nse("BAD", 4);
+    no_lot.lot_size = 0;
+    let mut no_tick = nse("BAD", 4);
+    no_tick.tick_size = Decimal::ZERO;
+    let cases: [(Vec<Instrument>, u32, &'static str); 4] = [
+        (vec![], 6, "rows"),
+        (vec![nse("AAA", 1)], 4, "fetched_on"),
+        (vec![nse("AAA", 1), no_lot], 6, "lot_size"),
+        (vec![nse("AAA", 1), no_tick], 6, "tick_size"),
+    ];
+    for (rows, d, rule) in cases {
+        let got = e.new_day(&rows, d).await;
+        assert_eq!(got, Err(RepoError::InvalidArgument(rule)), "{rule}");
+        assert_eq!(e.dump().await, before, "{rule}");
+    }
 }
 
 #[tokio::test]
@@ -550,7 +558,7 @@ async fn failed_new_day_write_changes_nothing_and_does_not_burn_the_day() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_new_day_imports_at_once_one_wins() {
-    for round in 0..8u32 {
+    for round in 0..20u32 {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("r.db");
         let a = std::sync::Arc::new(SqliteStore::open(&path).await.unwrap());
@@ -625,17 +633,23 @@ async fn two_new_day_imports_at_once_one_wins() {
 async fn manual_same_day_reimport_still_allowed() {
     let e = env().await;
     e.import(&[nse("AAA", 1), nse("BBB", 2)], 5).await;
-    // A same-day manual re-import of the same rows and of a larger file is not `same_day`.
-    e.import(&[nse("AAA", 1), nse("BBB", 2)], 5).await;
-    e.import(&[nse("AAA", 1), nse("BBB", 2), nse("CCC", 3)], 5)
+    // Day D (6) is seeded through the new method; a manual re-import must still work.
+    e.new_day(&[nse("AAA", 1), nse("BBB", 2)], 6).await.unwrap();
+    e.import(&[changed(nse("AAA", 1)), changed(nse("BBB", 2))], 6)
         .await;
-    assert_eq!(e.symbols().await, ["NSE:AAA", "NSE:BBB", "NSE:CCC"]);
-    assert_eq!(e.snapshot_of(5).await.len(), 3);
+    let (master, snap) = (e.rows(MASTER).await, e.snapshot_of(6).await);
+    for lines in [&master, &snap] {
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for l in lines.iter() {
+            assert!(l.contains("'0.10'|25"), "{l}");
+        }
+    }
+    assert_eq!(e.import_log().await, ["2031-01-05:2", "2031-01-06:2"]);
     // Its own drop rule is unchanged: still `rows_dropped_today`, not `same_day`.
-    let got = e.store.upsert_instruments(&[nse("AAA", 1)], day(5)).await;
+    let got = e.store.upsert_instruments(&[nse("AAA", 1)], day(6)).await;
     assert_eq!(got, Err(RepoError::InvalidArgument("rows_dropped_today")));
     // The new method after a manual day is the refusal.
-    assert_eq!(e.new_day(&[nse("AAA", 1)], 5).await, SAME_DAY);
+    assert_eq!(e.new_day(&[nse("AAA", 1)], 6).await, SAME_DAY);
 }
 
 /// A repo that does not override the new method: the trait's default body must refuse.
