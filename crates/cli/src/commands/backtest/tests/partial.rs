@@ -506,3 +506,68 @@ async fn partial_run_without_stored_index_bars_refuses_and_evaluates_no_entry() 
     );
     assert_eq!(contents(&s.db).await, before, "a stored row changed");
 }
+
+// ---------------------------------------------------------------- slice 10b2b (AC-123)
+//
+// Names assumed: `bazaar_backtest::engine::CloseMethodChange { symbol: String,
+// first_auction_date: NaiveDate }` and the one warning line, which names the symbol and the
+// date, says "closing auction" and says the kind is the instrument master's current kind.
+
+fn quiet_run(changes: Vec<bazaar_backtest::engine::CloseMethodChange>) -> RunOutput {
+    RunOutput {
+        trades: Vec::new(),
+        equity: Vec::new(),
+        skipped: 0,
+        order_cap_skips: 0,
+        lot_skips: Vec::new(),
+        snapshot_dates: Vec::new(),
+        close_method_changes: changes,
+    }
+}
+
+fn change(symbol: &str, date: &str) -> bazaar_backtest::engine::CloseMethodChange {
+    bazaar_backtest::engine::CloseMethodChange {
+        symbol: symbol.to_owned(),
+        first_auction_date: date.parse().unwrap(),
+    }
+}
+
+fn auction_lines(runs: &[(&str, RunOutput)]) -> Vec<String> {
+    let day = NaiveDate::from_ymd_opt(2026, 7, 27).unwrap();
+    let end = NaiveDate::from_ymd_opt(2026, 8, 7).unwrap();
+    report("x", (day, end), Decimal::ONE, "r", runs)
+        .unwrap()
+        .into_iter()
+        .filter(|l| l.to_lowercase().contains("auction"))
+        .collect()
+}
+
+#[test]
+fn close_method_change_prints_one_warning_line_for_the_spanning_symbol_only() {
+    let runs = [
+        ("ABC", quiet_run(vec![change("ABC", "2026-08-03")])),
+        ("XYZ", quiet_run(Vec::new())),
+    ];
+    let lines = auction_lines(&runs);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert!(line.contains("ABC") && line.contains("2026-08-03"), "{line}");
+    assert!(!line.contains("XYZ"), "{line}");
+    assert!(line.to_lowercase().contains("current"), "says the kind is today's: {line}");
+}
+
+#[test]
+fn close_method_change_two_spanning_symbols_are_two_entries_one_line_each_run_total() {
+    let runs = [
+        ("ABC", quiet_run(vec![change("ABC", "2026-08-03")])),
+        ("XYZ", quiet_run(vec![change("XYZ", "2026-08-03")])),
+    ];
+    let lines = auction_lines(&runs);
+    let text = lines.join("\n");
+    assert!(text.contains("ABC") && text.contains("XYZ"), "{text}");
+}
+
+#[test]
+fn close_method_no_change_prints_no_auction_line() {
+    assert!(auction_lines(&[("ABC", quiet_run(Vec::new())), ("XYZ", quiet_run(Vec::new()))]).is_empty());
+}
