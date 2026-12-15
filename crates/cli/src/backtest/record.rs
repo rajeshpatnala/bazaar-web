@@ -23,6 +23,7 @@ use bazaar_core::backtest_run::{
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
 use bazaar_core::segment::Segment;
+use bazaar_risk::rules::inputs::EventFlags;
 use bazaar_strategies::canonical_params_text;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -192,13 +193,9 @@ impl Assembly {
             cost: self.cost_model(),
         };
         let mut w = Walked::default();
-        // RISK-370-2: `GatePolicy` reads the event calendar for every entry it judges, so a
-        // window with more entries than calendar reads did not run through the gate.
+        // RISK-370-2: a window with more entries than calendar reads did not run through the gate.
         let asked = Cell::new(0_usize);
-        let counted = |day: NaiveDate| {
-            asked.set(asked.get().saturating_add(1));
-            events(day)
-        };
+        let counted = counting(&asked, events);
         let gated = walk_forward_gated(
             &self.config,
             &inputs.bars,
@@ -347,6 +344,18 @@ fn cost_basis(cost: &CostModel<'_>, legs: &[&Leg]) -> Result<CostBasis, Assemble
         }
     }
     Ok(CostBasis::Dated)
+}
+
+/// `events`, counting every call in `asked`: `GatePolicy` reads the event calendar once for
+/// every entry it judges, so a gated window run has at least one read per trade (RISK-370-2).
+fn counting<'a>(
+    asked: &'a Cell<usize>,
+    events: EventsFor<'a>,
+) -> impl Fn(NaiveDate) -> EventFlags + 'a {
+    move |day| {
+        asked.set(asked.get().saturating_add(1));
+        events(day)
+    }
 }
 
 /// One distinct tried set: its canonical text and its pairs.
