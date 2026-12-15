@@ -64,7 +64,8 @@ fn candle_cli_exit_codes() {
     // A clean run is the only 0: every closed bar stored, no gap.
     assert_eq!(candle_exit_code(&Ok(report(375, 0))), 0);
     // A gap is never 0, whether one or many, and whatever was stored (0 stored = empty reply).
-    for (stored, gaps) in [(374, 1), (300, 3), (0, 1)] {
+    // Mixed (some stored plus a gap) and the empty reply (nothing stored, no gap) are non-zero too.
+    for (stored, gaps) in [(374, 1), (300, 3), (0, 1), (1, 1), (0, 0)] {
         assert_ne!(
             candle_exit_code(&Ok(report(stored, gaps))),
             0,
@@ -169,6 +170,77 @@ fn candle_cli_replace_series_flag() {
         (p.request.symbol.as_str(), p.request.interval),
         ("INFY", Interval::Min5)
     );
+}
+
+#[test]
+fn candle_cli_step_order_and_earlier_failure_stops_before_any_plan() {
+    assert!(CandleStep::Arguments < CandleStep::Credentials);
+    assert!(CandleStep::Credentials < CandleStep::Login);
+    assert!(CandleStep::Login < CandleStep::Instrument);
+    assert!(CandleStep::Instrument < CandleStep::Fetch);
+    // Bad arguments and an unknown symbol together: the earlier step is the one named, so
+    // nothing later ran and no plan exists.
+    let e = plan_candle_run(&master(), &args("NOSUCH\0", "7min", false)).unwrap_err();
+    assert_eq!(e.step(), CandleStep::Arguments, "{e:?}");
+    // An empty master with bad arguments still names Arguments, not Instrument.
+    let e = plan_candle_run(&[], &args("INFY", "7min", false)).unwrap_err();
+    assert_eq!(e.step(), CandleStep::Arguments, "{e:?}");
+}
+
+#[test]
+fn candle_cli_no_error_variant_can_hold_a_token() {
+    // Credentials and Login carry no payload: Debug is the bare variant name.
+    assert_eq!(format!("{:?}", CandleCmdError::Credentials), "Credentials");
+    assert_eq!(format!("{:?}", CandleCmdError::Login), "Login");
+    let marker = "TOKEN-MARKER-9f3a";
+    let all = [
+        CandleCmdError::Args("--interval"),
+        CandleCmdError::Credentials,
+        CandleCmdError::Login,
+        CandleCmdError::Instrument,
+        CandleCmdError::Fetch(CandleFetchError::InvalidRange),
+    ];
+    for e in &all {
+        let shown = format!("{e} | {e:?}");
+        assert!(!shown.contains(marker), "{shown}");
+    }
+    // The marker typed as every argument never reaches the error text.
+    let a = CandleArgs {
+        symbol: marker,
+        interval: marker,
+        from: marker,
+        to: marker,
+        replace_series: false,
+    };
+    let e = plan_candle_run(&master(), &a).unwrap_err();
+    let shown = format!("{e} | {e:?}");
+    assert!(!shown.contains(marker), "{shown}");
+}
+
+#[test]
+fn candle_cli_command_source_reads_no_env_or_secret_files_and_keeps_step_order() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/candle_fetch.rs");
+    let src = std::fs::read_to_string(path).expect("candle_fetch.rs exists");
+    for banned in ["env::var", "std::env", "dotenv", ".env", "File::open"] {
+        assert!(!src.contains(banned), "the command file uses `{banned}`");
+    }
+    for banned in ["access_token:", "api_secret:", "token:"] {
+        assert!(!src.contains(banned), "a token parameter `{banned}`");
+    }
+    // Order in the file: credentials, login, instrument check, plan, then the first fetch.
+    let at = |needle: &str| {
+        src.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` missing in candle_fetch.rs"))
+    };
+    let (cred, login, instr, plan, fetch) = (
+        at("read_credentials("),
+        at("Login"),
+        at("Instrument"),
+        at("plan_candle_run("),
+        at("fetch_candles("),
+    );
+    assert!(cred < login && login < instr && instr < plan && plan < fetch);
 }
 
 #[test]
