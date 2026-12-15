@@ -57,10 +57,13 @@ fn record_helpers_are_private() {
             "{name} must be private (no pub), found: {line}"
         );
     }
-    // Every `Walked` method, not only the ones named above.
-    let i = code.find("impl Walked {").unwrap();
-    let body = &code[i..i + code[i..].find("\n}").unwrap()];
-    for l in body.lines().map(str::trim_start) {
-        assert!(!l.starts_with("pub ") && !l.starts_with("pub("), "{l}");
+    // Every `Walked` method in every impl block, not only the ones named above (RISK-370-5).
+    let blocks: Vec<usize> = code.match_indices("impl Walked").map(|m| m.0).collect();
+    assert!(!blocks.is_empty(), "no `impl Walked` block");
+    for i in blocks {
+        let body = &code[i..i + code[i..].find("\n}").unwrap()];
+        for l in body.lines().map(str::trim_start) {
+            assert!(!l.starts_with("pub ") && !l.starts_with("pub("), "{l}");
+        }
     }
 }

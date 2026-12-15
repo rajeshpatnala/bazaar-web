@@ -248,7 +248,7 @@ fn walk(
         d("500000"),
         "it",
         &events,
-        &mut |window, c, set, bars, _env| {
+        &mut |window, c, set, bars, env| {
             candidates.push(c);
             sets_seen.push((c, set.to_vec()));
             let first = bar_date(&bars[0]);
@@ -280,6 +280,8 @@ fn walk(
                 fill_date: bar_date(&bars[4]),
             };
             let lot_skips = if e.skip { vec![skip] } else { vec![] };
+            // RISK-370-2: a fake gate reads the calendar once per entry, as `GatePolicy` does.
+            let _asked: Vec<_> = trades.iter().map(|t| (env.events)(t.entry.leg.trade_date)).collect();
             if e.skip && window == Window::OutOfSample {
                 oos_skips.push((skip.signal_date, skip.fill_date));
             }
@@ -455,7 +457,7 @@ async fn walk_forward_closure_gets_the_canonical_set_per_candidate() {
 }
 
 #[tokio::test]
-async fn walk_forward_widened_dates_are_reported_as_real() {
+async fn walk_forward_provenance_reports_real_widened_snapshot_date() {
     let late = date(2023, 1, 2);
     let (w, a, folds) = long_world(&[(late, "EQ", "0.05", 1)]).await;
     // The widened row is dated the request's `from`.
@@ -840,6 +842,17 @@ fn scripted(
     w: &World,
     a: &Assembly,
     capital: &str,
+    oos: impl FnMut(usize, &[Candle], &CostModel<'_>) -> Result<Vec<Trade>, AssembleError>,
+) -> Result<Assembled, AssembleError> {
+    scripted_gated(w, a, capital, true, oos)
+}
+
+/// [`scripted`] whose fake gate reads the calendar per entry only when `gated`.
+fn scripted_gated(
+    w: &World,
+    a: &Assembly,
+    capital: &str,
+    gated: bool,
     mut oos: impl FnMut(usize, &[Candle], &CostModel<'_>) -> Result<Vec<Trade>, AssembleError>,
 ) -> Result<Assembled, AssembleError> {
     let charges = config::load::<ChargesConfig>(w.config.path()).unwrap();
@@ -860,7 +873,7 @@ fn scripted(
         d(capital),
         "it",
         &events,
-        &mut |window, _c, _set, bars, _env| {
+        &mut |window, _c, _set, bars, env| {
             let trades = if window == Window::InSample {
                 vec![
                     trade(&cost, bars, "100", "1"),
@@ -870,6 +883,8 @@ fn scripted(
                 k += 1;
                 oos(k - 1, bars, &cost)?
             };
+            let asked = trades.iter().filter(|_| gated);
+            let _asked: Vec<_> = asked.map(|t| (env.events)(t.entry.leg.trade_date)).collect();
             Ok(RunOutput {
                 trades,
                 equity: Vec::new(),
@@ -969,4 +984,18 @@ async fn walk_forward_without_positive_capital_or_with_bad_strategy_id_is_refuse
         );
         assert_eq!(calls, 0, "{id:?}");
     }
+}
+
+#[tokio::test]
+async fn walk_forward_refuses_ungated_window_run() {
+    let (w, a, _) = long_world(&[]).await;
+    // Entries that never reached the gate's event check were not judged by `GatePolicy`.
+    let e = err(scripted_gated(&w, &a, "500000", false, |_, bars, cost| {
+        Ok(vec![trade(cost, bars, "50", "0.5")])
+    }));
+    assert!(
+        matches!(&e, AssembleError::Backtest(bazaar_backtest::BacktestError::Invalid(m))
+            if m == "window run not gated"),
+        "{e:?}"
+    );
 }

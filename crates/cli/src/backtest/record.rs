@@ -8,6 +8,7 @@
 //! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, RG-280-1);
 //! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bazaar_backtest::engine::{LotSkip, RunOutput};
@@ -151,8 +152,12 @@ impl Assembly {
     /// `params` (an `enabled`-only table, or its `[params]` is no tried set); `Param` naming a
     /// refused key of a tried set. Then the first error of `run` itself (AC-94), or any error of
     /// `walk_forward_gated` as `Backtest`, including an entry on a window's first bar, which only
-    /// a signal from a warm-up bar can fill (RISK-351-1). No draft on any error.
-    #[allow(clippy::too_many_arguments)]
+    /// a signal from a warm-up bar can fill (RISK-351-1), or a window run whose entries the gate
+    /// did not judge (`window run not gated`, RISK-370-2). No draft on any error.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "agreed 15a signature; clock is used by the seal slice"
+    )]
     pub fn walk_forward(
         &self,
         symbol: &str,
@@ -187,18 +192,29 @@ impl Assembly {
             cost: self.cost_model(),
         };
         let mut w = Walked::default();
+        // RISK-370-2: `GatePolicy` reads the event calendar for every entry it judges, so a
+        // window with more entries than calendar reads did not run through the gate.
+        let asked = Cell::new(0_usize);
+        let counted = |day: NaiveDate| {
+            asked.set(asked.get().saturating_add(1));
+            events(day)
+        };
         let gated = walk_forward_gated(
             &self.config,
             &inputs.bars,
             &p,
             sector,
-            events,
+            &counted,
             &mut |window, c, bars, env| {
                 let set = tried.get(c).ok_or(BacktestError::Overflow("candidate"))?;
+                let before = asked.get();
                 let out = run(window, c, &set.1, bars, env).map_err(|e| {
                     w.failed.get_or_insert(e);
                     BacktestError::Invalid("a window run failed".into())
                 })?;
+                if asked.get().saturating_sub(before) < out.trades.len() {
+                    return Err(BacktestError::Invalid("window run not gated".into()));
+                }
                 // RISK-351-1: a signal decided in the window fills on its second bar at the
                 // earliest; an entry on or before the first came from a warm-up bar.
                 let first = bars.first().map(trade_date);

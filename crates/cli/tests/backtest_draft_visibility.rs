@@ -112,6 +112,44 @@ fn walk_forward_draft_visibility_scan() {
     );
 }
 
+/// RISK-370-1, RISK-370-4: only `Assembly::walk_forward` builds or returns a draft, however a
+/// constructor, an alias or a (multi-line) trait impl is spelled.
+#[test]
+fn walk_forward_draft_built_only_in_walk_forward() {
+    let mut literals = Vec::new();
+    for (p, text) in &src() {
+        for (i, name) in text.match_indices("WalkForwardDraft") {
+            let start = text[..i].rfind('\n').map_or(0, |n| n + 1);
+            let line = text[start..].lines().next().unwrap_or("").trim();
+            assert!(!line.contains("type ") && !line.contains(" as "), "{line}");
+            let braced = text[i + name.len()..].trim_start().starts_with('{');
+            if braced && line != "impl WalkForwardDraft {" && !line.contains("struct ") {
+                literals.push((p.clone(), i));
+            }
+        }
+        for (i, _) in text.match_indices("fn ") {
+            if i > 0 && !text[..i].ends_with(char::is_whitespace) {
+                continue;
+            }
+            let sig = &text[i + 3..];
+            let sig = &sig[..sig.find(['{', ';']).unwrap_or(sig.len())];
+            let name = sig.split(['(', '<']).next().unwrap_or("").trim();
+            let ret = sig.split_once("->").map_or("", |r| r.1);
+            assert!(
+                name == "walk_forward" || !ret.contains("WalkForward") && !ret.contains("Assembled"),
+                "{}: fn {name} returns a draft: {ret}",
+                p.display()
+            );
+        }
+    }
+    assert_eq!(literals.len(), 1, "draft built outside walk_forward: {literals:?}");
+    let (p, i) = &literals[0];
+    let text = fs::read_to_string(p).unwrap();
+    let f = text.find("fn walk_forward(").expect("fn walk_forward");
+    let end = f + text[f..].find("\n    }\n").expect("end of walk_forward");
+    assert!(p.ends_with("backtest/record.rs") && (f..end).contains(i), "{}", p.display());
+}
+
 #[test]
 fn params_helpers_are_pub_super_only() {
     let files = src();
