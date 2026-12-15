@@ -1,0 +1,137 @@
+//! Download the Kite instrument list, check it whole, and replace the master with a dated
+//! snapshot. Any doubt (bad download, bad gzip, bad row, empty file, store refusal) keeps the
+//! old master: nothing is written until every check has passed.
+
+use std::fmt;
+use std::io::Read;
+
+use bazaar_core::clock::Clock;
+use bazaar_core::ports::{InstrumentRepo, RepoError};
+use chrono::NaiveDate;
+use flate2::read::GzDecoder;
+use thiserror::Error;
+
+use super::{ParseError, ParseLimits, parse_instruments};
+use crate::kite::{KiteClient, KiteCredentials, KiteError};
+
+/// What one successful refresh did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// The IST date (from the `Clock`) the snapshot is filed under.
+    pub fetched_on: NaiveDate,
+    /// Rows written to the master.
+    pub written: u64,
+    /// `INDICES` rows left out of the master.
+    pub index_rows: u64,
+}
+
+impl fmt::Display for RefreshReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} instruments saved for {}; {} index rows, not tradable",
+            self.written, self.fetched_on, self.index_rows
+        )
+    }
+}
+
+/// Why a refresh kept the old master. No variant holds a URL, a header or file content.
+#[derive(Debug, Error)]
+pub enum RefreshError {
+    /// The instruments for this IST day are already in (checked before and inside the write).
+    #[error("already refreshed on the same day ({0})")]
+    SameDay(NaiveDate),
+    /// The `Clock` reads before the latest import: a snapshot is never back-dated.
+    #[error("clock is before the latest import: fetched_on {today} is earlier than {latest}")]
+    ClockBehind { today: NaiveDate, latest: NaiveDate },
+    #[error("could not read the latest import date: {0}")]
+    Store(RepoError),
+    /// The connection failed, or the body was cut short.
+    #[error("download interrupted, the file may be truncated")]
+    Interrupted,
+    #[error("download failed: {0}")]
+    Download(KiteError),
+    #[error("gzip file is truncated")]
+    GzipTruncated,
+    #[error("gzip file is not valid")]
+    GzipInvalid,
+    #[error("decompressed size exceeds {max} bytes")]
+    Decompressed { max: usize },
+    #[error("file refused: {0}")]
+    Parse(ParseError),
+    /// A valid header with no tradable row must never wipe the master.
+    #[error("file is empty: no tradable rows")]
+    Empty,
+    /// The store refused the write; the old master stays.
+    #[error("store refused the write: {0}")]
+    StoreRefused(&'static str),
+    #[error("store write failed: {0}")]
+    StoreWrite(RepoError),
+}
+
+fn read_gzip(body: &[u8], max: usize) -> Result<Vec<u8>, RefreshError> {
+    if body.is_empty() {
+        return Err(RefreshError::GzipInvalid);
+    }
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let mut out = Vec::new();
+    // Reading to the end also checks the trailer (CRC and length).
+    GzDecoder::new(body)
+        .take(limit)
+        .read_to_end(&mut out)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::UnexpectedEof => RefreshError::GzipTruncated,
+            _ => RefreshError::GzipInvalid,
+        })?;
+    if out.len() > max {
+        return Err(RefreshError::Decompressed { max });
+    }
+    Ok(out)
+}
+
+/// Download `GET /instruments`, check the file whole, and replace the master through
+/// `upsert_instruments_new_day`, filed under today's IST date.
+///
+/// # Errors
+/// [`RefreshError`]; on any error the old master and snapshots are untouched.
+pub async fn refresh_instruments(
+    client: &KiteClient,
+    credentials: KiteCredentials<'_>,
+    repo: &impl InstrumentRepo,
+    clock: &dyn Clock,
+    limits: &ParseLimits,
+) -> Result<RefreshReport, RefreshError> {
+    let today = clock.now_ist().date_naive();
+    match repo.last_fetched_on().await.map_err(RefreshError::Store)? {
+        Some(latest) if latest > today => {
+            return Err(RefreshError::ClockBehind { today, latest });
+        }
+        Some(latest) if latest == today => return Err(RefreshError::SameDay(today)),
+        _ => {}
+    }
+    let body = client
+        .get_bytes("/instruments", &[], credentials)
+        .await
+        .map_err(|e| match e {
+            KiteError::Transport => RefreshError::Interrupted,
+            other => RefreshError::Download(other),
+        })?;
+    let csv = read_gzip(&body, limits.max_bytes)?;
+    let parsed = parse_instruments(&csv, limits).map_err(RefreshError::Parse)?;
+    if parsed.instruments.is_empty() {
+        return Err(RefreshError::Empty);
+    }
+    let summary = repo
+        .upsert_instruments_new_day(&parsed.instruments, today)
+        .await
+        .map_err(|e| match e {
+            RepoError::InvalidArgument("same_day") => RefreshError::SameDay(today),
+            RepoError::InvalidArgument(why) => RefreshError::StoreRefused(why),
+            other => RefreshError::StoreWrite(other),
+        })?;
+    Ok(RefreshReport {
+        fetched_on: today,
+        written: summary.written,
+        index_rows: parsed.index_rows,
+    })
+}
