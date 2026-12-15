@@ -39,9 +39,7 @@ async fn candle_master_gives_the_row_a_derivative_stand_in_or_nothing() {
     fut.lot_size = 400;
     fut.name = "INFY".to_owned(); // a derivative's name is its underlying
     store.upsert_instruments(&[eq, fut], day).await.unwrap();
-    // Unlisted symbol: no rows, so the plan refuses at the instrument step.
     assert_eq!(candle_master(&store, "NOSUCH").await.unwrap().len(), 0);
-    // Listed with derivatives under its name: the row plus one derivative stand-in.
     let rows = candle_master(&store, "INFY").await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows[1].instrument_type.is_derivative());
@@ -53,7 +51,6 @@ async fn candle_master_gives_the_row_a_derivative_stand_in_or_nothing() {
 async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
     let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
     let read = |name: &str| std::fs::read_to_string(shipped.join(name)).unwrap();
-    // A placeholder data.toml loads without any [kite] table (a real one must have it).
     let no_kite = "schema_version = 1\nsource = \"test\"\nplaceholder = true\n".to_owned();
     let table: [(Option<String>, Option<String>, bool, &str); 4] = [
         (
