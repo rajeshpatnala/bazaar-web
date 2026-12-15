@@ -99,6 +99,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   files or dates and nothing calls it yet (part 1 of 3 of the PR 354 split).
 - Slice 11b0d, test-only download door (AC-520): `BhavcopyClient::for_loopback` behind a new `test-util` feature of `bazaar-data`, switched on only by the cli dev-dependencies (with `wiremock`), never in a normal build; the loopback guard test also checks every feature and dependency table; test_door_guard checks the resolved manifests and that only tests call the door. Moved unchanged from PR 357, which lands its tests.
 - Slice 11b0, keep the price files (AC-129): a file already kept under a day's name is read (capped by `nse.max_download_bytes`) and checked: good means kept (`from_disk`), bad is `refused_kept` and left alone; the blanket fail-closed refusal is gone. Details: `F3-kite-data.md`.
+- Slice 9b, instrument list download (AC-91, AC-92, AC-523): `refresh_instruments` in `data/src/instruments/refresh.rs` downloads `/instruments` (size and time capped), unzips with a cap on the unzipped size and a trailer check, parses the whole file, refuses an empty file, and writes only through `upsert_instruments_new_day` under today's IST date; any failure keeps the old master and does not use up the day. New dependency `flate2`. Nothing calls it yet.
 
 ## Decisions
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).

@@ -60,6 +60,10 @@ impl RepoError {
     }
 }
 
+/// The `InvalidArgument` reason when `fetched_on` was already imported
+/// ([`InstrumentRepo::upsert_instruments_new_day`]); shared by every repo and every caller.
+pub const SAME_DAY_REASON: &str = "same_day";
+
 /// Outcome of one import into the master.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UpsertSummary {
@@ -672,7 +676,7 @@ mod tests {
                 .map_err(|_| RepoError::Other)?
                 .contains(&fetched_on)
             {
-                return Err(RepoError::InvalidArgument("same_day"));
+                return Err(RepoError::InvalidArgument(SAME_DAY_REASON));
             }
             self.upsert_instruments(rows, fetched_on).await
         }
