@@ -276,3 +276,122 @@ async fn bhavcopy_fetch_range_failure_is_an_error_not_a_partial_success() {
         [format!("bhavcopy/2026/{}", zip_name(d4))]
     );
 }
+
+// ---- TEMPORARY (11b0b only): anything at a day's real name fails closed until 11b0 ------------
+// Slice 11b0 replaces this behaviour with the re-checked read from disk; the 11b0 tester branch
+// deletes both tests below (see the 11b0 list). Names are on the 11b0b list.
+
+const KEPT: &str = "a file is already kept under this name";
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bhavcopy_fetch_fails_closed_on_existing_name() {
+    // A valid zip, a corrupt file and a symlink to a valid zip of another day, each already at
+    // the real name: Err step "keep" naming the day and the rule, no request, entry unchanged.
+    let d = day(2026, 3, 5);
+    let other = day(2026, 3, 4);
+    for case in ["valid zip", "corrupt file", "symlink to another day"] {
+        let (server, root) = (MockServer::start().await, tempfile::tempdir().unwrap());
+        let data = root.path().join("data");
+        serve(&server, d, 200, day_zip(d)).await;
+        let real = kept_path(&data, d);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        let elsewhere = root.path().join("elsewhere.zip");
+        match case {
+            "valid zip" => std::fs::write(&real, day_zip(d)).unwrap(),
+            "corrupt file" => std::fs::write(&real, b"damaged kept file").unwrap(),
+            _ => {
+                std::fs::write(&elsewhere, day_zip(other)).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &real).unwrap();
+            }
+        }
+        let before = tree(&data);
+        let mtime = std::fs::symlink_metadata(&real)
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        let err = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d)
+            .await
+            .expect_err(&format!("{case}: must be Err, never Ok"));
+
+        assert_eq!(err.step(), "keep", "{case}: {err}");
+        assert!(err.to_string().contains("2026-03-05"), "{case}: {err}");
+        assert!(err.to_string().contains(KEPT), "{case}: wrong rule: {err}");
+        assert!(
+            requests(&server).await.is_empty(),
+            "{case}: a request went out"
+        );
+        assert_eq!(tree(&data), before, "{case}: tree changed");
+        let after = std::fs::symlink_metadata(&real).unwrap();
+        assert_eq!(after.modified().unwrap(), mtime, "{case}: touched");
+        match case {
+            "valid zip" => assert_eq!(std::fs::read(&real).unwrap(), day_zip(d)),
+            "corrupt file" => assert_eq!(std::fs::read(&real).unwrap(), b"damaged kept file"),
+            _ => {
+                assert!(after.file_type().is_symlink(), "{case}: replaced");
+                assert_eq!(std::fs::read_link(&real).unwrap(), elsewhere);
+                assert_eq!(std::fs::read(&elsewhere).unwrap(), day_zip(other));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn bhavcopy_fetch_existing_name_fails_closed_until_recheck() {
+    // A folder at the real name, and a range 4..6 with day 5 kept: Err naming 2026-03-05,
+    // never Ok (so the day is never in from_disk unchecked); day 6 is neither requested nor
+    // kept (no hole behind a newer kept day); day 4 stays byte-identical.
+    let (d4, d5, d6) = (day(2026, 3, 4), day(2026, 3, 5), day(2026, 3, 6));
+
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    serve(&server, d5, 200, day_zip(d5)).await;
+    let real = kept_path(data.path(), d5);
+    std::fs::create_dir_all(&real).unwrap();
+    let before = tree(data.path());
+    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d5, d5)
+        .await
+        .expect_err("a folder at the real name must be Err");
+    assert_eq!(err.step(), "keep", "{err}");
+    assert!(err.to_string().contains("2026-03-05"), "{err}");
+    assert!(err.to_string().contains(KEPT), "{err}");
+    assert!(requests(&server).await.is_empty(), "a request went out");
+    assert!(real.is_dir(), "folder replaced");
+    assert_eq!(tree(data.path()), before);
+
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    for d in [d4, d5, d6] {
+        serve(&server, d, 200, day_zip(d)).await;
+    }
+    let kept5 = kept_path(data.path(), d5);
+    std::fs::create_dir_all(kept5.parent().unwrap()).unwrap();
+    std::fs::write(&kept5, day_zip(d5)).unwrap();
+    let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d4, d6)
+        .await
+        .expect_err("a kept day 5 must stop the range with Err, never Ok");
+    assert_eq!(err.step(), "keep", "{err}");
+    assert!(err.to_string().contains("2026-03-05"), "{err}");
+    assert!(err.to_string().contains(KEPT), "{err}");
+    let asked = requests(&server).await;
+    assert!(
+        !asked.contains(&format!("/{}", zip_name(d5))),
+        "5 requested"
+    );
+    assert!(
+        !asked.contains(&format!("/{}", zip_name(d6))),
+        "6 requested"
+    );
+    assert!(
+        !kept_path(data.path(), d6).exists(),
+        "a hole behind a newer kept day"
+    );
+    assert_eq!(
+        std::fs::read(&kept5).unwrap(),
+        day_zip(d5),
+        "day 5 replaced"
+    );
+    assert_eq!(
+        std::fs::read(kept_path(data.path(), d4)).unwrap(),
+        day_zip(d4)
+    );
+}
