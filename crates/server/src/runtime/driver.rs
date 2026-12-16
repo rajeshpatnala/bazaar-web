@@ -17,6 +17,7 @@ use bazaar_execution::pipeline::PipelineHandle;
 use bazaar_paper::account::LedgerKind;
 use bazaar_paper::executor::{ClockOutcome, TickOutcome};
 use bazaar_paper::fill::Tick;
+use bazaar_paper::line_cap::SESSION_BUY_CAP;
 use bazaar_paper::watch::SquareOffWatch;
 use bazaar_store::SqliteStore;
 use rust_decimal::Decimal;
@@ -29,6 +30,15 @@ use crate::state::AlarmBoard;
 
 /// Alarm code shown on `GET /status` while a square-off is blocked.
 pub const ALARM_SQUARE_OFF: &str = "square_off_blocked";
+/// Alarm code while the active paper session holds at least `SESSION_BUY_CAP` lines, or its line
+/// count cannot be read (AC-51): new buys are refused until a new session starts.
+pub const ALARM_SESSION_NEARLY_FULL: &str = "session_nearly_full";
+const FULL_TEXT: &str = "Paper session nearly full: new buys are refused and, near the limit, \
+only whole-position exits are accepted. Start a new paper session to buy again.";
+const COUNT_UNREADABLE_TEXT: &str = "Paper session size cannot be read: new buys are refused \
+until it can; exits still work.";
+/// Alarm code while restored positions have no instrument spec (AC-55).
+pub const ALARM_RESTORED_WITHOUT_SPEC: &str = "restored_without_spec";
 /// Alarm code while the audit anchor write is failing (ADR 0003): rows after the last good anchor
 /// write could be truncated undetected until it is repaired.
 const ALARM_AUDIT_ANCHOR: &str = "audit_anchor_lag";
@@ -213,10 +223,26 @@ impl Driver {
         }
     }
 
+    /// AC-51, AC-55: the session-size and the no-spec alarms, refreshed on every check.
+    async fn check_session(&self) {
+        let now = self.clock.now_ist().to_rfc3339();
+        match session_alarm(self.paper.session_lines().await) {
+            Some(text) => self.alarms.set(ALARM_SESSION_NEARLY_FULL, text, &now),
+            None => _ = self.alarms.clear(ALARM_SESSION_NEARLY_FULL),
+        }
+        match self.paper.held_without_spec() {
+            0 => _ = self.alarms.clear(ALARM_RESTORED_WITHOUT_SPEC),
+            n => self
+                .alarms
+                .set(ALARM_RESTORED_WITHOUT_SPEC, &no_spec_text(n), &now),
+        }
+    }
+
     /// Feed one market tick (the quote feed calls this when one is wired).
     pub async fn on_tick(&self, tick: &Tick) {
         let out = self.paper.on_tick(tick).await;
         self.apply_tick(&out);
+        self.check_session().await;
     }
 
     fn apply_tick(&self, out: &TickOutcome) {
@@ -235,6 +261,7 @@ impl Driver {
             tracing::error!(error = %e, "approval expiry pass failed");
         }
         self.check_anchor().await;
+        self.check_session().await;
     }
 
     fn apply_clock(&self, out: &ClockOutcome) {
@@ -252,6 +279,21 @@ impl Driver {
             tracing::error!("final tick-driver pass did not finish in time");
         }
     }
+}
+
+/// The session-size alarm text for an active-session line count (`None`: unreadable, which
+/// fails closed as full), or `None` below the cap.
+fn session_alarm(lines: Option<usize>) -> Option<&'static str> {
+    match lines {
+        Some(n) if n < SESSION_BUY_CAP => None,
+        Some(_) => Some(FULL_TEXT),
+        None => Some(COUNT_UNREADABLE_TEXT),
+    }
+}
+
+/// A count only, never a symbol (RG-Q4).
+fn no_spec_text(n: usize) -> String {
+    format!("{n} restored positions have no instrument spec and cannot be exited until it loads")
 }
 
 /// Loop `pass` every `every` until `cancel`, then run it once more bounded by `final_timeout`;
@@ -441,6 +483,21 @@ mod tests {
         assert_eq!(alarms.snapshot()[0].code, ALARM_SQUARE_OFF);
         d.apply_clock(&ClockOutcome::default());
         assert_eq!(alarms.snapshot(), vec![]);
+    }
+
+    /// AC-51: no alarm below the buy cap, the full text at and past it, and an unreadable count
+    /// fails closed with its own text (buys refused, exits work).
+    #[test]
+    fn session_alarm_follows_the_count_and_an_unreadable_one_alarms() {
+        assert_eq!(session_alarm(Some(0)), None);
+        assert_eq!(session_alarm(Some(SESSION_BUY_CAP - 1)), None);
+        assert_eq!(session_alarm(Some(SESSION_BUY_CAP)), Some(FULL_TEXT));
+        assert_eq!(session_alarm(Some(usize::MAX)), Some(FULL_TEXT));
+        assert_eq!(session_alarm(None), Some(COUNT_UNREADABLE_TEXT));
+        assert_eq!(
+            no_spec_text(3),
+            "3 restored positions have no instrument spec and cannot be exited until it loads"
+        );
     }
 
     /// RISK-142-6: a pre-cancelled loop still makes the final pass, and a stalled one is cut off.

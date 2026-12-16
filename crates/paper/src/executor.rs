@@ -183,16 +183,22 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         self.account.session_lines().await
     }
 
-    /// Held (non-flat, any product) symbols with no instrument spec, counted per symbol (AC-55).
+    /// Held (non-flat, any product) symbols the spec source has no spec for today, so no exit
+    /// can be accepted, counted per symbol (AC-55). A spec that loads later clears it.
     #[must_use]
     pub fn held_without_spec(&self) -> usize {
-        let b = lock(&self.book);
-        let held: std::collections::BTreeSet<String> = [Product::Mis, Product::Cnc, Product::Nrml]
-            .into_iter()
-            .flat_map(|p| b.open_positions(p))
-            .map(|(s, _)| s)
-            .collect();
-        held.iter().filter(|s| !b.specs.contains_key(*s)).count()
+        let today = self.clock.now_ist().date_naive();
+        let held: std::collections::BTreeSet<String> = {
+            let b = lock(&self.book);
+            [Product::Mis, Product::Cnc, Product::Nrml]
+                .into_iter()
+                .flat_map(|p| b.open_positions(p))
+                .map(|(s, _)| s)
+                .collect()
+        };
+        held.iter()
+            .filter(|s| self.specs.spec_on(s, today).is_none())
+            .count()
     }
 
     /// Validate and accept one order into the working book (no fill). Crate-private on purpose:

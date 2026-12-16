@@ -149,6 +149,20 @@ impl AlarmBoard {
         });
     }
 
+    /// As [`Self::raise`], but an alarm already up takes the new message (its `since` kept), so
+    /// a count in the text stays current.
+    pub fn set(&self, code: &str, message: &str, now_rfc3339: &str) {
+        let message = cap(message, MAX_MESSAGE);
+        self.map()
+            .entry(cap(code, MAX_CODE))
+            .and_modify(|a| a.message.clone_from(&message))
+            .or_insert_with_key(|code| Alarm {
+                code: code.clone(),
+                message,
+                since: cap(now_rfc3339, MAX_SINCE),
+            });
+    }
+
     /// Clear the alarm `code`; true if it was up.
     pub fn clear(&self, code: &str) -> bool {
         self.map().remove(code).is_some()
@@ -342,6 +356,20 @@ mod tests {
         assert!(b.clear("square_off_blocked"));
         assert!(!b.clear("square_off_blocked"));
         assert_eq!(b.snapshot(), Vec::new());
+    }
+
+    #[test]
+    fn alarm_board_set_replaces_the_message_and_keeps_since() {
+        let b = AlarmBoard::new();
+        b.set("c", "2 left", "t1");
+        b.set("c", "1 left", "t2");
+        let s = b.snapshot();
+        assert_eq!(
+            (s.len(), s[0].message.as_str(), s[0].since.as_str()),
+            (1, "1 left", "t1")
+        );
+        b.set("c", &"é".repeat(600), "t3");
+        assert_eq!(b.snapshot()[0].message.len(), MAX_MESSAGE);
     }
 
     #[test]
