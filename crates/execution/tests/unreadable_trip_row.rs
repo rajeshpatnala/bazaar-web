@@ -85,6 +85,26 @@ fn unreadable_trip_row_latches_until_next_trading_day() {
     }
 }
 
+fn raw_row(ts: &str) -> AuditRow {
+    let mut r = row(1, at(12, 1, 10), "breaker_tripped", "{not json");
+    r.draft.ts_ist_rfc3339 = ts.into();
+    r
+}
+
+/// RG-Q2: an unreadable row time latches until the trading day after today; a row time later
+/// than now counts as now (the same, never for days).
+#[test]
+fn unreadable_trip_row_time_and_future_time_count_as_now() {
+    for ts in ["garbage", "", "2026-12-01", "2026-13-45T10:00:00+05:30"] {
+        let rows = [raw_row(ts)];
+        assert_eq!(restore_latch(&rows, &cal(), date(12, 1)).until, Some(date(12, 2)), "{ts:?}");
+        assert_eq!(restore_latch(&rows, &cal(), date(12, 2)).until, Some(date(12, 3)), "{ts:?}");
+    }
+    let future = [raw_row(&at(12, 4, 10).to_rfc3339())];
+    assert_eq!(restore_latch(&future, &cal(), date(12, 1)).until, Some(date(12, 2)));
+    assert_eq!(restore_latch(&future, &cal(), date(12, 2)).until, Some(date(12, 3)));
+}
+
 /// Every row counts, and an old unreadable row does not latch a later day.
 #[test]
 fn unreadable_trip_row_latch_is_per_row_and_not_forever() {

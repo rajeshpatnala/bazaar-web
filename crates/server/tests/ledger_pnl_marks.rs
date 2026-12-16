@@ -179,3 +179,37 @@ async fn stale_or_earlier_day_mark_is_unavailable() {
     mark_at(&marks, "ABC", "99", env.clock.now_ist());
     assert!(day(&p).await.is_ok(), "control: today's tick, same age class");
 }
+
+/// AC-28: a bad tick is never recorded; the last good mark serves until it ages past the key.
+#[tokio::test]
+async fn bad_tick_after_good_keeps_last_good_until_age_bound() {
+    let k = i64::from(max_age());
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    mark(&env, &marks, "ABC", "99"); // t
+    mark(&env, &marks, "ABC", "0"); // t + 1, never recorded
+    mark(&env, &marks, "ABC", "-5"); // t + 2, never recorded
+    // Open loss at 99: 1,010 - 990 = 20.
+    assert_eq!(day(&p).await, figure("-20", "250000"), "last good price in use");
+    age(&env, k - 2);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "good mark is now key + 1 old");
+}
+
+/// AC-27 (RG-Q1): marks are read first, then the ledger. A 50,000 buy (charge 20) booked after
+/// a -2,995 figure with a 3,000 limit has no mark in the snapshot: `Unavailable`, never -2,995.
+/// With its mark the figure is the true -3,015 and the breaker trips.
+#[tokio::test]
+async fn fill_between_ledger_and_mark_reads_never_hides_loss() {
+    let env = Env::with_cash("150000").await;
+    env.fill(1, TUE, true, "ABC", "cnc", 100, "100", "10").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 100, "70.2", "5").await;
+    let (p, marks) = pnl_with(&env, "150000", max_age()).await;
+    assert_eq!(day(&p).await, figure("-2995", "150000"), "before the fill");
+    env.fill(1, TUE, true, "XYZ", "cnc", 500, "100", "20").await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "no mark for the new lot");
+    mark(&env, &marks, "XYZ", "100");
+    assert_eq!(day(&p).await, figure("-3015", "150000"), "true post-fill figure");
+    let (b, _a) = breaker(&env, p).await;
+    assert_eq!(b.tripped(env.clock.now_ist()).await, Some(true));
+}
