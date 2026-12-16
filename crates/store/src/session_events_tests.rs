@@ -395,7 +395,7 @@ async fn session_event_columns_are_checked() {
 }
 
 /// The line time and the audit time differ here, to show which one the event takes.
-fn opening(epoch: u32) -> LedgerEntry {
+pub(crate) fn opening(epoch: u32) -> LedgerEntry {
     LedgerEntry {
         epoch,
         kind: "opening".into(),
@@ -407,7 +407,7 @@ fn opening(epoch: u32) -> LedgerEntry {
 }
 
 /// Rows in (ledger, audit log, session events).
-async fn counts(s: &SqliteStore) -> (i64, i64, i64) {
+pub(crate) async fn counts(s: &SqliteStore) -> (i64, i64, i64) {
     sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM paper_ledger), (SELECT COUNT(*) FROM audit_log), \
          (SELECT COUNT(*) FROM paper_session_events)",
@@ -505,7 +505,7 @@ async fn fresh_db_restarts_after_first_open() {
 
 /// A session with its opening line, `paper_reset` row and linked `opened` event, written by raw
 /// SQL so that event ids need not follow session numbers.
-async fn raw_session(s: &SqliteStore, line: &LedgerEntry, event_ts: &str) {
+pub(crate) async fn raw_session(s: &SqliteStore, line: &LedgerEntry, event_ts: &str) {
     let mut tx = s.pool.begin().await.unwrap();
     let draft = test_reset_draft(line.epoch);
     let seq = append_in_tx(&mut tx, &draft, test_chain).await.unwrap();
@@ -570,43 +570,4 @@ async fn active_session_is_latest_event_id() {
     let stale = s.ledger_append_many(&charge(1)).await;
     assert_eq!(stale, Err(RepoError::Conflict));
     assert_eq!(counts(&s).await, (5, 3, 3));
-}
-
-/// CR-373-1: the P17 count is a `COUNT(*)` of the active session (the latest event's), equal to
-/// `current_epoch().len()`, never of `MAX(epoch)`, which holds more lines here.
-#[tokio::test]
-async fn active_session_line_count_matches_current_epoch_len_on_sqlite() {
-    let s = SqliteStore::open_in_memory().await.unwrap();
-    let count = PaperLedgerRepo::active_session_line_count(&s).await;
-    assert_eq!(count, Ok(0), "an empty ledger counts 0");
-    raw_session(&s, &opening(2), "2026-03-05T09:00:00+05:30").await;
-    raw_session(&s, &opening(1), "2026-03-02T09:00:00+05:30").await;
-    let charge = LedgerEntry {
-        amount: Decimal::NEGATIVE_ONE,
-        ..opening(1)
-    };
-    s.ledger_append_many(&crate::ledger::tests::pair(charge))
-        .await
-        .unwrap();
-    for _ in 0..3 {
-        sqlx::query(
-            "INSERT INTO paper_ledger (epoch, kind, amount, ts_ist) \
-             VALUES (2, 'charge', '-1', '2026-03-05T09:15:00+05:30')",
-        )
-        .execute(&s.pool)
-        .await
-        .unwrap();
-    }
-    let len = s.ledger_current_epoch().await.unwrap().len();
-    assert_eq!(
-        (len, counts(&s).await.0),
-        (3, 7),
-        "active 3, session 2 holds 4"
-    );
-    assert_eq!(PaperLedgerRepo::active_session_line_count(&s).await, Ok(3));
-    assert_eq!(
-        s.ledger_active_line_count().await,
-        Ok(3),
-        "the override, not the default"
-    );
 }
