@@ -11,6 +11,8 @@
 //! row records `until = "max"`. On the next start `new` re-derives the date from the row's `day`
 //! with the (fixed) calendar, or holds one calendar day if the calendar still errors, so a restart
 //! after the calendar is fixed (or the next day) clears it. No typed-phrase clear exists.
+//! A trip row that cannot be read latches until the trading day after its own time (AC-30); an
+//! unreadable or future row time counts as today, so such a row never latches for days.
 //! `DayPnl::equity_base` must be the start-of-day capital, not live equity.
 
 use std::future::Future;
@@ -39,6 +41,12 @@ pub struct DayPnl {
 /// Supplies the day's P&L.
 pub trait PnlSource: Send + Sync {
     fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send;
+
+    /// The paper session the last `day_pnl` read saw, recorded in the trip row (AC-4); `None`
+    /// when unknown.
+    fn session(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Breaker over a P&L source, with its trip audit row going to an `AuditRepo`.
@@ -71,8 +79,9 @@ fn parse_until(s: &str) -> Option<NaiveDate> {
 pub struct RestoredLatch {
     /// First clear date when still latched on the asked day; `None` when clear.
     pub until: Option<NaiveDate>,
-    /// `breaker_tripped` rows that could not be read. The breaker ignores them; a caller that
-    /// must fail closed (the paper reset guard) treats any as unknown.
+    /// `breaker_tripped` rows that could not be read. Each latches until the trading day after
+    /// its own time (AC-30); a caller that must fail closed (the paper reset guard) treats any as
+    /// unknown.
     pub unparsable: usize,
 }
 
@@ -89,13 +98,28 @@ pub fn restore_latch(
         unparsable: 0,
     };
     for r in rows.iter().filter(|r| r.draft.kind == TRIP_KIND) {
-        match trip_until(&r.draft.payload, calendar) {
-            Some(d) if today < d => out.until = out.until.max(Some(d)),
-            Some(_) => {}
-            None => out.unparsable += 1,
+        let until = trip_until(&r.draft.payload, calendar).unwrap_or_else(|| {
+            out.unparsable += 1;
+            unreadable_until(&r.draft.ts_ist_rfc3339, calendar, today)
+        });
+        if today < until {
+            out.until = out.until.max(Some(until));
         }
     }
     out
+}
+
+/// AC-30, RG-Q2: an unreadable trip row holds until the trading day after its own IST date; an
+/// unreadable time, or one after `today`, counts as `today`. A calendar error holds one day.
+fn unreadable_until(ts: &str, calendar: &MarketCalendar, today: NaiveDate) -> NaiveDate {
+    let day = DateTime::parse_from_rfc3339(ts)
+        .map(|t| t.with_timezone(&chrono_tz::Asia::Kolkata).date_naive())
+        .map_or(today, |d| d.min(today));
+    calendar
+        .next_trading_day(day, Segment::Equity)
+        .ok()
+        .or_else(|| day.succ_opt())
+        .unwrap_or(NaiveDate::MAX)
 }
 
 /// The first clear date of one trip row; `None` when the row is unreadable.
@@ -146,7 +170,7 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
             // The count only, never payload text.
             tracing::warn!(
                 unparsable = restored.unparsable,
-                "breaker latch restore ignored unreadable trip rows"
+                "breaker latch restore found unreadable trip rows; each holds to the next trading day"
             );
         }
         Ok(Self {
@@ -237,6 +261,7 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
             "pnl": pnl.map(|p| p.pnl.to_string()),
             "equity_base": pnl.map(|p| p.equity_base.to_string()),
             "max_loss_pct": self.max_loss_pct.to_string(),
+            "session": self.src.session(),
         })
         .to_string();
         let draft = AuditDraft {
@@ -496,6 +521,8 @@ mod tests {
         let held = row(TRIP_KIND, r#"{"until":"max","day":"2035-01-05"}"#);
         let got = restore_latch(&[held], &cal(), today);
         assert_eq!((got.until, got.unparsable), (uncovered.succ_opt(), 0));
+        // AC-30: an unreadable row latches to the trading day after its own time.
+        let next = Some(day(20, 0).date_naive());
         for bad in [
             "garbage",
             "{}",
@@ -505,7 +532,7 @@ mod tests {
             r#"{"until":"max","day":"x"}"#,
         ] {
             let got = restore_latch(&[row(TRIP_KIND, bad)], &cal(), today);
-            assert_eq!((got.until, got.unparsable), (None, 1), "{bad}");
+            assert_eq!((got.until, got.unparsable), (next, 1), "{bad}");
         }
     }
 
@@ -559,10 +586,15 @@ mod tests {
         let b = breaker_on(FakePnl::set(0, false), &r, day(19, 9)).await;
         assert_eq!(
             *seen.lock().unwrap(),
-            ["WARN;message=breaker latch restore ignored unreadable trip rows;unparsable=2;"]
+            [
+                "WARN;message=breaker latch restore found unreadable trip rows; each holds to the \
+next trading day;unparsable=2;"
+            ]
         );
-        // Behaviour is unchanged: unreadable rows do not latch (BZ-F10-S10, RISK-179-1).
-        assert_eq!(b.tripped(day(19, 10)).await, None);
+        // AC-30, RISK-179-1: unreadable rows latch the same day, without asking the source.
+        assert_eq!(b.tripped(day(19, 10)).await, Some(false));
+        let b = breaker_on(FakePnl::set(0, false), &r, day(20, 9)).await;
+        assert_eq!(b.tripped(day(20, 10)).await, None);
     }
 
     #[tokio::test]

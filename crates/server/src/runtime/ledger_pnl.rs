@@ -1,0 +1,147 @@
+//! The breaker's P&L (F10 slice 10 / 4): every paper session of the ledger, marked with prices
+//! from the executor's own ticks. Fail closed: any read, replay or mark problem is `Unavailable`,
+//! never a guessed zero.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bazaar_core::clock::Clock;
+use bazaar_core::ports::SourceError;
+use bazaar_execution::breaker::{DayPnl, PnlSource};
+use bazaar_paper::account::replay_line;
+use bazaar_paper::cost_pool::PaperSessionId;
+use bazaar_paper::fill::Tick;
+use bazaar_paper::line_cap::RESTORE_READ_BOUND;
+use bazaar_paper::pnl::{SharedFigures, session_figures, shared_figures};
+use bazaar_store::{AllSessions, SqliteStore};
+use chrono::DateTime;
+use chrono_tz::Tz;
+use rust_decimal::Decimal;
+
+/// Day and week P&L of all paper sessions together (AC-27). The week figure is produced here;
+/// enforcing `max_weekly_loss_pct` (G19) is the gate wiring's job, not slice 4's.
+#[derive(Clone)]
+pub struct LedgerPnl {
+    store: SqliteStore,
+    marks: Arc<MarkSource>,
+    clock: Arc<dyn Clock>,
+    starting_cash: Decimal,
+    /// Active session seen by the last ledger read (0: none yet), for the trip row.
+    session: Arc<AtomicU32>,
+}
+
+impl std::fmt::Debug for LedgerPnl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LedgerPnl").finish_non_exhaustive()
+    }
+}
+
+impl LedgerPnl {
+    /// `starting_cash` is `paper_starting_cash_inr`, the cap on both loss bases.
+    #[must_use]
+    pub fn new(
+        store: SqliteStore,
+        marks: Arc<MarkSource>,
+        clock: Arc<dyn Clock>,
+        starting_cash: Decimal,
+    ) -> Self {
+        Self {
+            store,
+            marks,
+            clock,
+            starting_cash,
+            session: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// The shared day and week figures.
+    ///
+    /// # Errors
+    /// `Unavailable` on a store error, a session over [`RESTORE_READ_BOUND`], any replay or
+    /// session-check fault, a held pool without a usable mark, or a non-positive base.
+    pub async fn figures(&self) -> Result<SharedFigures, SourceError> {
+        // RG-Q1: prices first, then the ledger. A fill booked between the two reads is in the
+        // ledger with its charge, and its pool either has a mark here or the figure is refused.
+        let marks = self.marks.snapshot();
+        let today = self.clock.now_ist().date_naive();
+        let read = self.store.ledger_all_sessions(RESTORE_READ_BOUND).await;
+        let Ok(AllSessions::Lines { active, lines }) = read else {
+            return Err(SourceError::Unavailable);
+        };
+        let session = PaperSessionId::new(active).ok_or(SourceError::Unavailable)?;
+        self.session.store(active, Ordering::Relaxed);
+        let replay: Vec<_> = lines.iter().map(replay_line).collect();
+        let sessions = session_figures(&replay, today, session, |s| marks.get(s).copied())
+            .map_err(|_| SourceError::Unavailable)?;
+        shared_figures(&sessions, self.starting_cash).map_err(|_| SourceError::Unavailable)
+    }
+}
+
+impl PnlSource for LedgerPnl {
+    async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
+        let day = self.figures().await?.day;
+        Ok(DayPnl {
+            // The trip row keeps the figure as text: no trailing zeros ("-5000", AC-4).
+            pnl: day.pnl.normalize(),
+            equity_base: day.equity_base.normalize(),
+        })
+    }
+
+    fn session(&self) -> Option<u32> {
+        Some(self.session.load(Ordering::Relaxed)).filter(|s| *s > 0)
+    }
+}
+
+/// Last good price per symbol from the executor's ticks (AC-28). A mark is usable only while
+/// positive, dated today (IST), not after now and at most `max_quote_age_secs` old.
+pub struct MarkSource {
+    clock: Arc<dyn Clock>,
+    max_age: chrono::Duration,
+    last: Mutex<HashMap<String, (Decimal, DateTime<Tz>)>>,
+}
+
+impl std::fmt::Debug for MarkSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MarkSource").finish_non_exhaustive()
+    }
+}
+
+impl MarkSource {
+    /// `max_quote_age_secs` is `data.max_quote_age_secs` from `risk.toml`.
+    #[must_use]
+    pub fn new(clock: Arc<dyn Clock>, max_quote_age_secs: u32) -> Self {
+        Self {
+            clock,
+            max_age: chrono::Duration::seconds(i64::from(max_quote_age_secs)),
+            last: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Keeps a tick's price. A bad tick (price not positive, or stamped after now) is never
+    /// kept, so the last good price serves until it ages out; an older tick never replaces a
+    /// newer one.
+    pub fn record(&self, tick: &Tick) {
+        if tick.price <= Decimal::ZERO || tick.at > self.clock.now_ist() {
+            return;
+        }
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let newer = last.get(&tick.symbol).is_none_or(|(_, at)| *at <= tick.at);
+        if newer {
+            last.insert(tick.symbol.clone(), (tick.price, tick.at));
+        }
+    }
+
+    /// The usable marks as of now: fresh, same IST day, not dated after now.
+    #[must_use]
+    pub fn snapshot(&self) -> HashMap<String, Decimal> {
+        let now = self.clock.now_ist();
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.iter()
+            .filter(|(_, (_, at))| {
+                *at <= now && at.date_naive() == now.date_naive() && now - *at <= self.max_age
+            })
+            .map(|(s, (p, _))| (s.clone(), *p))
+            .collect()
+    }
+}
