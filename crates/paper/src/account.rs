@@ -234,7 +234,8 @@ pub fn replay(entries: &[LedgerEntry]) -> Result<Balances, AccountError> {
 }
 
 /// What replay reads of a line.
-pub(crate) fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
+#[must_use]
+pub fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
     let fill = e.fill.as_ref();
     ReplayLine {
         session: e.epoch,

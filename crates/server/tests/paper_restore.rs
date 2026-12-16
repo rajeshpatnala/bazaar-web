@@ -21,7 +21,7 @@ use bazaar_paper::line_cap::{
 use bazaar_paper::pnl::PnlError;
 use bazaar_paper::restore::RestoreError;
 use bazaar_risk::types::Side;
-use bazaar_server::runtime::{ALARM_SQUARE_OFF, LedgerPnl, Runtime, StartError};
+use bazaar_server::runtime::{ALARM_SQUARE_OFF, Runtime, SessionPnl, StartError};
 use chrono::Duration;
 use restore_common::{Env, FRI, MON, TUE, d, stamp};
 use rust_decimal::Decimal;
@@ -397,9 +397,9 @@ async fn restored_symbol_without_spec_is_never_silent_ac25_ac24() {
 }
 
 /// The breaker's P&L source over the restarted runtime, wired as production wires it.
-fn breaker_pnl(env: &Env, rt: &Runtime) -> LedgerPnl {
+fn breaker_pnl(env: &Env, rt: &Runtime) -> SessionPnl {
     let paper = rt.paper.clone();
-    LedgerPnl::new(
+    SessionPnl::new(
         rt.store.clone(),
         Arc::new(move || paper.has_open_positions()),
         env.clock.clone(),
