@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{load, parse_str, CalendarConfig, RiskConfig};
+use bazaar_core::config::{CalendarConfig, RiskConfig, load, parse_str};
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::{
     ApprovalDecision, AuditDraft, AuditRepo, InstrumentRepo, LedgerEntry, LedgerFill,
@@ -32,7 +32,7 @@ use bazaar_execution::pipeline::{
     GateOutcome, GatePort, Guarded, Pipeline, PipelineConfig, PipelineHandle,
 };
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product};
-use bazaar_paper::cost_pool::replay::{replay_pools, ReplayLine};
+use bazaar_paper::cost_pool::replay::{ReplayLine, replay_pools};
 use bazaar_paper::executor::TickOutcome;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::restore::RestoreError;
@@ -44,15 +44,15 @@ use bazaar_risk::rules::exposure::ExposureInputs;
 use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
 use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{Side, Tri};
-use bazaar_server::runtime::{start, Driver, Paper, Runtime, StartError};
+use bazaar_server::runtime::{Driver, Paper, Runtime, StartError, start};
 use bazaar_server::state::AlarmBoard;
 use bazaar_store::SqliteStore;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
-use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::SqlitePool;
+use sqlx::sqlite::SqliteConnectOptions;
 use std::collections::BTreeMap;
 
 const RISK: &str = include_str!("../../../../fixtures/config/risk.toml");

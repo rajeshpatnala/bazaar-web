@@ -1,6 +1,11 @@
 //! F10 slice 10 / 4a acceptance (tests first): AC-1 and AC-3 through the store and `LedgerPnl`,
 //! AC-27 (one read of every session), AC-28 (marks fail closed). Names assumed: see `pnl_rig`.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unnecessary_wraps
+)]
 
 mod pnl_rig;
 mod restore_common;
@@ -12,7 +17,7 @@ use bazaar_paper::line_cap::RESTORE_READ_BOUND;
 use chrono::TimeZone;
 use chrono_tz::Asia::Kolkata;
 use pnl_rig::*;
-use restore_common::{d, Env, TUE};
+use restore_common::{Env, TUE, d};
 
 async fn day(p: &bazaar_server::runtime::LedgerPnl) -> Result<DayPnl, SourceError> {
     p.day_pnl().await
@@ -385,7 +390,7 @@ async fn bad_tick_after_good_keeps_last_good_until_age_bound() {
     mark(&env, &marks, "ABC", "99"); // t
     mark(&env, &marks, "ABC", "0"); // t + 1, never recorded
     mark(&env, &marks, "ABC", "-5"); // t + 2, never recorded
-                                     // Open loss at 99: 1,010 - 990 = 20.
+    // Open loss at 99: 1,010 - 990 = 20.
     assert_eq!(
         day(&p).await,
         figure("-20", "250000"),

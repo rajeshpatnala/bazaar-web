@@ -1,7 +1,13 @@
 //! F10 slice 10 / 4b acceptance (tests first): AC-4, AC-5 (slice-4 part), AC-29, AC-31, and the
 //! trip row's integer `session`. Names assumed: see `pnl_rig`; the trip payload gets
 //! `"session": <active session number at the trip>` as a JSON integer.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::single_match_else,
+    clippy::assert_is_empty
+)]
 
 mod pnl_rig;
 mod restore_common;
