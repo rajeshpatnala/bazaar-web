@@ -76,8 +76,8 @@ impl CliRegimes {
     }
 
     /// The `<symbol> regime warm-up` line of AC-111, counted over the regimes built here (one per
-    /// run bar), then, when no bar settled, the `no entry evaluated` line naming `need` stored bars
-    /// before `from`. A series is Unknown on a bar when its trend or vol is; a bar is settled when
+    /// run bar), then, when no bar settled, the `no entry evaluated` line naming `need` bars up to
+    /// and including `from` (`need` counts the bar it labels, QUAN-379-3). A series is Unknown on a bar when its trend or vol is; a bar is settled when
     /// neither series is Unknown (any Unknown means no entry).
     #[must_use]
     pub fn warm_up(&self, symbol: &str, from: NaiveDate, need: usize) -> Vec<String> {
@@ -93,8 +93,8 @@ impl CliRegimes {
         );
         let never = first.is_none().then(|| {
             format!(
-                "no entry evaluated: regimes still warming up (needs {need} stored bars before \
-                 {from})"
+                "no entry evaluated: regimes still warming up (needs {need} bars up to and \
+                 including {from})"
             )
         });
         std::iter::once(line).chain(never).collect()

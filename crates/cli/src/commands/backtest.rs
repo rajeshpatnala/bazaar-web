@@ -405,7 +405,8 @@ async fn partial_run(
         )
     };
     let mut lines = report(id, (from, to), cash, &regimes, &runs)?;
-    let at = lines.len().saturating_sub(2); // before the verdict and the disclaimer
+    let verdict = lines.iter().position(|l| l.starts_with("verdict:"));
+    let at = verdict.unwrap_or(lines.len()); // before the verdict and the disclaimer
     lines.splice(at..at, notes);
     Ok(lines)
 }
@@ -432,11 +433,12 @@ async fn lookback<C: CandleSource>(
     want: usize,
     notes: &mut Vec<String>,
 ) -> Result<Vec<Candle>, BacktestCmdError> {
-    let bars = assembly.read_lookback(name, source, want).await?;
-    if bars.len() < want {
+    let (bars, stop) = assembly.read_lookback(name, source, want).await?;
+    if let Some(stop) = stop {
         let h = bars.len();
         notes.push(format!(
-            "{name} short of regime history: {h} bars stored before {from}, {want} wanted"
+            "{name} short of regime history: {h} bars stored before {from}, {want} wanted; \
+             stopped at {stop}"
         ));
     }
     Ok(bars)

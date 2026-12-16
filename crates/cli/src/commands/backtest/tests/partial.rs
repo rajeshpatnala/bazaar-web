@@ -16,10 +16,11 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Candle;
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::Instrument;
-use bazaar_core::ports::{CandleSink, InstrumentRepo};
+use bazaar_core::ports::{CandleRange, CandleSink, CandleSource, InstrumentRepo, RepoError};
 use bazaar_core::testutil::FakeClock;
 use bazaar_regime::{RegimeState, Trend, Tri, VolState};
 use bazaar_risk::sizing::Sized;
+use bazaar_store::SqliteStore;
 use bazaar_strategies::testkit::{self, DRow};
 use bazaar_strategies::{PortfolioView, Signal, StrategyContext};
 use rust_decimal::Decimal;
@@ -580,7 +581,9 @@ fn need_of(cfg: &Path) -> usize {
 
 /// AC-111's note, with `need` from `min_history_bars()` and `from` as the run printed it.
 fn all_unknown_note(need: usize, from: NaiveDate) -> String {
-    format!("no entry evaluated: regimes still warming up (needs {need} stored bars before {from})")
+    format!(
+        "no entry evaluated: regimes still warming up (needs {need} bars up to and including {from})"
+    )
 }
 
 /// AC-111's per-symbol line, whole: `market` and `stock` Unknown counts of `m`, `first` settled.
@@ -970,8 +973,79 @@ async fn regime_lookback_stops_at_a_missing_stored_day() {
     let (from, to) = (day(&all, 40), day(&all, 99));
     let (lines, _) = run_range(cfg.path(), &store, (from, to), "abc", all[99].close_time()).await;
     let short: Vec<&String> = lines.iter().filter(|l| l.contains("short of")).collect();
-    let want = format!("ABC short of regime history: 4 bars stored before {from}, 40 wanted");
+    let gap = day(&all, 35);
+    let want = format!(
+        "ABC short of regime history: 4 bars stored before {from}, 40 wanted; stopped at missing \
+         day {gap}"
+    );
     assert_eq!(short, [&want], "{lines:#?}");
+    // CR-379-4/RISK-379-1: the notes sit before the verdict, the disclaimer stays last
+    let at = |p: &str| lines.iter().position(|l| l.starts_with(p));
+    assert!(at("ABC short of") < at("verdict:"), "{lines:#?}");
+    assert_eq!(lines.last().map(String::as_str), Some(DISCLAIMER));
+}
+
+#[tokio::test]
+async fn regime_lookback_names_an_unadjusted_day() {
+    // QUAN-379-2: an unadjusted stored bar stops the warm-up read and is named with its day
+    // (the store keeps adjusted and raw rows apart, so a source that mixes them is faked)
+    let cfg = short_config_with_history("40");
+    let rows = trend_rows(100);
+    let all = testkit::bars_dec(&rows, true);
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all)]).await;
+    let db = SqliteStore::open_read_only(&store.0.path().join(DB_FILE)).await;
+    let spiked = Spiked(db.unwrap(), testkit::bars_dec(&rows, false).swap_remove(37));
+    let (from, to) = (day(&all, 40), day(&all, 99));
+    let req = AssembleRequest {
+        exchange: Exchange::Nse,
+        universe: vec!["ABC".into()],
+        interval: Interval::Day,
+        from,
+        to,
+    };
+    let clock = FakeClock::at(all[99].close_time());
+    let assembly = assemble(&req, cfg.path(), &spiked, &spiked.0, &clock)
+        .await
+        .unwrap();
+    let mut notes = Vec::new();
+    let bars = super::lookback((&assembly, from), "ABC", &spiked, 40, &mut notes).await;
+    assert_eq!(bars.unwrap().len(), 2);
+    let bad = day(&all, 37);
+    let want = format!(
+        "ABC short of regime history: 2 bars stored before {from}, 40 wanted; stopped at \
+         unadjusted day {bad}"
+    );
+    assert_eq!(notes, [want]);
+}
+
+/// The store's bars with one replaced by `.1` (same close time).
+struct Spiked(SqliteStore, Candle);
+
+impl CandleSource for Spiked {
+    async fn read_candles(&self, r: &CandleRange) -> Result<Vec<Candle>, RepoError> {
+        let swap = |c: Candle| {
+            if c.close_time() == self.1.close_time() {
+                self.1.clone()
+            } else {
+                c
+            }
+        };
+        Ok(self
+            .0
+            .read_candles(r)
+            .await?
+            .into_iter()
+            .map(swap)
+            .collect())
+    }
+    async fn last_candle_ts(
+        &self,
+        s: &str,
+        i: Interval,
+        a: bool,
+    ) -> Result<Option<chrono::DateTime<chrono_tz::Tz>>, RepoError> {
+        self.0.last_candle_ts(s, i, a).await
+    }
 }
 
 /// The line says "10 bars" (the word 10 then bars), never "10" inside a date.
