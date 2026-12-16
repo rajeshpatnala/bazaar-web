@@ -12,7 +12,8 @@
 //! with the (fixed) calendar, or holds one calendar day if the calendar still errors, so a restart
 //! after the calendar is fixed (or the next day) clears it. No typed-phrase clear exists.
 //! A trip row that cannot be read latches until the trading day after its own time (AC-30); an
-//! unreadable or future row time counts as today, so such a row never latches for days.
+//! unreadable or future row time counts as the start day, so it latches each start day until the
+//! next trading day; the audit chain check (`verify_chain`) is the way to find such a row.
 //! `DayPnl::equity_base` must be the start-of-day capital, not live equity.
 
 use std::future::Future;
