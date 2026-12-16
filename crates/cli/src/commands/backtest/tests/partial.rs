@@ -784,15 +784,16 @@ async fn partial_run_half_unknown_prints_both_counts_and_the_note() {
 
 #[tokio::test]
 async fn partial_run_two_symbols_each_print_their_own_warm_up_line() {
-    // AC-111: no bleed between symbols with different stored lengths.
+    // AC-111: no bleed between symbols with different stored lengths (ABC 100 bars, XYZ 60: it
+    // starts at --from, because every symbol needs a bar on every trading day of the range).
     let cfg = short_config_with_history("40");
     let all = testkit::bars_dec(&trend_rows(100), true);
-    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all), ("XYZ", &all[70..])]).await;
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all), ("XYZ", &all[40..])]).await;
     let range = (day(&all, 40), day(&all, 99));
     let now = all[99].close_time();
     let (lines, _) = run_range(cfg.path(), &store, range, "abc,xyz", now).await;
     let abc = warm_line("ABC", (0, 0), 60, Some(day(&all, 40)));
-    let xyz = warm_line("XYZ", (0, 25), 30, Some(day(&all, 95)));
+    let xyz = warm_line("XYZ", (0, 25), 60, Some(day(&all, 65)));
     assert!(has(&lines, &abc), "{lines:#?}");
     assert!(has(&lines, &xyz), "{lines:#?}");
     no_note(&lines);
