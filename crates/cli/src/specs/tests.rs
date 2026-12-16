@@ -205,6 +205,19 @@ fn cash_fno_kind_is_carried_from_the_master_not_defaulted() {
     assert_eq!(s.freshness, SpecFreshness::Fresh);
 }
 
+/// AC-66 tripwire (RISK-373-8/9): remove only in F10 slice 3h, once its read-bound reserve lands.
+#[test]
+fn mapped_spec_freeze_qty_stays_none_until_f10_slice_3h() {
+    use SpecFreshness::{ExitOnly, Fresh, Stale};
+    for k in [InstrumentKind::CashNonFno, InstrumentKind::CashFno] {
+        for f in [Fresh, Stale, ExitOnly] {
+            let s = map_row(&row(), "X", k, f).unwrap();
+            let msg = "a mapped freeze_qty must stay None until F10 slice 3h (AC-67/68) merges";
+            assert_eq!(s.freeze_qty, None, "{msg}: {k:?} {f:?}");
+        }
+    }
+}
+
 type RepoErr = bazaar_core::ports::RepoError;
 
 /// The real store, except `get` fails for one symbol.
