@@ -204,14 +204,9 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
                 hits.push(format!("{name}: EvidenceInputs {{{body}}}"));
             }
         }
-        if name.contains("/src/") && !name.ends_with("tests.rs") {
-            for body in literals(production(code)) {
-                let value = body.split("instrument_basis").nth(1).unwrap_or("");
-                let value = value.split(",\n").next().unwrap_or("");
-                if value.contains("Known(InstrumentBasis::AsOf)") {
-                    hits.push(format!("{name}: hardcoded AsOf: instrument_basis{value}"));
-                }
-            }
+        if name.contains("/src/") && !name.ends_with("tests.rs") && hardcodes_asof(production(code))
+        {
+            hits.push(format!("{name}: instrument_basis hardcoded to AsOf"));
         }
     }
     assert!(hits.is_empty(), "{hits:#?}");
@@ -221,11 +216,90 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
         "no InstrumentBasis definition found"
     );
     // A site with no basis source says Unknown.
-    for suffix in ["scanner/src/assemble.rs", "server/src/runtime.rs"] {
-        let (_, code) = all.iter().find(|(n, _)| n.ends_with(suffix)).unwrap();
-        let unknown = literals(production(code))
+    let flat = |b: &str| b.split_whitespace().collect::<String>();
+    let (_, server) = all
+        .iter()
+        .find(|(n, _)| n.ends_with("server/src/runtime.rs"))
+        .unwrap();
+    assert!(
+        literals(production(server))
             .iter()
-            .any(|b| b.contains("instrument_basis: Tri::Unknown"));
-        assert!(unknown, "{suffix} has no `instrument_basis: Tri::Unknown` site");
+            .any(|b| flat(b).contains("instrument_basis:Tri::Unknown")),
+        "server/src/runtime.rs has no `instrument_basis: Tri::Unknown` site"
+    );
+    // The scanner overlay: the no-evidence arm itself says Unknown; the with-evidence arm takes
+    // the source's basis (never a constant).
+    let (_, scanner) = all
+        .iter()
+        .find(|(n, _)| n.ends_with("scanner/src/assemble.rs"))
+        .unwrap();
+    let code = production(scanner);
+    let arm = |start: &str| {
+        let at = code.find(start).unwrap_or_else(|| panic!("no `{start}` arm"));
+        flat(literals(&code[at..]).first().unwrap())
+    };
+    assert!(
+        arm("None => EvidenceInputs {").contains("instrument_basis:Tri::Unknown"),
+        "the scanner's no-evidence arm must set `instrument_basis: Tri::Unknown`"
+    );
+    assert!(
+        arm("Some(e) => EvidenceInputs {").contains("instrument_basis:data.evidence.instrument_basis"),
+        "the scanner's with-evidence arm must take the basis from the source data"
+    );
+}
+
+/// Assignments or literals `instrument_basis: <..AsOf..>` / `instrument_basis = <..AsOf..>` in
+/// code, whatever the spacing or path prefix.
+fn hardcodes_asof(code: &str) -> bool {
+    let flat: String = code.split_whitespace().collect();
+    flat.match_indices("instrument_basis").any(|(at, m)| {
+        let rest = &flat[at + m.len()..];
+        let assigned = (rest.starts_with(':') && !rest.starts_with("::"))
+            || (rest.starts_with('=') && !rest.starts_with("=="));
+        let value = rest.split([',', ';', '}']).next().unwrap_or("");
+        assigned && value.contains("InstrumentBasis::AsOf")
+    })
+}
+
+fn bad_instrument_literal(body: &str) -> bool {
+    !body.contains("instrument_basis") || body.contains("..") || body.contains("efault")
+}
+
+#[test]
+fn the_instrument_basis_scan_catches_each_way_to_default_it() {
+    for code in [
+        "let e = EvidenceInputs { cost_basis: a };",
+        "EvidenceInputs { instrument_basis: b, ..base() }",
+        "EvidenceInputs { instrument_basis: Default::default() }",
+        "EvidenceInputs { instrument_basis: x.unwrap_or_default() }",
+    ] {
+        assert_eq!(literals(code).len(), 1, "{code}");
+        assert!(bad_instrument_literal(literals(code)[0]), "{code}");
     }
+    assert!(!bad_instrument_literal(" instrument_basis: Tri::Unknown, "));
+    // A hardcoded AsOf, by literal, by assignment, with extra spaces and with a path prefix.
+    for code in [
+        "EvidenceInputs { instrument_basis: Tri::Known(InstrumentBasis::AsOf), a }",
+        "e.instrument_basis = Tri::Known(InstrumentBasis::AsOf);",
+        "e.instrument_basis   =\n  Tri::Known( InstrumentBasis :: AsOf );",
+        "instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),",
+        "instrument_basis : Tri::Known(rules::inputs::InstrumentBasis::AsOf)\n}",
+    ] {
+        assert!(hardcodes_asof(code), "{code}");
+    }
+    // Not hardcoded: from a source, Unknown, a comparison, or the other variant.
+    for code in [
+        "instrument_basis: data.evidence.instrument_basis,",
+        "instrument_basis: Tri::Unknown,",
+        "if e.instrument_basis == Tri::Known(InstrumentBasis::AsOf) {}",
+        "instrument_basis: Tri::Known(InstrumentBasis::Approximate),",
+    ] {
+        assert!(!hardcodes_asof(code), "{code}");
+    }
+    assert!(has_default("impl Default for InstrumentBasis {}", "InstrumentBasis"));
+    assert!(has_default(
+        "#[derive(Debug, Default)]\npub enum InstrumentBasis { A }",
+        "InstrumentBasis"
+    ));
+    assert!(!has_default("#[derive(Debug)]\npub enum InstrumentBasis { A }", "InstrumentBasis"));
 }

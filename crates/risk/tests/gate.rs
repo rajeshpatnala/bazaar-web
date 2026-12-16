@@ -1173,18 +1173,47 @@ fn ac83_instrument_basis_refusal_is_not_overridable_and_is_g01_alone() {
 /// AC-83: the refusal holds even when the figures would fail or are unknown.
 #[test]
 fn ac83_instrument_basis_refusal_survives_failing_figures() {
-    let mut unknown = data(5).evidence;
+    let weak = data(5).evidence;
+    let mut unknown = weak;
     unknown.oos_trades = Tri::Unknown;
     unknown.profit_factor = Tri::Unknown;
-    for evidence in [data(5).evidence, unknown] {
-        let mut rig = Rig::new(TEXT);
-        rig.data.evidence = evidence;
-        rig.data.evidence.instrument_basis = Tri::Unknown;
-        rig.mode.live = Tri::Known(true);
-        let e = rig.eval(&intent(Side::Buy, 10), &snap());
-        let m = g01_of(&e).message();
-        assert!(m.contains(LOT_TICK_PAPER_ONLY), "{m}");
+    unknown.expectancy_r = Tri::Unknown;
+    unknown.walk_forward_pass = Tri::Unknown;
+    let mut bad_pf = weak;
+    bad_pf.profit_factor = Tri::Known(d("0.5"));
+    for mut evidence in [weak, unknown, bad_pf] {
+        for basis in [Tri::Unknown, Tri::Known(InstrumentBasis::Approximate)] {
+            // (config text, live): live, unknown mode, and the paper config with live Unknown.
+            for (text, live) in [
+                (TEXT.to_string(), Tri::Known(true)),
+                (TEXT.to_string(), Tri::Unknown),
+                (semi_auto_text(), Tri::Known(false)),
+            ] {
+                let mut rig = Rig::new(&text);
+                evidence.instrument_basis = basis;
+                rig.data.evidence = evidence;
+                rig.mode.live = live;
+                let e = rig.eval(&intent(Side::Buy, 10), &snap());
+                let r = g01_of(&e);
+                let case = format!("{basis:?} {live:?} {evidence:?}");
+                assert_eq!(r.message(), G01_LOT_TICK_REFUSED, "{case}");
+                assert!(r.is_input_missing(), "{case}");
+            }
+        }
     }
+}
+
+/// AC-83 (minor): a paper entry with both bases Approximate passes and says "approximate charges".
+#[test]
+fn ac83_paper_entry_with_both_bases_approximate_passes_and_says_charges() {
+    let mut rig = Rig::new(SHIPPED);
+    rig.data.evidence.cost_basis = Tri::Known(CostBasis::Approximate);
+    rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::Approximate);
+    rig.mode.live = Tri::Known(false);
+    let e = rig.eval(&intent(Side::Buy, 10), &snap());
+    let r = g01_of(&e);
+    assert!(r.passed(), "{}", r.message());
+    assert!(r.message().contains("approximate charges"), "{}", r.message());
 }
 
 /// AC-83: a live entry with a bad cost basis and a bad instrument basis lists both reasons, in
