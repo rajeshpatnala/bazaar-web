@@ -409,6 +409,7 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(
                 e @ (ExecError::SessionLineCap
                 | ExecError::SessionLineCapPartialExit
+                | ExecError::SessionReadBound
                 | ExecError::SessionLineCountUnavailable
                 | ExecError::WorkingOrderLimit),
             ) => Self::Validation(vec![FieldError {

@@ -29,7 +29,7 @@ use crate::fill::{
     FillMode, FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook,
     WorkingOrder,
 };
-use crate::line_cap::{MAX_WORKING_ORDERS, SESSION_BUY_CAP, SESSION_EXIT_CAP};
+use crate::line_cap::{EXIT_READ_GUARD, MAX_WORKING_ORDERS, SESSION_BUY_CAP, SESSION_EXIT_CAP};
 use crate::restore::Restored;
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 
@@ -235,6 +235,10 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         match (i.side, self.account.session_lines().await) {
             (Side::Buy, None) => return Err(ExecError::SessionLineCountUnavailable),
             (Side::Buy, Some(n)) if n >= SESSION_BUY_CAP => return Err(ExecError::SessionLineCap),
+            // RISK-373-6: a freeze or lot cut can need more slices than the proof allows.
+            (Side::Sell, Some(n)) if n > EXIT_READ_GUARD => {
+                return Err(ExecError::SessionReadBound);
+            }
             (Side::Sell, Some(n)) if n > SESSION_EXIT_CAP => {
                 let book = lock(&self.book);
                 let held = book.position(&i.symbol, i.product).max(0).unsigned_abs();

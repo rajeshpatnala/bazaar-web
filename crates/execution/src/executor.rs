@@ -72,6 +72,10 @@ pub enum ExecError {
     /// P17: past `SESSION_EXIT_CAP` lines a sell must close its whole (symbol, product) pool.
     #[error("paper session full: a sell must close the whole position")]
     SessionLineCapPartialExit,
+    /// P17 (RISK-373-6): past `EXIT_READ_GUARD` lines a sell is refused so the session stays
+    /// restorable.
+    #[error("paper session at its storage limit: sells are refused so it can still be restored")]
+    SessionReadBound,
     /// The active session's line count could not be read: buys are refused, sells are not.
     #[error("paper session line count unavailable: new buys are refused")]
     SessionLineCountUnavailable,

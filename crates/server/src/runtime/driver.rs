@@ -17,7 +17,7 @@ use bazaar_execution::pipeline::PipelineHandle;
 use bazaar_paper::account::LedgerKind;
 use bazaar_paper::executor::{ClockOutcome, TickOutcome};
 use bazaar_paper::fill::Tick;
-use bazaar_paper::line_cap::SESSION_BUY_CAP;
+use bazaar_paper::line_cap::{EXIT_READ_GUARD, SESSION_BUY_CAP};
 use bazaar_paper::watch::SquareOffWatch;
 use bazaar_store::SqliteStore;
 use rust_decimal::Decimal;
@@ -37,6 +37,10 @@ const FULL_TEXT: &str = "Paper session nearly full: new buys are refused and, ne
 only whole-position exits are accepted. Start a new paper session to buy again.";
 const COUNT_UNREADABLE_TEXT: &str = "Paper session size cannot be read: new buys are refused \
 until it can; exits still work.";
+/// Alarm code while the active session is past `EXIT_READ_GUARD` (RISK-373-6): sells are refused.
+pub const ALARM_SESSION_READ_BOUND: &str = "session_read_bound";
+const READ_BOUND_TEXT: &str = "Paper session at its storage limit: sells are refused so the \
+session can still be restored after a restart. Open positions need attention.";
 /// Alarm code while restored positions have no instrument spec (AC-55).
 pub const ALARM_RESTORED_WITHOUT_SPEC: &str = "restored_without_spec";
 /// Alarm code while the audit anchor write is failing (ADR 0003): rows after the last good anchor
@@ -226,9 +230,16 @@ impl Driver {
     /// AC-51: the session-size alarm, refreshed on every tick and timer pass (a `COUNT(*)`).
     async fn check_session(&self) {
         let now = self.clock.now_ist().to_rfc3339();
-        match session_alarm(self.paper.session_lines().await) {
+        let lines = self.paper.session_lines().await;
+        match session_alarm(lines) {
             Some(text) => self.alarms.set(ALARM_SESSION_NEARLY_FULL, text, &now),
             None => _ = self.alarms.clear(ALARM_SESSION_NEARLY_FULL),
+        }
+        if read_bound_alarm(lines) {
+            self.alarms
+                .set(ALARM_SESSION_READ_BOUND, READ_BOUND_TEXT, &now);
+        } else {
+            _ = self.alarms.clear(ALARM_SESSION_READ_BOUND);
         }
     }
 
@@ -296,6 +307,12 @@ fn session_alarm(lines: Option<usize>) -> Option<&'static str> {
         Some(_) => Some(FULL_TEXT),
         None => Some(COUNT_UNREADABLE_TEXT),
     }
+}
+
+/// Whether the executor refuses sells for the read bound at this count (an unreadable count
+/// does not: sells still pass then).
+fn read_bound_alarm(lines: Option<usize>) -> bool {
+    lines.is_some_and(|n| n > EXIT_READ_GUARD)
 }
 
 /// A count only, never a symbol (RG-Q4).

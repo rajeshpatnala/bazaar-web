@@ -13,7 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Pads the active session with neutral PAD cnc fills until it holds exactly `lines` lines.
 fn pad_to(r: &Rig, lines: usize) {
-    let mut g = lock(&r.ledger.epochs);
+    pad_ledger(&r.ledger, lines);
+}
+
+/// `pad_to` on any rig's ledger.
+fn pad_ledger(l: &Ledger, lines: usize) {
+    let mut g = lock(&l.epochs);
     let epoch = u32::try_from(g.len()).unwrap();
     let e = g.last_mut().unwrap();
     assert!(e.len() <= lines, "already {} lines", e.len());
@@ -260,6 +265,7 @@ fn refusal_display_strings_are_fixed_and_carry_no_row_text() {
         PARTIAL,
         ExecError::WorkingOrderLimit,
         ExecError::SessionLineCountUnavailable,
+        ExecError::SessionReadBound,
     ];
     let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
     for (e, t) in all.iter().zip(&texts) {
@@ -952,4 +958,115 @@ async fn past_exit_cap_pool_above_freeze_qty_exits_in_freeze_slices() {
     assert_eq!(after.0 - before.0, cash, "cash");
     assert_eq!(after.1 - before.1, charges, "charges_paid");
     assert_eq!(after.2 - before.2, 4, "two charge and two sell lines");
+}
+
+/// "ABC", lot 5, tick 0.05, fresh; the test sets its freeze quantity (a freeze cut).
+#[derive(Clone)]
+struct CutMaster(Arc<std::sync::atomic::AtomicU32>);
+
+impl SpecSource for CutMaster {
+    fn spec(&self, s: &str) -> Option<InstrumentSpec> {
+        (s == "ABC").then(|| InstrumentSpec {
+            segment: bazaar_core::segment::Segment::Equity,
+            kind: bazaar_core::segment::InstrumentKind::CashNonFno,
+            lot_size: 5,
+            tick_size: crate::fill::tests::d("0.05"),
+            freeze_qty: Some(self.0.load(Ordering::SeqCst)),
+            freshness: crate::fill::SpecFreshness::Fresh,
+        })
+    }
+    fn spec_on(&self, s: &str, _: chrono::NaiveDate) -> Option<InstrumentSpec> {
+        self.spec(s)
+    }
+}
+
+/// RISK-373-6: a pool bought at freeze 100 and exited after a cut to 50 needs more slices than
+/// the fixed-spec proof allows; past `EXIT_READ_GUARD` the next slice is refused by the
+/// read-bound rule, nothing moves, and the session stays restorable (the alarm is the server
+/// test `past_read_guard_sell_refused_with_alarm_on_the_real_store`).
+#[tokio::test]
+async fn past_exit_cap_slices_stay_within_restore_read_bound_after_freeze_cut() {
+    use crate::fill::tests::{at, cal, cfg, d, tick};
+    use crate::line_cap::EXIT_READ_GUARD;
+    use bazaar_core::segment::{InstrumentKind, Segment};
+    let (ledger, master) = (Ledger::default(), CutMaster(Arc::new(100.into())));
+    let clock = Arc::new(bazaar_core::testutil::FakeClock::at(at(10, 0, 0)));
+    let acct = Arc::new(PaperAccount::new(
+        ledger.clone(),
+        Flat::default(),
+        clock.clone(),
+        d("100000"),
+    ));
+    let reset = crate::account::ResetRequest {
+        reason: crate::account::ResetReason::Initial,
+        actor: "test".into(),
+    };
+    acct.reset(&reset, &crate::account::RefuseAll)
+        .await
+        .unwrap();
+    let square_off = ValidatedSquareOffTime::new(
+        &cal(),
+        at(10, 0, 0).date_naive(),
+        chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap(),
+        &[(Segment::Equity, InstrumentKind::CashNonFno)],
+    )
+    .unwrap();
+    let ex = PaperExecutor::new(
+        acct,
+        Audit::default(),
+        master.clone(),
+        clock.clone(),
+        Arc::new(cal()),
+        cfg(),
+        square_off,
+    );
+    let feed = async |price: &str, s: u32| {
+        let t = tick(price, 100_000, s);
+        clock.set(t.at);
+        ex.on_tick(&t).await
+    };
+    feed("100", 0).await;
+    for (id, qty) in [(1, 100), (2, 50)] {
+        let b = intent(id, Side::Buy, qty, OrderKind::Limit(d("100")), Product::Cnc);
+        ex.accept(&b).await.unwrap();
+    }
+    feed("100", 1).await;
+    feed("99.95", 2).await;
+    assert_eq!(ex.position("ABC", Product::Cnc), 150, "setup");
+    master.0.store(50, Ordering::SeqCst); // the freeze cut
+    let lines = || lock(&ledger.epochs).last().unwrap().len();
+    pad_ledger(&ledger, EXIT_READ_GUARD - 1);
+    ex.accept(&exit(3, 50, Product::Cnc)).await.unwrap();
+    let out = feed("100", 3).await;
+    let filled: Vec<u32> = out.fills.iter().map(|f| f.qty).collect();
+    assert_eq!(filled, [50], "the slice before the guard fills whole");
+    let held = || ex.position("ABC", Product::Cnc);
+    assert_eq!((lines(), held()), (EXIT_READ_GUARD + 1, 100));
+    let cash = ex.account.balances().await.unwrap().cash;
+    let got = ex.accept(&exit(4, 50, Product::Cnc)).await;
+    assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
+    assert_eq!(ex.working_count(), 0, "book changed");
+    assert_eq!(
+        ex.account.balances().await.unwrap().cash,
+        cash,
+        "cash moved"
+    );
+    feed("100", 4).await;
+    assert_eq!(
+        (lines(), held()),
+        (EXIT_READ_GUARD + 1, 100),
+        "nothing written"
+    );
+    assert!(
+        lines() + 2 * MAX_WORKING_ORDERS <= RESTORE_READ_BOUND,
+        "restorable"
+    );
+    let all = ledger.current_epoch().await.unwrap();
+    let restored = crate::restore::restore(&all, 1, at(10, 0, 0).date_naive()).unwrap();
+    let abc: Vec<_> = (restored.held().iter()).filter(|h| h.0 == "ABC").collect();
+    assert_eq!(
+        abc,
+        [&("ABC".to_owned(), Product::Cnc, 100)],
+        "the pool restores"
+    );
 }

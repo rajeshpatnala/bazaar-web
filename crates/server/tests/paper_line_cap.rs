@@ -568,3 +568,53 @@ async fn exit_near_replay_partial_sell_working_from_before_the_cap() {
     assert_eq!(again.paper.position("ABC", Product::Cnc), 0);
     assert_eq!(again.paper.position("XYZ", Product::Mis), 0);
 }
+
+/// RISK-373-6: just below `EXIT_READ_GUARD` a whole exit passes with no read-bound alarm; past
+/// it the alarm is up on every driver check (timer and tick), a sell is refused by the
+/// read-bound rule with nothing written, and the session still restarts holding the pool.
+#[tokio::test]
+async fn past_read_guard_sell_refused_with_alarm_on_the_real_store() {
+    use bazaar_paper::line_cap::EXIT_READ_GUARD;
+    use bazaar_server::runtime::ALARM_SESSION_READ_BOUND;
+    assert_eq!(ALARM_SESSION_READ_BOUND, "session_read_bound");
+    let code = ALARM_SESSION_READ_BOUND.to_owned();
+    let below = Env::new().await;
+    below
+        .fill(1, MON, true, "ABC", "cnc", 100, "100", "1")
+        .await;
+    below.fill_to(1, lines(EXIT_READ_GUARD) - 1).await;
+    let rt = below.start_ok("27,997 lines").await;
+    let (driver, alarms) = below.driver(&rt);
+    driver.on_timer().await;
+    assert!(!codes(&alarms).contains(&code));
+    let mut desk = below.desk(&rt).await;
+    let ok = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
+    assert_eq!(ok, Ok(()), "a whole exit passes below the guard");
+    drop(rt);
+
+    let past = Env::new().await;
+    past.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
+    past.fill_to(1, lines(EXIT_READ_GUARD) + 1).await;
+    let rt = past.start_ok("27,999 lines").await;
+    let (driver, alarms) = past.driver(&rt);
+    driver.on_timer().await;
+    assert!(codes(&alarms).contains(&code), "timer");
+    driver
+        .on_tick(&past.next_tick("ABC", "100", 1_000_000))
+        .await;
+    assert!(codes(&alarms).contains(&code), "tick");
+    let (before, cash) = (past.lines_in(1).await, past.cash().await);
+    let mut desk = past.desk(&rt).await;
+    let got = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
+    assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
+    assert_eq!(rt.paper.working_count(), 0);
+    assert_eq!(rt.paper.position("ABC", Product::Cnc), 100);
+    assert_eq!((past.lines_in(1).await, past.cash().await), (before, cash));
+    drop(rt);
+    let again = past.start_ok("restart past the guard").await;
+    assert_eq!(again.paper.position("ABC", Product::Cnc), 100);
+}

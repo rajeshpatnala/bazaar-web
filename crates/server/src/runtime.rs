@@ -10,8 +10,8 @@ mod driver;
 mod quotes;
 
 pub use driver::{
-    ALARM_RESTORED_WITHOUT_SPEC, ALARM_SESSION_NEARLY_FULL, ALARM_SQUARE_OFF, Driver, LedgerPnl,
-    STOP_WAIT, serve_while_driven, shutdown,
+    ALARM_RESTORED_WITHOUT_SPEC, ALARM_SESSION_NEARLY_FULL, ALARM_SESSION_READ_BOUND,
+    ALARM_SQUARE_OFF, Driver, LedgerPnl, STOP_WAIT, serve_while_driven, shutdown,
 };
 pub use quotes::GuardedQuotes;
 
