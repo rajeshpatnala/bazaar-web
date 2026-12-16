@@ -3,7 +3,7 @@
 //! never a guessed zero.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bazaar_core::clock::Clock;
@@ -13,7 +13,7 @@ use bazaar_paper::account::replay_line;
 use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::line_cap::RESTORE_READ_BOUND;
-use bazaar_paper::pnl::{SharedFigures, session_figures, shared_figures};
+use bazaar_paper::pnl::{PnlError, SharedFigures, session_figures, shared_figures};
 use bazaar_store::{AllSessions, SqliteStore};
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -29,6 +29,8 @@ pub struct LedgerPnl {
     starting_cash: Decimal,
     /// Active session seen by the last ledger read (0: none yet), for the trip row.
     session: Arc<AtomicU32>,
+    /// The last read was refused for a held pool with no usable mark (RISK-384-1).
+    no_mark: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for LedgerPnl {
@@ -52,6 +54,7 @@ impl LedgerPnl {
             clock,
             starting_cash,
             session: Arc::new(AtomicU32::new(0)),
+            no_mark: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -65,6 +68,7 @@ impl LedgerPnl {
         // ledger with its charge, and its pool either has a mark here or the figure is refused.
         // `today` is read first: across midnight the snapshot keeps only the new day's marks, so
         // an old-day mark is never used for the new day (missing mark: refused).
+        self.no_mark.store(false, Ordering::Relaxed);
         let today = self.clock.now_ist().date_naive();
         let marks = self.marks.snapshot();
         let read = self.store.ledger_all_sessions(RESTORE_READ_BOUND).await;
@@ -75,7 +79,11 @@ impl LedgerPnl {
         self.session.store(active, Ordering::Relaxed);
         let replay: Vec<_> = lines.iter().map(replay_line).collect();
         let sessions = session_figures(&replay, today, session, |s| marks.get(s).copied())
-            .map_err(|_| SourceError::Unavailable)?;
+            .map_err(|e| {
+                self.no_mark
+                    .store(matches!(e, PnlError::MissingMark), Ordering::Relaxed);
+                SourceError::Unavailable
+            })?;
         shared_figures(&sessions, self.starting_cash).map_err(|_| SourceError::Unavailable)
     }
 }
@@ -92,6 +100,12 @@ impl PnlSource for LedgerPnl {
 
     fn session(&self) -> Option<u32> {
         Some(self.session.load(Ordering::Relaxed)).filter(|s| *s > 0)
+    }
+
+    fn refusal(&self) -> Option<&'static str> {
+        self.no_mark
+            .load(Ordering::Relaxed)
+            .then_some("no usable mark")
     }
 }
 

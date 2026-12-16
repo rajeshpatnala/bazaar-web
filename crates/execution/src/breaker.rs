@@ -48,6 +48,12 @@ pub trait PnlSource: Send + Sync {
     fn session(&self) -> Option<u32> {
         None
     }
+
+    /// Why the last `day_pnl` read was refused, in words for the trip row (RISK-384-1), e.g.
+    /// "no usable mark"; `None` when the source gives no reason.
+    fn refusal(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Breaker over a P&L source, with its trip audit row going to an `AuditRepo`.
@@ -263,6 +269,10 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
             "equity_base": pnl.map(|p| p.equity_base.to_string()),
             "max_loss_pct": self.max_loss_pct.to_string(),
             "session": self.src.session(),
+            "reason": match pnl {
+                Some(_) => "loss limit",
+                None => self.src.refusal().unwrap_or("pnl unavailable"),
+            },
         })
         .to_string();
         let draft = AuditDraft {
@@ -608,6 +618,33 @@ next trading day;unparsable=2;"
         assert_eq!(v["equity_base"], "100000");
         assert_eq!(v["max_loss_pct"], "2");
         assert_eq!(v["until"], "2026-11-20");
+        assert_eq!(v["reason"], "loss limit");
+    }
+
+    /// RISK-384-1: a refused P&L read trips (fail closed) and the row says why, never a zero.
+    #[tokio::test]
+    async fn refused_pnl_trip_row_names_the_reason() {
+        struct NoMark;
+        impl PnlSource for NoMark {
+            fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send {
+                std::future::ready(Err(SourceError::Unavailable))
+            }
+            fn refusal(&self) -> Option<&'static str> {
+                Some("no usable mark")
+            }
+        }
+        let r = Arc::new(crate::killswitch::fakes::MemRepo::default());
+        let (two, three) = (Decimal::from(2), Decimal::from(3));
+        let b = DailyLossBreaker::new(NoMark, r.clone(), cal(), two, three, day(19, 9));
+        assert_eq!(b.await.unwrap().tripped(day(19, 10)).await, Some(true));
+        let (b, r2) = br(FakePnl(Mutex::new(None))).await;
+        assert_eq!(b.tripped(day(19, 10)).await, Some(true));
+        for (repo, want) in [(&r, "no usable mark"), (&r2, "pnl unavailable")] {
+            let p = repo.rows.lock().unwrap()[0].draft.payload.clone();
+            let v: serde_json::Value = serde_json::from_str(&p).unwrap();
+            assert_eq!(v["reason"], want);
+            assert_eq!(v["pnl"], serde_json::Value::Null);
+        }
     }
 
     #[tokio::test]
