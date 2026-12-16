@@ -627,7 +627,10 @@ fn approximate_instrument_basis_needs_a_paper_gate_config_and_says_so() {
     use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
     let text = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
     let shipped = "execution_mode = \"paper\"";
-    assert!(text.contains(shipped), "the mode replacement would be a no-op");
+    assert!(
+        text.contains(shipped),
+        "the mode replacement would be a no-op"
+    );
     for (name, mode) in [("paper", Paper), ("semi_auto", SemiAuto), ("auto", Auto)] {
         let mut r = rig(&[FLAT; 6]);
         let new = format!("execution_mode = \"{name}\"");
@@ -640,7 +643,10 @@ fn approximate_instrument_basis_needs_a_paper_gate_config_and_says_so() {
             evidence.instrument_basis = basis;
             GatePolicy::new(&spec, &r.gate, env(evidence, &quiet))
         };
-        assert!(with_basis(Tri::Known(InstrumentBasis::AsOf)).is_ok(), "{mode:?}");
+        assert!(
+            with_basis(Tri::Known(InstrumentBasis::AsOf)).is_ok(),
+            "{mode:?}"
+        );
         for basis in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
             let got = with_basis(basis);
             if mode == Paper {
