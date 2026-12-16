@@ -26,7 +26,7 @@ use bazaar_core::{
 };
 use bazaar_execution::{fills::RecordingExecutor, pipeline::PipelineHandle};
 use bazaar_server::{
-    runtime::{LedgerPnl, NoBaseline, ProdBase, UnavailableQuotes},
+    runtime::{NoBaseline, ProdBase, SessionPnl, UnavailableQuotes},
     security::SESSION_ACTOR,
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
@@ -139,7 +139,7 @@ async fn rig_clock(
     let store = open_store(&db).await.unwrap();
     let ports = Ports {
         executor: RecordingExecutor::default(),
-        pnl: LedgerPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        pnl: SessionPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
         quotes: UnavailableQuotes,
         base: ProdBase,
         clock: clock.clone(),

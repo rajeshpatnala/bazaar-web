@@ -7,12 +7,14 @@
 //! build has `live-trading`, in which case it is `Unknown` (blocked) until a reconciler exists.
 
 mod driver;
+mod ledger_pnl;
 mod quotes;
 
 pub use driver::{
     ALARM_RESTORED_WITHOUT_SPEC, ALARM_SESSION_NEARLY_FULL, ALARM_SESSION_READ_BOUND,
-    ALARM_SQUARE_OFF, Driver, LedgerPnl, STOP_WAIT, serve_while_driven, shutdown,
+    ALARM_SQUARE_OFF, Driver, STOP_WAIT, SessionPnl, serve_while_driven, shutdown,
 };
+pub use ledger_pnl::{LedgerPnl, MarkSource};
 pub use quotes::GuardedQuotes;
 
 use std::path::Path;
@@ -225,7 +227,7 @@ impl Executor for SharedPaper {
 }
 
 /// The pipeline the runtime builds.
-pub type Built<Q, B> = BuiltPipeline<SharedPaper, LedgerPnl, GuardedQuotes<Q>, B>;
+pub type Built<Q, B> = BuiltPipeline<SharedPaper, SessionPnl, GuardedQuotes<Q>, B>;
 
 /// Why startup stopped; any of these means the server must not bind.
 #[derive(Debug, Error)]
@@ -580,7 +582,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     }
     let ports = Ports {
         executor: SharedPaper(paper.clone()),
-        pnl: LedgerPnl::new(
+        pnl: SessionPnl::new(
             store.clone(),
             {
                 let p = paper.clone();

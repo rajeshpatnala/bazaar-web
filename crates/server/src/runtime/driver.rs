@@ -65,16 +65,17 @@ type HasOpenPositions = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Day P&L for the breaker, derived from the current-epoch ledger. Fail closed: with any open
 /// position the P&L needs a mark price that is not available, so it is `Unavailable`; so is any
 /// unreadable ledger line or a non-positive opening equity. Never a guessed zero.
+/// Still wired into the runtime until the next F10 slice 4 PR swaps in [`super::LedgerPnl`].
 #[derive(Clone)]
-pub struct LedgerPnl {
+pub struct SessionPnl {
     store: SqliteStore,
     has_open: HasOpenPositions,
     clock: Arc<dyn Clock>,
 }
 
-impl std::fmt::Debug for LedgerPnl {
+impl std::fmt::Debug for SessionPnl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LedgerPnl").finish_non_exhaustive()
+        f.debug_struct("SessionPnl").finish_non_exhaustive()
     }
 }
 
@@ -84,7 +85,7 @@ impl std::fmt::Debug for Driver {
     }
 }
 
-impl LedgerPnl {
+impl SessionPnl {
     #[must_use]
     pub fn new(store: SqliteStore, has_open: HasOpenPositions, clock: Arc<dyn Clock>) -> Self {
         Self {
@@ -130,7 +131,7 @@ impl LedgerPnl {
     }
 }
 
-impl PnlSource for LedgerPnl {
+impl PnlSource for SessionPnl {
     fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send {
         self.compute()
     }
@@ -741,8 +742,8 @@ mod tests {
             .unwrap();
     }
 
-    fn pnl(r: &Runtime, c: &Arc<FakeClock>, open: bool) -> LedgerPnl {
-        LedgerPnl::new(r.store.clone(), Arc::new(move || open), c.clone())
+    fn pnl(r: &Runtime, c: &Arc<FakeClock>, open: bool) -> SessionPnl {
+        SessionPnl::new(r.store.clone(), Arc::new(move || open), c.clone())
     }
 
     #[tokio::test]
