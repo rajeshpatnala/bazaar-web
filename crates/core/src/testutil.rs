@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -21,21 +22,27 @@ use crate::recommendation::{IdeaId, RecommendationSnapshot, RecommendationSnapsh
 pub struct FakeRecommendationSnapshotRepo(Mutex<HashMap<IdeaId, RecommendationSnapshot>>);
 
 impl RecommendationSnapshotRepo for FakeRecommendationSnapshotRepo {
-    async fn put(&self, snapshot: &RecommendationSnapshot) -> Result<PutOutcome, RepoError> {
+    fn put(
+        &self,
+        snapshot: &RecommendationSnapshot,
+    ) -> impl Future<Output = Result<PutOutcome, RepoError>> + Send {
         let mut rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match rows.entry(snapshot.idea_id().clone()) {
+        ready(match rows.entry(snapshot.idea_id().clone()) {
             Entry::Vacant(row) => {
                 row.insert(snapshot.clone());
                 Ok(PutOutcome::Stored)
             }
             Entry::Occupied(row) if row.get() == snapshot => Ok(PutOutcome::AlreadyStored),
             Entry::Occupied(_) => Err(RepoError::Conflict),
-        }
+        })
     }
 
-    async fn get(&self, id: &IdeaId) -> Result<Option<RecommendationSnapshot>, RepoError> {
+    fn get(
+        &self,
+        id: &IdeaId,
+    ) -> impl Future<Output = Result<Option<RecommendationSnapshot>, RepoError>> + Send {
         let rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(rows.get(id).cloned())
+        ready(Ok(rows.get(id).cloned()))
     }
 }
 

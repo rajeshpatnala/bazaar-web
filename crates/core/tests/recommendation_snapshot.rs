@@ -1037,14 +1037,14 @@ fn snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6() {
     let id = first.idea_id().clone();
     let variants = [
         snap(with(|i| {
-            i.zone = Field::Unknown(UnknownReason::NoEntryZone)
+            i.zone = Field::Unknown(UnknownReason::NoEntryZone);
         })),
         snap(with(|i| i.why = vec!["SENTINELWHY".into()])),
         snap(with(|i| {
-            i.charges = Field::Unknown(UnknownReason::ChargesUnavailable)
+            i.charges = Field::Unknown(UnknownReason::ChargesUnavailable);
         })),
         snap(with(|i| {
-            i.regime = Field::Unknown(UnknownReason::RegimeUnavailable)
+            i.regime = Field::Unknown(UnknownReason::RegimeUnavailable);
         })),
     ];
     for other in &variants {
