@@ -758,8 +758,9 @@ async fn partial_run_counts_market_and_stock_unknown_separately() {
 }
 
 #[tokio::test]
-async fn partial_run_half_unknown_prints_both_counts_and_no_all_unknown_note() {
-    // AC-111 half-right: the market is Unknown on every bar, the stock has settled bars.
+async fn partial_run_half_unknown_prints_both_counts_and_the_note() {
+    // AC-111 half-right: the market is Unknown on every bar, the stock has settled bars;
+    // the note still prints (tech lead 2026-12-16: it follows `first settled never`).
     let cfg = short_config_with_history("40");
     let all = testkit::bars_dec(&trend_rows(150), true);
     let store = store_series(&[("NIFTY 50", &all[130..]), ("ABC", &all)]).await;
@@ -769,7 +770,16 @@ async fn partial_run_half_unknown_prints_both_counts_and_no_all_unknown_note() {
         has(&lines, &warm_line("ABC", (20, 0), 20, None)),
         "{lines:#?}"
     );
-    no_note(&lines);
+    let at = lines
+        .iter()
+        .position(|l| *l == warm_line("ABC", (20, 0), 20, None));
+    let at = at.unwrap_or_else(|| panic!("no warm-up line:\n{lines:#?}"));
+    // settled means both known: first settled never, so the note prints though the stock settled
+    assert_eq!(
+        lines.get(at + 1),
+        Some(&all_unknown_note(26, range.0)),
+        "{lines:#?}"
+    );
 }
 
 #[tokio::test]
@@ -805,9 +815,27 @@ async fn regimes_warm_up_on_stored_bars_before_from() {
     assert!(!entries.is_empty(), "no entry was evaluated:\n{lines:#?}");
     let all_in_range = entries.iter().all(|d| *d >= from && *d <= to);
     assert!(all_in_range, "an entry outside the range: {entries:?}");
-    // no fill or evidence line names a bar before --from
+    // the closed set of lines: banner, data range as --from..--to, refused count, verdict
+    assert_eq!(lines[0], PARTIAL_BANNER);
+    let data = format!("strategy donchian_breakout, data {from} to {to} (NSE, daily)");
+    assert!(has(&lines, &data), "{lines:#?}");
+    let k = entries.len();
+    let refused = format!(
+        "trades 0, before charges 0 INR, charges 0 INR, after charges 0 INR, \
+         signals refused or skipped {k}"
+    );
+    assert!(has(&lines, &format!("ABC: {refused}")), "{lines:#?}");
+    assert!(
+        has(
+            &lines,
+            &format!("all symbols (sum of separate per-symbol runs): {refused}")
+        ),
+        "{lines:#?}"
+    );
+    assert!(has(&lines, "verdict: not assessed"), "{lines:#?}");
+    // no line names a bar before --from (the data line included)
     let early: Vec<String> = (0..40).map(|i| day(&all, i).to_string()).collect();
-    for l in lines.iter().filter(|l| !l.starts_with("strategy ")) {
+    for l in &lines {
         assert!(
             !early.iter().any(|d| l.contains(d.as_str())),
             "warm-up bar named: {l}"
@@ -817,33 +845,56 @@ async fn regimes_warm_up_on_stored_bars_before_from() {
 
 #[tokio::test]
 async fn regimes_never_read_stored_bars_after_to_or_beyond_the_lookback() {
-    // AC-112 no look-ahead: 30 stored bars after --to, or a spike one bar older than the
-    // lookback, change no printed line and no entry.
+    // AC-112 no look-ahead. Changes that WOULD move the output if read, each with a control
+    // showing they do: a crash after --to (30 bars at a tenth of the price), and a 10x level
+    // shift on the oldest stored bars.
     let cfg = short_config_with_history("40");
     let rows = trend_rows(130);
-    let plain = testkit::bars_dec(&rows, true);
+    let (plain, scale) = (testkit::bars_dec(&rows, true), Decimal::from(10));
     let (from, to) = (day(&plain, 60), day(&plain, 99));
     let now = plain[129].close_time();
-    let run = |bars: Vec<Candle>, end: usize| {
+    let run = |rows: Vec<DRow>, end: usize, to: NaiveDate| {
         let cfg = cfg.path().to_owned();
         async move {
+            let bars = testkit::bars_dec(&rows, true);
             let store = store_series(&[("NIFTY 50", &bars[..end]), ("ABC", &bars[..end])]).await;
             run_range(&cfg, &store, (from, to), "abc", now).await
         }
     };
-    let base = run(plain.clone(), 100).await;
+    let base = run(rows.clone(), 100, to).await;
+
+    let mut crash = rows.clone();
+    for r in &mut crash[100..] {
+        r.0 = r.0.map(|x| x / scale);
+    }
     assert_eq!(
-        run(plain.clone(), 130).await,
+        run(crash.clone(), 130, to).await,
         base,
         "a bar after --to was read"
     );
-    let mut spiked = rows.clone();
-    spiked[19].0 = spiked[19].0.map(|x| x * Decimal::from(10));
-    let spiked = testkit::bars_dec(&spiked, true);
+    // control: the same crash inside the range moves the output
+    let control = run(crash, 130, day(&plain, 129)).await;
+    assert_ne!(control.0, base.0, "the crash must show when it is in range");
+
+    // the lookback is the 40 bars before --from (idx 20..59); idx 0..19 are older
+    let mut old = rows.clone();
+    for r in &mut old[..20] {
+        r.0 = r.0.map(|x| x * scale);
+    }
     assert_eq!(
-        run(spiked, 100).await,
+        run(old, 100, to).await,
         base,
         "a bar older than the lookback was read"
+    );
+    // control: the same shift on the lookback's own bars moves the output
+    let mut inside = rows.clone();
+    for r in &mut inside[20..60] {
+        r.0 = r.0.map(|x| x * scale);
+    }
+    assert_ne!(
+        run(inside, 100, to).await,
+        base,
+        "the shift must show when it is in the lookback"
     );
 }
 
@@ -866,10 +917,7 @@ async fn partial_run_names_symbol_short_of_regime_history() {
         .filter(|l| l.contains("short of regime history"))
         .collect();
     assert_eq!(short.len(), 1, "{lines:#?}");
-    assert!(
-        short[0].contains("ABC") && short[0].contains("10"),
-        "{short:?}"
-    );
+    assert!(short[0].contains("ABC") && has_count(short[0]), "{short:?}");
     assert!(!short[0].contains("NIFTY 50"), "{short:?}");
     assert!(
         entries.iter().all(|d| *d >= settled),
@@ -889,7 +937,7 @@ async fn partial_run_names_symbol_short_of_regime_history() {
         .collect();
     assert_eq!(short.len(), 1, "{lines:#?}");
     assert!(
-        short[0].contains("NIFTY 50") && short[0].contains("10"),
+        short[0].contains("NIFTY 50") && has_count(short[0]),
         "{short:?}"
     );
     assert!(!short[0].contains("ABC"), "{short:?}");
@@ -897,6 +945,14 @@ async fn partial_run_names_symbol_short_of_regime_history() {
         entries.iter().all(|d| *d >= settled),
         "entry on an Unknown bar: {entries:?}"
     );
+}
+
+/// The line says "10 bars" (the word 10 then bars), never "10" inside a date.
+fn has_count(line: &str) -> bool {
+    line.split(|c: char| !c.is_alphanumeric() && c != '-')
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|w| w[0] == "10" && w[1].starts_with("bar"))
 }
 
 /// The strategies config of `base` with `[regime] history_bars` set (or removed), loaded.
