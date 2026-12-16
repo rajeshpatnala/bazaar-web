@@ -63,8 +63,10 @@ impl LedgerPnl {
     pub async fn figures(&self) -> Result<SharedFigures, SourceError> {
         // RG-Q1: prices first, then the ledger. A fill booked between the two reads is in the
         // ledger with its charge, and its pool either has a mark here or the figure is refused.
-        let marks = self.marks.snapshot();
+        // `today` is read first: across midnight the snapshot keeps only the new day's marks, so
+        // an old-day mark is never used for the new day (missing mark: refused).
         let today = self.clock.now_ist().date_naive();
+        let marks = self.marks.snapshot();
         let read = self.store.ledger_all_sessions(RESTORE_READ_BOUND).await;
         let Ok(AllSessions::Lines { active, lines }) = read else {
             return Err(SourceError::Unavailable);
@@ -143,5 +145,38 @@ impl MarkSource {
             })
             .map(|(s, (p, _))| (s.clone(), *p))
             .collect()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use bazaar_core::testutil::FakeClock;
+    use chrono::TimeZone;
+    use chrono_tz::Asia::Kolkata;
+
+    use super::*;
+
+    fn tick(price: i64, at: DateTime<Tz>) -> Tick {
+        Tick {
+            symbol: "INFY".into(),
+            price: Decimal::from(price),
+            volume: 1,
+            at,
+            lower_circuit: None,
+            upper_circuit: None,
+        }
+    }
+
+    #[test]
+    fn older_tick_never_replaces_a_newer_mark() {
+        let t0 = Kolkata.with_ymd_and_hms(2026, 11, 19, 11, 0, 0).unwrap();
+        let clock = Arc::new(FakeClock::at(t0 + chrono::Duration::seconds(5)));
+        let marks = MarkSource::new(clock, 30);
+        marks.record(&tick(1_520, t0 + chrono::Duration::seconds(2)));
+        marks.record(&tick(1_480, t0 + chrono::Duration::seconds(1)));
+        assert_eq!(marks.snapshot().get("INFY"), Some(&Decimal::from(1_520)));
+        marks.record(&tick(1_530, t0 + chrono::Duration::seconds(3)));
+        assert_eq!(marks.snapshot().get("INFY"), Some(&Decimal::from(1_530)));
     }
 }
