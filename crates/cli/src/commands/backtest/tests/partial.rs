@@ -428,6 +428,8 @@ fn short_regime_config() -> tempfile::TempDir {
         out.push('\n');
     }
     std::fs::write(&p, out).unwrap();
+    // AC-112: the key is required; 40 is above this config's need of 26
+    set_regime_key(dir.path(), "history_bars", Some("40"));
     dir
 }
 
@@ -493,34 +495,155 @@ fn trend_rows(n: i64) -> Vec<DRow> {
         .collect()
 }
 
-/// Runs the partial run over `rows` with `cfg` and returns the lines plus the bars' dates.
-async fn warm_up_lines(cfg: &Path, rows: &[DRow], symbols: &str) -> (Vec<String>, Vec<NaiveDate>) {
-    let bars = testkit::bars_dec(rows, true);
-    let dates = bars.iter().map(|b| b.close_time().date_naive()).collect();
-    let s = seed_bars(&["ABC", "NIFTY 50"], bars).await;
-    let before = contents(&s.db).await;
+/// The real refuse-all policy, keeping the day of every signal that reached it.
+struct Dated(Vec<NaiveDate>);
+
+impl EntryPolicy for Dated {
+    fn decide(&mut self, s: &Signal, z: &Sized, equity: Decimal) -> EntryVerdict {
+        self.0.push(s.signal_bar_time.date_naive());
+        RefuseAllEntries.decide(s, z, equity)
+    }
+}
+
+type Stored = (tempfile::TempDir, PathBuf);
+
+/// A temp store holding each `(symbol, bars)`, listed in the instrument master (tokens 7, 8, ...).
+async fn store_series(series: &[(&str, &[Candle])]) -> Stored {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(DB_FILE);
+    let store = crate::compose::open_store(&db).await.unwrap();
+    let mut master = Vec::new();
+    for (token, (sym, bars)) in (7u64..).zip(series) {
+        let mut inst = testkit::instrument(Decimal::new(5, 2));
+        (inst.instrument_token, inst.exchange_token) = (token, token);
+        (inst.tradingsymbol, inst.name) = ((*sym).into(), (*sym).into());
+        master.push(inst);
+        store.write_candles(sym, bars).await.unwrap();
+    }
+    let first = series
+        .iter()
+        .map(|(_, b)| b[0].close_time().date_naive())
+        .min()
+        .unwrap();
+    store.upsert_instruments(&master, first).await.unwrap();
+    (dir, db)
+}
+
+fn day(bars: &[Candle], i: usize) -> NaiveDate {
+    bars[i].close_time().date_naive()
+}
+
+/// One partial run of `symbols` over `range` with the production regime source and `cfg`: the
+/// printed lines and the day of every entry that reached the policy. Also checks, for every
+/// caller, that no stored row changed and that no path was printed.
+async fn run_range(
+    cfg: &Path,
+    store: &Stored,
+    range: (NaiveDate, NaiveDate),
+    symbols: &str,
+    now: chrono::DateTime<chrono_tz::Tz>,
+) -> (Vec<String>, Vec<NaiveDate>) {
+    let before = contents(&store.1).await;
+    let (from, to) = (range.0.to_string(), range.1.to_string());
     let args = BacktestArgs {
         strategy: "donchian_breakout",
-        from: &s.from,
-        to: &s.to,
+        from: &from,
+        to: &to,
         symbols,
     };
-    let clock = FakeClock::at(s.last);
-    let mut policy = Recording(RefuseAllEntries, Vec::new());
-    let lines = partial_run(cfg, s.dir.path(), args, &clock, None, &mut policy)
+    let mut policy = Dated(Vec::new());
+    let clock = FakeClock::at(now);
+    let lines = partial_run(cfg, store.0.path(), args, &clock, None, &mut policy)
         .await
         .unwrap();
-    assert_eq!(contents(&s.db).await, before, "a stored row changed");
-    (lines, dates)
+    assert_eq!(contents(&store.1).await, before, "a stored row changed");
+    let dir = store.0.path().to_string_lossy().into_owned();
+    assert!(
+        !lines.iter().any(|l| l.contains(&dir)),
+        "a path was printed:\n{lines:#?}"
+    );
+    (lines, policy.0)
 }
 
 fn need_of(cfg: &Path) -> usize {
     let strategies = config::load::<StrategiesConfig>(cfg).unwrap();
-    super::regime_params(&strategies).unwrap().min_history_bars()
+    super::regime_params(&strategies)
+        .unwrap()
+        .min_history_bars()
 }
 
-fn all_unknown_note(need: usize) -> String {
-    format!("no entry evaluated: regimes still warming up (needs {need} stored bars)")
+/// AC-111's note, with `need` from `min_history_bars()` and `from` as the run printed it.
+fn all_unknown_note(need: usize, from: NaiveDate) -> String {
+    format!("no entry evaluated: regimes still warming up (needs {need} stored bars before {from})")
+}
+
+/// AC-111's per-symbol line, whole: `market` and `stock` Unknown counts of `m`, `first` settled.
+fn warm_line(
+    sym: &str,
+    (market, stock): (usize, usize),
+    m: usize,
+    first: Option<NaiveDate>,
+) -> String {
+    let first = first.map_or("never".to_owned(), |d| d.to_string());
+    format!(
+        "{sym} regime warm-up: market Unknown on {market} of {m} bars, stock Unknown on \
+         {stock} of {m} bars; first settled {first}"
+    )
+}
+
+fn has(lines: &[String], want: &str) -> bool {
+    lines.iter().any(|l| l == want)
+}
+
+fn no_note(lines: &[String]) {
+    assert!(
+        !lines.iter().any(|l| l.contains("no entry evaluated")),
+        "{lines:#?}"
+    );
+}
+
+/// A copy of the shipped config, for tests that edit a key of `[regime]`.
+fn copy_config() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for e in std::fs::read_dir(repo("config")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "toml") {
+            std::fs::copy(&p, dir.path().join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    dir
+}
+
+/// Sets (`Some`) or removes (`None`) `[regime] key` in the strategies file of the config `dir`.
+fn set_regime_key(dir: &Path, key: &str, value: Option<&str>) {
+    let p = dir.join("strategies.toml");
+    let (mut in_regime, mut done, mut out) = (false, false, String::new());
+    for line in std::fs::read_to_string(&p).unwrap().lines() {
+        if line.starts_with('[') {
+            in_regime = line.trim() == "[regime]";
+        }
+        if in_regime && line.split('=').next().map(str::trim) == Some(key) {
+            done = true;
+            if let Some(v) = value {
+                out.push_str(&format!("{key} = {v}\n"));
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        if let (Some(v), false, "[regime]") = (value, done, line.trim()) {
+            out.push_str(&format!("{key} = {v}\n"));
+            done = true;
+        }
+    }
+    std::fs::write(&p, out).unwrap();
+}
+
+/// The short-warm-up config (need 26) with `[regime] history_bars = hb`.
+fn short_config_with_history(hb: &str) -> tempfile::TempDir {
+    let dir = short_regime_config();
+    set_regime_key(dir.path(), "history_bars", Some(hb));
+    dir
 }
 
 #[tokio::test]
@@ -528,16 +651,51 @@ async fn partial_run_short_range_notes_regime_warm_up() {
     // AC-111: shipped [regime] over fewer bars than it needs: every bar Unknown, said so.
     let cfg = repo("config");
     let need = need_of(&cfg);
-    let n = fixture_rows().len();
+    let rows = fixture_rows();
+    let n = rows.len();
     assert!(n < need, "fixture must be shorter than the warm-up");
-    let (lines, _) = warm_up_lines(&cfg, &fixture_rows(), "abc").await;
-    let warm = format!(
-        "regime warm-up: market Unknown on {n} of {n} bars, stock Unknown on {n} of {n} \
-         bars; first settled never"
+    let bars = testkit::bars_dec(&rows, true);
+    let store = store_series(&[("NIFTY 50", &bars), ("ABC", &bars)]).await;
+    let (from, to) = (day(&bars, 0), day(&bars, n - 1));
+    let (lines, _) = run_range(&cfg, &store, (from, to), "abc", bars[n - 1].close_time()).await;
+    let at = lines
+        .iter()
+        .position(|l| *l == warm_line("ABC", (n, n), n, None));
+    let at = at.unwrap_or_else(|| panic!("no warm-up line:\n{lines:#?}"));
+    assert_eq!(
+        lines.get(at + 1),
+        Some(&all_unknown_note(need, from)),
+        "{lines:#?}"
     );
-    let at = lines.iter().position(|l| l.contains(&warm)).expect("no warm-up line");
-    assert_eq!(lines.get(at + 1), Some(&all_unknown_note(need)), "{lines:#?}");
-    assert_eq!(lines.last().map(String::as_str), Some("verdict: not assessed"));
+    assert_eq!(lines.last().map(String::as_str), Some(DISCLAIMER));
+    assert!(has(&lines, "verdict: not assessed"));
+}
+
+#[tokio::test]
+async fn partial_run_warm_up_note_reads_the_loaded_config_not_a_literal() {
+    // AC-111 literal guard (C7, L10): need 26 under the short config, 266 shipped; 20 bars.
+    let cfg = short_regime_config();
+    let need = need_of(cfg.path());
+    assert_eq!(need, 26, "the short config's warm-up");
+    assert_ne!(need, need_of(&repo("config")));
+    let bars = testkit::bars_dec(&trend_rows(20), true);
+    let store = store_series(&[("NIFTY 50", &bars), ("ABC", &bars)]).await;
+    let (from, to) = (day(&bars, 0), day(&bars, 19));
+    let now = bars[19].close_time();
+    let (lines, entries) = run_range(cfg.path(), &store, (from, to), "abc", now).await;
+    let at = lines
+        .iter()
+        .position(|l| *l == warm_line("ABC", (20, 20), 20, None));
+    let at = at.unwrap_or_else(|| panic!("no warm-up line:\n{lines:#?}"));
+    assert_eq!(
+        lines.get(at + 1),
+        Some(&all_unknown_note(26, from)),
+        "{lines:#?}"
+    );
+    assert!(
+        entries.is_empty(),
+        "an entry was evaluated on an Unknown bar"
+    );
 }
 
 #[tokio::test]
@@ -546,14 +704,15 @@ async fn partial_run_long_range_notes_unknown_count_and_first_settled() {
     let cfg = short_regime_config();
     let need = need_of(cfg.path());
     let (m, k) = (150usize, need - 1);
-    let (lines, dates) = warm_up_lines(cfg.path(), &trend_rows(m as i64), "abc").await;
-    let warm = format!(
-        "regime warm-up: market Unknown on {k} of {m} bars, stock Unknown on {k} of {m} \
-         bars; first settled {}",
-        dates[k]
-    );
-    assert!(lines.iter().any(|l| l.contains(&warm)), "{lines:#?}");
-    assert!(!lines.iter().any(|l| l.contains("no entry evaluated")), "{lines:#?}");
+    let bars = testkit::bars_dec(&trend_rows(m as i64), true);
+    let store = store_series(&[("NIFTY 50", &bars), ("ABC", &bars)]).await;
+    let (from, to) = (day(&bars, 0), day(&bars, m - 1));
+    let now = bars[m - 1].close_time();
+    let (lines, entries) = run_range(cfg.path(), &store, (from, to), "abc", now).await;
+    let want = warm_line("ABC", (k, k), m, Some(day(&bars, k)));
+    assert!(has(&lines, &want), "{lines:#?}");
+    no_note(&lines);
+    assert!(!entries.is_empty(), "no entry was evaluated:\n{lines:#?}");
 }
 
 #[tokio::test]
@@ -561,24 +720,246 @@ async fn partial_run_warm_up_boundary_settles_on_last_bar() {
     // AC-111 boundary: exactly `need` bars settle on the last bar; one fewer is all Unknown.
     let cfg = short_regime_config();
     let need = need_of(cfg.path());
-    let (lines, dates) = warm_up_lines(cfg.path(), &trend_rows(need as i64), "abc").await;
-    let k = need - 1;
-    let warm = format!(
-        "regime warm-up: market Unknown on {k} of {need} bars, stock Unknown on {k} of {need} \
-         bars; first settled {}",
-        dates[k]
-    );
-    assert!(lines.iter().any(|l| l.contains(&warm)), "{lines:#?}");
-    assert!(!lines.iter().any(|l| l.contains("no entry evaluated")), "{lines:#?}");
+    let bars = testkit::bars_dec(&trend_rows(need as i64), true);
+    let store = store_series(&[("NIFTY 50", &bars), ("ABC", &bars)]).await;
+    let last = need - 1;
+    let now = bars[last].close_time();
+    let range = (day(&bars, 0), day(&bars, last));
+    let (lines, _) = run_range(cfg.path(), &store, range, "abc", now).await;
+    let want = warm_line("ABC", (last, last), need, Some(day(&bars, last)));
+    assert!(has(&lines, &want), "{lines:#?}");
+    no_note(&lines);
 
     let m = need - 1;
-    let (lines, _) = warm_up_lines(cfg.path(), &trend_rows(m as i64), "abc").await;
-    let warm = format!(
-        "regime warm-up: market Unknown on {m} of {m} bars, stock Unknown on {m} of {m} \
-         bars; first settled never"
+    let range = (day(&bars, 0), day(&bars, m - 1));
+    let (lines, _) = run_range(cfg.path(), &store, range, "abc", now).await;
+    let at = lines
+        .iter()
+        .position(|l| *l == warm_line("ABC", (m, m), m, None));
+    let at = at.unwrap_or_else(|| panic!("no warm-up line:\n{lines:#?}"));
+    let note = all_unknown_note(need, range.0);
+    assert_eq!(lines.get(at + 1), Some(&note), "{lines:#?}");
+}
+
+#[tokio::test]
+async fn partial_run_counts_market_and_stock_unknown_separately() {
+    // AC-111 (L3): NIFTY 50 stored on all 150 days, ABC on the last 140, with 40 stored bars of
+    // lookback: the market settles 10 bars before the stock. Unknown is counted per series.
+    let cfg = short_config_with_history("40");
+    let need = 26;
+    let all = testkit::bars_dec(&trend_rows(150), true);
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all[10..])]).await;
+    let range = (day(&all, 10), day(&all, 149));
+    let (lines, _) = run_range(cfg.path(), &store, range, "abc", all[149].close_time()).await;
+    let counts = (need - 1 - 10, need - 1);
+    let want = warm_line("ABC", counts, 140, Some(day(&all, 10 + need - 1)));
+    assert!(has(&lines, &want), "{lines:#?}");
+    no_note(&lines);
+}
+
+#[tokio::test]
+async fn partial_run_half_unknown_prints_both_counts_and_no_all_unknown_note() {
+    // AC-111 half-right: the market is Unknown on every bar, the stock has settled bars.
+    let cfg = short_config_with_history("40");
+    let all = testkit::bars_dec(&trend_rows(150), true);
+    let store = store_series(&[("NIFTY 50", &all[130..]), ("ABC", &all)]).await;
+    let range = (day(&all, 130), day(&all, 149));
+    let (lines, _) = run_range(cfg.path(), &store, range, "abc", all[149].close_time()).await;
+    assert!(
+        has(&lines, &warm_line("ABC", (20, 0), 20, None)),
+        "{lines:#?}"
     );
-    let at = lines.iter().position(|l| l.contains(&warm)).expect("no warm-up line");
-    assert_eq!(lines.get(at + 1), Some(&all_unknown_note(need)), "{lines:#?}");
+    no_note(&lines);
+}
+
+#[tokio::test]
+async fn partial_run_two_symbols_each_print_their_own_warm_up_line() {
+    // AC-111: no bleed between symbols with different stored lengths.
+    let cfg = short_config_with_history("40");
+    let all = testkit::bars_dec(&trend_rows(100), true);
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all), ("XYZ", &all[70..])]).await;
+    let range = (day(&all, 40), day(&all, 99));
+    let now = all[99].close_time();
+    let (lines, _) = run_range(cfg.path(), &store, range, "abc,xyz", now).await;
+    let abc = warm_line("ABC", (0, 0), 60, Some(day(&all, 40)));
+    let xyz = warm_line("XYZ", (0, 25), 30, Some(day(&all, 95)));
+    assert!(has(&lines, &abc), "{lines:#?}");
+    assert!(has(&lines, &xyz), "{lines:#?}");
+    no_note(&lines);
+}
+
+#[tokio::test]
+async fn regimes_warm_up_on_stored_bars_before_from() {
+    // AC-112: `history_bars` stored bars before --from feed the regimes as warm-up only.
+    let cfg = short_config_with_history("40");
+    let all = testkit::bars_dec(&trend_rows(100), true);
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all)]).await;
+    let (from, to) = (day(&all, 40), day(&all, 99));
+    let now = all[99].close_time();
+    let (lines, entries) = run_range(cfg.path(), &store, (from, to), "abc", now).await;
+    assert!(
+        has(&lines, &warm_line("ABC", (0, 0), 60, Some(from))),
+        "{lines:#?}"
+    );
+    no_note(&lines);
+    assert!(!entries.is_empty(), "no entry was evaluated:\n{lines:#?}");
+    let all_in_range = entries.iter().all(|d| *d >= from && *d <= to);
+    assert!(all_in_range, "an entry outside the range: {entries:?}");
+    // no fill or evidence line names a bar before --from
+    let early: Vec<String> = (0..40).map(|i| day(&all, i).to_string()).collect();
+    for l in lines.iter().filter(|l| !l.starts_with("strategy ")) {
+        assert!(
+            !early.iter().any(|d| l.contains(d.as_str())),
+            "warm-up bar named: {l}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn regimes_never_read_stored_bars_after_to_or_beyond_the_lookback() {
+    // AC-112 no look-ahead: 30 stored bars after --to, or a spike one bar older than the
+    // lookback, change no printed line and no entry.
+    let cfg = short_config_with_history("40");
+    let rows = trend_rows(130);
+    let plain = testkit::bars_dec(&rows, true);
+    let (from, to) = (day(&plain, 60), day(&plain, 99));
+    let now = plain[129].close_time();
+    let run = |bars: Vec<Candle>, end: usize| {
+        let cfg = cfg.path().to_owned();
+        async move {
+            let store = store_series(&[("NIFTY 50", &bars[..end]), ("ABC", &bars[..end])]).await;
+            run_range(&cfg, &store, (from, to), "abc", now).await
+        }
+    };
+    let base = run(plain.clone(), 100).await;
+    assert_eq!(
+        run(plain.clone(), 130).await,
+        base,
+        "a bar after --to was read"
+    );
+    let mut spiked = rows.clone();
+    spiked[19].0 = spiked[19].0.map(|x| x * Decimal::from(10));
+    let spiked = testkit::bars_dec(&spiked, true);
+    assert_eq!(
+        run(spiked, 100).await,
+        base,
+        "a bar older than the lookback was read"
+    );
+}
+
+#[tokio::test]
+async fn partial_run_names_symbol_short_of_regime_history() {
+    // AC-112: ABC has 10 stored bars before --from where 40 are wanted, the index has all 40.
+    let cfg = short_config_with_history("40");
+    let all = testkit::bars_dec(&trend_rows(100), true);
+    let range = (day(&all, 40), day(&all, 99));
+    let now = all[99].close_time();
+    let settled = day(&all, 55); // need 26, 10 stored before: 15 Unknown bars in the range
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all[30..])]).await;
+    let (lines, entries) = run_range(cfg.path(), &store, range, "abc", now).await;
+    assert!(
+        has(&lines, &warm_line("ABC", (0, 15), 60, Some(settled))),
+        "{lines:#?}"
+    );
+    let short: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("short of regime history"))
+        .collect();
+    assert_eq!(short.len(), 1, "{lines:#?}");
+    assert!(
+        short[0].contains("ABC") && short[0].contains("10"),
+        "{short:?}"
+    );
+    assert!(!short[0].contains("NIFTY 50"), "{short:?}");
+    assert!(
+        entries.iter().all(|d| *d >= settled),
+        "entry on an Unknown bar: {entries:?}"
+    );
+
+    // the reverse: the index is the short one
+    let store = store_series(&[("NIFTY 50", &all[30..]), ("ABC", &all)]).await;
+    let (lines, entries) = run_range(cfg.path(), &store, range, "abc", now).await;
+    assert!(
+        has(&lines, &warm_line("ABC", (15, 0), 60, Some(settled))),
+        "{lines:#?}"
+    );
+    let short: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("short of regime history"))
+        .collect();
+    assert_eq!(short.len(), 1, "{lines:#?}");
+    assert!(
+        short[0].contains("NIFTY 50") && short[0].contains("10"),
+        "{short:?}"
+    );
+    assert!(!short[0].contains("ABC"), "{short:?}");
+    assert!(
+        entries.iter().all(|d| *d >= settled),
+        "entry on an Unknown bar: {entries:?}"
+    );
+}
+
+/// The strategies config of `base` with `[regime] history_bars` set (or removed), loaded.
+fn load_with_history(base: &Path, value: Option<&str>) -> Result<StrategiesConfig, String> {
+    let dir = copy_config();
+    std::fs::copy(
+        base.join("strategies.toml"),
+        dir.path().join("strategies.toml"),
+    )
+    .unwrap();
+    set_regime_key(dir.path(), "history_bars", value);
+    config::load::<StrategiesConfig>(dir.path()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn regime_history_bars_is_checked_at_config_load() {
+    // AC-112: `history_bars` is at least `min_history_bars()` of the same file, no default.
+    let shipped = repo("config");
+    let need = need_of(&shipped);
+    let kept = config::load::<StrategiesConfig>(&shipped).unwrap();
+    let hb = kept
+        .regime
+        .as_ref()
+        .and_then(|t| t.get("history_bars"))
+        .and_then(|v| v.as_integer());
+    assert!(
+        hb.is_some_and(|h| h >= need as i64),
+        "shipped history_bars {hb:?} < {need}"
+    );
+
+    let names_key = |e: &str, case: &str| {
+        assert!(
+            e.contains("history_bars"),
+            "{case}: the error must name history_bars: {e}"
+        );
+    };
+    // below the minimum: refused, naming the key and the number it needed
+    let e = load_with_history(&shipped, Some(&(need - 1).to_string())).unwrap_err();
+    names_key(&e, "below minimum");
+    assert!(
+        e.contains(&need.to_string()),
+        "the error must name {need}: {e}"
+    );
+    let exact = load_with_history(&shipped, Some(&need.to_string()));
+    assert!(
+        exact.is_ok(),
+        "exactly the minimum loads: {:?}",
+        exact.err()
+    );
+    // missing, zero and negative
+    names_key(&load_with_history(&shipped, None).unwrap_err(), "missing");
+    names_key(&load_with_history(&shipped, Some("0")).unwrap_err(), "zero");
+    names_key(
+        &load_with_history(&shipped, Some("-5")).unwrap_err(),
+        "negative",
+    );
+
+    // the minimum is read from the same file: 26 under the short warm-up, not the shipped 266
+    let short = short_regime_config();
+    let e = load_with_history(short.path(), Some("25")).unwrap_err();
+    names_key(&e, "short below minimum");
+    assert!(e.contains("26") && !e.contains("266"), "{e}");
+    assert!(load_with_history(short.path(), Some("26")).is_ok());
 }
 
 #[tokio::test]
