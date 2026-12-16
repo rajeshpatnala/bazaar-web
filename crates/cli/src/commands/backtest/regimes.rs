@@ -8,7 +8,9 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Candle;
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::Instrument;
-use bazaar_regime::{ClassifyError, Extras, RegimeParams, RegimeState, Series, classify};
+use bazaar_regime::{
+    ClassifyError, Extras, RegimeParams, RegimeState, Series, Trend, VolState, classify,
+};
 use bazaar_strategies::{PortfolioView, StrategyContext};
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
@@ -40,8 +42,23 @@ impl CliRegimes {
     /// # Errors
     /// `NoIndexBar` when the index has no bar on a day of `stock`; `Classify` as `classify`.
     pub fn new(p: &RegimeParams, index: &[Candle], stock: &[Candle]) -> Result<Self, RegimesError> {
-        let mut out = Vec::with_capacity(stock.len());
-        for (i, bar) in stock.iter().enumerate() {
+        Self::with_warm_up(p, index, stock, 0)
+    }
+
+    /// [`CliRegimes::new`] where `stock[..warm]` (and any index bars before the first run bar) are
+    /// warm-up only (AC-112): they feed `classify`, but no regime is kept for them, so no run bar
+    /// maps to one. `index` may also start with its own warm-up bars.
+    ///
+    /// # Errors
+    /// As [`CliRegimes::new`], for the bars from `warm` on.
+    pub fn with_warm_up(
+        p: &RegimeParams,
+        index: &[Candle],
+        stock: &[Candle],
+        warm: usize,
+    ) -> Result<Self, RegimesError> {
+        let mut out = Vec::with_capacity(stock.len().saturating_sub(warm));
+        for (i, bar) in stock.iter().enumerate().skip(warm) {
             let day = trade_date(bar);
             // Index bars closed on or before `day`; the last must be that day's own.
             let n = index.partition_point(|c| trade_date(c) <= day);
@@ -57,6 +74,32 @@ impl CliRegimes {
             ));
         }
         Ok(Self(out))
+    }
+
+    /// The `<symbol> regime warm-up` line of AC-111, counted over the regimes built here (one per
+    /// run bar), then, when no bar settled, the `no entry evaluated` line naming `need` bars up to
+    /// and including `from` (`need` counts the bar it labels, QUAN-379-3). A series is Unknown on
+    /// a bar when its trend or vol is; a bar is settled when neither series is Unknown (any
+    /// Unknown means no entry).
+    #[must_use]
+    pub fn warm_up(&self, symbol: &str, from: NaiveDate, need: usize) -> Vec<String> {
+        let unk = |s: &RegimeState| s.trend == Trend::Unknown || s.vol == VolState::Unknown;
+        let m = self.0.len();
+        let market = self.0.iter().filter(|b| unk(&b.1)).count();
+        let stock = self.0.iter().filter(|b| unk(&b.2)).count();
+        let first = self.0.iter().find(|b| !unk(&b.1) && !unk(&b.2));
+        let settled = first.map_or("never".to_owned(), |b| b.0.date_naive().to_string());
+        let line = format!(
+            "{symbol} regime warm-up: market Unknown on {market} of {m} bars, stock Unknown on \
+             {stock} of {m} bars; first settled {settled}"
+        );
+        let never = first.is_none().then(|| {
+            format!(
+                "no entry evaluated: regimes still warming up (needs {need} bars up to and \
+                 including {from})"
+            )
+        });
+        std::iter::once(line).chain(never).collect()
     }
 }
 
