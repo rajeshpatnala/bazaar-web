@@ -1239,6 +1239,46 @@ fn ac83_basis_change_between_propose_and_approval_is_refused_by_g01() {
     }
 }
 
+/// AC-83 (TL Q3): a paper pass with an approximate or unknown lot and tick adds
+/// ", approximate lot and tick" after ", approximate charges"; the whole message is compared.
+#[test]
+fn ac83_paper_pass_labels_approximate_lot_and_tick() {
+    let run = |cost, instrument| {
+        let mut rig = Rig::new(SHIPPED);
+        rig.data.evidence.oos_trades = Tri::Known(30);
+        rig.data.evidence.profit_factor = Tri::Known(d("1.3"));
+        rig.data.evidence.expectancy_r = Tri::Known(d("0.1"));
+        rig.data.evidence.cost_basis = Tri::Known(cost);
+        rig.data.evidence.instrument_basis = instrument;
+        rig.mode.live = Tri::Known(false);
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        let r = g01_of(&e).clone();
+        assert!(r.passed(), "{}", r.message());
+        r.message().to_string()
+    };
+    let asof = Tri::Known(InstrumentBasis::AsOf);
+    let plain = run(CostBasis::Dated, asof);
+    assert!(!plain.contains("approximate"), "{plain}");
+    let with = |label: &str| plain.replacen("0.1 R", &format!("0.1 R{label}"), 1);
+    assert_ne!(plain, with("x"), "the figures text must end in `0.1 R`: {plain}");
+    for instrument in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
+        assert_eq!(
+            run(CostBasis::Dated, instrument),
+            with(", approximate lot and tick"),
+            "{instrument:?}"
+        );
+        assert_eq!(
+            run(CostBasis::Approximate, instrument),
+            with(", approximate charges, approximate lot and tick"),
+            "{instrument:?}"
+        );
+    }
+    assert_eq!(
+        run(CostBasis::Approximate, asof),
+        with(", approximate charges")
+    );
+}
+
 /// AC-83: at paper an Approximate instrument basis changes nothing about the figure bar.
 #[test]
 fn ac83_approximate_instrument_basis_paper_keeps_the_figure_bar() {
