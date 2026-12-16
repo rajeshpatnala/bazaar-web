@@ -620,3 +620,37 @@ fn approximate_costs_need_a_paper_gate_config_and_say_so() {
         }
     }
 }
+
+/// QUAN-380-1 / RISK-380-1: an Approximate or Unknown lot and tick basis needs a paper gate config.
+#[test]
+fn approximate_instrument_basis_needs_a_paper_gate_config_and_says_so() {
+    use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
+    let text = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
+    let shipped = "execution_mode = \"paper\"";
+    assert!(text.contains(shipped), "the mode replacement would be a no-op");
+    for (name, mode) in [("paper", Paper), ("semi_auto", SemiAuto), ("auto", Auto)] {
+        let mut r = rig(&[FLAT; 6]);
+        let new = format!("execution_mode = \"{name}\"");
+        r.gate = GateConfig::from_toml_str(&text.replace(shipped, &new)).unwrap();
+        assert_eq!(r.gate.mode(), mode);
+        r.limits = r.gate.effective(&Baseline::none());
+        let spec = r.spec();
+        let with_basis = |basis| {
+            let mut evidence = good_evidence();
+            evidence.instrument_basis = basis;
+            GatePolicy::new(&spec, &r.gate, env(evidence, &quiet))
+        };
+        assert!(with_basis(Tri::Known(InstrumentBasis::AsOf)).is_ok(), "{mode:?}");
+        for basis in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
+            let got = with_basis(basis);
+            if mode == Paper {
+                assert!(got.is_ok(), "{basis:?}: {got:?}");
+            } else {
+                let why = format!(
+                    "approximate lot and tick count for paper only: the gate config's mode is {mode:?}"
+                );
+                assert_eq!(got.unwrap_err(), BacktestError::Invalid(why), "{basis:?}");
+            }
+        }
+    }
+}
