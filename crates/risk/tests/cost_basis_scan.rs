@@ -234,7 +234,9 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
         .unwrap();
     let code = production(scanner);
     let arm = |start: &str| {
-        let at = code.find(start).unwrap_or_else(|| panic!("no `{start}` arm"));
+        let at = code
+            .find(start)
+            .unwrap_or_else(|| panic!("no `{start}` arm"));
         flat(literals(&code[at..]).first().unwrap())
     };
     assert!(
@@ -242,7 +244,8 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
         "the scanner's no-evidence arm must set `instrument_basis: Tri::Unknown`"
     );
     assert!(
-        arm("Some(e) => EvidenceInputs {").contains("instrument_basis:data.evidence.instrument_basis"),
+        arm("Some(e) => EvidenceInputs {")
+            .contains("instrument_basis:data.evidence.instrument_basis"),
         "the scanner's with-evidence arm must take the basis from the source data"
     );
 }
@@ -411,10 +414,16 @@ fn the_instrument_basis_scan_catches_each_way_to_default_it() {
     ] {
         assert!(!hardcodes_asof(code), "{code}");
     }
-    assert!(has_default("impl Default for InstrumentBasis {}", "InstrumentBasis"));
+    assert!(has_default(
+        "impl Default for InstrumentBasis {}",
+        "InstrumentBasis"
+    ));
     assert!(has_default(
         "#[derive(Debug, Default)]\npub enum InstrumentBasis { A }",
         "InstrumentBasis"
     ));
-    assert!(!has_default("#[derive(Debug)]\npub enum InstrumentBasis { A }", "InstrumentBasis"));
+    assert!(!has_default(
+        "#[derive(Debug)]\npub enum InstrumentBasis { A }",
+        "InstrumentBasis"
+    ));
 }

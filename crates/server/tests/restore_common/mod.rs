@@ -587,6 +587,7 @@ impl GateContext for RestoredBook {
                     expectancy_r: Tri::Known(d("0.3")),
                     walk_forward_pass: Tri::Known(true),
                     cost_basis: Tri::Known(CostBasis::Dated),
+                    instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Known(None),

@@ -1127,12 +1127,24 @@ fn g01_instrument_basis_matrix() {
             assert_eq!(g01_of(&rev).passed(), !refused, "reverse {case}");
             if refused {
                 assert_eq!(r.message(), G01_LOT_TICK_REFUSED, "{case}");
-                assert_eq!(g01_of(&rev).message(), G01_LOT_TICK_REFUSED, "reverse {case}");
-                assert!(r.message().contains(LOT_TICK_PAPER_ONLY), "{case}: {}", r.message());
+                assert_eq!(
+                    g01_of(&rev).message(),
+                    G01_LOT_TICK_REFUSED,
+                    "reverse {case}"
+                );
+                assert!(
+                    r.message().contains(LOT_TICK_PAPER_ONLY),
+                    "{case}: {}",
+                    r.message()
+                );
                 assert!(r.is_input_missing(), "no override lifts it: {case}");
                 assert!(!e.verdict().overridable(), "{case}");
             } else {
-                assert!(!r.message().contains("lot and tick"), "{case}: {}", r.message());
+                assert!(
+                    !r.message().contains("lot and tick"),
+                    "{case}: {}",
+                    r.message()
+                );
             }
 
             // Exits and a tighter stop pass in every cell.
@@ -1213,7 +1225,11 @@ fn ac83_paper_entry_with_both_bases_approximate_passes_and_says_charges() {
     let e = rig.eval(&intent(Side::Buy, 10), &snap());
     let r = g01_of(&e);
     assert!(r.passed(), "{}", r.message());
-    assert!(r.message().contains("approximate charges"), "{}", r.message());
+    assert!(
+        r.message().contains("approximate charges"),
+        "{}",
+        r.message()
+    );
 }
 
 /// AC-83: a live entry with a bad cost basis and a bad instrument basis lists both reasons, in
@@ -1248,20 +1264,24 @@ fn ac83_both_bad_bases_list_both_reasons() {
 fn ac83_basis_change_between_propose_and_approval_is_refused_by_g01() {
     let i = intent(Side::Buy, 10);
     let s = snap();
-    for later in [
-        Tri::Known(InstrumentBasis::Approximate),
-        Tri::Unknown,
-    ] {
+    for later in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
         let mut rig = Rig::new(&semi_auto_text());
         rig.mode = mode_evidence(Some(IntentDigest::of(&i)));
         rig.mode.live = Tri::Known(true);
         rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::AsOf);
         let proposed = rig.eval(&i, &s);
-        assert!(g01_of(&proposed).passed(), "{}", g01_of(&proposed).message());
+        assert!(
+            g01_of(&proposed).passed(),
+            "{}",
+            g01_of(&proposed).message()
+        );
 
         rig.data.evidence.instrument_basis = later;
         let approved = rig.eval(&i, &s);
-        assert!(g01_of(&approved).message().contains(LOT_TICK_PAPER_ONLY), "{later:?}");
+        assert!(
+            g01_of(&approved).message().contains(LOT_TICK_PAPER_ONLY),
+            "{later:?}"
+        );
         assert_eq!(g01_of(&approved).rule(), RuleId::G01);
         assert!(failed(&approved).contains(&RuleId::G01), "{later:?}");
         assert!(!approved.verdict().passed() && !approved.verdict().overridable());
@@ -1289,7 +1309,11 @@ fn ac83_paper_pass_labels_approximate_lot_and_tick() {
     let plain = run(CostBasis::Dated, asof);
     assert!(!plain.contains("approximate"), "{plain}");
     let with = |label: &str| plain.replacen("0.1 R", &format!("0.1 R{label}"), 1);
-    assert_ne!(plain, with("x"), "the figures text must end in `0.1 R`: {plain}");
+    assert_ne!(
+        plain,
+        with("x"),
+        "the figures text must end in `0.1 R`: {plain}"
+    );
     for instrument in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
         assert_eq!(
             run(CostBasis::Dated, instrument),
@@ -1318,5 +1342,9 @@ fn ac83_approximate_instrument_basis_paper_keeps_the_figure_bar() {
     let e = rig.eval(&intent(Side::Buy, 10), &snap());
     let r = g01_of(&e);
     assert!(!r.passed() && !r.is_input_missing(), "{}", r.message());
-    assert!(!r.message().contains(LOT_TICK_PAPER_ONLY), "{}", r.message());
+    assert!(
+        !r.message().contains(LOT_TICK_PAPER_ONLY),
+        "{}",
+        r.message()
+    );
 }

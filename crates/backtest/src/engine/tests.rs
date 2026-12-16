@@ -1114,6 +1114,7 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
         capital: e.capital,
         sets: &sets,
         cost,
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let runs = RefCell::new(Vec::new());
     let mut closure = |w: Window, c: usize, b: &WindowBars<'_>, _env: GateEnv<'_>| {
@@ -1264,6 +1265,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
         capital: e.capital,
         sets: &sets,
         cost: CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let text = std::fs::read_to_string(config_dir().join("risk.toml")).unwrap();
     for (name, mode) in [("semi_auto", SemiAuto), ("auto", Auto), ("paper", Paper)] {

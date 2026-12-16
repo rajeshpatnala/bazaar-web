@@ -37,6 +37,24 @@ impl From<backtest_run::CostBasis> for CostBasis {
     }
 }
 
+/// Which lot and tick sizes the evidence was run with. No `Default`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstrumentBasis {
+    /// The snapshot as of each bar's date.
+    AsOf,
+    /// A different snapshot stood in for some date.
+    Approximate,
+}
+
+impl From<backtest_run::InstrumentBasis> for InstrumentBasis {
+    fn from(b: backtest_run::InstrumentBasis) -> Self {
+        match b {
+            backtest_run::InstrumentBasis::AsOf => Self::AsOf,
+            backtest_run::InstrumentBasis::Approximate => Self::Approximate,
+        }
+    }
+}
+
 /// Cost-adjusted out-of-sample evidence for the strategy on this instrument and segment (F9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvidenceInputs {
@@ -46,6 +64,8 @@ pub struct EvidenceInputs {
     pub walk_forward_pass: Tri<bool>,
     /// Charge rates behind the three figures above.
     pub cost_basis: Tri<CostBasis>,
+    /// Lot and tick sizes behind the figures; anything but `AsOf` counts for paper only.
+    pub instrument_basis: Tri<InstrumentBasis>,
 }
 
 /// Today's F&O ban list as fetched from the exchange (F3).
@@ -151,19 +171,12 @@ pub fn g01(
         }
     );
     let paper = live == Tri::Known(false) && ctx.mode == ExecutionMode::Paper;
-    let refused = |observed: &str, why: &str| {
-        RuleResult::input_missing(rule, observed, &limit, &format!("Refused: {why}."))
-    };
-    let basis_note = match ev.cost_basis {
-        Tri::Unknown => return refused("unknown cost basis", "cost basis unknown"),
-        Tri::Known(CostBasis::Approximate) if !paper => {
-            return refused(
-                "approximate charges",
-                "approximate costs count for paper only",
-            );
+    let basis_note = match basis_note(ev, paper) {
+        Ok(note) => note,
+        Err((observed, why)) => {
+            let why = format!("Refused: {why}.");
+            return RuleResult::input_missing(rule, observed, &limit, &why);
         }
-        Tri::Known(CostBasis::Approximate) => ", approximate charges",
-        Tri::Known(CostBasis::Dated) => "",
     };
     let (Tri::Known(n), Tri::Known(pf), Tri::Known(ex)) =
         (ev.oos_trades, ev.profit_factor, ev.expectancy_r)
@@ -223,6 +236,46 @@ pub fn g01(
         limit,
         &why,
     )
+}
+
+/// G01's cost and instrument basis: the observed-text note when they may be used, else the
+/// refusal (observed, reasons). An unknown cost basis refuses even in paper; an approximate cost
+/// basis and an approximate or unknown lot and tick refuse unless `paper`. Both refusing: the
+/// cost reason first, then the instrument reason, joined by "; " (AC-83).
+fn basis_note(ev: &EvidenceInputs, paper: bool) -> Result<String, (&'static str, String)> {
+    // (observed, refusal reason, paper note)
+    let cost = match ev.cost_basis {
+        Tri::Unknown => Some(("unknown cost basis", "cost basis unknown", "")),
+        Tri::Known(CostBasis::Approximate) => Some((
+            "approximate charges",
+            "approximate costs count for paper only",
+            ", approximate charges",
+        )),
+        Tri::Known(CostBasis::Dated) => None,
+    };
+    let lot_tick = match ev.instrument_basis {
+        Tri::Known(InstrumentBasis::AsOf) => None,
+        Tri::Known(InstrumentBasis::Approximate) | Tri::Unknown => Some((
+            "approximate lot and tick",
+            "approximate lot and tick count for paper only",
+            ", approximate lot and tick",
+        )),
+    };
+    // An unknown cost basis refuses even in paper; the rest refuse unless paper.
+    let cost_refuses = ev.cost_basis.is_unknown() || (cost.is_some() && !paper);
+    let refusals: Vec<_> = [cost.filter(|_| cost_refuses), lot_tick.filter(|_| !paper)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if let Some((observed, _, _)) = refusals.first() {
+        let why: Vec<&str> = refusals.iter().map(|r| r.1).collect();
+        return Err((observed, why.join("; ")));
+    }
+    Ok([cost, lot_tick]
+        .into_iter()
+        .flatten()
+        .map(|r| r.2)
+        .collect())
 }
 
 /// G06: no new stock F&O position in a banned underlying; a list older than
@@ -533,6 +586,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn core_instrument_basis_maps_one_to_one() {
+        for (core, risk) in [
+            (backtest_run::InstrumentBasis::AsOf, InstrumentBasis::AsOf),
+            (
+                backtest_run::InstrumentBasis::Approximate,
+                InstrumentBasis::Approximate,
+            ),
+        ] {
+            assert_eq!(InstrumentBasis::from(core), risk);
+        }
+    }
+
     fn cls(entry_qty: u32) -> Classification {
         Classification {
             action: if entry_qty > 0 {
@@ -555,6 +621,7 @@ mod tests {
                 expectancy_r: Tri::Known(d("0.1")),
                 walk_forward_pass: Tri::Known(true),
                 cost_basis: Tri::Known(CostBasis::Dated),
+                instrument_basis: Tri::Known(InstrumentBasis::AsOf),
             },
             ban_list: Tri::Known(BanList {
                 banned_underlyings: vec!["XYZ".into()],

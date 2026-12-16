@@ -235,7 +235,11 @@ fn scan(live: Tri<bool>, basis: Tri<CostBasis>) -> ScanResult {
     scan_with(live, basis, Tri::Known(InstrumentBasis::AsOf))
 }
 
-fn scan_with(live: Tri<bool>, basis: Tri<CostBasis>, instrument: Tri<InstrumentBasis>) -> ScanResult {
+fn scan_with(
+    live: Tri<bool>,
+    basis: Tri<CostBasis>,
+    instrument: Tri<InstrumentBasis>,
+) -> ScanResult {
     let gc = GateConfig::from_toml_str(TEXT).unwrap();
     let gate = Gate::new(&gc, &Store, &At);
     let sc = scanner_cfg();
@@ -286,7 +290,11 @@ fn overlay_carries_source_instrument_basis() {
     for bad in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
         for live in [Tri::Known(true), Tri::Unknown] {
             let r = scan_with(live, dated, bad);
-            assert!(r.ideas().is_empty() && g01_hard(&r), "{bad:?} {live:?}: {:?}", r.blocked());
+            assert!(
+                r.ideas().is_empty() && g01_hard(&r),
+                "{bad:?} {live:?}: {:?}",
+                r.blocked()
+            );
         }
         // Known paper with the same bad basis still passes G01 at scan.
         let r = scan_with(Tri::Known(false), dated, bad);

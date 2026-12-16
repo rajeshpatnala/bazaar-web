@@ -180,6 +180,7 @@ impl GateContext for ProdBase {
                     expectancy_r: Tri::Unknown,
                     walk_forward_pass: Tri::Unknown,
                     cost_basis: Tri::Unknown,
+                    instrument_basis: Tri::Unknown,
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Unknown,
@@ -1225,6 +1226,7 @@ mod tests {
                 expectancy_r: Tri::Known(d("0.3")),
                 walk_forward_pass: Tri::Known(true),
                 cost_basis: Tri::Known(CostBasis::Dated),
+                instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
             };
             g.data.stock_fno_underlying = Tri::Known(None);
             g.data.events = EventFlags {

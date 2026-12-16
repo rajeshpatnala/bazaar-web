@@ -10,7 +10,7 @@ use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeState};
 use bazaar_risk::config::EffectiveLimits;
-use bazaar_risk::rules::inputs::CostBasis;
+use bazaar_risk::rules::inputs::{CostBasis, InstrumentBasis};
 use bazaar_strategies::{
     ExitAction, ExitPlan, OpenPosition, PortfolioView, Strategy, StrategyContext, StrategyMeta,
 };
@@ -124,6 +124,7 @@ fn good_evidence() -> EvidenceInputs {
         expectancy_r: Tri::Known(d("1")),
         walk_forward_pass: Tri::Known(true),
         cost_basis: Tri::Known(CostBasis::Dated),
+        instrument_basis: Tri::Known(InstrumentBasis::AsOf),
     }
 }
 
@@ -300,6 +301,7 @@ fn the_selection_only_sentinel_evidence_passes_g01_and_every_other_rule_still_ap
             Window::InSample,
             None,
             CostBasis::Dated,
+            InstrumentBasis::AsOf,
             "IT".into(),
             events,
         )
