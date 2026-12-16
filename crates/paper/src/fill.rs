@@ -160,6 +160,16 @@ pub(crate) fn closes_net(o: &WorkingOrder, net: i64, flats: u64) -> bool {
         && u64::from(o.qty.saturating_sub(o.filled)) == net.unsigned_abs()
 }
 
+/// How much of an order one tick may fill (AC-51).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillMode {
+    /// The normal volume-participation partial fill.
+    Participation,
+    /// Near the session line cap: a buy fills its whole remainder only when the tick's
+    /// participation cap covers it (else it waits); a sell or square-off fills its whole remainder.
+    WholeRemainder,
+}
+
 /// Why a fill happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillReason {
@@ -207,12 +217,13 @@ impl WorkingBook {
             .unwrap_or(0)
     }
 
-    /// Unfilled quantity of working sells for a symbol (reserved against the position).
+    /// Unfilled quantity of working sells for a symbol and product (reserved against that
+    /// product's position; RG-Q5: a working MIS sell never blocks a CNC exit).
     #[must_use]
-    pub fn working_sell_qty(&self, symbol: &str) -> u64 {
+    pub fn working_sell_qty(&self, symbol: &str, product: Product) -> u64 {
         self.orders
             .iter()
-            .filter(|o| o.symbol == symbol && o.side == Side::Sell)
+            .filter(|o| o.symbol == symbol && o.product == product && o.side == Side::Sell)
             .map(|o| u64::from(o.qty - o.filled))
             .sum()
     }
@@ -339,11 +350,17 @@ impl FillSimulator {
         (p > Decimal::ZERO).then_some(p)
     }
 
-    fn take(&mut self, remaining: u32, tick: &Tick) -> u32 {
-        let cap = Decimal::from(tick.volume)
+    /// Participation cap for one tick: `trunc(volume * max_participation)`.
+    fn cap(&self, tick: &Tick) -> u32 {
+        Decimal::from(tick.volume)
             .checked_mul(self.cfg.max_participation)
-            .map_or(Decimal::ZERO, |c| c.trunc());
-        let cap = cap.to_u32().unwrap_or(u32::MAX);
+            .map_or(Decimal::ZERO, |c| c.trunc())
+            .to_u32()
+            .unwrap_or(u32::MAX)
+    }
+
+    fn take(&mut self, remaining: u32, tick: &Tick) -> u32 {
+        let cap = self.cap(tick);
         if cap == 0 {
             return 0;
         }
@@ -352,13 +369,25 @@ impl FillSimulator {
         u32::try_from(part).unwrap_or(u32::MAX).min(remaining)
     }
 
-    /// Fills for one tick. `now` is the injected clock reading.
+    /// Fills for one tick with the normal participation cap. `now` is the injected clock reading.
     pub fn on_tick(
         &mut self,
         tick: &Tick,
         now: DateTime<Tz>,
         cal: &MarketCalendar,
         book: &mut WorkingBook,
+    ) -> Vec<SimFill> {
+        self.on_tick_with(tick, now, cal, book, FillMode::Participation)
+    }
+
+    /// Fills for one tick in `mode` (AC-51: [`FillMode::WholeRemainder`] near the line cap).
+    pub fn on_tick_with(
+        &mut self,
+        tick: &Tick,
+        now: DateTime<Tz>,
+        cal: &MarketCalendar,
+        book: &mut WorkingBook,
+        mode: FillMode,
     ) -> Vec<SimFill> {
         let mut out = Vec::new();
         book.last_price.insert(tick.symbol.clone(), tick.price);
@@ -396,7 +425,14 @@ impl FillSimulator {
             if o.square_off && !closes_net(o, net, flats) {
                 continue; // stale: the next clock call replaces it
             }
-            let qty = self.take(o.qty - o.filled, tick);
+            let rest = o.qty - o.filled;
+            let qty = match mode {
+                FillMode::Participation => self.take(rest, tick),
+                // Exits never wait for volume near the cap: one line closes them.
+                FillMode::WholeRemainder if o.side == Side::Sell || o.square_off => rest,
+                FillMode::WholeRemainder if self.cap(tick) >= rest => rest,
+                FillMode::WholeRemainder => 0,
+            };
             if qty == 0 {
                 continue;
             }
@@ -755,7 +791,8 @@ pub(crate) mod tests {
     #[test]
     fn book_tracks_positions_and_reserved_sells() {
         let mut b = book_with(order(1, Side::Sell, 5, OrderKind::Market));
-        assert_eq!(b.working_sell_qty("ABC"), 5);
+        assert_eq!(b.working_sell_qty("ABC", Product::Cnc), 5);
+        assert_eq!(b.working_sell_qty("ABC", Product::Mis), 0);
         let f = SimFill {
             id: IntentId(9),
             symbol: "ABC".into(),

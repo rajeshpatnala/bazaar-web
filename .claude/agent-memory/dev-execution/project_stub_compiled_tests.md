@@ -7,6 +7,8 @@ metadata:
 
 Seen 2026-12-10 (LIVE slice 0b): the tester's `evidence(own)` helper built `RunEvidence` with own_trades 0 and a non-zero own net, which merged slice 0a refuses (`OwnNetWithoutTrades`), so 3 agreed tests panicked in the helper for any implementation.
 
+Seen 2026-12-16 (F10 3f): agreed tests failed clippy -D warnings, one assert ran after a due call that must cancel what it checks, and three "tick before the call" tests ticked at 09:20, outside the fixture calendar's 10:00-14:00 normal session, so they passed with the guard removed. Always do the guard proof on agreed tests too.
+
 **Why:** the tests were only compiled against a signature stub, never run against the merged constructors they call.
 
 **How to apply:** right after `just take-tests` + a first build, run the slice's tests; a failure inside a test helper (not an assertion) is a test bug: post it with `just test-list add ... --section question`, prove the code passes with a local uncommitted helper fix, restore the file, and hand back `blocked` (gate cannot pass, so no pre-pr/PR).
