@@ -179,3 +179,56 @@ async fn unreadable_trip_row_keeps_breaker_latched_the_same_day_only() {
     let next = new(at(12, 2, 10)).await.unwrap();
     assert_eq!(next.tripped(at(12, 2, 10)).await, Some(true), "no longer latched: evaluated");
 }
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+/// Security: a malformed trip row's text (a fixed marker) reaches no log line, no debug output
+/// and no row the breaker writes; only a count is allowed.
+#[tokio::test]
+async fn unreadable_trip_row_no_leak() {
+    const MARK: &str = "LEAK-MARKER-7f3a";
+    let buf = LogBuf::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _g = tracing::subscriber::set_default(sub);
+    let payload = format!("{{{MARK} not json");
+    let rows = [row(1, at(12, 1, 10), "breaker_tripped", &payload)];
+    let latch = restore_latch(&rows, &cal(), date(12, 1));
+    assert_eq!(latch.until, Some(date(12, 2)));
+    assert!(!format!("{latch:?}").contains(MARK), "restored latch output");
+
+    let repo = Arc::new(Mem::default());
+    repo.0.lock().unwrap().extend(rows);
+    let now = at(12, 1, 14);
+    let b = DailyLossBreaker::new(Down, repo.clone(), cal(), Decimal::from(2), Decimal::from(3), now)
+        .await
+        .unwrap();
+    assert_eq!(b.tripped(now).await, Some(false));
+    assert!(!format!("{b:?}").contains(MARK), "breaker debug");
+    let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(!log.contains(MARK), "startup log: {log}");
+    let written = repo.read_all().await.unwrap();
+    assert!(
+        written.iter().skip(1).all(|r| !r.draft.payload.contains(MARK)),
+        "rows the breaker wrote"
+    );
+}
