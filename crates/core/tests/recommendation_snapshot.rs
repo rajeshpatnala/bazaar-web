@@ -648,6 +648,65 @@ fn snapshot_repo_fake_matches_port_doc_ac6() {
     assert_eq!(run(repo.get(&id)), Ok(Some(first)));
 }
 
+/// SEC-0-4: any content that differs outside the id (zone, why, target-free fields) is a
+/// Conflict and the first row stays; the error text carries no snapshot content.
+#[test]
+fn snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6() {
+    let first = snap(base());
+    let id = first.idea_id().clone();
+    let variants = [
+        snap(with(|i| i.zone = Field::Unknown(UnknownReason::NoEntryZone))),
+        snap(with(|i| i.why = vec!["SENTINELWHY".into()])),
+        snap(with(|i| i.charges = Field::Unknown(UnknownReason::ChargesUnavailable))),
+        snap(with(|i| i.regime = Field::Unknown(UnknownReason::RegimeUnavailable))),
+    ];
+    for other in &variants {
+        let repo = FakeRecommendationSnapshotRepo::default();
+        assert_eq!(run(repo.put(&first)), Ok(PutOutcome::Stored));
+        assert_eq!(other.idea_id(), &id);
+        let err = run(repo.put(other)).unwrap_err();
+        assert_eq!(err, RepoError::Conflict);
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("SENTINELWHY") && !shown.contains("RELIANCE"), "{shown}");
+        assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
+        assert_eq!(run(repo.put(&first)), Ok(PutOutcome::AlreadyStored));
+    }
+}
+
+/// SEC-0-2: a refused proposal names the field that refused and never repeats the input.
+#[test]
+fn proposal_refusals_name_the_field_and_never_echo_input_ac7() {
+    let bad_id = decode(body("ZZSENTINEL-id", "key-0001")).unwrap_err().to_string();
+    assert!(!bad_id.contains("ZZSENTINEL"), "{bad_id}");
+    assert!(bad_id.contains("idea_id") || bad_id.contains(&IdeaId::parse("x").unwrap_err().to_string()), "{bad_id}");
+    let bad_key = decode(body(BASE_ID, "ZZSENTINEL key")).unwrap_err().to_string();
+    assert!(!bad_key.contains("ZZSENTINEL"), "{bad_key}");
+    assert!(bad_key.contains(&ReplayError::InvalidKey.to_string()), "{bad_key}");
+    let bad_key_dbg = format!("{:?}", IdempotencyKey::parse("ZZSENTINEL key").unwrap_err());
+    assert!(!bad_key_dbg.contains("ZZSENTINEL"));
+    // Valid bounds are accepted exactly through the decoder too.
+    for k in ["k".repeat(KEY_MIN), "k".repeat(KEY_MAX)] {
+        assert!(decode(body(BASE_ID, &k)).is_ok());
+    }
+    for k in ["k".repeat(KEY_MIN - 1), "k".repeat(KEY_MAX + 1)] {
+        assert!(decode(body(BASE_ID, &k)).is_err());
+    }
+}
+
+/// SEC-0-3 addition: a huge or non-ASCII body id gives parse's error through serde, no panic.
+#[test]
+fn proposal_id_decoding_matches_parse_for_huge_and_non_ascii_ac8() {
+    let huge = "a".repeat(100_000);
+    let accent = "\u{e9}".repeat(40);
+    for bad in [huge.as_str(), accent.as_str(), "abc ", "abc\n"] {
+        let want = IdeaId::parse(bad).unwrap_err();
+        assert_eq!(IdeaId::try_from(bad.to_owned()), Err(want));
+        let err = decode(body(bad, "key-0001")).unwrap_err().to_string();
+        assert!(err.contains(&want.to_string()), "{err}");
+        assert!(err.len() < 1000, "error echoes the input");
+    }
+}
+
 /// The port doc states the codes the fake is held to above.
 #[test]
 fn snapshot_repo_port_doc_names_its_codes_ac6() {
