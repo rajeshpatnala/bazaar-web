@@ -598,7 +598,15 @@ async fn active_session_line_count_matches_current_epoch_len_on_sqlite() {
         .unwrap();
     }
     let len = s.ledger_current_epoch().await.unwrap().len();
-    assert_eq!((len, counts(&s).await.0), (3, 7), "active 3, session 2 holds 4");
+    assert_eq!(
+        (len, counts(&s).await.0),
+        (3, 7),
+        "active 3, session 2 holds 4"
+    );
     assert_eq!(PaperLedgerRepo::active_session_line_count(&s).await, Ok(3));
-    assert_eq!(s.ledger_active_line_count().await, Ok(3), "the override, not the default");
+    assert_eq!(
+        s.ledger_active_line_count().await,
+        Ok(3),
+        "the override, not the default"
+    );
 }

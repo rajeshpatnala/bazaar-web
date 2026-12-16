@@ -241,9 +241,9 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
                 let free = held.saturating_sub(book.working_sell_qty(&i.symbol, i.product));
                 // RISK-373-1: a pool above the freeze quantity closes in freeze-sized slices
                 // (rounded down to a lot), each filled whole: at most held / freeze sells.
-                let step = spec.freeze_qty.map_or(free, |f| {
-                    free.min(u64::from(f - f % spec.lot_size.max(1)))
-                });
+                let step = spec
+                    .freeze_qty
+                    .map_or(free, |f| free.min(u64::from(f - f % spec.lot_size.max(1))));
                 if u64::from(i.qty) != step {
                     return Err(ExecError::SessionLineCapPartialExit);
                 }
