@@ -268,6 +268,27 @@ async fn future_dated_tick_is_not_a_usable_mark() {
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "two seconds ahead");
     age(&env, 3_600 + i64::from(max_age()) + 1);
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "and once it is past");
+
+    // Tech lead: a future tick is a bad tick, never recorded; an earlier good price serves
+    // until the age bound, then Unavailable.
+    let k = i64::from(max_age());
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    mark(&env, &marks, "ABC", "99");
+    mark_at(&marks, "ABC", "50", env.clock.now_ist() + chrono::Duration::hours(1));
+    assert_eq!(day(&p).await, figure("-20", "250000"), "the earlier good price, not 50");
+    age(&env, k);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "good price aged past the key");
+
+    // A stored price dated after now at read time (clock stepped back) is Unavailable.
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    mark(&env, &marks, "ABC", "99");
+    assert!(day(&p).await.is_ok());
+    age(&env, -10);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "clock stepped back");
 }
 
 /// AC-28: a bad tick is never recorded; the last good mark serves until it ages past the key.
