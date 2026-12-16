@@ -199,8 +199,7 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
         }
         for body in literals(code) {
             sites += 1;
-            if !body.contains("instrument_basis") || body.contains("..") || body.contains("efault")
-            {
+            if bad_instrument_literal(body) {
                 hits.push(format!("{name}: EvidenceInputs {{{body}}}"));
             }
         }
@@ -252,12 +251,27 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
 /// code, whatever the spacing or path prefix.
 fn hardcodes_asof(code: &str) -> bool {
     let flat: String = code.split_whitespace().collect();
+    // Names the variant can be written under: the path, a glob or brace import (bare `AsOf`),
+    // and any `InstrumentBasis as <alias>` rename (`<alias>::AsOf`).
+    let mut names = vec!["InstrumentBasis::AsOf".to_owned()];
+    if flat.contains("InstrumentBasis::*") || flat.contains("InstrumentBasis::{") {
+        names.push("AsOf".to_owned());
+    }
+    for (at, m) in flat.match_indices("InstrumentBasisas") {
+        let alias: String = flat[at + m.len()..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !alias.is_empty() {
+            names.push(format!("{alias}::AsOf"));
+        }
+    }
     flat.match_indices("instrument_basis").any(|(at, m)| {
         let rest = &flat[at + m.len()..];
         let assigned = (rest.starts_with(':') && !rest.starts_with("::"))
             || (rest.starts_with('=') && !rest.starts_with("=="));
         let value = rest.split([',', ';', '}']).next().unwrap_or("");
-        assigned && value.contains("InstrumentBasis::AsOf")
+        assigned && names.iter().any(|n| value.contains(n.as_str()))
     })
 }
 
@@ -287,6 +301,20 @@ fn the_instrument_basis_scan_catches_each_way_to_default_it() {
     ] {
         assert!(hardcodes_asof(code), "{code}");
     }
+    // After a variant import or an alias, the bare or aliased name is flagged too.
+    for code in [
+        "use bazaar_risk::rules::inputs::InstrumentBasis::*;\nx { instrument_basis: Tri::Known(AsOf), }",
+        "use bazaar_risk::rules::inputs::InstrumentBasis::{AsOf, Approximate};\ne.instrument_basis = Tri::Known(AsOf);",
+        "use bazaar_risk::rules::inputs::InstrumentBasis as IB;\nx { instrument_basis: Tri::Known(IB::AsOf), }",
+        "use rules::inputs::InstrumentBasis  as  Basis;\ne.instrument_basis = Tri::Known(Basis::AsOf);",
+    ] {
+        assert!(hardcodes_asof(code), "{code}");
+    }
+    // A bare `AsOf` with no import of the variant is some other type's name: not flagged.
+    assert!(!hardcodes_asof("x { instrument_basis: Tri::Known(AsOf), }"));
+    assert!(!hardcodes_asof(
+        "use r::InstrumentBasis as IB;\nx { instrument_basis: Tri::Known(IB::Approximate), }"
+    ));
     // Not hardcoded: from a source, Unknown, a comparison, or the other variant.
     for code in [
         "instrument_basis: data.evidence.instrument_basis,",
