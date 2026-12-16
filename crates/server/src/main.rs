@@ -245,7 +245,8 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
             state.alarms.clone(),
             state.clock.clone(),
         )
-        .with_anchor(rt.store.clone()),
+        .with_anchor(rt.store.clone())
+        .with_marks(rt.marks.clone()),
     );
     let mut driver_task = tokio::spawn(driver.clone().run(DRIVER_EVERY, cancel.clone()));
     let serve = axum::serve(listener, app::build(state))

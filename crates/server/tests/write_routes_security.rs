@@ -30,7 +30,7 @@ use bazaar_execution::{
 };
 use bazaar_risk::types::Side;
 use bazaar_server::{
-    runtime::{NoBaseline, ProdBase, SessionPnl, StorePending, UnavailableQuotes},
+    runtime::{LedgerPnl, MarkSource, NoBaseline, ProdBase, StorePending, UnavailableQuotes},
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
 use chrono::TimeZone;
@@ -119,7 +119,12 @@ async fn rig() -> Rig {
     );
     let ports = Ports {
         executor: rec.clone(),
-        pnl: SessionPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        pnl: LedgerPnl::new(
+            store.clone(),
+            Arc::new(MarkSource::new(clock.clone(), 5)),
+            clock.clone(),
+            Decimal::from(250_000),
+        ),
         quotes: UnavailableQuotes,
         base: ProdBase,
         clock: clock.clone(),

@@ -32,13 +32,14 @@ use bazaar_execution::{
 use bazaar_server::{
     dto::ReleaseRequestDto,
     error::ApiError,
-    runtime::{NoBaseline, ProdBase, SessionPnl, UnavailableQuotes},
+    runtime::{LedgerPnl, MarkSource, NoBaseline, ProdBase, UnavailableQuotes},
     security::SESSION_ACTOR,
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
 use bazaar_store::SqliteStore;
 use chrono::TimeZone;
 use common::{HOST, ORIGIN, TestApp, body_json};
+use rust_decimal::Decimal;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
@@ -98,7 +99,12 @@ async fn boot(dir: Arc<tempfile::TempDir>) -> Rig {
     let store = open_store(&db).await.unwrap();
     let ports = Ports {
         executor: RecordingExecutor::default(),
-        pnl: SessionPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        pnl: LedgerPnl::new(
+            store.clone(),
+            Arc::new(MarkSource::new(clock.clone(), 5)),
+            clock.clone(),
+            Decimal::from(250_000),
+        ),
         quotes: UnavailableQuotes,
         base: ProdBase,
         clock: clock.clone(),

@@ -12,7 +12,7 @@ mod quotes;
 
 pub use driver::{
     ALARM_RESTORED_WITHOUT_SPEC, ALARM_SESSION_NEARLY_FULL, ALARM_SESSION_READ_BOUND,
-    ALARM_SQUARE_OFF, Driver, STOP_WAIT, SessionPnl, serve_while_driven, shutdown,
+    ALARM_SQUARE_OFF, Driver, STOP_WAIT, serve_while_driven, shutdown,
 };
 pub use ledger_pnl::{LedgerPnl, MarkSource};
 pub use quotes::GuardedQuotes;
@@ -228,7 +228,7 @@ impl Executor for SharedPaper {
 }
 
 /// The pipeline the runtime builds.
-pub type Built<Q, B> = BuiltPipeline<SharedPaper, SessionPnl, GuardedQuotes<Q>, B>;
+pub type Built<Q, B> = BuiltPipeline<SharedPaper, LedgerPnl, GuardedQuotes<Q>, B>;
 
 /// Why startup stopped; any of these means the server must not bind.
 #[derive(Debug, Error)]
@@ -254,6 +254,8 @@ pub struct Runtime {
     pub report: ReloadReport,
     pub kill_switch: Arc<dyn KillSwitchRead>,
     pub paper: Arc<Paper>,
+    /// Last good price per symbol for the breaker's P&L; the driver records each tick here.
+    pub marks: Arc<MarkSource>,
     pub store: SqliteStore,
     /// Orders awaiting a decision (read only).
     pub pending: Arc<dyn PendingRead>,
@@ -419,7 +421,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         store: store.clone(),
         retention_secs: risk.hard_limits.max_approval_ttl_secs,
     };
-    let (mut pipe, paper) = build(
+    let (mut pipe, paper, marks) = build(
         &store,
         risk_toml,
         config_dir,
@@ -443,6 +445,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         handle,
         report,
         paper,
+        marks,
         store,
         pending,
         replay_retention_secs: replays.retention_secs,
@@ -499,7 +502,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     calendar: MarketCalendar,
     quotes: Q,
     base: B,
-) -> Result<(Built<Q, B>, Arc<Paper>), StartError> {
+) -> Result<(Built<Q, B>, Arc<Paper>, Arc<MarkSource>), StartError> {
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
@@ -581,15 +584,14 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
             "restored paper positions without an instrument spec are kept"
         );
     }
+    let marks = Arc::new(MarkSource::new(clock.clone(), risk.data.max_quote_age_secs));
     let ports = Ports {
         executor: SharedPaper(paper.clone()),
-        pnl: SessionPnl::new(
+        pnl: LedgerPnl::new(
             store.clone(),
-            {
-                let p = paper.clone();
-                Arc::new(move || p.has_open_positions())
-            },
+            marks.clone(),
             clock.clone(),
+            ex.paper_starting_cash_inr,
         ),
         quotes: GuardedQuotes::new(
             quotes,
@@ -603,7 +605,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         baseline: Arc::new(NoBaseline),
         cost,
     };
-    Ok((build_pipeline(store, risk_toml, ports).await?, paper))
+    Ok((build_pipeline(store, risk_toml, ports).await?, paper, marks))
 }
 
 #[cfg(test)]
@@ -803,6 +805,7 @@ mod tests {
     fn main_wires_the_anchor_and_routes_shutdown_through_the_tested_fn() {
         let src = include_str!("main.rs");
         assert!(src.contains(".with_anchor(rt.store.clone())"));
+        assert!(src.contains(".with_marks(rt.marks.clone())"));
         let serve = src.find("serve_while_driven(").unwrap();
         let shut = src.find("runtime::shutdown(").unwrap();
         let flush = src.find("rt.store.anchor_flush()").unwrap();
