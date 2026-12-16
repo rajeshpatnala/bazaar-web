@@ -80,7 +80,11 @@ fn unreadable_trip_row_latches_until_next_trading_day() {
             (date(11, 29), Some(date(11, 30))),
             (date(11, 30), None),
         ] {
-            assert_eq!(restore_latch(&fri, &cal(), today).until, until, "{payload:?}");
+            assert_eq!(
+                restore_latch(&fri, &cal(), today).until,
+                until,
+                "{payload:?}"
+            );
         }
     }
 }
@@ -97,12 +101,26 @@ fn raw_row(ts: &str) -> AuditRow {
 fn unreadable_trip_row_time_and_future_time_count_as_now() {
     for ts in ["garbage", "", "2026-12-01", "2026-13-45T10:00:00+05:30"] {
         let rows = [raw_row(ts)];
-        assert_eq!(restore_latch(&rows, &cal(), date(12, 1)).until, Some(date(12, 2)), "{ts:?}");
-        assert_eq!(restore_latch(&rows, &cal(), date(12, 2)).until, Some(date(12, 3)), "{ts:?}");
+        assert_eq!(
+            restore_latch(&rows, &cal(), date(12, 1)).until,
+            Some(date(12, 2)),
+            "{ts:?}"
+        );
+        assert_eq!(
+            restore_latch(&rows, &cal(), date(12, 2)).until,
+            Some(date(12, 3)),
+            "{ts:?}"
+        );
     }
     let future = [raw_row(&at(12, 4, 10).to_rfc3339())];
-    assert_eq!(restore_latch(&future, &cal(), date(12, 1)).until, Some(date(12, 2)));
-    assert_eq!(restore_latch(&future, &cal(), date(12, 2)).until, Some(date(12, 3)));
+    assert_eq!(
+        restore_latch(&future, &cal(), date(12, 1)).until,
+        Some(date(12, 2))
+    );
+    assert_eq!(
+        restore_latch(&future, &cal(), date(12, 2)).until,
+        Some(date(12, 3))
+    );
 }
 
 /// Every row counts, and an old unreadable row does not latch a later day.
@@ -110,21 +128,37 @@ fn unreadable_trip_row_time_and_future_time_count_as_now() {
 fn unreadable_trip_row_latch_is_per_row_and_not_forever() {
     let rows = [
         row(1, at(11, 30, 10), "breaker_tripped", "{not json"),
-        row(2, at(12, 1, 10), "breaker_tripped", r#"{"until":"2026-12-04"}"#),
+        row(
+            2,
+            at(12, 1, 10),
+            "breaker_tripped",
+            r#"{"until":"2026-12-04"}"#,
+        ),
         row(3, at(12, 1, 11), "other_kind", "{not json"),
     ];
     // Wednesday: the Monday unreadable row is spent, the readable Friday-bound row holds, and a
     // row of another kind never latches.
-    assert_eq!(restore_latch(&rows, &cal(), date(12, 2)).until, Some(date(12, 4)));
+    assert_eq!(
+        restore_latch(&rows, &cal(), date(12, 2)).until,
+        Some(date(12, 4))
+    );
     assert_eq!(restore_latch(&rows, &cal(), date(12, 4)).until, None);
     let only_other = [row(1, at(12, 1, 10), "other_kind", "{not json")];
     assert_eq!(restore_latch(&only_other, &cal(), date(12, 1)).until, None);
     // Tuesday: an unreadable row of today beats a readable older one (the later date wins).
     let mixed = [
-        row(1, at(11, 30, 10), "breaker_tripped", r#"{"until":"2026-12-01"}"#),
+        row(
+            1,
+            at(11, 30, 10),
+            "breaker_tripped",
+            r#"{"until":"2026-12-01"}"#,
+        ),
         row(2, at(12, 1, 10), "breaker_tripped", "{not json"),
     ];
-    assert_eq!(restore_latch(&mixed, &cal(), date(12, 1)).until, Some(date(12, 2)));
+    assert_eq!(
+        restore_latch(&mixed, &cal(), date(12, 1)).until,
+        Some(date(12, 2))
+    );
 }
 
 #[derive(Default)]
@@ -161,7 +195,10 @@ impl PnlSource for Down {
 #[tokio::test]
 async fn unreadable_trip_row_keeps_breaker_latched_the_same_day_only() {
     let repo = Arc::new(Mem::default());
-    repo.0.lock().unwrap().push(row(1, at(12, 1, 10), "breaker_tripped", "{not json"));
+    repo.0
+        .lock()
+        .unwrap()
+        .push(row(1, at(12, 1, 10), "breaker_tripped", "{not json"));
     let before = repo.read_all().await.unwrap();
     let new = |now| {
         DailyLossBreaker::new(
@@ -174,10 +211,22 @@ async fn unreadable_trip_row_keeps_breaker_latched_the_same_day_only() {
         )
     };
     let same_day = new(at(12, 1, 14)).await.unwrap();
-    assert_eq!(same_day.tripped(at(12, 1, 14)).await, Some(false), "latched, not re-tripped");
-    assert_eq!(repo.read_all().await.unwrap(), before, "row kept, nothing written");
+    assert_eq!(
+        same_day.tripped(at(12, 1, 14)).await,
+        Some(false),
+        "latched, not re-tripped"
+    );
+    assert_eq!(
+        repo.read_all().await.unwrap(),
+        before,
+        "row kept, nothing written"
+    );
     let next = new(at(12, 2, 10)).await.unwrap();
-    assert_eq!(next.tripped(at(12, 2, 10)).await, Some(true), "no longer latched: evaluated");
+    assert_eq!(
+        next.tripped(at(12, 2, 10)).await,
+        Some(true),
+        "no longer latched: evaluated"
+    );
 }
 
 #[derive(Clone, Default)]
@@ -214,21 +263,34 @@ async fn unreadable_trip_row_no_leak() {
     let rows = [row(1, at(12, 1, 10), "breaker_tripped", &payload)];
     let latch = restore_latch(&rows, &cal(), date(12, 1));
     assert_eq!(latch.until, Some(date(12, 2)));
-    assert!(!format!("{latch:?}").contains(MARK), "restored latch output");
+    assert!(
+        !format!("{latch:?}").contains(MARK),
+        "restored latch output"
+    );
 
     let repo = Arc::new(Mem::default());
     repo.0.lock().unwrap().extend(rows);
     let now = at(12, 1, 14);
-    let b = DailyLossBreaker::new(Down, repo.clone(), cal(), Decimal::from(2), Decimal::from(3), now)
-        .await
-        .unwrap();
+    let b = DailyLossBreaker::new(
+        Down,
+        repo.clone(),
+        cal(),
+        Decimal::from(2),
+        Decimal::from(3),
+        now,
+    )
+    .await
+    .unwrap();
     assert_eq!(b.tripped(now).await, Some(false));
     assert!(!format!("{b:?}").contains(MARK), "breaker debug");
     let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
     assert!(!log.contains(MARK), "startup log: {log}");
     let written = repo.read_all().await.unwrap();
     assert!(
-        written.iter().skip(1).all(|r| !r.draft.payload.contains(MARK)),
+        written
+            .iter()
+            .skip(1)
+            .all(|r| !r.draft.payload.contains(MARK)),
         "rows the breaker wrote"
     );
 }
