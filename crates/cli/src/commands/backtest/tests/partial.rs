@@ -873,8 +873,13 @@ async fn regimes_never_read_stored_bars_after_to_or_beyond_the_lookback() {
         "a bar after --to was read"
     );
     // control: the same crash inside the range moves the output
-    let control = run(crash, 130, day(&plain, 129)).await;
-    assert_ne!(control.0, base.0, "the crash must show when it is in range");
+    let long = day(&plain, 129);
+    let uncrashed = run(rows.clone(), 130, long).await;
+    let control = run(crash, 130, long).await;
+    assert_ne!(
+        control, uncrashed,
+        "the crash must show when it is in range"
+    );
 
     // the lookback is the 40 bars before --from (idx 20..59); idx 0..19 are older
     let mut old = rows.clone();
