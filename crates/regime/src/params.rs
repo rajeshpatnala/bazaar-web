@@ -221,11 +221,10 @@ mod tests {
             RegimeParams::from_config(&cfg(&extra)),
             Err(ParamsError::Parse(_))
         ));
-        assert!(matches!(
-            // history_bars: required at config load since AC-112
-            RegimeParams::from_config(&cfg("[regime]\nema_mid = 50\nhistory_bars = 1\n")),
-            Err(ParamsError::Parse(_))
-        ));
+        // missing periods: refused at config load since CR-379-2, naming the first missing one
+        let t = "schema_version = 1\nsource = \"x\"\nverified_on = \"2026-11-20\"\n[regime]\nema_mid = 50\nhistory_bars = 1\n";
+        let e = parse_str::<StrategiesConfig>(t).unwrap_err().to_string();
+        assert!(e.contains("regime.ema_slow"), "{e}");
     }
 
     #[test]

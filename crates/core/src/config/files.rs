@@ -129,11 +129,16 @@ impl RegimeWarmUp {
         warm.saturating_add(self.confirm_bars.saturating_sub(1))
     }
 
-    /// From a raw `[regime]` table; `None` when a period is missing or not a whole number
-    /// (`bazaar-regime` refuses that table when it parses it).
-    fn from_table(t: &toml::Table) -> Option<Self> {
-        let get = |k: &str| usize::try_from(t.get(k)?.as_integer()?).ok();
-        Some(Self {
+    /// From a raw `[regime]` table; a missing or not whole period is refused naming it (CR-379-2).
+    fn from_table(t: &toml::Table) -> Result<Self, ConfigError> {
+        let get = |k: &str| {
+            let v = t.get(k).and_then(toml::Value::as_integer);
+            v.and_then(|v| usize::try_from(v).ok()).ok_or_else(|| {
+                let key = format!("regime.{k}");
+                ConfigError::invalid(StrategiesConfig::FILE, key, "required, a whole number")
+            })
+        };
+        Ok(Self {
             ema_mid: get("ema_mid")?,
             ema_slow: get("ema_slow")?,
             adx_period: get("adx_period")?,
@@ -144,6 +149,10 @@ impl RegimeWarmUp {
         })
     }
 }
+
+/// Upper bound of `[regime] history_bars` (about 8 years of trading days), so a typo never reads
+/// years of candles per symbol. source: review CR-379-1 (its example value), verified_on 2026-12-17.
+pub const MAX_HISTORY_BARS: usize = 2000;
 
 /// `[regime] history_bars`: present, a whole number above 0, and at least the warm-up of the
 /// same table (AC-112). Its `source` and `verified_on` sit in the comment above the key.
@@ -158,12 +167,16 @@ fn check_history_bars(t: &toml::Table) -> Result<(), ConfigError> {
         .and_then(|h| usize::try_from(h).ok())
         .filter(|h| *h > 0)
         .ok_or_else(|| bad("must be a whole number above 0".into()))?;
-    match RegimeWarmUp::from_table(t).map(|w| w.bars()) {
-        Some(need) if hb < need => Err(bad(format!(
+    let need = RegimeWarmUp::from_table(t)?.bars();
+    if hb < need {
+        return Err(bad(format!(
             "must be at least {need}, the regime warm-up (min_history_bars)"
-        ))),
-        _ => Ok(()),
+        )));
     }
+    if hb > MAX_HISTORY_BARS {
+        return Err(bad(format!("must be at most {MAX_HISTORY_BARS}")));
+    }
+    Ok(())
 }
 
 /// Score weights of the four additive components. Each is in 0..=1 and they sum to 1.
@@ -438,8 +451,7 @@ mod tests {
 
     #[test]
     fn strategies_keeps_raw_tables_and_rejects_others() {
-        let ok =
-            format!("{HEAD}[regime]\nconfirm_bars = 3\nhistory_bars = 1\n[strategy.a]\nx = 1\n");
+        let ok = format!("{HEAD}[regime]\n{PERIODS}history_bars = 300\n[strategy.a]\nx = 1\n");
         let c = parse_str::<StrategiesConfig>(&ok).unwrap();
         assert!(c.regime.unwrap().contains_key("confirm_bars"));
         assert!(c.strategy.contains_key("a"));
@@ -458,6 +470,46 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(e.contains("history_bars"), "{v}: {e}");
+        }
+    }
+
+    const PERIODS: &str = "ema_mid = 50\nema_slow = 200\nadx_period = 14\natr_period = 14\nslope_bars = 10\nconfirm_bars = 3\nvol_lookback_bars = 250\n";
+
+    #[test]
+    fn regime_history_bars_above_cap_is_refused() {
+        // CR-379-1: a typo far past the cap is refused naming the key and the cap
+        let at = |v: usize| format!("{HEAD}[regime]\n{PERIODS}history_bars = {v}\n");
+        assert!(parse_str::<StrategiesConfig>(&at(MAX_HISTORY_BARS)).is_ok());
+        let e = parse_str::<StrategiesConfig>(&at(MAX_HISTORY_BARS + 1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("history_bars") && e.contains(&format!("at most {MAX_HISTORY_BARS}")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn regime_history_bars_with_missing_period_is_refused_at_load() {
+        // CR-379-2: a missing or non-whole period is refused naming it, never a skipped minimum
+        for key in ["ema_slow", "atr_period"] {
+            for with in [String::new(), format!("{key} = 1.5\n")] {
+                let periods: String = PERIODS
+                    .lines()
+                    .map(|l| {
+                        if l.starts_with(key) {
+                            with.clone()
+                        } else {
+                            format!("{l}\n")
+                        }
+                    })
+                    .collect();
+                let text = format!("{HEAD}[regime]\n{periods}history_bars = 1\n");
+                let e = parse_str::<StrategiesConfig>(&text)
+                    .unwrap_err()
+                    .to_string();
+                assert!(e.contains(&format!("regime.{key}")), "{key}/{with:?}: {e}");
+            }
         }
     }
 
