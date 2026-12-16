@@ -242,6 +242,11 @@ pub fn g01(
 /// refusal (observed, reasons). An unknown cost basis refuses even in paper; an approximate cost
 /// basis and an approximate or unknown lot and tick refuse unless `paper`. Both refusing: the
 /// cost reason first, then the instrument reason, joined by "; " (AC-83).
+///
+/// The asymmetry is deliberate (CR-380-1, SEC-380-1): an unknown lot and tick basis passes in
+/// paper (no money moves) and is refused everywhere else, so production, which sets `Unknown`,
+/// fails closed for live. Its paper note is ", approximate lot and tick", which also covers
+/// unknown (RISK-380-2; the agreed AC-83 tests pin this wording).
 fn basis_note(ev: &EvidenceInputs, paper: bool) -> Result<String, (&'static str, String)> {
     // (observed, refusal reason, paper note)
     let cost = match ev.cost_basis {
