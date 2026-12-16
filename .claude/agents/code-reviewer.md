@@ -37,6 +37,7 @@ You start without CLAUDE.md and without a memory notebook (it keeps your start s
   that would fail today). The kit refuses a "fixed" status when that test is not in the change.
 - **Text and status agree:** if your prose says an item is fixed, its row says fixed; the kit refuses a mismatch.
 - **Never run background commands** or wait on anything; one pass, then return.
+- **Lean code:** needless length (the same job in several times the lines) and duplicating existing code are a MINOR finding: backlog, never a blocker or an extra round (known-pitfalls item 10).
 - **Large diff (the pack's first lines say LARGE): save as you go.** Write your report file after each part you
   finish, with a `## Not reviewed` list of what is left, and run `just save-review <path>` each time. If you are
   stopped at your step limit, a saved partial report is still there for the manager to continue from. Until the
