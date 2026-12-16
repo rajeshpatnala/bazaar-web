@@ -385,6 +385,22 @@ async fn restored_without_spec_alarm_code_text_and_count() {
     assert!(find(&alarms).is_none(), "{:?}", alarms.snapshot());
 }
 
+/// CR-373-2: the spec lookup runs on the timer pass only; a tick neither raises nor clears it.
+#[tokio::test]
+async fn no_spec_alarm_is_checked_on_the_timer_not_the_tick() {
+    let env = Env::new().await;
+    env.fill(1, MON, true, "GONE", "cnc", 5, "100", "1").await;
+    let rt = env.start_ok("one held without a spec").await;
+    let (driver, alarms) = env.driver(&rt);
+    let up = |a: &bazaar_server::state::AlarmBoard| {
+        codes(a).iter().any(|c| c == ALARM_RESTORED_WITHOUT_SPEC)
+    };
+    driver.on_tick(&env.next_tick("ABC", "100", 1000)).await;
+    assert!(!up(&alarms), "{:?}", alarms.snapshot());
+    driver.on_timer().await;
+    assert!(up(&alarms));
+}
+
 /// AC-61 helper: the held `symbol` (100 cnc) restarts, an entry is refused as exit-only, and the
 /// approved full exit fills with every figure moving.
 async fn exit_only_exit_fills(env: &Env, symbol: &str) {

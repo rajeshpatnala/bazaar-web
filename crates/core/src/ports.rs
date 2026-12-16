@@ -397,6 +397,7 @@ pub trait PaperLedgerRepo: Send + Sync {
     fn current_epoch(&self) -> impl Future<Output = Result<Vec<LedgerEntry>, RepoError>> + Send;
     /// Lines of the active session, chosen as in [`Self::current_epoch`] (never `MAX(epoch)`):
     /// the P17 line caps read this and nothing else. A read failure is an error, never 0.
+    /// The default loads the rows; a store overrides it with a count (the SQLite store does).
     fn active_session_line_count(&self) -> impl Future<Output = Result<u64, RepoError>> + Send {
         async {
             let n = self.current_epoch().await?.len();

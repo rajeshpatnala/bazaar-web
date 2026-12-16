@@ -103,6 +103,7 @@ async fn cap_refuses_buy_allows_exit() {
     // Below the exit cap a partial exit is allowed, and so is a full one.
     r.ex.accept(&exit(3, 5, Product::Cnc)).await.unwrap();
     r.ex.accept(&exit(4, 10, Product::Mis)).await.unwrap();
+    let before = money(&r).await;
     let out = tick_at(&r, "100", 100_000, 1).await;
     assert_eq!(
         out.fills.len(),
@@ -113,6 +114,20 @@ async fn cap_refuses_buy_allows_exit() {
     assert!(filled.contains(&5) && filled.contains(&10), "{filled:?}");
     assert_eq!(r.ex.position("ABC", Product::Mis), 0);
     assert_eq!(r.ex.position("ABC", Product::Cnc), 10 + 5 - 5);
+    // TS-373-1: every figure moves by exactly these three fills (known-pitfalls 5).
+    let after = money(&r).await;
+    let tail: Vec<LedgerEntry> = lock(&r.ledger.epochs).last().unwrap()[before.2..].to_vec();
+    assert_eq!(after.2 - before.2, 6, "a charge and a trade line per fill");
+    let (mut trades, mut charges) = (Decimal::ZERO, Decimal::ZERO);
+    for (pair, f) in tail.chunks(2).zip(&out.fills) {
+        let gross = Decimal::from(f.qty) * f.price;
+        let signed = if pair[1].kind == "buy" { -gross } else { gross };
+        assert_eq!((pair[0].kind.as_str(), pair[1].amount), ("charge", signed));
+        assert!(pair[0].amount < Decimal::ZERO, "charge debited: {pair:?}");
+        (trades, charges) = (trades + signed, charges - pair[0].amount);
+    }
+    assert_eq!(after.0 - before.0, trades - charges, "cash");
+    assert_eq!(after.1 - before.1, charges, "charges_paid");
 }
 
 #[tokio::test]
@@ -901,4 +916,40 @@ async fn refused_buy_writes_no_audit_row_and_moves_no_money() {
     assert_eq!(r.ex.accept(&buy(1)).await, Err(ExecError::SessionLineCap));
     assert_eq!(lock(&r.audit.rows).len(), audits);
     assert_eq!(money(&r).await, before);
+}
+
+/// RISK-373-1: past the exit cap a pool above the freeze quantity (100 here) closes in
+/// freeze-sized slices, each filled whole; a smaller first slice is still refused.
+#[tokio::test]
+async fn past_exit_cap_pool_above_freeze_qty_exits_in_freeze_slices() {
+    let r = restored_rig(&[("ABC", Product::Cnc, 150, 1)]).await;
+    tick_at(&r, "100", 1000, 0).await;
+    pad_to(&r, SESSION_EXIT_CAP + 1);
+    assert_eq!(r.ex.accept(&exit(1, 50, Product::Cnc)).await, Err(PARTIAL));
+    assert_untouched(&r, SESSION_EXIT_CAP + 1, 0);
+    let whole = r.ex.accept(&exit(2, 150, Product::Cnc)).await;
+    assert_eq!(whole, Err(ExecError::InvalidInput("freeze quantity")));
+    r.ex.accept(&exit(3, 100, Product::Cnc)).await.unwrap();
+    r.ex.accept(&exit(4, 50, Product::Cnc)).await.unwrap();
+    let before = money(&r).await;
+    let out = tick_at(&r, "100", 10, 1).await; // participation cap of one share
+    let filled: Vec<u32> = out.fills.iter().map(|f| f.qty).collect();
+    assert_eq!(filled, [100, 50], "each slice fills whole: {out:?}");
+    assert_eq!(r.ex.position("ABC", Product::Cnc), 0);
+    assert_eq!(r.ex.working_count(), 0);
+    let after = money(&r).await;
+    let tail: Vec<(String, Decimal)> = lock(&r.ledger.epochs).last().unwrap()[before.2..]
+        .iter()
+        .map(|e| (e.kind.clone(), e.amount))
+        .collect();
+    let kinds: Vec<&str> = tail.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(kinds, ["charge", "sell", "charge", "sell"]);
+    let proceeds = |k: usize| Decimal::from(out.fills[k].qty) * out.fills[k].price;
+    assert_eq!((tail[1].1, tail[3].1), (proceeds(0), proceeds(1)));
+    let charges = -(tail[0].1 + tail[2].1);
+    assert!(charges > Decimal::ZERO, "charges debited: {charges}");
+    let cash = proceeds(0) + proceeds(1) - charges;
+    assert_eq!(after.0 - before.0, cash, "cash");
+    assert_eq!(after.1 - before.1, charges, "charges_paid");
+    assert_eq!(after.2 - before.2, 4, "two charge and two sell lines");
 }

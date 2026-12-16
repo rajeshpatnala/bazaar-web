@@ -229,13 +229,22 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         let reference = self.validate(i, &spec)?;
         // AC-51 (P17): an unreadable count refuses a buy, never a sell; past the exit cap a sell
         // must close its whole (symbol, product) pool, alone or with that pool's working sells.
+        // The driver lock held here serialises accepts, and lines are written only by fills
+        // under the same lock, so the count cannot move before the push below (CR-373-3,
+        // SEC-373-1). Only fills of orders already working pass a cap (`line_cap` bounds them).
         match (i.side, self.account.session_lines().await) {
             (Side::Buy, None) => return Err(ExecError::SessionLineCountUnavailable),
             (Side::Buy, Some(n)) if n >= SESSION_BUY_CAP => return Err(ExecError::SessionLineCap),
             (Side::Sell, Some(n)) if n > SESSION_EXIT_CAP => {
                 let book = lock(&self.book);
                 let held = book.position(&i.symbol, i.product).max(0).unsigned_abs();
-                if u64::from(i.qty) + book.working_sell_qty(&i.symbol, i.product) != held {
+                let free = held.saturating_sub(book.working_sell_qty(&i.symbol, i.product));
+                // RISK-373-1: a pool above the freeze quantity closes in freeze-sized slices
+                // (rounded down to a lot), each filled whole: at most held / freeze sells.
+                let step = spec.freeze_qty.map_or(free, |f| {
+                    free.min(u64::from(f - f % spec.lot_size.max(1)))
+                });
+                if u64::from(i.qty) != step {
                     return Err(ExecError::SessionLineCapPartialExit);
                 }
             }

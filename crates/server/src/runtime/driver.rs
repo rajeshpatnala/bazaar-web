@@ -223,13 +223,19 @@ impl Driver {
         }
     }
 
-    /// AC-51, AC-55: the session-size and the no-spec alarms, refreshed on every check.
+    /// AC-51: the session-size alarm, refreshed on every tick and timer pass (a `COUNT(*)`).
     async fn check_session(&self) {
         let now = self.clock.now_ist().to_rfc3339();
         match session_alarm(self.paper.session_lines().await) {
             Some(text) => self.alarms.set(ALARM_SESSION_NEARLY_FULL, text, &now),
             None => _ = self.alarms.clear(ALARM_SESSION_NEARLY_FULL),
         }
+    }
+
+    /// AC-55: the no-spec alarm, on the timer pass only (CR-373-2: a spec lookup per held
+    /// symbol stays off the tick path; a tick never clears or raises it).
+    fn check_specs(&self) {
+        let now = self.clock.now_ist().to_rfc3339();
         match self.paper.held_without_spec() {
             0 => _ = self.alarms.clear(ALARM_RESTORED_WITHOUT_SPEC),
             n => self
@@ -262,6 +268,7 @@ impl Driver {
         }
         self.check_anchor().await;
         self.check_session().await;
+        self.check_specs();
     }
 
     fn apply_clock(&self, out: &ClockOutcome) {
