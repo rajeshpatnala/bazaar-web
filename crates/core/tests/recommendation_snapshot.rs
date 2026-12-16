@@ -1,7 +1,10 @@
-//! LIVE slice 0b, AC-03..AC-05: `RecommendationSnapshot` and the idea id. Written before the
-//! code: every name below is assumed (see the shared test list); adjust `base()` / `evidence()`
-//! in ONE place if a name moves. Ids come only from `new`: parsing an id from text (AC-08), the
-//! proposal contract and the repo port are slice 0.
+//! LIVE slices 0b and 0, AC-03..AC-07: `RecommendationSnapshot`, the idea id, the proposal
+//! contract and the repo port. Written before the code: every name below is assumed (see the
+//! shared test list); adjust `base()` / `evidence()` in ONE place if a name moves.
+//!
+//! Which slice owns which test: AC-03, AC-04 and AC-05 (snapshot, evidence fields, idea id) are
+//! slice 0b's. Slice 0 is AC-06 (repo port), AC-07 (proposal contract, `check_key`) and AC-08
+//! (`idea_id_parse.rs`); its tests follow the 0b ones below.
 //!
 //! Idea id formula the vectors below pin (plan AC-05): lowercase hex SHA-256 of the raw tag
 //! `bazaar-idea-v1`, then strategy id, instrument token, symbol, side, entry, stop, target, qty,
@@ -12,14 +15,19 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::future::Future;
 use std::str::FromStr;
+use std::task::{Context, Poll, Waker};
 
 use bazaar_core::backtest_run::{CostBasis, RunId};
+use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN, PutOutcome, ReplayError, check_key};
 use bazaar_core::evidence::{RunEvidence, RunEvidenceInput, UniverseBasis};
+use bazaar_core::ports::RepoError;
 use bazaar_core::recommendation::{
-    Field, IdeaId, MAX_NAME_LEN, RecommendationSnapshot, Regime, Side, SnapshotError,
-    SnapshotInput, UnknownReason,
+    Field, IdeaId, IdempotencyKey, MAX_NAME_LEN, ProposalRequest, RecommendationSnapshot,
+    RecommendationSnapshotRepo, Regime, Side, SnapshotError, SnapshotInput, UnknownReason,
 };
+use bazaar_core::testutil::FakeRecommendationSnapshotRepo;
 use chrono::{DateTime, Duration, TimeZone};
 use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
@@ -108,6 +116,16 @@ fn with(change: impl FnOnce(&mut SnapshotInput)) -> SnapshotInput {
     let mut i = base();
     change(&mut i);
     i
+}
+
+fn run<F: Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
 }
 
 // ---- AC-03 ------------------------------------------------------------------------------
@@ -801,5 +819,281 @@ fn snapshot_and_proposal_cannot_be_built_around_their_checks_ac5() {
             !body.contains("pub ") && !body.contains("pub("),
             "{name} has a pub field: {body}"
         );
+    }
+}
+
+// ---- slice 0: AC-07 proposal contract, AC-06 repo port -----------------------------------
+
+#[test]
+fn proposal_carries_no_client_price_or_qty_ac7() {
+    let p = ProposalRequest {
+        idea_id: IdeaId::parse(BASE_ID).unwrap(),
+        idempotency_key: IdempotencyKey::parse("key-0001").unwrap(),
+    };
+    // No `..`: adding a price, qty, stop or any other field stops this compiling.
+    let ProposalRequest {
+        idea_id,
+        idempotency_key,
+    } = p;
+    assert_eq!(idea_id.as_str(), BASE_ID);
+    assert_eq!(idempotency_key.as_str(), "key-0001");
+}
+
+fn body(idea_id: &str, key: &str) -> serde_json::Value {
+    serde_json::json!({ "idea_id": idea_id, "idempotency_key": key })
+}
+
+fn decode(v: serde_json::Value) -> Result<ProposalRequest, serde_json::Error> {
+    serde_json::from_value(v)
+}
+
+#[test]
+fn proposal_refuses_client_price_or_qty_ac7() {
+    let ok = decode(body(BASE_ID, "key-0001")).expect("the two fields alone are accepted");
+    assert_eq!(ok.idea_id.as_str(), BASE_ID);
+    assert_eq!(ok.idempotency_key.as_str(), "key-0001");
+
+    // One extra field at a time on an otherwise valid body.
+    for extra in [
+        "price", "entry", "qty", "quantity", "stop", "target", "side", "symbol",
+    ] {
+        let mut v = body(BASE_ID, "key-0001");
+        v[extra] = serde_json::json!("1");
+        let err = decode(v).expect_err(extra).to_string();
+        assert!(err.contains("unknown field"), "{extra}: {err}");
+        assert!(err.contains(extra), "{extra}: {err}");
+    }
+}
+
+/// Decoding goes through the same parsers: it is not a way around them.
+#[test]
+fn proposal_decoding_validates_the_id_and_key_ac7() {
+    let upper = BASE_ID.to_uppercase();
+    for bad in ["", &BASE_ID[..63], upper.as_str(), "../etc/passwd"] {
+        let want = IdeaId::parse(bad).unwrap_err().to_string();
+        let err = decode(body(bad, "key-0001")).expect_err(bad).to_string();
+        assert!(err.contains(&want), "idea_id {bad:?}: {err}");
+    }
+    let long = "k".repeat(KEY_MAX + 1);
+    for bad in ["", "short", "key 0001", "key-0001\n", long.as_str()] {
+        let want = ReplayError::InvalidKey.to_string();
+        let err = decode(body(BASE_ID, bad)).expect_err(bad).to_string();
+        assert!(err.contains(&want), "idempotency_key {bad:?}: {err}");
+    }
+    // Both fields are required.
+    for missing in ["idea_id", "idempotency_key"] {
+        let mut v = body(BASE_ID, "key-0001");
+        v.as_object_mut().unwrap().remove(missing);
+        let err = decode(v).expect_err(missing).to_string();
+        assert!(err.contains("missing field"), "{missing}: {err}");
+        assert!(err.contains(missing), "{missing}: {err}");
+    }
+}
+
+#[test]
+fn proposal_idempotency_key_is_bounded_ac7() {
+    assert!(IdempotencyKey::parse(&"k".repeat(KEY_MIN)).is_ok());
+    assert!(IdempotencyKey::parse(&"k".repeat(KEY_MAX)).is_ok());
+    let bad = [
+        String::new(),
+        "k".repeat(KEY_MIN - 1),
+        "k".repeat(KEY_MAX + 1),
+        "key 0001".to_owned(),
+        "key-0001\n".to_owned(),
+        "key-\u{0}001".to_owned(),
+        "key-\u{e9}001".to_owned(),
+    ];
+    for k in &bad {
+        assert_eq!(
+            IdempotencyKey::parse(k).unwrap_err(),
+            ReplayError::InvalidKey,
+            "{k:?}"
+        );
+    }
+}
+
+/// AC-07: one key rule. `decision_replay::check_key` is what the approvals route and
+/// `IdempotencyKey::parse` both call, so for every input they give the same answer.
+#[test]
+fn proposal_key_rule_is_one_shared_check_key_ac7() {
+    let long = "k".repeat(KEY_MAX + 1);
+    let short = "k".repeat(KEY_MIN - 1);
+    let edge_lo = "k".repeat(KEY_MIN);
+    let edge_hi = "k".repeat(KEY_MAX);
+    let good: [&str; 2] = [&edge_lo, &edge_hi];
+    let bad: [&str; 8] = [
+        "",
+        &short,
+        &long,
+        "key 0001",
+        "key-0001\n",
+        "key-\u{0}001",
+        "key-\u{e9}001",
+        "\u{1F600}\u{1F600}\u{1F600}",
+    ];
+    for k in good {
+        assert_eq!(check_key(k), Ok(()), "{k:?}");
+        assert!(IdempotencyKey::parse(k).is_ok(), "{k:?}");
+    }
+    for k in bad {
+        assert_eq!(check_key(k), Err(ReplayError::InvalidKey), "{k:?}");
+        assert_eq!(
+            IdempotencyKey::parse(k).unwrap_err(),
+            ReplayError::InvalidKey,
+            "{k:?}"
+        );
+    }
+}
+
+/// AC-07: the approvals route and `IdempotencyKey` call the shared rule and keep no copy of it.
+#[test]
+fn approvals_route_uses_the_shared_check_key_ac7() {
+    let split = |s: &'static str| s.split("#[cfg(test)]").next().unwrap();
+    let approvals = split(include_str!("../../server/src/routes/approvals.rs"));
+    let rec = split(include_str!("../src/recommendation.rs"));
+    for (name, src) in [("approvals", approvals), ("IdempotencyKey", rec)] {
+        assert!(src.contains("check_key"), "{name} does not call check_key");
+        assert!(!src.contains("is_ascii_graphic"), "{name} keeps its own key rule");
+        assert!(!src.contains("KEY_MIN"), "{name} keeps its own length bounds");
+    }
+}
+
+// ---- AC-06 ------------------------------------------------------------------------------
+
+/// O7: the exit levels are stop and target, and every exit needs approval, so there is no
+/// auto-exit field. No `..`: a new field stops this compiling and has to be reviewed.
+#[test]
+fn snapshot_exit_fields_are_stop_and_target_only_ac6() {
+    let SnapshotInput {
+        strategy_id: _,
+        instrument_token: _,
+        symbol: _,
+        side: _,
+        entry: _,
+        zone: _,
+        stop,
+        target,
+        qty: _,
+        charges: _,
+        risk_inr: _,
+        regime: _,
+        why: _,
+        as_of: _,
+        evidence: _,
+        min_trades_evidence: _,
+    } = base();
+    assert_eq!(stop, known("2450.00"));
+    assert_eq!(target, known("2600.00"));
+}
+
+#[test]
+fn snapshot_repo_fake_matches_port_doc_ac6() {
+    let repo = FakeRecommendationSnapshotRepo::default();
+    let first = snap(with(|i| {
+        i.charges = Field::Unknown(UnknownReason::ChargesUnavailable);
+        i.evidence = Field::Unknown(UnknownReason::NoEvidence);
+    }));
+    let id = first.idea_id().clone();
+
+    // Unknown id: Ok(None), which is neither Unavailable nor Corrupt.
+    assert_eq!(run(repo.get(&id)), Ok(None));
+
+    // Stored and read back whole, Unknown fields and reasons included.
+    assert_eq!(run(repo.put(&first)), Ok(PutOutcome::Stored));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
+
+    // The identical snapshot again: AlreadyStored, nothing changes.
+    assert_eq!(run(repo.put(&first)), Ok(PutOutcome::AlreadyStored));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
+
+    // Same id (why is not part of it), different content: Conflict, first row kept.
+    let other = snap(with(|i| {
+        i.charges = Field::Unknown(UnknownReason::ChargesUnavailable);
+        i.evidence = Field::Unknown(UnknownReason::NoEvidence);
+        i.why = vec!["A different story.".into()];
+    }));
+    assert_eq!(other.idea_id(), first.idea_id());
+    assert_eq!(run(repo.put(&other)), Err(RepoError::Conflict));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
+
+    // A second idea lives beside the first.
+    let second = snap(with(|i| i.symbol = "INFY".into()));
+    assert_eq!(run(repo.put(&second)), Ok(PutOutcome::Stored));
+    assert_eq!(run(repo.get(second.idea_id())), Ok(Some(second.clone())));
+    assert_eq!(run(repo.get(&id)), Ok(Some(first)));
+}
+
+/// SEC-0-4: any content that differs outside the id (zone, why, target-free fields) is a
+/// Conflict and the first row stays; the error text carries no snapshot content.
+#[test]
+fn snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6() {
+    let first = snap(base());
+    let id = first.idea_id().clone();
+    let variants = [
+        snap(with(|i| i.zone = Field::Unknown(UnknownReason::NoEntryZone))),
+        snap(with(|i| i.why = vec!["SENTINELWHY".into()])),
+        snap(with(|i| i.charges = Field::Unknown(UnknownReason::ChargesUnavailable))),
+        snap(with(|i| i.regime = Field::Unknown(UnknownReason::RegimeUnavailable))),
+    ];
+    for other in &variants {
+        let repo = FakeRecommendationSnapshotRepo::default();
+        assert_eq!(run(repo.put(&first)), Ok(PutOutcome::Stored));
+        assert_eq!(other.idea_id(), &id);
+        let err = run(repo.put(other)).unwrap_err();
+        assert_eq!(err, RepoError::Conflict);
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("SENTINELWHY") && !shown.contains("RELIANCE"), "{shown}");
+        assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
+        assert_eq!(run(repo.put(&first)), Ok(PutOutcome::AlreadyStored));
+    }
+}
+
+/// SEC-0-2: a refused proposal names the field that refused and never repeats the input.
+#[test]
+fn proposal_refusals_name_the_field_and_never_echo_input_ac7() {
+    let bad_id = decode(body("ZZSENTINEL-id", "key-0001")).unwrap_err().to_string();
+    assert!(!bad_id.contains("ZZSENTINEL"), "{bad_id}");
+    assert!(bad_id.contains("idea_id") || bad_id.contains(&IdeaId::parse("x").unwrap_err().to_string()), "{bad_id}");
+    let bad_key = decode(body(BASE_ID, "ZZSENTINEL key")).unwrap_err().to_string();
+    assert!(!bad_key.contains("ZZSENTINEL"), "{bad_key}");
+    assert!(bad_key.contains(&ReplayError::InvalidKey.to_string()), "{bad_key}");
+    let bad_key_dbg = format!("{:?}", IdempotencyKey::parse("ZZSENTINEL key").unwrap_err());
+    assert!(!bad_key_dbg.contains("ZZSENTINEL"));
+    // Valid bounds are accepted exactly through the decoder too.
+    for k in ["k".repeat(KEY_MIN), "k".repeat(KEY_MAX)] {
+        assert!(decode(body(BASE_ID, &k)).is_ok());
+    }
+    for k in ["k".repeat(KEY_MIN - 1), "k".repeat(KEY_MAX + 1)] {
+        assert!(decode(body(BASE_ID, &k)).is_err());
+    }
+}
+
+/// SEC-0-3 addition: a huge or non-ASCII body id gives parse's error through serde, no panic.
+#[test]
+fn proposal_id_decoding_matches_parse_for_huge_and_non_ascii_ac8() {
+    let huge = "a".repeat(100_000);
+    let accent = "\u{e9}".repeat(40);
+    for bad in [huge.as_str(), accent.as_str(), "abc ", "abc\n"] {
+        let want = IdeaId::parse(bad).unwrap_err();
+        assert_eq!(IdeaId::try_from(bad.to_owned()), Err(want));
+        let err = decode(body(bad, "key-0001")).unwrap_err().to_string();
+        assert!(err.contains(&want.to_string()), "{err}");
+        assert!(err.len() < 1000, "error echoes the input");
+    }
+}
+
+/// The port doc states the codes the fake is held to above.
+#[test]
+fn snapshot_repo_port_doc_names_its_codes_ac6() {
+    let src = include_str!("../src/recommendation.rs");
+    let at = src
+        .find("pub trait RecommendationSnapshotRepo")
+        .expect("port lives in recommendation.rs");
+    // The trait's own doc comment plus its body.
+    let doc_start = src[..at].rfind("\n\n").unwrap_or(0);
+    let end = at + src[at..].find("\n}").expect("trait body closes");
+    let port = &src[doc_start..end];
+    for word in ["Conflict", "None", "AlreadyStored"] {
+        assert!(port.contains(word), "port doc does not mention {word}");
     }
 }
