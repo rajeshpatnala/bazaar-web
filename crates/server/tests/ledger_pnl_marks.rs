@@ -116,6 +116,10 @@ fn ledger_pnl_reads_all_sessions_in_one_read_source_scan() {
     let code = src.split("#[cfg(test)]").next().unwrap();
     assert!(code.contains("ledger_all_sessions(RESTORE_READ_BOUND)"), "one bounded read");
     assert!(!code.contains("current_epoch("), "no per-session read kept");
+    // RG-Q1: the mark snapshot (`MarkSource::snapshot`, name assumed) is taken before the ledger.
+    let snap = code.find(".snapshot(").expect("a mark snapshot is taken");
+    let read = code.find("ledger_all_sessions(").unwrap();
+    assert!(snap < read, "prices are read before the ledger");
     assert!(!code.contains("30_000") && !code.contains("30000"), "no second bound literal");
 }
 
@@ -178,6 +182,75 @@ async fn stale_or_earlier_day_mark_is_unavailable() {
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "earlier day");
     mark_at(&marks, "ABC", "99", env.clock.now_ist());
     assert!(day(&p).await.is_ok(), "control: today's tick, same age class");
+}
+
+/// AC-27 (risk-guardian 1): a ledger the source cannot read, replay or decode is `Unavailable`,
+/// never a P&L of zero.
+#[tokio::test]
+async fn unreadable_ledger_is_unavailable_never_zero() {
+    let control = Env::new().await;
+    let (p, _m) = pnl_with(&control, "250000", max_age()).await;
+    assert_eq!(day(&p).await, figure("0", "250000"), "control: flat ledger");
+
+    // Replay error: a charge with no trade line.
+    let env = Env::new().await;
+    env.forge_line(1, "charge", "-1", TUE).await;
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "replay error");
+
+    // A row the store cannot decode.
+    let env = Env::new().await;
+    env.forge_unchecked(&format!(
+        "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) \
+         VALUES (1, 'charge', 'not-a-number', '900002', '{}')",
+        restore_common::stamp(TUE)
+    ))
+    .await;
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "corrupt row");
+
+    // A row in an old session too.
+    let env = Env::new().await;
+    second_session(&env, 2, "250000").await;
+    env.forge_line(1, "mystery", "-1", TUE).await;
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "bad row, old session");
+}
+
+/// AC-27: rows of three sessions interleaved by id are summed whole and in id order.
+#[tokio::test]
+async fn interleaved_session_lines_are_all_read() {
+    let env = Env::new().await;
+    raw_line(&env, 2, "opening", "250000", 800, None).await;
+    raw_line(&env, 1, "charge", "-1", 901, None).await;
+    raw_line(&env, 2, "charge", "-2", 902, None).await;
+    raw_line(&env, 1, "buy", "-500", 901, Some(("XYZ", 10))).await;
+    raw_line(&env, 2, "buy", "-1000", 902, Some(("ABC", 10))).await;
+    raw_line(&env, 1, "charge", "-1", 903, None).await;
+    raw_line(&env, 2, "charge", "-2", 904, None).await;
+    raw_line(&env, 1, "sell", "400", 903, Some(("XYZ", 10))).await;
+    raw_line(&env, 2, "sell", "900", 904, Some(("ABC", 10))).await;
+    env.open_session_event(2).await;
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    // Session 1: 400 - 1 - (500 + 1) = -102. Session 2: 900 - 2 - (1000 + 2) = -104.
+    let got = day(&p).await.unwrap();
+    assert_eq!(got.pnl, d("-206"));
+    let want = oracle(&env, "250000", |_| None).await.day;
+    assert_eq!((got.pnl, got.equity_base), (want.pnl, want.equity_base));
+}
+
+/// AC-28 (risk-guardian 3): a tick dated after now is not usable, so a tick an hour ahead cannot
+/// keep a frozen price. Needs the tech lead's ruling: AC-28 lists no future-dated case.
+#[tokio::test]
+async fn future_dated_tick_is_not_a_usable_mark() {
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    let ahead = env.clock.now_ist() + chrono::Duration::hours(1);
+    mark_at(&marks, "ABC", "99", ahead);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "an hour ahead");
+    age(&env, 3_600 + i64::from(max_age()) + 1);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "and once it is past");
 }
 
 /// AC-28: a bad tick is never recorded; the last good mark serves until it ages past the key.

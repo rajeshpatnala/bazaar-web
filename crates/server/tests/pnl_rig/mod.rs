@@ -144,6 +144,28 @@ pub async fn trip_rows(audit: &SqliteStore) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// One ledger row inserted at the end of the table (so rows of sessions interleave by id).
+/// `fill` is (symbol, qty) for a trade line.
+pub async fn raw_line(
+    env: &Env,
+    session: u32,
+    kind: &str,
+    amount: &str,
+    ref_id: u32,
+    fill: Option<(&str, u32)>,
+) {
+    let (sym, qty, prod) = fill.map_or(
+        ("NULL".to_owned(), "NULL".to_owned(), "NULL".to_owned()),
+        |(s, q)| (format!("'{s}'"), q.to_string(), "'cnc'".to_owned()),
+    );
+    env.forge_unchecked(&format!(
+        "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist, symbol, qty, product) \
+         VALUES ({session}, '{kind}', '{amount}', '{ref_id}', '{}', {sym}, {qty}, {prod})",
+        crate::restore_common::stamp(TUE)
+    ))
+    .await;
+}
+
 /// P#1 loses on Tuesday: buy 100 at 100, sell 100 at `sell` (charge 10 each way).
 pub async fn day_loss(env: &Env, sell: &str) {
     env.fill(1, TUE, true, "ABC", "cnc", 100, "100", "10").await;

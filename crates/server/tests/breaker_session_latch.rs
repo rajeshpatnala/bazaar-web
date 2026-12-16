@@ -90,6 +90,23 @@ async fn switch_after_trading_today_keeps_day_base() {
     assert_eq!(week.pnl, d("-5018"));
 }
 
+/// AC-29: P#1 idle today, only the new P#2 trades today: the base is P#2's 1,00,000, not P#1's
+/// 94,984 (P#1 has no line in the window).
+#[tokio::test]
+async fn switch_when_only_the_new_session_traded_today() {
+    let env = Env::with_cash("100000").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "8").await;
+    env.fill(1, MON, false, "ABC", "cnc", 100, "50", "8").await;
+    second_session(&env, 2, "100000").await;
+    env.fill(2, TUE, true, "XYZ", "cnc", 10, "100", "1").await;
+    env.fill(2, TUE, false, "XYZ", "cnc", 10, "100", "1").await;
+    let (p, _m) = pnl_with(&env, "100000", max_age()).await;
+    let got = p.day_pnl().await.unwrap();
+    assert_eq!((got.pnl, got.equity_base), (d("-2"), d("100000")));
+    let week = oracle(&env, "100000", |_| None).await.week;
+    assert_eq!(week.pnl, d("-5018"));
+}
+
 /// AC-31: a loss with no trip row, then P#2 and a restart: the breaker re-trips from the
 /// re-derived P&L, and the row names the active session. A small loss does not.
 #[tokio::test]
