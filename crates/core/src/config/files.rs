@@ -88,10 +88,81 @@ impl ConfigFile for StrategiesConfig {
     const FILE: &'static str = "strategies.toml";
     impl_header!();
     fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(t) = &self.regime {
+            check_history_bars(t)?;
+        }
         match &self.scanner {
             Some(s) => s.validate(Self::FILE),
             None => Ok(()),
         }
+    }
+}
+
+/// `[regime]` key: the stored daily bars a backtest reads before `--from` as regime warm-up only
+/// (AC-112). Required with a `[regime]` table, at least [`RegimeWarmUp::bars`]; no default.
+pub const REGIME_HISTORY_BARS_KEY: &str = "history_bars";
+
+/// The `[regime]` periods that set the classifier's warm-up. The one formula of the warm-up:
+/// `RegimeParams::min_history_bars` calls [`RegimeWarmUp::bars`], so the load check here and the
+/// classifier never differ.
+#[derive(Debug, Clone, Copy)]
+pub struct RegimeWarmUp {
+    pub ema_mid: usize,
+    pub ema_slow: usize,
+    pub adx_period: usize,
+    pub atr_period: usize,
+    pub slope_bars: usize,
+    pub confirm_bars: usize,
+    pub vol_lookback_bars: usize,
+}
+
+impl RegimeWarmUp {
+    /// Bars needed before any label: the max of the indicators' warm-ups (they run side by side),
+    /// then `confirm_bars - 1` more closes to confirm.
+    #[must_use]
+    pub fn bars(&self) -> usize {
+        let warm = self
+            .ema_slow
+            .max(self.adx_period.saturating_mul(2))
+            .max(self.ema_mid.saturating_add(self.slope_bars))
+            .max(self.atr_period.saturating_add(self.vol_lookback_bars));
+        warm.saturating_add(self.confirm_bars.saturating_sub(1))
+    }
+
+    /// From a raw `[regime]` table; `None` when a period is missing or not a whole number
+    /// (`bazaar-regime` refuses that table when it parses it).
+    fn from_table(t: &toml::Table) -> Option<Self> {
+        let get = |k: &str| usize::try_from(t.get(k)?.as_integer()?).ok();
+        Some(Self {
+            ema_mid: get("ema_mid")?,
+            ema_slow: get("ema_slow")?,
+            adx_period: get("adx_period")?,
+            atr_period: get("atr_period")?,
+            slope_bars: get("slope_bars")?,
+            confirm_bars: get("confirm_bars")?,
+            vol_lookback_bars: get("vol_lookback_bars")?,
+        })
+    }
+}
+
+/// `[regime] history_bars`: present, a whole number above 0, and at least the warm-up of the
+/// same table (AC-112). Its `source` and `verified_on` sit in the comment above the key.
+fn check_history_bars(t: &toml::Table) -> Result<(), ConfigError> {
+    let file = StrategiesConfig::FILE;
+    let bad = |reason: String| ConfigError::invalid(file, "regime.history_bars", reason);
+    let value = t
+        .get(REGIME_HISTORY_BARS_KEY)
+        .ok_or_else(|| bad("required (stored bars read before --from)".into()))?;
+    let hb = value
+        .as_integer()
+        .and_then(|h| usize::try_from(h).ok())
+        .filter(|h| *h > 0)
+        .ok_or_else(|| bad("must be a whole number above 0".into()))?;
+    match RegimeWarmUp::from_table(t).map(|w| w.bars()) {
+        Some(need) if hb < need => Err(bad(format!(
+            "must be at least {need}, the regime warm-up (min_history_bars)"
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -367,7 +438,7 @@ mod tests {
 
     #[test]
     fn strategies_keeps_raw_tables_and_rejects_others() {
-        let ok = format!("{HEAD}[regime]\nconfirm_bars = 3\n[strategy.a]\nx = 1\n");
+        let ok = format!("{HEAD}[regime]\nconfirm_bars = 3\nhistory_bars = 1\n[strategy.a]\nx = 1\n");
         let c = parse_str::<StrategiesConfig>(&ok).unwrap();
         assert!(c.regime.unwrap().contains_key("confirm_bars"));
         assert!(c.strategy.contains_key("a"));
@@ -375,6 +446,16 @@ mod tests {
         assert!(none.regime.is_none() && none.strategy.is_empty());
         let bad = format!("{HEAD}[rates]\nstt = \"1\"\n");
         assert!(parse_str::<StrategiesConfig>(&bad).is_err());
+    }
+
+    #[test]
+    fn regime_history_bars_must_be_a_whole_number_above_zero() {
+        // AC-112: a fraction or a string is refused naming the key
+        for v in ["1.5", "\"40\""] {
+            let text = format!("{HEAD}[regime]\nhistory_bars = {v}\n");
+            let e = parse_str::<StrategiesConfig>(&text).unwrap_err().to_string();
+            assert!(e.contains("history_bars"), "{v}: {e}");
+        }
     }
 
     const SCANNER: &str = "[scanner]\nevent_penalty_max_points = 15.0\nmin_median_traded_value = \"100000000\"\nmin_history_bars = 250\nmin_trades_evidence = 30\nshrink_k = 30\nlow_evidence_cap = 55\nmax_results = 5\nmax_ban_list_age_hours = 24\nliquidity_full_score_multiple = 10.0\n[scanner.weights]\nconfluence = 0.30\nregime_fit = 0.25\nliquidity = 0.15\nevidence = 0.30\n";

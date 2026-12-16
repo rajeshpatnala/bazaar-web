@@ -1,7 +1,7 @@
 //! `RegimeParams`: the `[regime]` table of `config/strategies.toml` (spec section 4).
 //! Every value is an UNVERIFIED convention that lives only in the config file: there is no `Default`.
 
-use bazaar_core::config::StrategiesConfig;
+use bazaar_core::config::{REGIME_HISTORY_BARS_KEY, RegimeWarmUp, StrategiesConfig};
 use serde::Deserialize;
 
 /// Where market volatility comes from.
@@ -68,6 +68,7 @@ impl RegimeParams {
     pub fn from_config(cfg: &StrategiesConfig) -> Result<Self, ParamsError> {
         let mut table = cfg.regime.clone().ok_or(ParamsError::Missing)?;
         table.remove(MARKET_INDEX_KEY);
+        table.remove(REGIME_HISTORY_BARS_KEY); // a data read, checked at config load
         let p: Self = table
             .try_into()
             .map_err(|e: toml::de::Error| ParamsError::Parse(e.message().to_owned()))?;
@@ -138,13 +139,18 @@ impl RegimeParams {
     /// (`atr_period + vol_lookback_bars`: the first ATR needs `atr_period + 1` bars, then
     /// `vol_lookback_bars - 1` more); then `confirm_bars - 1` more closes to confirm.
     /// 266 at the shipped config; a classification is possible at exactly this many bars.
+    /// One formula, core's [`RegimeWarmUp::bars`], which also checks `history_bars` at load.
     pub fn min_history_bars(&self) -> usize {
-        let warm = self
-            .ema_slow
-            .max(self.adx_period.saturating_mul(2))
-            .max(self.ema_mid.saturating_add(self.slope_bars))
-            .max(self.atr_period.saturating_add(self.vol_lookback_bars));
-        warm.saturating_add(self.confirm_bars.saturating_sub(1))
+        RegimeWarmUp {
+            ema_mid: self.ema_mid,
+            ema_slow: self.ema_slow,
+            adx_period: self.adx_period,
+            atr_period: self.atr_period,
+            slope_bars: self.slope_bars,
+            confirm_bars: self.confirm_bars,
+            vol_lookback_bars: self.vol_lookback_bars,
+        }
+        .bars()
     }
 }
 
@@ -216,7 +222,8 @@ mod tests {
             Err(ParamsError::Parse(_))
         ));
         assert!(matches!(
-            RegimeParams::from_config(&cfg("[regime]\nema_mid = 50\n")),
+            // history_bars: required at config load since AC-112
+            RegimeParams::from_config(&cfg("[regime]\nema_mid = 50\nhistory_bars = 1\n")),
             Err(ParamsError::Parse(_))
         ));
     }

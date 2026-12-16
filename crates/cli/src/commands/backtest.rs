@@ -14,7 +14,9 @@ use bazaar_backtest::{BacktestError, Product, Trade};
 use bazaar_core::backtest_run::MAX_LABEL_LEN;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{self, ConfigError, RiskConfig, StrategiesConfig};
+use bazaar_core::config::{
+    self, ConfigError, REGIME_HISTORY_BARS_KEY, RiskConfig, StrategiesConfig,
+};
 use bazaar_core::disclaimer::DISCLAIMER;
 use bazaar_core::instrument::Exchange;
 use bazaar_core::ports::{CandleRange, CandleSource, InstrumentRepo};
@@ -279,7 +281,10 @@ pub(crate) const ENTRY_LET_THROUGH: &str =
 /// `[regime] market_index` and of each symbol; missing or unadjusted index bars refuse the run
 /// (never an Unknown fallback). The lines come from `report` (slice 15b0d): `PARTIAL_BANNER`,
 /// the regimes line, the basis line with capital `paper_starting_cash_inr` and product
-/// `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer.
+/// `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer. With the
+/// stored regimes, `[regime] history_bars` stored bars before `--from` warm them up (AC-112), and
+/// before the verdict each symbol gets its warm-up line (AC-111), plus a line for any series
+/// short of that history.
 ///
 /// # Errors
 /// A [`BacktestCmdError`] naming the flag, symbol, file or config key to fix.
@@ -348,9 +353,17 @@ async fn partial_run(
             return Err(BacktestCmdError::UnknownSymbol);
         }
     }
+    let want = history_bars(&strategies)?;
+    // AC-111/AC-112 lines, printed before the verdict
+    let mut notes = Vec::new();
     let index_bars = match given {
         Some(_) => Vec::new(),
-        None => read_index(&assembly, &index, &store).await?,
+        None => {
+            let at = (&assembly, from);
+            let mut series = lookback(at, &index, &store, want, &mut notes).await?;
+            series.extend(read_index(&assembly, &index, &store).await?);
+            series
+        }
     };
     // Every verdict passes through here: an approval that the engine later drops (stale, gapped
     // past its zone, lot changed) leaves no trade, but it still was let through.
@@ -364,7 +377,20 @@ async fn partial_run(
         let regimes: &dyn RegimeProvider = if let Some(r) = given {
             r
         } else {
-            stored = CliRegimes::new(&params, &index_bars, bars)?;
+            let at = (&assembly, from);
+            let mut series = lookback(at, symbol, &store, want, &mut notes).await?;
+            let warm = series.len();
+            series.extend_from_slice(bars);
+            stored = CliRegimes::with_warm_up(&params, &index_bars, &series, warm)?;
+            let (line, never) = stored.warm_up(symbol);
+            notes.push(line);
+            if never {
+                let need = params.min_history_bars();
+                notes.push(format!(
+                    "no entry evaluated: regimes still warming up (needs {need} stored bars \
+                     before {from})"
+                ));
+            }
             &stored
         };
         // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
@@ -390,7 +416,39 @@ async fn partial_run(
              (no India VIX, no breadth); every entry refused"
         )
     };
-    report(id, (from, to), cash, &regimes, &runs)
+    let mut lines = report(id, (from, to), cash, &regimes, &runs)?;
+    let at = lines.len().saturating_sub(2); // before the verdict and the disclaimer
+    lines.splice(at..at, notes);
+    Ok(lines)
+}
+
+/// `[regime] history_bars`, checked at config load (AC-112); refused here only if absent.
+fn history_bars(cfg: &StrategiesConfig) -> Result<usize, BacktestCmdError> {
+    let value = cfg.regime.as_ref().and_then(|t| t.get(REGIME_HISTORY_BARS_KEY));
+    let text = "strategies.toml: [regime] history_bars must be a whole number".to_owned();
+    value
+        .and_then(toml::Value::as_integer)
+        .and_then(|h| usize::try_from(h).ok())
+        .ok_or_else(|| AssembleError::Config(text).into())
+}
+
+/// The warm-up bars of `name` before the run's `--from` (AC-112), with a `short of regime
+/// history` line in `notes` when fewer than `want` are stored.
+async fn lookback<C: CandleSource>(
+    (assembly, from): (&Assembly, NaiveDate),
+    name: &str,
+    source: &C,
+    want: usize,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Candle>, BacktestCmdError> {
+    let bars = assembly.read_lookback(name, source, want).await?;
+    if bars.len() < want {
+        let h = bars.len();
+        notes.push(format!(
+            "{name} short of regime history: {h} bars stored before {from}, {want} wanted"
+        ));
+    }
+    Ok(bars)
 }
 
 /// The market index bars of the run's range, held to the same rules as a symbol's; any gap or

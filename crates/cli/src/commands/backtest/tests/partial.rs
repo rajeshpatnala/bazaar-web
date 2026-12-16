@@ -623,10 +623,11 @@ fn set_regime_key(dir: &Path, key: &str, value: Option<&str>) {
             in_regime = line.trim() == "[regime]";
         }
         if in_regime && line.split('=').next().map(str::trim) == Some(key) {
-            done = true;
-            if let Some(v) = value {
+            // already written under the header: drop the shipped line, never a second key
+            if let (Some(v), false) = (value, done) {
                 out.push_str(&format!("{key} = {v}\n"));
             }
+            done = true;
             continue;
         }
         out.push_str(line);
@@ -950,6 +951,20 @@ async fn partial_run_names_symbol_short_of_regime_history() {
         entries.iter().all(|d| *d >= settled),
         "entry on an Unknown bar: {entries:?}"
     );
+}
+
+#[tokio::test]
+async fn regime_lookback_stops_at_a_missing_stored_day() {
+    // AC-112 (dev): a gap 5 trading days before --from keeps only the 4 bars after it
+    let cfg = short_config_with_history("40");
+    let all = testkit::bars_dec(&trend_rows(100), true);
+    let gapped: Vec<Candle> = [&all[..35], &all[36..]].concat();
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &gapped)]).await;
+    let (from, to) = (day(&all, 40), day(&all, 99));
+    let (lines, _) = run_range(cfg.path(), &store, (from, to), "abc", all[99].close_time()).await;
+    let short: Vec<&String> = lines.iter().filter(|l| l.contains("short of")).collect();
+    let want = format!("ABC short of regime history: 4 bars stored before {from}, 40 wanted");
+    assert_eq!(short, [&want], "{lines:#?}");
 }
 
 /// The line says "10 bars" (the word 10 then bars), never "10" inside a date.
