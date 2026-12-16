@@ -282,8 +282,8 @@ fn ac28_a_scan_with_an_unknown_cost_basis_is_refused() {
 }
 
 /// F9E s17a3 AC-83: the overlay keeps the SOURCE's instrument basis next to the scanner's own
-/// figures (never AsOf made up, never dropped): Approximate or Unknown from the source refuses a
-/// live or unknown-mode idea with G01 as a hard failure; AsOf from the source does not.
+/// figures (never `AsOf` made up, never dropped): Approximate or Unknown from the source refuses a
+/// live or unknown-mode idea with G01 as a hard failure; `AsOf` from the source does not.
 #[test]
 fn overlay_carries_source_instrument_basis() {
     let dated = Tri::Known(CostBasis::Dated);
