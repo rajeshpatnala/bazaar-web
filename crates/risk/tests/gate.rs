@@ -1176,6 +1176,58 @@ fn ac83_instrument_basis_refusal_survives_failing_figures() {
     }
 }
 
+/// AC-83: a live entry with a bad cost basis and a bad instrument basis lists both reasons, in
+/// this order, in the one G01 message (whole text compared; assumed format, see the test list).
+#[test]
+fn ac83_both_bad_bases_list_both_reasons() {
+    for (cost, instrument, want) in [
+        (
+            Tri::Known(CostBasis::Approximate),
+            Tri::Known(InstrumentBasis::Approximate),
+            "Refused: approximate costs count for paper only; approximate lot and tick count for paper only. (G01)",
+        ),
+        (
+            Tri::Unknown,
+            Tri::Unknown,
+            "Refused: cost basis unknown; approximate lot and tick count for paper only. (G01)",
+        ),
+    ] {
+        let mut rig = Rig::new(TEXT);
+        rig.data.evidence.cost_basis = cost;
+        rig.data.evidence.instrument_basis = instrument;
+        rig.mode.live = Tri::Known(true);
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        assert_eq!(g01_of(&e).message(), want);
+        assert!(g01_of(&e).is_input_missing());
+    }
+}
+
+/// AC-83 (approval re-run): proposed with AsOf, approved after the basis turned Approximate or
+/// Unknown: the gate re-run at approval refuses with G01.
+#[test]
+fn ac83_basis_change_between_propose_and_approval_is_refused_by_g01() {
+    let i = intent(Side::Buy, 10);
+    let s = snap();
+    for later in [
+        Tri::Known(InstrumentBasis::Approximate),
+        Tri::Unknown,
+    ] {
+        let mut rig = Rig::new(&semi_auto_text());
+        rig.mode = mode_evidence(Some(IntentDigest::of(&i)));
+        rig.mode.live = Tri::Known(true);
+        rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::AsOf);
+        let proposed = rig.eval(&i, &s);
+        assert!(g01_of(&proposed).passed(), "{}", g01_of(&proposed).message());
+
+        rig.data.evidence.instrument_basis = later;
+        let approved = rig.eval(&i, &s);
+        assert!(g01_of(&approved).message().contains(LOT_TICK_PAPER_ONLY), "{later:?}");
+        assert_eq!(g01_of(&approved).rule(), RuleId::G01);
+        assert!(failed(&approved).contains(&RuleId::G01), "{later:?}");
+        assert!(!approved.verdict().passed() && !approved.verdict().overridable());
+    }
+}
+
 /// AC-83: at paper an Approximate instrument basis changes nothing about the figure bar.
 #[test]
 fn ac83_approximate_instrument_basis_paper_keeps_the_figure_bar() {
