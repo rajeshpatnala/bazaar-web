@@ -19,5 +19,6 @@
 - [Keep working when owner offline](feedback_keep_working_offline.md) — owner logs off: keep pulling roadmap items, don't stop for input (2026-12-06)
 - [Go with recommended](feedback_go_with_recommended.md) — owner tired of questions; take recommended option on routine choices, park money/risk/security (2026-12-15)
 - [Clean worktrees after merge](feedback_worktree_cleanup_after_merge.md) — run just worktree-clean after every ship, also offline (owner, 2026-12-15)
+- [Status needs dates](feedback_status_dates.md) — every status table: planned date, ETA, finished date (owner, repeated, 2026-12-16)
 - [Status in tables](feedback_status_in_tables.md) — owner: always answer status questions as a table (2026-12-15)
 - [Settings change goes in next PR](project_settings_pr_pending.md) — owner_answer_proof off + checklists sit uncommitted on develop; include in next PR (2026-12-15)

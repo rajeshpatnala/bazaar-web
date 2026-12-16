@@ -1,11 +1,9 @@
 - [pre-pr character cap](project_pre_pr_char_cap.md) — diff with 12 context lines must be <= 60000 chars, besides the 400 counted lines
-- [Fix round in a worktree](project_fix_round_in_worktree.md) — fix-list may falsely say "nothing to fix": stop and report; handover refuses while the old worktree has an unsaved file
+- [Fix round in a worktree](project_fix_round_in_worktree.md) — fix-list may falsely say "nothing to fix": stop and report to the manager; push only your assigned PR branch
 - [gen:api needs just openapi](project_gen_api_needs_openapi.md) - web/openapi.json is untracked; use `just openapi` in worktrees
-- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first; wrong plan, extra other-slice ACs, or agreed tests over the cap: stop and report
+- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first on sliced-plan branches; never run or copy records if criteria are wrong
 - [Stub-compiled tester tests](project_stub_compiled_tests.md) - run agreed tests on real code at once; a helper panic is a test bug: ask, block, never edit
+- [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first; wrong plan, extra other-slice ACs, or agreed tests over the cap: stop and report
 - [pre-pr vs agreed tests](project_pre_pr_vs_agreed_tests.md) — a pre-pr major's fix may break an older slice's agreed tests: gate, revert, ask
+- [pre-pr judges agreed tests](project_pre_pr_judges_agreed_tests.md) — an AC can be "not met" from a signed test's gap; dry-run right after take-tests
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
-- [pre-pr needs the branch name](project_pre_pr_branch_held.md) — pre-pr keys on the local branch name; held by another worktree: report, never force refs
-- [pre-pr on a detached head](project_pre_pr_detached_head.md) — counts the tester's files and refuses on size; estimate by hand and say so
-- [PR branch held elsewhere](project_update_branch_checked_out_elsewhere.md) — work on an own branch at the PR head, push HEAD:<pr-branch>, dry-run pre-pr only
-- [just fmt touches web](project_just_fmt_touches_web.md) — reformats unrelated web/ files; revert web/ before committing Rust-only work

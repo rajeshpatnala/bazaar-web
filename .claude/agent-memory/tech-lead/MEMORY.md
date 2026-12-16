@@ -1,5 +1,5 @@
 - [Findings table pipes](feedback_findings_table_pipes.md) — an unescaped `|` in a findings cell breaks the row (counts as open); use words or `\|`
-- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set blocked; verify-fixes refuses SEC
+- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set works since 12-16 (bare high/normal/low); decide takes bare words; verify-fixes refuses SEC
 - [Verdict gate](feedback_verdict_gate.md) — merge-check needs exact APPROVE/PASS (APPROVE WITH MINORS fails since 12-03); deferring doesn't clear verdicts
 - [Plan OK hash](feedback_plan_ok_hash.md) — plan OK hash-bound but team.md plan=no since 12-15; full plan id for OKs; `LIVE` for checklist B-lines
 - [Inline tests not test paths](feedback_inline_tests_not_test_paths.md) — kit counts tests by path only; move tests into a `tests/` dir module
