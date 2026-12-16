@@ -257,6 +257,23 @@ fn hardcodes_asof(code: &str) -> bool {
     if flat.contains("InstrumentBasis::*") || flat.contains("InstrumentBasis::{") {
         names.push("AsOf".to_owned());
     }
+    // A `use` that names the variant itself (single or nested) makes bare `AsOf` the variant.
+    if flat
+        .split(';')
+        .any(|s| s.starts_with("use") && s.contains("InstrumentBasis::AsOf"))
+    {
+        names.push("AsOf".to_owned());
+    }
+    // `AsOf as X` renames the variant.
+    for (at, m) in flat.match_indices("AsOfas") {
+        let alias: String = flat[at + m.len()..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !alias.is_empty() {
+            names.push(alias);
+        }
+    }
     for (at, m) in flat.match_indices("InstrumentBasisas") {
         let alias: String = flat[at + m.len()..]
             .chars()
@@ -309,6 +326,23 @@ fn the_instrument_basis_scan_catches_each_way_to_default_it() {
         "use rules::inputs::InstrumentBasis  as  Basis;\ne.instrument_basis = Tri::Known(Basis::AsOf);",
     ] {
         assert!(hardcodes_asof(code), "{code}");
+    }
+    // Single-variant import, nested-brace import, and a rename of the variant.
+    for code in [
+        "use bazaar_risk::rules::inputs::InstrumentBasis::AsOf;\nx { instrument_basis: Tri::Known(AsOf), }",
+        "use bazaar_risk::rules::inputs::{CostBasis, InstrumentBasis::AsOf};\ne.instrument_basis = Tri::Known(AsOf);",
+        "use bazaar_risk::rules::inputs::InstrumentBasis::AsOf as Original;\nx { instrument_basis: Tri::Known(Original), }",
+        "use r::{a::{InstrumentBasis::AsOf as  Zed}};\ne.instrument_basis = Tri::Known(Zed);",
+    ] {
+        assert!(hardcodes_asof(code), "{code}");
+    }
+    // A plain import of the type, or of another variant, is fine.
+    for code in [
+        "use bazaar_risk::rules::inputs::InstrumentBasis;\nx { instrument_basis: Tri::Known(InstrumentBasis::Approximate), }",
+        "use bazaar_risk::rules::inputs::InstrumentBasis::Approximate;\nx { instrument_basis: Tri::Known(Approximate), }",
+        "use bazaar_risk::rules::inputs::InstrumentBasis;\nx { instrument_basis: Tri::Unknown, }",
+    ] {
+        assert!(!hardcodes_asof(code), "{code}");
     }
     // A bare `AsOf` with no import of the variant is some other type's name: not flagged.
     assert!(!hardcodes_asof("x { instrument_basis: Tri::Known(AsOf), }"));
