@@ -1080,6 +1080,8 @@ fn unknown_kite_quote_blocks_gate_g15_ac83() {
 // ---- F9E s17a3: G01 and the instrument basis (AC-83) ---------------------------------------
 
 const LOT_TICK_PAPER_ONLY: &str = "approximate lot and tick count for paper only";
+/// Assumed whole message (same shape as `PAPER_ONLY` for the cost basis).
+const G01_LOT_TICK_REFUSED: &str = "Refused: approximate lot and tick count for paper only. (G01)";
 
 /// AC-83: every instrument basis x `mode.live` x side, in the paper, semi_auto and auto configs.
 /// Only AsOf passes a live or unknown-mode entry; Known(false) passes Approximate and Unknown; exits
@@ -1096,28 +1098,37 @@ fn g01_instrument_basis_matrix() {
         (asof, no, false),
         (asof, dunno, false),
         (approx, yes, true),
-        (approx, no, false),
+        (approx, no, true),
         (approx, dunno, true),
         (Tri::Unknown, yes, true),
-        (Tri::Unknown, no, false),
+        (Tri::Unknown, no, true),
         (Tri::Unknown, dunno, true),
     ];
     let auto = TEXT.replace("execution_mode = \"paper\"", "execution_mode = \"auto\"");
     let texts = [TEXT.to_string(), semi_auto_text(), auto];
-    for (basis, live, refused) in table {
-        for text in &texts {
+    for (basis, live, bad) in table {
+        for (cfg, text) in texts.iter().enumerate() {
+            // Same predicate as the cost-basis rule: a bad basis passes only when
+            // live == Known(false) AND the configured mode is paper (cfg 0).
+            let refused = bad && !(live == no && cfg == 0);
             let mut rig = Rig::new(text);
             rig.data.evidence.instrument_basis = basis;
             rig.mode.live = live;
-            let case = format!("{basis:?} live={live:?}");
+            let case = format!("{basis:?} live={live:?} cfg={cfg}");
 
             let e = rig.eval(&intent(Side::Buy, 10), &snap());
             let r = g01_of(&e);
             assert_eq!(r.rule(), RuleId::G01, "{case}");
             assert_eq!(r.passed(), !refused, "{case}: {}", r.message());
+            // Close-and-reverse opens exposure, so it is an entry too.
+            let mut long = snap();
+            long.positions = Tri::Known(vec![held_long(10)]);
+            let rev = rig.eval(&intent(Side::Sell, 20), &long);
+            assert_eq!(g01_of(&rev).passed(), !refused, "reverse {case}");
             if refused {
+                assert_eq!(r.message(), G01_LOT_TICK_REFUSED, "{case}");
+                assert_eq!(g01_of(&rev).message(), G01_LOT_TICK_REFUSED, "reverse {case}");
                 assert!(r.message().contains(LOT_TICK_PAPER_ONLY), "{case}: {}", r.message());
-                assert!(r.message().ends_with("(G01)"), "{case}: {}", r.message());
                 assert!(r.is_input_missing(), "no override lifts it: {case}");
                 assert!(!e.verdict().overridable(), "{case}");
             } else {
