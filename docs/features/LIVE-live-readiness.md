@@ -23,8 +23,14 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 0b, stored trade idea: `core::recommendation::RecommendationSnapshot` holds one scan idea. A figure that
   cannot be known is `Field::Unknown` with a reason, never zero, and a known price, risk or qty at or below zero is
   refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
-  stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
+  stop change. `low_evidence` is set when the stock's own trades are below
   `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
+- Slice 0, proposal contract: an idea id is read from text only by `IdeaId::parse` (64 lowercase hex; decoding and
+  `TryFrom` go through it; errors never repeat the text). `ProposalRequest` is an idea id plus an `IdempotencyKey`
+  and refuses any other field, so a client cannot send a price, qty or stop. One key rule,
+  `decision_replay::check_key` (8 to 64 printable ASCII), serves the approvals route and proposals.
+  `RecommendationSnapshotRepo` is the storage port (first write wins, same id with other content is `Conflict`,
+  unknown id is `None`), with an in-memory fake; the real store is slice 1. Nothing calls them yet.
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
   and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Details: `F3-kite-data.md`.
 - Slice 9a2, newer stock list (BZ-408 part a2): an import now replaces the stored list in one step; a symbol the
@@ -136,6 +142,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - PR 372 (slice 9a3): `defer: backlog batch (RISK-372-1 gave_later read-count assert; RISK-372-2 Flaky get_dated passthrough; RISK-372-3 clearer refusal wording)`
 
 ## History
+- 2026-12-17: slice 0 (AC-06 to AC-08): idea id parsing, the proposal contract, the shared idempotency-key rule (the approvals route now calls `check_key`) and the snapshot repo port with its fake. 0b's `idea_id_no_text_yet.rs` is deleted, as its header asked.
 - 2026-12-16: slice 9a3 (AC-505): a watchlist symbol whose row is not dated the latest import gets no spec (`not_in_master`) and its buy is refused; held ones stay exit-only; read errors fail closed. One PR past the 300-line cap, owner Q302 (the overage is the signed tests).
 - 2026-12-15: slice 11b0e (AC-521): `bhavcopy_fetch` in the cli downloads a range of trading days and keeps each zip (anything already at a day's name fails closed, step `keep`), with its two name-check unit tests; moved unchanged from PR 357, which lands its acceptance tests next. Nothing calls it until slice 11b.
 - 2026-12-15: slice 10b2a (AC-508): a resume re-fetches the last stored bar; if open/high/low/close differ, that symbol and interval is refused with `CandleFetchError::BasisMismatch` (date and both closes), nothing is written, other series go on; a failed overlap fetch is never a match; an empty series skips the check. The whole-series replace is 10b2b (AC-516), so a refused series cannot be repaired until then (fails closed).
