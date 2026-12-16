@@ -8,8 +8,9 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::Candle;
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::Instrument;
-use bazaar_regime::{ClassifyError, Extras, RegimeParams, RegimeState, Series, classify};
-use bazaar_regime::{Trend, VolState};
+use bazaar_regime::{
+    ClassifyError, Extras, RegimeParams, RegimeState, Series, Trend, VolState, classify,
+};
 use bazaar_strategies::{PortfolioView, StrategyContext};
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
@@ -77,8 +78,9 @@ impl CliRegimes {
 
     /// The `<symbol> regime warm-up` line of AC-111, counted over the regimes built here (one per
     /// run bar), then, when no bar settled, the `no entry evaluated` line naming `need` bars up to
-    /// and including `from` (`need` counts the bar it labels, QUAN-379-3). A series is Unknown on a bar when its trend or vol is; a bar is settled when
-    /// neither series is Unknown (any Unknown means no entry).
+    /// and including `from` (`need` counts the bar it labels, QUAN-379-3). A series is Unknown on
+    /// a bar when its trend or vol is; a bar is settled when neither series is Unknown (any
+    /// Unknown means no entry).
     #[must_use]
     pub fn warm_up(&self, symbol: &str, from: NaiveDate, need: usize) -> Vec<String> {
         let unk = |s: &RegimeState| s.trend == Trend::Unknown || s.vol == VolState::Unknown;

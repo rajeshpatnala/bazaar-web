@@ -221,7 +221,14 @@ mod tests {
             RegimeParams::from_config(&cfg(&extra)),
             Err(ParamsError::Parse(_))
         ));
-        // missing periods: refused at config load since CR-379-2, naming the first missing one
+        // a missing period is still a parse error here when the load check is bypassed
+        let raw: StrategiesConfig =
+            toml::from_str("schema_version = 1\nsource = \"x\"\n[regime]\nema_mid = 50\n").unwrap();
+        assert!(matches!(
+            RegimeParams::from_config(&raw),
+            Err(ParamsError::Parse(_))
+        ));
+        // and refused at config load since CR-379-2, naming the first missing one
         let t = "schema_version = 1\nsource = \"x\"\nverified_on = \"2026-11-20\"\n[regime]\nema_mid = 50\nhistory_bars = 1\n";
         let e = parse_str::<StrategiesConfig>(t).unwrap_err().to_string();
         assert!(e.contains("regime.ema_slow"), "{e}");
