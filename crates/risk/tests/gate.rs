@@ -19,7 +19,9 @@ use bazaar_risk::override_::{
 };
 use bazaar_risk::rules::behaviour::EntryZone;
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{
+    CostBasis, DataInputs, EventFlags, EvidenceInputs, InstrumentBasis, MarginInputs,
+};
 use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{OrderIntent, Side, Tri};
 use bazaar_risk::verdict::{GateVerdict, RuleId, RuleResult};
@@ -134,6 +136,7 @@ fn data(oos: u32) -> DataInputs {
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
             cost_basis: Tri::Known(CostBasis::Dated),
+            instrument_basis: Tri::Known(InstrumentBasis::AsOf),
         },
         ban_list: Tri::Unknown,
         stock_fno_underlying: Tri::Known(None),
@@ -1072,4 +1075,116 @@ fn unknown_kite_quote_blocks_gate_g15_ac83() {
     assert_eq!(failed(&e), vec![RuleId::G15], "{:?}", e.verdict().results());
     assert!(!e.verdict().passed());
     assert!(!e.verdict().overridable());
+}
+
+// ---- F9E s17a3: G01 and the instrument basis (AC-83) ---------------------------------------
+
+const LOT_TICK_PAPER_ONLY: &str = "approximate lot and tick count for paper only";
+
+/// AC-83: every instrument basis x `mode.live` x side, in the paper, semi_auto and auto configs.
+/// Only AsOf passes a live or unknown-mode entry; Known(false) passes Approximate and Unknown; exits
+/// and stop moves never refuse; no override lifts the refusal.
+#[test]
+fn g01_instrument_basis_matrix() {
+    let (asof, approx) = (
+        Tri::Known(InstrumentBasis::AsOf),
+        Tri::Known(InstrumentBasis::Approximate),
+    );
+    let (yes, no, dunno) = (Tri::Known(true), Tri::Known(false), Tri::Unknown);
+    let table = [
+        (asof, yes, false),
+        (asof, no, false),
+        (asof, dunno, false),
+        (approx, yes, true),
+        (approx, no, false),
+        (approx, dunno, true),
+        (Tri::Unknown, yes, true),
+        (Tri::Unknown, no, false),
+        (Tri::Unknown, dunno, true),
+    ];
+    let auto = TEXT.replace("execution_mode = \"paper\"", "execution_mode = \"auto\"");
+    let texts = [TEXT.to_string(), semi_auto_text(), auto];
+    for (basis, live, refused) in table {
+        for text in &texts {
+            let mut rig = Rig::new(text);
+            rig.data.evidence.instrument_basis = basis;
+            rig.mode.live = live;
+            let case = format!("{basis:?} live={live:?}");
+
+            let e = rig.eval(&intent(Side::Buy, 10), &snap());
+            let r = g01_of(&e);
+            assert_eq!(r.rule(), RuleId::G01, "{case}");
+            assert_eq!(r.passed(), !refused, "{case}: {}", r.message());
+            if refused {
+                assert!(r.message().contains(LOT_TICK_PAPER_ONLY), "{case}: {}", r.message());
+                assert!(r.message().ends_with("(G01)"), "{case}: {}", r.message());
+                assert!(r.is_input_missing(), "no override lifts it: {case}");
+                assert!(!e.verdict().overridable(), "{case}");
+            } else {
+                assert!(!r.message().contains("lot and tick"), "{case}: {}", r.message());
+            }
+
+            // Exits and a tighter stop pass in every cell.
+            let mut held = snap();
+            held.positions = Tri::Known(vec![held_long(10)]);
+            let exit = rig.eval(&intent(Side::Sell, 10), &held);
+            assert!(g01_of(&exit).passed(), "exit {case}");
+            let mut tighten = intent(Side::Sell, 0);
+            tighten.new_stop = Some(d("495"));
+            let moved = rig.eval(&tighten, &held);
+            assert!(g01_of(&moved).passed(), "stop move {case}");
+        }
+    }
+}
+
+/// AC-83 (all/only): the refusal is G01's alone, and an override request is refused naming G01.
+#[test]
+fn ac83_instrument_basis_refusal_is_not_overridable_and_is_g01_alone() {
+    for (basis, live) in [
+        (Tri::Known(InstrumentBasis::Approximate), Tri::Known(true)),
+        (Tri::Known(InstrumentBasis::Approximate), Tri::Unknown),
+        (Tri::Unknown, Tri::Known(true)),
+        (Tri::Unknown, Tri::Unknown),
+    ] {
+        let mut rig = Rig::new(TEXT);
+        rig.data.evidence.instrument_basis = basis;
+        rig.mode.live = live;
+        assert_eq!(
+            override_g01_alone(&rig),
+            Err(OverrideError::InputMissing(RuleId::G01)),
+            "{basis:?} {live:?}"
+        );
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        assert_eq!(failed(&e), vec![RuleId::G01], "{basis:?} {live:?}");
+    }
+}
+
+/// AC-83: the refusal holds even when the figures would fail or are unknown.
+#[test]
+fn ac83_instrument_basis_refusal_survives_failing_figures() {
+    let mut unknown = data(5).evidence;
+    unknown.oos_trades = Tri::Unknown;
+    unknown.profit_factor = Tri::Unknown;
+    for evidence in [data(5).evidence, unknown] {
+        let mut rig = Rig::new(TEXT);
+        rig.data.evidence = evidence;
+        rig.data.evidence.instrument_basis = Tri::Unknown;
+        rig.mode.live = Tri::Known(true);
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        let m = g01_of(&e).message();
+        assert!(m.contains(LOT_TICK_PAPER_ONLY), "{m}");
+    }
+}
+
+/// AC-83: at paper an Approximate instrument basis changes nothing about the figure bar.
+#[test]
+fn ac83_approximate_instrument_basis_paper_keeps_the_figure_bar() {
+    let mut rig = Rig::new(TEXT);
+    rig.data = data(5);
+    rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::Approximate);
+    rig.mode.live = Tri::Known(false);
+    let e = rig.eval(&intent(Side::Buy, 10), &snap());
+    let r = g01_of(&e);
+    assert!(!r.passed() && !r.is_input_missing(), "{}", r.message());
+    assert!(!r.message().contains(LOT_TICK_PAPER_ONLY), "{}", r.message());
 }

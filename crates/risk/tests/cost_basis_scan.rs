@@ -183,3 +183,49 @@ fn the_cost_basis_scan_catches_each_way_to_default_it() {
         "CostBasis"
     ));
 }
+
+// ---- F9E s17a3 AC-83: `instrument_basis` at every site ----------------------------------------
+
+#[test]
+fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
+    let all = sources();
+    let mut hits = Vec::new();
+    let mut sites = 0;
+    for (name, code) in &all {
+        for ty in ["InstrumentBasis", "EvidenceInputs"] {
+            if has_default(code, ty) {
+                hits.push(format!("{name}: Default on {ty}"));
+            }
+        }
+        for body in literals(code) {
+            sites += 1;
+            if !body.contains("instrument_basis") || body.contains("..") || body.contains("efault")
+            {
+                hits.push(format!("{name}: EvidenceInputs {{{body}}}"));
+            }
+        }
+        if name.contains("/src/") && !name.ends_with("tests.rs") {
+            for body in literals(production(code)) {
+                let value = body.split("instrument_basis").nth(1).unwrap_or("");
+                let value = value.split(",\n").next().unwrap_or("");
+                if value.contains("Known(InstrumentBasis::AsOf)") {
+                    hits.push(format!("{name}: hardcoded AsOf: instrument_basis{value}"));
+                }
+            }
+        }
+    }
+    assert!(hits.is_empty(), "{hits:#?}");
+    assert!(sites >= 16, "the scan found only {sites} sites");
+    assert!(
+        all.iter().any(|(_, c)| c.contains("enum InstrumentBasis")),
+        "no InstrumentBasis definition found"
+    );
+    // A site with no basis source says Unknown.
+    for suffix in ["scanner/src/assemble.rs", "server/src/runtime.rs"] {
+        let (_, code) = all.iter().find(|(n, _)| n.ends_with(suffix)).unwrap();
+        let unknown = literals(production(code))
+            .iter()
+            .any(|b| b.contains("instrument_basis: Tri::Unknown"));
+        assert!(unknown, "{suffix} has no `instrument_basis: Tri::Unknown` site");
+    }
+}
