@@ -32,7 +32,9 @@ use bazaar_core::candle::Interval;
 use bazaar_core::config::{self, StrategiesConfig};
 use bazaar_core::disclaimer::DISCLAIMER;
 use bazaar_core::instrument::Exchange;
+use bazaar_core::segment::{InstrumentKind, Segment};
 use chrono::NaiveDate;
+use chrono_tz::Asia::Kolkata;
 
 use super::{
     BacktestArgs, BacktestCmdError, ENTRY_LET_THROUGH, PARTIAL_BANNER, RefuseAllEntries, Totals,
@@ -994,7 +996,7 @@ async fn regime_lookback_names_an_unadjusted_day() {
     let all = testkit::bars_dec(&rows, true);
     let store = store_series(&[("NIFTY 50", &all), ("ABC", &all)]).await;
     let db = crate::compose::open_store(&store.1).await.unwrap();
-    let spiked = Spiked(db, testkit::bars_dec(&rows, false).swap_remove(37));
+    let spiked = Spiked(db, testkit::bars_dec(&rows, false).swap_remove(37), false);
     let (from, to) = (day(&all, 40), day(&all, 99));
     let req = AssembleRequest {
         exchange: Exchange::Nse,
@@ -1018,25 +1020,85 @@ async fn regime_lookback_names_an_unadjusted_day() {
     assert_eq!(notes, [want]);
 }
 
-/// The store's bars with one replaced by `.1` (same close time).
-struct Spiked(SqliteStore, Candle);
+#[tokio::test]
+async fn regime_lookback_names_a_doubled_day() {
+    // QUAN-379-5: two stored bars on one day stop the warm-up read and the day is named
+    let cfg = short_config_with_history("40");
+    let all = testkit::bars_dec(&trend_rows(100), true);
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all)]).await;
+    let db = crate::compose::open_store(&store.1).await.unwrap();
+    let doubled = Spiked(db, all[37].clone(), true);
+    let (from, to) = (day(&all, 40), day(&all, 99));
+    let req = AssembleRequest {
+        exchange: Exchange::Nse,
+        universe: vec!["ABC".into()],
+        interval: Interval::Day,
+        from,
+        to,
+    };
+    let clock = FakeClock::at(all[99].close_time());
+    let assembly = assemble(&req, cfg.path(), &doubled, &doubled.0, &clock)
+        .await
+        .unwrap();
+    let mut notes = Vec::new();
+    let bars = super::lookback((&assembly, from), "ABC", &doubled, 40, &mut notes).await;
+    assert_eq!(bars.unwrap().len(), 2);
+    let want = format!(
+        "ABC short of regime history: 2 bars stored before {from}, 40 wanted; stopped at doubled \
+         day {}",
+        day(&all, 37)
+    );
+    assert_eq!(notes, [want]);
+}
+
+#[tokio::test]
+async fn regime_lookback_names_the_start_of_the_calendar() {
+    // RISK-379-4: bars stored from the first day the calendar covers; the walk back ends there
+    let cfg = short_config_with_history("40");
+    let cal = testkit::calendar();
+    let (eq, kind) = (Segment::Equity, InstrumentKind::CashNonFno);
+    let mut d = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    while !cal.is_trading_day(d, eq).unwrap() {
+        d = d.succ_opt().unwrap();
+    }
+    let first = d;
+    let mut all = Vec::new();
+    for (ohlc, v) in trend_rows(60) {
+        let at = cal.close_time(d, eq, kind).unwrap().with_timezone(&Kolkata);
+        all.push(Candle::new(at, Interval::Day, ohlc, v, true).unwrap());
+        d = cal.next_trading_day(d, eq).unwrap();
+    }
+    let store = store_series(&[("NIFTY 50", &all), ("ABC", &all)]).await;
+    let (from, to) = (day(&all, 10), day(&all, 59));
+    let (lines, _) = run_range(cfg.path(), &store, (from, to), "abc", all[59].close_time()).await;
+    let short: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("ABC short of"))
+        .collect();
+    let want = format!(
+        "ABC short of regime history: 10 bars stored before {from}, 40 wanted; stopped at the \
+         start of the calendar ({first})"
+    );
+    assert_eq!(short, [&want], "{lines:#?}");
+}
+
+/// The store's bars with the one at `.1`'s close time replaced by `.1`, or with `.1` added
+/// beside it when `.2` (a doubled day).
+struct Spiked(SqliteStore, Candle, bool);
 
 impl CandleSource for Spiked {
     async fn read_candles(&self, r: &CandleRange) -> Result<Vec<Candle>, RepoError> {
-        let swap = |c: Candle| {
-            if c.close_time() == self.1.close_time() {
-                self.1.clone()
+        let mut out = Vec::new();
+        for c in self.0.read_candles(r).await? {
+            if c.close_time() != self.1.close_time() {
+                out.push(c);
+            } else if self.2 {
+                out.extend([c, self.1.clone()]);
             } else {
-                c
+                out.push(self.1.clone());
             }
-        };
-        Ok(self
-            .0
-            .read_candles(r)
-            .await?
-            .into_iter()
-            .map(swap)
-            .collect())
+        }
+        Ok(out)
     }
     async fn last_candle_ts(
         &self,

@@ -162,7 +162,7 @@ impl Assembly {
         let mut stop = None;
         while days.len() < n {
             let Ok(p) = self.calendar.prev_trading_day(d, Segment::Equity) else {
-                stop = Some(format!("the calendar starts at {d}"));
+                stop = Some(format!("the start of the calendar ({d})"));
                 break;
             };
             days.push(p);
