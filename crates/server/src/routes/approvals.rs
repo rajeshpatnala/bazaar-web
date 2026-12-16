@@ -6,7 +6,7 @@
 use axum::{Extension, Json, extract::State, http::HeaderMap};
 use bazaar_core::{
     clock::Clock,
-    decision_replay::{DecisionReplayRepo, KEY_MAX, KEY_MIN, ReplayOutcome, StoredReply},
+    decision_replay::{DecisionReplayRepo, ReplayOutcome, StoredReply, check_key},
     ports::ApprovalDecision,
 };
 use bazaar_execution::{
@@ -55,9 +55,7 @@ fn idempotency_key(h: &HeaderMap) -> Result<String, ApiError> {
         .get(IDEMPOTENCY_HEADER)
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| bad("Idempotency-Key", msg))?;
-    if !(KEY_MIN..=KEY_MAX).contains(&k.len()) || !k.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(bad("Idempotency-Key", msg));
-    }
+    check_key(k).map_err(|_| bad("Idempotency-Key", msg))?;
     Ok(k.to_owned())
 }
 
