@@ -209,6 +209,19 @@ async fn unreadable_ledger_is_unavailable_never_zero() {
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "corrupt row");
 
+    // P#1 that cannot be replayed: a second opening line; a sell above what is held.
+    let env = Env::new().await;
+    env.forge_line(1, "opening", "1", TUE).await;
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "second opening");
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "1").await;
+    raw_line(&env, 1, "charge", "-1", 950, None).await;
+    raw_line(&env, 1, "sell", "2000", 950, Some(("ABC", 20))).await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    mark(&env, &marks, "ABC", "100");
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "sell above held");
+
     // A row in an old session too.
     let env = Env::new().await;
     second_session(&env, 2, "250000").await;
@@ -249,6 +262,10 @@ async fn future_dated_tick_is_not_a_usable_mark() {
     let ahead = env.clock.now_ist() + chrono::Duration::hours(1);
     mark_at(&marks, "ABC", "99", ahead);
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "an hour ahead");
+    // A stamp just ahead of now never extends the usable window past the key.
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    mark_at(&marks, "ABC", "99", env.clock.now_ist() + chrono::Duration::seconds(2));
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "two seconds ahead");
     age(&env, 3_600 + i64::from(max_age()) + 1);
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "and once it is past");
 }
