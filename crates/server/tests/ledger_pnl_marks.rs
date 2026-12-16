@@ -1,0 +1,181 @@
+//! F10 slice 10 / 4a acceptance (tests first): AC-1 and AC-3 through the store and `LedgerPnl`,
+//! AC-27 (one read of every session), AC-28 (marks fail closed). Names assumed: see `pnl_rig`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod pnl_rig;
+mod restore_common;
+
+use bazaar_core::clock::Clock;
+use bazaar_core::ports::SourceError;
+use bazaar_execution::breaker::{DayPnl, PnlSource};
+use bazaar_paper::line_cap::RESTORE_READ_BOUND;
+use chrono::TimeZone;
+use chrono_tz::Asia::Kolkata;
+use pnl_rig::*;
+use restore_common::{Env, TUE, d};
+
+async fn day(p: &bazaar_server::runtime::LedgerPnl) -> Result<DayPnl, SourceError> {
+    p.day_pnl().await
+}
+
+fn figure(pnl: &str, base: &str) -> Result<DayPnl, SourceError> {
+    Ok(DayPnl {
+        pnl: d(pnl),
+        equity_base: d(base),
+    })
+}
+
+/// AC-1: buy on day 1, sell lower on day 2: the day shows the loss, not the sale proceeds.
+#[tokio::test]
+async fn buy_day_one_sell_lower_day_two_shows_the_loss_ac1() {
+    let env = Env::new().await;
+    env.fill(1, MON, true, "ABC", "cnc", 10, "100", "10").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 10, "90", "6").await;
+    let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
+    // Sale 900 - 6 = 894, less the shares' cost 1,000 and their 10 of buy charge: -116. Flat, so
+    // no mark is asked. Base: cash at the day start 248,990 + share cost of the lot held 1,000.
+    assert_eq!(day(&p).await, figure("-116", "249990"));
+    assert_ne!(day(&p).await.unwrap().pnl, d("894"));
+}
+
+/// AC-3 through the ledger: -16 on the sale, -26 at mark 90, -16 at mark 100, exact zeros after
+/// the full exit (every moving field).
+#[tokio::test]
+async fn two_buys_partial_sale_marks_and_full_exit_ac3() {
+    let env = Env::new().await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "80", "10").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 10, "90", "6").await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    mark(&env, &marks, "ABC", "90");
+    assert_eq!(day(&p).await, figure("-26", "250000"), "mark 90");
+    mark(&env, &marks, "ABC", "100");
+    assert_eq!(
+        day(&p).await,
+        figure("-16", "250000"),
+        "an unsold gain never cancels the sale result"
+    );
+    assert_eq!(env.pool("ABC", "cnc").await, (10, d("900"), d("10")));
+
+    env.fill(1, TUE, false, "ABC", "cnc", 10, "95", "5").await;
+    assert_eq!(
+        env.pool("ABC", "cnc").await,
+        (0, rust_decimal::Decimal::ZERO, rust_decimal::Decimal::ZERO)
+    );
+    age(&env, 3_600);
+    // Second sale 950 - 5 - (900 + 10) = +35; flat, so the old mark is not needed.
+    assert_eq!(day(&p).await, figure("19", "250000"), "after the full exit");
+}
+
+/// AC-27: every session is read, none filtered; a session past the read bound is `Unavailable`,
+/// one under it is read whole (its last line counts).
+#[tokio::test]
+async fn ledger_pnl_reads_all_sessions_in_one_read() {
+    let env = Env::new().await;
+    day_loss(&env, "90").await; // session 1: 1,000 + 10 -> 900 - 10: -120
+    second_session(&env, 2, "250000").await;
+    env.fill(2, TUE, true, "XYZ", "cnc", 10, "50", "1").await;
+    env.fill(2, TUE, false, "XYZ", "cnc", 10, "40", "1").await; // -102
+    second_session(&env, 3, "250000").await; // active, empty
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    let want = oracle(&env, "250000", |_| None).await.day;
+    assert_eq!(want.pnl, d("-222"), "the oracle itself: sessions 1 and 2");
+    assert_eq!(day(&p).await, figure("-222", &want.equity_base.to_string()));
+
+    let bound = i64::try_from(RESTORE_READ_BOUND).unwrap();
+    let env = Env::new().await;
+    env.fill_to(1, bound - 5).await;
+    env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 10, "90", "6").await;
+    assert_eq!(env.lines_in(1).await, bound - 1);
+    let (p, _m) = pnl_with(&env, "250000", max_age()).await;
+    let want = oracle(&env, "250000", |_| None).await.day;
+    let got = day(&p).await.unwrap();
+    assert_eq!((got.pnl, got.equity_base), (want.pnl, want.equity_base));
+    assert!(got.pnl <= d("-116"), "the tail loss is read: {got:?}");
+
+    env.fill_to(1, bound + 1).await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "bound + 1");
+}
+
+/// AC-27 (L6, L10): one read path over the shared bound, no second literal, no per-session read.
+#[test]
+fn ledger_pnl_reads_all_sessions_in_one_read_source_scan() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![dir.join("runtime.rs")];
+    files.extend(
+        std::fs::read_dir(dir.join("runtime"))
+            .unwrap()
+            .map(|e| e.unwrap().path()),
+    );
+    let src = files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .find(|s| s.contains("pub struct LedgerPnl"))
+        .expect("LedgerPnl source");
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    assert!(code.contains("ledger_all_sessions(RESTORE_READ_BOUND)"), "one bounded read");
+    assert!(!code.contains("current_epoch("), "no per-session read kept");
+    assert!(!code.contains("30_000") && !code.contains("30000"), "no second bound literal");
+}
+
+/// AC-28: only a fresh, same-IST-day, positive mark of every held symbol is usable; anything else
+/// is `Unavailable`, never zero. The control in each case is the same book with a good mark.
+#[tokio::test]
+async fn stale_or_earlier_day_mark_is_unavailable() {
+    let age_max = max_age();
+    let held = || async {
+        let env = Env::new().await;
+        env.fill(1, MON, true, "ABC", "cnc", 10, "100", "10").await;
+        env
+    };
+
+    // Missing.
+    let env = held().await;
+    let (p, marks) = pnl_with(&env, "250000", age_max).await;
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "missing");
+    mark(&env, &marks, "ABC", "99");
+    assert!(day(&p).await.is_ok(), "control: a fresh mark");
+
+    // Age: at the key's bound usable, one second past it not.
+    age(&env, i64::from(age_max));
+    assert!(day(&p).await.is_ok(), "age exactly at the key");
+    age(&env, 1);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "one past the key");
+
+    // The key, not a literal: a source built with a longer age keeps the same mark usable.
+    let (long, marks) = pnl_with(&env, "250000", age_max + 100).await;
+    mark(&env, &marks, "ABC", "99");
+    age(&env, i64::from(age_max) + 50);
+    assert!(day(&long).await.is_ok(), "key + 50 s under a key of + 100");
+    age(&env, 100);
+    assert_eq!(day(&long).await, Err(SourceError::Unavailable), "past that key");
+
+    // Zero and negative.
+    for bad in ["0", "-5"] {
+        let env = held().await;
+        let (p, marks) = pnl_with(&env, "250000", age_max).await;
+        mark(&env, &marks, "ABC", bad);
+        assert_eq!(day(&p).await, Err(SourceError::Unavailable), "mark {bad}");
+    }
+
+    // Two held symbols: one usable mark is not enough.
+    let env = held().await;
+    env.fill(1, MON, true, "XYZ", "cnc", 10, "50", "5").await;
+    let (p, marks) = pnl_with(&env, "250000", age_max).await;
+    mark(&env, &marks, "ABC", "99");
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "XYZ has no mark");
+    mark(&env, &marks, "XYZ", "49");
+    assert!(day(&p).await.is_ok(), "both marked");
+
+    // Earlier IST day, age well inside the key: 23:59:59 Monday against 00:00:01 Tuesday.
+    let mut env = held().await;
+    env.set_time(TUE, 0, 0);
+    let (p, marks) = pnl_with(&env, "250000", age_max).await;
+    let mon_late = Kolkata.with_ymd_and_hms(2026, 11, 30, 23, 59, 59).unwrap();
+    age(&env, 1);
+    mark_at(&marks, "ABC", "99", mon_late);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "earlier day");
+    mark_at(&marks, "ABC", "99", env.clock.now_ist());
+    assert!(day(&p).await.is_ok(), "control: today's tick, same age class");
+}
