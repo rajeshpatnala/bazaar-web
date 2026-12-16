@@ -405,6 +405,17 @@ impl From<PipelineError> for ApiError {
                 field: "order".to_owned(),
                 message: "The order failed a lot, tick, freeze or quantity rule.".to_owned(),
             }]),
+            // P17 paper refusals: the Display is fixed text, no symbol or amount.
+            PipelineError::Exec(
+                e @ (ExecError::SessionLineCap
+                | ExecError::SessionLineCapPartialExit
+                | ExecError::SessionReadBound
+                | ExecError::SessionLineCountUnavailable
+                | ExecError::WorkingOrderLimit),
+            ) => Self::Validation(vec![FieldError {
+                field: "order".to_owned(),
+                message: e.to_string(),
+            }]),
             PipelineError::Exec(ExecError::KillSwitch) => Self::KillSwitchEngaged,
             PipelineError::Exec(ExecError::BreakerTripped) => Self::BreakerTripped,
             PipelineError::Exec(ExecError::RateLimited) => Self::RateLimited,

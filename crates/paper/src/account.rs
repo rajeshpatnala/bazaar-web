@@ -293,6 +293,18 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         }
     }
 
+    /// Lines of the active session (P17 caps), `None` when the count cannot be read.
+    pub async fn session_lines(&self) -> Option<usize> {
+        match self.repo.active_session_line_count().await {
+            Ok(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+            Err(e) => {
+                // The error kind only: `RepoError` text carries no row content (RISK-373-3).
+                tracing::warn!(error = %e, "paper session line count unreadable");
+                None
+            }
+        }
+    }
+
     /// Balances replayed from the current epoch.
     ///
     /// # Errors

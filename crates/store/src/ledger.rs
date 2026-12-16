@@ -292,6 +292,20 @@ impl SqliteStore {
         rows.iter().map(decode).collect()
     }
 
+    /// Lines of the active session, chosen as in [`Self::ledger_current_epoch`], by `COUNT(*)`
+    /// so the P17 caps never load the rows (CR-373-1). `Corrupt` when the session check fails.
+    pub async fn ledger_active_line_count(&self) -> Result<u64, RepoError> {
+        let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        let active = ledger_session_events(&mut tx).await?.active;
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_ledger WHERE epoch = ?")
+            .bind(active)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+        tx.commit().await.map_err(|e| map_err(&e))?;
+        u64::try_from(n).map_err(|_| RepoError::Corrupt)
+    }
+
     /// Every session's lines in id order with the active session, for the restore at startup.
     /// The session-event check and every row come from one read transaction. A session with
     /// more than `bound` lines is named instead and no row is read, so the caller never gets a

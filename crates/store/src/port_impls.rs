@@ -244,6 +244,10 @@ impl PaperLedgerRepo for SqliteStore {
         self.ledger_current_epoch().await
     }
 
+    async fn active_session_line_count(&self) -> Result<u64, RepoError> {
+        self.ledger_active_line_count().await
+    }
+
     async fn lines_since(&self, day: chrono::NaiveDate) -> Result<LedgerSince, RepoError> {
         self.ledger_lines_since(day).await
     }

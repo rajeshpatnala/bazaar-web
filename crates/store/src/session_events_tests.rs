@@ -395,7 +395,7 @@ async fn session_event_columns_are_checked() {
 }
 
 /// The line time and the audit time differ here, to show which one the event takes.
-fn opening(epoch: u32) -> LedgerEntry {
+pub(crate) fn opening(epoch: u32) -> LedgerEntry {
     LedgerEntry {
         epoch,
         kind: "opening".into(),
@@ -407,7 +407,7 @@ fn opening(epoch: u32) -> LedgerEntry {
 }
 
 /// Rows in (ledger, audit log, session events).
-async fn counts(s: &SqliteStore) -> (i64, i64, i64) {
+pub(crate) async fn counts(s: &SqliteStore) -> (i64, i64, i64) {
     sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM paper_ledger), (SELECT COUNT(*) FROM audit_log), \
          (SELECT COUNT(*) FROM paper_session_events)",
@@ -505,7 +505,7 @@ async fn fresh_db_restarts_after_first_open() {
 
 /// A session with its opening line, `paper_reset` row and linked `opened` event, written by raw
 /// SQL so that event ids need not follow session numbers.
-async fn raw_session(s: &SqliteStore, line: &LedgerEntry, event_ts: &str) {
+pub(crate) async fn raw_session(s: &SqliteStore, line: &LedgerEntry, event_ts: &str) {
     let mut tx = s.pool.begin().await.unwrap();
     let draft = test_reset_draft(line.epoch);
     let seq = append_in_tx(&mut tx, &draft, test_chain).await.unwrap();

@@ -19,6 +19,9 @@ mod parquet;
 mod port_impls;
 #[cfg(test)]
 mod session_events_tests;
+#[cfg(test)]
+#[path = "tests/session_events.rs"]
+mod session_line_count_tests;
 mod sqlite;
 
 pub use anchor::{AdoptReport, AnchorFault, AnchorStatus};
