@@ -953,8 +953,14 @@ fn approvals_route_uses_the_shared_check_key_ac7() {
     let rec = split(include_str!("../src/recommendation.rs"));
     for (name, src) in [("approvals", approvals), ("IdempotencyKey", rec)] {
         assert!(src.contains("check_key"), "{name} does not call check_key");
-        assert!(!src.contains("is_ascii_graphic"), "{name} keeps its own key rule");
-        assert!(!src.contains("KEY_MIN"), "{name} keeps its own length bounds");
+        assert!(
+            !src.contains("is_ascii_graphic"),
+            "{name} keeps its own key rule"
+        );
+        assert!(
+            !src.contains("KEY_MIN"),
+            "{name} keeps its own length bounds"
+        );
     }
 }
 
@@ -1030,10 +1036,16 @@ fn snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6() {
     let first = snap(base());
     let id = first.idea_id().clone();
     let variants = [
-        snap(with(|i| i.zone = Field::Unknown(UnknownReason::NoEntryZone))),
+        snap(with(|i| {
+            i.zone = Field::Unknown(UnknownReason::NoEntryZone)
+        })),
         snap(with(|i| i.why = vec!["SENTINELWHY".into()])),
-        snap(with(|i| i.charges = Field::Unknown(UnknownReason::ChargesUnavailable))),
-        snap(with(|i| i.regime = Field::Unknown(UnknownReason::RegimeUnavailable))),
+        snap(with(|i| {
+            i.charges = Field::Unknown(UnknownReason::ChargesUnavailable)
+        })),
+        snap(with(|i| {
+            i.regime = Field::Unknown(UnknownReason::RegimeUnavailable)
+        })),
     ];
     for other in &variants {
         let repo = FakeRecommendationSnapshotRepo::default();
@@ -1042,7 +1054,10 @@ fn snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6() {
         let err = run(repo.put(other)).unwrap_err();
         assert_eq!(err, RepoError::Conflict);
         let shown = format!("{err} {err:?}");
-        assert!(!shown.contains("SENTINELWHY") && !shown.contains("RELIANCE"), "{shown}");
+        assert!(
+            !shown.contains("SENTINELWHY") && !shown.contains("RELIANCE"),
+            "{shown}"
+        );
         assert_eq!(run(repo.get(&id)), Ok(Some(first.clone())));
         assert_eq!(run(repo.put(&first)), Ok(PutOutcome::AlreadyStored));
     }
@@ -1051,12 +1066,22 @@ fn snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6() {
 /// SEC-0-2: a refused proposal names the field that refused and never repeats the input.
 #[test]
 fn proposal_refusals_name_the_field_and_never_echo_input_ac7() {
-    let bad_id = decode(body("ZZSENTINEL-id", "key-0001")).unwrap_err().to_string();
+    let bad_id = decode(body("ZZSENTINEL-id", "key-0001"))
+        .unwrap_err()
+        .to_string();
     assert!(!bad_id.contains("ZZSENTINEL"), "{bad_id}");
-    assert!(bad_id.contains("idea_id") || bad_id.contains(&IdeaId::parse("x").unwrap_err().to_string()), "{bad_id}");
-    let bad_key = decode(body(BASE_ID, "ZZSENTINEL key")).unwrap_err().to_string();
+    assert!(
+        bad_id.contains("idea_id") || bad_id.contains(&IdeaId::parse("x").unwrap_err().to_string()),
+        "{bad_id}"
+    );
+    let bad_key = decode(body(BASE_ID, "ZZSENTINEL key"))
+        .unwrap_err()
+        .to_string();
     assert!(!bad_key.contains("ZZSENTINEL"), "{bad_key}");
-    assert!(bad_key.contains(&ReplayError::InvalidKey.to_string()), "{bad_key}");
+    assert!(
+        bad_key.contains(&ReplayError::InvalidKey.to_string()),
+        "{bad_key}"
+    );
     let bad_key_dbg = format!("{:?}", IdempotencyKey::parse("ZZSENTINEL key").unwrap_err());
     assert!(!bad_key_dbg.contains("ZZSENTINEL"));
     // Valid bounds are accepted exactly through the decoder too.
