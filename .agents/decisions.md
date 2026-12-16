@@ -396,3 +396,29 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-15 owner answered Q289: The price-file fetch part is 143 lines, but the size check counts the tester's tests and fails it. May it merge anyway? -> 1
 - 2026-12-15 owner answered Q290: How should the price-file download part get past the size check? -> 1
 - 2026-12-15 owner answered Q291: What is the fewest different days a backtest must trade on to count as a real result? -> 1 (30 days)
+- 2026-12-15 owner answered Q292: Allow the instrument-list download to use the flate2 library to unpack the broker's compressed file? -> Yes, allow it
+- 2026-12-15 owner answered Q293: In your new team settings, keep the "real data, credentials, production, deleting data" safety stop at always ask? -> Keep it always on
+- 2026-12-15 owner answered Q294: Keep the rule that an answer from you only counts when it quotes your own words? -> Keep it
+- 2026-12-15 owner answered Q295: Your settings give one task 55 million tokens, above the 15 million daily cap, and no review-round limit. Fix both? -> Keep as written
+- 2026-12-15 owner answered Q296: Three files give three different size limits for one change on money or live-trading code (300, 400, 800 lines). Which should hold? -> Keep 300 plus 75
+- 2026-12-15 owner answered Q297: The instrument-list download change is about 742 lines against your 300-line limit for money and live code. Allow it once as reviewed? -> Go ahead, once
+- 2026-12-15 owner answered Q298: How should the settings PR get its automatic checks green? -> Option 2: keep the PR's values; change the kit's tests to use default settings
+- 2026-12-16 owner answered Q299: May I merge the change that adds three pitfall rules, the Rust checklist, and sets the data-safety row to "no (cannot be disabled)"? -> yes
+- 2026-12-16 owner answered Q300: In the settings table, should the data-safety row read "no" (reworded to drop "cannot be disabled") or stay "always"? -> Keep always (cannot be disabled)
+- 2026-12-16 owner answered Q301: When a day's record is nearly full, should a waiting buy order fill only if one tick's volume covers all of it? -> Yes, realistic fills: a waiting buy fills only if one tick's volume covers all of it; sells fill in one go
+- 2026-12-16 owner answered Q303: The stale square-off fix counts 350 lines, 263 of them your agreed tests, past the 300 limit. Allow it once as one change? -> 1 - allow it once as one change (recommended)
+- 2026-12-16 owner answered Q302: The removed-stock fix is 160 lines of code plus 385 lines of your agreed tests, past the 300 limit. Allow it once as one change? -> 1 - allow it once as one change (recommended)
+- 2026-12-16 owner answered Q305: The paper-session safety limit change is bigger than your 300-line rule, mostly because of its tests. Allow it as one change? -> 1
+- 2026-12-16 owner answered Q304: Merge the walk-forward test run now, knowing two safety checks are not finished yet and come in two later steps? -> Wait: recommended option (do not merge until safety checks exist)
+- 2026-12-16 owner answered Q306: The paper-session safety limit change is too big for the automatic pre-PR check. Allow a larger check size once? -> Allow the larger check size once: recommended option
+- 2026-12-16 tech lead (F9E 17a3 checklist): AC-83 gains a guard: the `cost_basis_scan.rs` source scan also checks `instrument_basis` (no Default, set at every `EvidenceInputs` site, no production site hardcodes `Known(AsOf)`; a site with no basis source sets `Tri::Unknown`, which refuses live and passes paper) (`instrument_basis_set_at_every_site_no_hardcoded_asof`). Risk-path call taken as recommended under owner rule 2026-12-16; flagged to the manager.
+- 2026-12-16 owner answered Q307: May two unlikely safety gaps in the paper line cap wait for a later step, so this change can merge now? -> 1 - Accept the risk and defer
+- 2026-12-16 owner answered Q308: The kit lost the proof of your last answer. Please confirm again: defer the two unlikely safety gaps and merge? -> 1 - Yes, accept the risk and defer
+- 2026-12-16 owner answered Q309: Turn the answer-checking setting back on, so the kit accepts your replies on safety findings and this change can merge? -> 1 - turn it on
+- 2026-12-16 owner answered Q310: Defer the two unlikely safety gaps to a later step (a test guards them) and merge the paper line-cap change? -> 1 - Yes, accept the risk and defer
+- 2026-12-16 owner answered Q311: One note-only finding on the records update is still open and only you can close it. Accept it and merge? -> Accept the risk
+- 2026-12-16 owner answered Q312: Your local rules file has a new rule letting me decide money, risk and security review findings for you. Keep it? -> Keep it
+- 2026-12-16 owner answered Q313: Your local team settings raise the review size limit from 120000 to 200000 characters, so bigger changes get the quick one-call review. Keep it? -> Keep it
+- 2026-12-16 owner answered Q314: Your local change makes the code reviewer report "lean code" points as minor at most, never blocking. Keep it? -> Keep it
+- 2026-12-16 owner answered Q315: Your local change moves the backtest developer to the stronger, costlier model with high effort. Keep it? -> Keep it
+- 2026-12-16 owner answered Q316: Your local settings file adds a line allowing the ship command; the existing broad "just" permission already covered it. Keep the line? -> Keep it
