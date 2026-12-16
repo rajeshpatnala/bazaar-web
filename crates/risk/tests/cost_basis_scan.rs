@@ -247,9 +247,46 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
     );
 }
 
+/// Drops `//` line comments (docs included) and `/* */` block comments.
+fn strip_comments(code: &str) -> String {
+    let mut out = String::new();
+    let mut rest = code;
+    while !rest.is_empty() {
+        if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |i| &rest[i..]);
+        } else if rest.starts_with("/*") {
+            rest = rest.find("*/").map_or("", |i| &rest[i + 2..]);
+            out.push(' ');
+        } else {
+            let c = rest.chars().next().unwrap_or(' ');
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
+/// Every `use ...;` statement (whitespace removed), wherever the `use` keyword stands.
+fn use_statements(code: &str) -> Vec<String> {
+    let norm = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bytes = norm.as_bytes();
+    let mut out = Vec::new();
+    for (at, _) in norm.match_indices("use") {
+        let before_ok =
+            at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        let after_ok = matches!(bytes.get(at + 3), Some(b' ' | b':' | b'{'));
+        if before_ok && after_ok {
+            let end = norm[at..].find(';').map_or(norm.len(), |i| at + i);
+            out.push(norm[at..end].split_whitespace().collect());
+        }
+    }
+    out
+}
+
 /// Assignments or literals `instrument_basis: <..AsOf..>` / `instrument_basis = <..AsOf..>` in
 /// code, whatever the spacing or path prefix.
 fn hardcodes_asof(code: &str) -> bool {
+    let code = strip_comments(code);
     let flat: String = code.split_whitespace().collect();
     // Names the variant can be written under: the path, a glob or brace import (bare `AsOf`),
     // and any `InstrumentBasis as <alias>` rename (`<alias>::AsOf`).
@@ -258,9 +295,11 @@ fn hardcodes_asof(code: &str) -> bool {
         names.push("AsOf".to_owned());
     }
     // A `use` that names the variant itself (single or nested) makes bare `AsOf` the variant.
-    if flat
-        .split(';')
-        .any(|s| s.starts_with("use") && s.contains("InstrumentBasis::AsOf"))
+    // Any `use` statement counts, wherever it sits: below module docs, `pub`, `pub(crate)`,
+    // after an attribute, or inside a function body.
+    if use_statements(&code)
+        .iter()
+        .any(|s| s.contains("InstrumentBasis::AsOf"))
     {
         names.push("AsOf".to_owned());
     }
@@ -336,6 +375,20 @@ fn the_instrument_basis_scan_catches_each_way_to_default_it() {
     ] {
         assert!(hardcodes_asof(code), "{code}");
     }
+    // The import hides in other places: below module docs, `pub`, `pub(crate)`, after an
+    // attribute, inside a function body. A comment that merely mentions it is not an import.
+    for code in [
+        "//! module docs\nuse bazaar_risk::rules::inputs::InstrumentBasis::AsOf;\nx { instrument_basis: Tri::Known(AsOf), }",
+        "pub use bazaar_risk::rules::inputs::InstrumentBasis::AsOf;\nx { instrument_basis: Tri::Known(AsOf), }",
+        "pub(crate) use bazaar_risk::rules::inputs::InstrumentBasis::AsOf;\nx { instrument_basis: Tri::Known(AsOf), }",
+        "#[allow(unused_imports)]\nuse bazaar_risk::rules::inputs::InstrumentBasis::AsOf;\nx { instrument_basis: Tri::Known(AsOf), }",
+        "fn f() { use bazaar_risk::rules::inputs::InstrumentBasis::AsOf; e.instrument_basis = Tri::Known(AsOf); }",
+    ] {
+        assert!(hardcodes_asof(code), "{code}");
+    }
+    assert!(!hardcodes_asof(
+        "// use r::InstrumentBasis::AsOf;\nx { instrument_basis: Tri::Known(AsOf), }"
+    ));
     // A plain import of the type, or of another variant, is fine.
     for code in [
         "use bazaar_risk::rules::inputs::InstrumentBasis;\nx { instrument_basis: Tri::Known(InstrumentBasis::Approximate), }",
