@@ -19,3 +19,4 @@ Kit update 2026-12-03 (202612022000) changed merge-check and save-review from `s
 reviewer re-check is needed for the verdict; use full reviewers (not the one-call recheck) on `.claude/**` PRs. Check
 whether the template/skill now match the kit before blaming a reviewer for "WITH MINORS".
 Related: [[findings-table-pipes]], [[review-file-edits]]. Editing decision cells by script: an empty last cell shifts split columns; check the status cell survived.
+Still exact on 2026-12-17 (PR 378): security PASS WITH MINORS and risk APPROVE WITH MINORS fail with "open: none" even though owner rule 2026-12-06 says with-minors passes; deferral wording was already right, only reviewer re-saves fix it.
