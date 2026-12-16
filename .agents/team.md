@@ -172,7 +172,7 @@ Code review runs on every PR. Security review and testing scale with risk so sma
 | light_review_docs | yes |
 | envelope_reviews | yes |
 | envelope_max_lines | 400 |
-| envelope_max_diff_chars | 120000 |
+| envelope_max_diff_chars | 200000 |
 | envelope_command | claude |
 | require_feature_t2 | yes |
 | review_rounds | fixes-only |
