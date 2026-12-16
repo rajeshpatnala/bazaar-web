@@ -12,7 +12,7 @@ use bazaar_paper::line_cap::RESTORE_READ_BOUND;
 use chrono::TimeZone;
 use chrono_tz::Asia::Kolkata;
 use pnl_rig::*;
-use restore_common::{Env, TUE, d};
+use restore_common::{d, Env, TUE};
 
 async fn day(p: &bazaar_server::runtime::LedgerPnl) -> Result<DayPnl, SourceError> {
     p.day_pnl().await
@@ -98,7 +98,13 @@ async fn ledger_pnl_reads_all_sessions_in_one_read() {
     let want = oracle(&env, "250000", |_| None).await.day;
     let got = day(&p).await.unwrap();
     assert_eq!((got.pnl, got.equity_base), (want.pnl, want.equity_base));
-    assert!(got.pnl <= d("-116"), "the tail loss is read: {got:?}");
+    // Filler: 14,996 charge lines of -0.01 = -149.96 (its buys and sells net to nothing), plus the
+    // tail -122. A read that drops the tail gives -149.96, so only the whole read passes.
+    assert_eq!(
+        got.pnl,
+        d("-271.96"),
+        "filler charges and the tail loss: {got:?}"
+    );
 
     env.fill_to(1, bound + 1).await;
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "bound + 1");
@@ -379,7 +385,7 @@ async fn bad_tick_after_good_keeps_last_good_until_age_bound() {
     mark(&env, &marks, "ABC", "99"); // t
     mark(&env, &marks, "ABC", "0"); // t + 1, never recorded
     mark(&env, &marks, "ABC", "-5"); // t + 2, never recorded
-    // Open loss at 99: 1,010 - 990 = 20.
+                                     // Open loss at 99: 1,010 - 990 = 20.
     assert_eq!(
         day(&p).await,
         figure("-20", "250000"),
