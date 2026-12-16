@@ -279,7 +279,9 @@ async fn future_dated_tick_is_not_a_usable_mark() {
     mark_at(&marks, "ABC", "50", env.clock.now_ist() + chrono::Duration::hours(1));
     assert_eq!(day(&p).await, figure("-20", "250000"), "the earlier good price, not 50");
     age(&env, k);
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "good price aged past the key");
+    assert_eq!(day(&p).await, figure("-20", "250000"), "age exactly at the key is usable");
+    age(&env, 1);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "key + 1 s");
 
     // A stored price dated after now at read time (clock stepped back) is Unavailable.
     let env = Env::new().await;
@@ -303,8 +305,10 @@ async fn bad_tick_after_good_keeps_last_good_until_age_bound() {
     mark(&env, &marks, "ABC", "-5"); // t + 2, never recorded
     // Open loss at 99: 1,010 - 990 = 20.
     assert_eq!(day(&p).await, figure("-20", "250000"), "last good price in use");
-    age(&env, k - 2);
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "good mark is now key + 1 old");
+    age(&env, k - 2); // the good mark is exactly key old
+    assert_eq!(day(&p).await, figure("-20", "250000"), "age exactly at the key is usable");
+    age(&env, 1);
+    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "key + 1 s");
 }
 
 /// AC-27 (RG-Q1): marks are read first, then the ledger. A 50,000 buy (charge 20) booked after
