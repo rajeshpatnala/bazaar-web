@@ -76,10 +76,11 @@ impl CliRegimes {
     }
 
     /// The `<symbol> regime warm-up` line of AC-111, counted over the regimes built here (one per
-    /// run bar), and whether no bar settled. A series is Unknown on a bar when its trend or vol
-    /// is; a bar is settled when neither series is Unknown (any Unknown means no entry).
+    /// run bar), then, when no bar settled, the `no entry evaluated` line naming `need` stored bars
+    /// before `from`. A series is Unknown on a bar when its trend or vol is; a bar is settled when
+    /// neither series is Unknown (any Unknown means no entry).
     #[must_use]
-    pub fn warm_up(&self, symbol: &str) -> (String, bool) {
+    pub fn warm_up(&self, symbol: &str, from: NaiveDate, need: usize) -> Vec<String> {
         let unk = |s: &RegimeState| s.trend == Trend::Unknown || s.vol == VolState::Unknown;
         let m = self.0.len();
         let market = self.0.iter().filter(|b| unk(&b.1)).count();
@@ -90,7 +91,13 @@ impl CliRegimes {
             "{symbol} regime warm-up: market Unknown on {market} of {m} bars, stock Unknown on \
              {stock} of {m} bars; first settled {settled}"
         );
-        (line, first.is_none())
+        let never = first.is_none().then(|| {
+            format!(
+                "no entry evaluated: regimes still warming up (needs {need} stored bars before \
+                 {from})"
+            )
+        });
+        std::iter::once(line).chain(never).collect()
     }
 }
 

@@ -356,15 +356,11 @@ async fn partial_run(
     let want = history_bars(&strategies)?;
     // AC-111/AC-112 lines, printed before the verdict
     let mut notes = Vec::new();
-    let index_bars = match given {
-        Some(_) => Vec::new(),
-        None => {
-            let at = (&assembly, from);
-            let mut series = lookback(at, &index, &store, want, &mut notes).await?;
-            series.extend(read_index(&assembly, &index, &store).await?);
-            series
-        }
-    };
+    let mut index_bars = Vec::new();
+    if given.is_none() {
+        index_bars = lookback((&assembly, from), &index, &store, want, &mut notes).await?;
+        index_bars.extend(read_index(&assembly, &index, &store).await?);
+    }
     // Every verdict passes through here: an approval that the engine later drops (stale, gapped
     // past its zone, lot changed) leaves no trade, but it still was let through.
     let mut policy = NoteApprovals(policy, false);
@@ -382,15 +378,7 @@ async fn partial_run(
             let warm = series.len();
             series.extend_from_slice(bars);
             stored = CliRegimes::with_warm_up(&params, &index_bars, &series, warm)?;
-            let (line, never) = stored.warm_up(symbol);
-            notes.push(line);
-            if never {
-                let need = params.min_history_bars();
-                notes.push(format!(
-                    "no entry evaluated: regimes still warming up (needs {need} stored bars \
-                     before {from})"
-                ));
-            }
+            notes.extend(stored.warm_up(symbol, from, params.min_history_bars()));
             &stored
         };
         // A fresh strategy per symbol: no state carries from one symbol's bars to the next.
@@ -424,7 +412,10 @@ async fn partial_run(
 
 /// `[regime] history_bars`, checked at config load (AC-112); refused here only if absent.
 fn history_bars(cfg: &StrategiesConfig) -> Result<usize, BacktestCmdError> {
-    let value = cfg.regime.as_ref().and_then(|t| t.get(REGIME_HISTORY_BARS_KEY));
+    let value = cfg
+        .regime
+        .as_ref()
+        .and_then(|t| t.get(REGIME_HISTORY_BARS_KEY));
     let text = "strategies.toml: [regime] history_bars must be a whole number".to_owned();
     value
         .and_then(toml::Value::as_integer)

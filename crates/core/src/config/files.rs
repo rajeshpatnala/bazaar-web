@@ -438,7 +438,8 @@ mod tests {
 
     #[test]
     fn strategies_keeps_raw_tables_and_rejects_others() {
-        let ok = format!("{HEAD}[regime]\nconfirm_bars = 3\nhistory_bars = 1\n[strategy.a]\nx = 1\n");
+        let ok =
+            format!("{HEAD}[regime]\nconfirm_bars = 3\nhistory_bars = 1\n[strategy.a]\nx = 1\n");
         let c = parse_str::<StrategiesConfig>(&ok).unwrap();
         assert!(c.regime.unwrap().contains_key("confirm_bars"));
         assert!(c.strategy.contains_key("a"));
@@ -453,7 +454,9 @@ mod tests {
         // AC-112: a fraction or a string is refused naming the key
         for v in ["1.5", "\"40\""] {
             let text = format!("{HEAD}[regime]\nhistory_bars = {v}\n");
-            let e = parse_str::<StrategiesConfig>(&text).unwrap_err().to_string();
+            let e = parse_str::<StrategiesConfig>(&text)
+                .unwrap_err()
+                .to_string();
             assert!(e.contains("history_bars"), "{v}: {e}");
         }
     }

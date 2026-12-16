@@ -180,7 +180,10 @@ impl Assembly {
                 cause,
             })?;
         let mut by_day: BTreeMap<NaiveDate, Vec<Candle>> = BTreeMap::new();
-        for c in bars.into_iter().filter(|c| c.interval() == Interval::Day && c.adjusted()) {
+        for c in bars
+            .into_iter()
+            .filter(|c| c.interval() == Interval::Day && c.adjusted())
+        {
             by_day.entry(trade_date(&c)).or_default().push(c);
         }
         let mut out = Vec::new();

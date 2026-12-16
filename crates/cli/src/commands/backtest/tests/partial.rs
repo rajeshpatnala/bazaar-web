@@ -1,6 +1,12 @@
 //! Developer test of the print-only run (slice 15b0): entries that reach the policy are refused,
 //! nothing is stored, and no metric or verdict is printed at zero trades.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::cast_possible_wrap,
+    clippy::format_push_string
+)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -997,7 +1003,7 @@ fn regime_history_bars_is_checked_at_config_load() {
         .regime
         .as_ref()
         .and_then(|t| t.get("history_bars"))
-        .and_then(|v| v.as_integer());
+        .and_then(toml::Value::as_integer);
     assert!(
         hb.is_some_and(|h| h >= need as i64),
         "shipped history_bars {hb:?} < {need}"
