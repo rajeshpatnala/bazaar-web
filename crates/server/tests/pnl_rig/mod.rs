@@ -15,6 +15,7 @@ use bazaar_core::clock::Clock;
 use bazaar_core::config::{CalendarConfig, RiskConfig, load, parse_str};
 use bazaar_core::ports::AuditRepo;
 use bazaar_execution::breaker::DailyLossBreaker;
+use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::cost_pool::replay::ReplayLine;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::pnl::{SharedFigures, session_figures, shared_figures};
@@ -25,7 +26,7 @@ use rust_decimal::Decimal;
 
 use crate::restore_common::{Env, TUE, d};
 
-pub use crate::restore_common::{FRI, MON};
+pub use crate::restore_common::MON;
 pub const WED: (u32, u32) = (12, 2);
 
 fn root() -> std::path::PathBuf {
@@ -110,7 +111,7 @@ pub async fn oracle(
         })
         .collect();
     let today = env.clock.now_ist().date_naive();
-    let s = session_figures(&replay, today, active, mark).unwrap();
+    let s = session_figures(&replay, today, PaperSessionId::new(active).unwrap(), mark).unwrap();
     shared_figures(&s, d(cash)).unwrap()
 }
 

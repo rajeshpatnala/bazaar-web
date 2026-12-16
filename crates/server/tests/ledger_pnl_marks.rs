@@ -72,21 +72,27 @@ async fn two_buys_partial_sale_marks_and_full_exit_ac3() {
 #[tokio::test]
 async fn ledger_pnl_reads_all_sessions_in_one_read() {
     let env = Env::new().await;
-    day_loss(&env, "90").await; // session 1: 1,000 + 10 -> 900 - 10: -120
+    day_loss(&env, "90").await; // session 1: buy 10,000 + 10, sell 9,000 - 10: -1,020
     second_session(&env, 2, "250000").await;
     env.fill(2, TUE, true, "XYZ", "cnc", 10, "50", "1").await;
     env.fill(2, TUE, false, "XYZ", "cnc", 10, "40", "1").await; // -102
     second_session(&env, 3, "250000").await; // active, empty
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
     let want = oracle(&env, "250000", |_| None).await.day;
-    assert_eq!(want.pnl, d("-222"), "the oracle itself: sessions 1 and 2");
-    assert_eq!(day(&p).await, figure("-222", &want.equity_base.to_string()));
+    assert_eq!(want.pnl, d("-1122"), "the oracle itself: sessions 1 and 2");
+    assert_eq!(
+        day(&p).await,
+        figure("-1122", &want.equity_base.to_string())
+    );
 
     let bound = i64::try_from(RESTORE_READ_BOUND).unwrap();
     let env = Env::new().await;
-    env.fill_to(1, bound - 5).await;
+    // An even number of filler pairs, so the filler itself holds nothing; the ABC round trip
+    // (bought 10, sold 5 + 5) is the last 6 lines: -1,010 + 888 = -122.
+    env.fill_to(1, bound - 7).await;
     env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
-    env.fill(1, TUE, false, "ABC", "cnc", 10, "90", "6").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 5, "90", "6").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 5, "90", "6").await;
     assert_eq!(env.lines_in(1).await, bound - 1);
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
     let want = oracle(&env, "250000", |_| None).await.day;
@@ -106,7 +112,8 @@ fn ledger_pnl_reads_all_sessions_in_one_read_source_scan() {
     files.extend(
         std::fs::read_dir(dir.join("runtime"))
             .unwrap()
-            .map(|e| e.unwrap().path()),
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs")),
     );
     let src = files
         .iter()
@@ -114,13 +121,19 @@ fn ledger_pnl_reads_all_sessions_in_one_read_source_scan() {
         .find(|s| s.contains("pub struct LedgerPnl"))
         .expect("LedgerPnl source");
     let code = src.split("#[cfg(test)]").next().unwrap();
-    assert!(code.contains("ledger_all_sessions(RESTORE_READ_BOUND)"), "one bounded read");
+    assert!(
+        code.contains("ledger_all_sessions(RESTORE_READ_BOUND)"),
+        "one bounded read"
+    );
     assert!(!code.contains("current_epoch("), "no per-session read kept");
     // RG-Q1: the mark snapshot (`MarkSource::snapshot`, name assumed) is taken before the ledger.
     let snap = code.find(".snapshot(").expect("a mark snapshot is taken");
     let read = code.find("ledger_all_sessions(").unwrap();
     assert!(snap < read, "prices are read before the ledger");
-    assert!(!code.contains("30_000") && !code.contains("30000"), "no second bound literal");
+    assert!(
+        !code.contains("30_000") && !code.contains("30000"),
+        "no second bound literal"
+    );
 }
 
 /// AC-28: only a fresh, same-IST-day, positive mark of every held symbol is usable; anything else
@@ -145,7 +158,11 @@ async fn stale_or_earlier_day_mark_is_unavailable() {
     age(&env, i64::from(age_max));
     assert!(day(&p).await.is_ok(), "age exactly at the key");
     age(&env, 1);
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "one past the key");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "one past the key"
+    );
 
     // The key, not a literal: a source built with a longer age keeps the same mark usable.
     let (long, marks) = pnl_with(&env, "250000", age_max + 100).await;
@@ -153,7 +170,11 @@ async fn stale_or_earlier_day_mark_is_unavailable() {
     age(&env, i64::from(age_max) + 50);
     assert!(day(&long).await.is_ok(), "key + 50 s under a key of + 100");
     age(&env, 100);
-    assert_eq!(day(&long).await, Err(SourceError::Unavailable), "past that key");
+    assert_eq!(
+        day(&long).await,
+        Err(SourceError::Unavailable),
+        "past that key"
+    );
 
     // Zero and negative.
     for bad in ["0", "-5"] {
@@ -168,7 +189,11 @@ async fn stale_or_earlier_day_mark_is_unavailable() {
     env.fill(1, MON, true, "XYZ", "cnc", 10, "50", "5").await;
     let (p, marks) = pnl_with(&env, "250000", age_max).await;
     mark(&env, &marks, "ABC", "99");
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "XYZ has no mark");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "XYZ has no mark"
+    );
     mark(&env, &marks, "XYZ", "49");
     assert!(day(&p).await.is_ok(), "both marked");
 
@@ -181,7 +206,10 @@ async fn stale_or_earlier_day_mark_is_unavailable() {
     mark_at(&marks, "ABC", "99", mon_late);
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "earlier day");
     mark_at(&marks, "ABC", "99", env.clock.now_ist());
-    assert!(day(&p).await.is_ok(), "control: today's tick, same age class");
+    assert!(
+        day(&p).await.is_ok(),
+        "control: today's tick, same age class"
+    );
 }
 
 /// AC-27 (risk-guardian 1): a ledger the source cannot read, replay or decode is `Unavailable`,
@@ -213,21 +241,33 @@ async fn unreadable_ledger_is_unavailable_never_zero() {
     let env = Env::new().await;
     env.forge_line(1, "opening", "1", TUE).await;
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "second opening");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "second opening"
+    );
     let env = Env::new().await;
     env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "1").await;
     raw_line(&env, 1, "charge", "-1", 950, None).await;
     raw_line(&env, 1, "sell", "2000", 950, Some(("ABC", 20))).await;
     let (p, marks) = pnl_with(&env, "250000", max_age()).await;
     mark(&env, &marks, "ABC", "100");
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "sell above held");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "sell above held"
+    );
 
     // A row in an old session too.
     let env = Env::new().await;
     second_session(&env, 2, "250000").await;
     env.forge_line(1, "mystery", "-1", TUE).await;
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "bad row, old session");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "bad row, old session"
+    );
 }
 
 /// AC-27: rows of three sessions interleaved by id are summed whole and in id order.
@@ -235,13 +275,15 @@ async fn unreadable_ledger_is_unavailable_never_zero() {
 async fn interleaved_session_lines_are_all_read() {
     let env = Env::new().await;
     raw_line(&env, 2, "opening", "250000", 800, None).await;
+    // Each charge is followed by its own trade (a fill is a pair); the pairs of the two
+    // sessions alternate.
     raw_line(&env, 1, "charge", "-1", 901, None).await;
-    raw_line(&env, 2, "charge", "-2", 902, None).await;
     raw_line(&env, 1, "buy", "-500", 901, Some(("XYZ", 10))).await;
+    raw_line(&env, 2, "charge", "-2", 902, None).await;
     raw_line(&env, 2, "buy", "-1000", 902, Some(("ABC", 10))).await;
     raw_line(&env, 1, "charge", "-1", 903, None).await;
-    raw_line(&env, 2, "charge", "-2", 904, None).await;
     raw_line(&env, 1, "sell", "400", 903, Some(("XYZ", 10))).await;
+    raw_line(&env, 2, "charge", "-2", 904, None).await;
     raw_line(&env, 2, "sell", "900", 904, Some(("ABC", 10))).await;
     env.open_session_event(2).await;
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
@@ -261,13 +303,30 @@ async fn future_dated_tick_is_not_a_usable_mark() {
     let (p, marks) = pnl_with(&env, "250000", max_age()).await;
     let ahead = env.clock.now_ist() + chrono::Duration::hours(1);
     mark_at(&marks, "ABC", "99", ahead);
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "an hour ahead");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "an hour ahead"
+    );
     // A stamp just ahead of now never extends the usable window past the key.
     let (p, marks) = pnl_with(&env, "250000", max_age()).await;
-    mark_at(&marks, "ABC", "99", env.clock.now_ist() + chrono::Duration::seconds(2));
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "two seconds ahead");
+    mark_at(
+        &marks,
+        "ABC",
+        "99",
+        env.clock.now_ist() + chrono::Duration::seconds(2),
+    );
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "two seconds ahead"
+    );
     age(&env, 3_600 + i64::from(max_age()) + 1);
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "and once it is past");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "and once it is past"
+    );
 
     // Tech lead: a future tick is a bad tick, never recorded; an earlier good price serves
     // until the age bound, then Unavailable.
@@ -276,10 +335,23 @@ async fn future_dated_tick_is_not_a_usable_mark() {
     env.fill(1, TUE, true, "ABC", "cnc", 10, "100", "10").await;
     let (p, marks) = pnl_with(&env, "250000", max_age()).await;
     mark(&env, &marks, "ABC", "99");
-    mark_at(&marks, "ABC", "50", env.clock.now_ist() + chrono::Duration::hours(1));
-    assert_eq!(day(&p).await, figure("-20", "250000"), "the earlier good price, not 50");
+    mark_at(
+        &marks,
+        "ABC",
+        "50",
+        env.clock.now_ist() + chrono::Duration::hours(1),
+    );
+    assert_eq!(
+        day(&p).await,
+        figure("-20", "250000"),
+        "the earlier good price, not 50"
+    );
     age(&env, k);
-    assert_eq!(day(&p).await, figure("-20", "250000"), "age exactly at the key is usable");
+    assert_eq!(
+        day(&p).await,
+        figure("-20", "250000"),
+        "age exactly at the key is usable"
+    );
     age(&env, 1);
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "key + 1 s");
 
@@ -290,7 +362,11 @@ async fn future_dated_tick_is_not_a_usable_mark() {
     mark(&env, &marks, "ABC", "99");
     assert!(day(&p).await.is_ok());
     age(&env, -10);
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "clock stepped back");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "clock stepped back"
+    );
 }
 
 /// AC-28: a bad tick is never recorded; the last good mark serves until it ages past the key.
@@ -304,9 +380,17 @@ async fn bad_tick_after_good_keeps_last_good_until_age_bound() {
     mark(&env, &marks, "ABC", "0"); // t + 1, never recorded
     mark(&env, &marks, "ABC", "-5"); // t + 2, never recorded
     // Open loss at 99: 1,010 - 990 = 20.
-    assert_eq!(day(&p).await, figure("-20", "250000"), "last good price in use");
+    assert_eq!(
+        day(&p).await,
+        figure("-20", "250000"),
+        "last good price in use"
+    );
     age(&env, k - 2); // the good mark is exactly key old
-    assert_eq!(day(&p).await, figure("-20", "250000"), "age exactly at the key is usable");
+    assert_eq!(
+        day(&p).await,
+        figure("-20", "250000"),
+        "age exactly at the key is usable"
+    );
     age(&env, 1);
     assert_eq!(day(&p).await, Err(SourceError::Unavailable), "key + 1 s");
 }
@@ -318,13 +402,22 @@ async fn bad_tick_after_good_keeps_last_good_until_age_bound() {
 async fn fill_between_ledger_and_mark_reads_never_hides_loss() {
     let env = Env::with_cash("150000").await;
     env.fill(1, TUE, true, "ABC", "cnc", 100, "100", "10").await;
-    env.fill(1, TUE, false, "ABC", "cnc", 100, "70.2", "5").await;
+    env.fill(1, TUE, false, "ABC", "cnc", 100, "70.2", "5")
+        .await;
     let (p, marks) = pnl_with(&env, "150000", max_age()).await;
     assert_eq!(day(&p).await, figure("-2995", "150000"), "before the fill");
     env.fill(1, TUE, true, "XYZ", "cnc", 500, "100", "20").await;
-    assert_eq!(day(&p).await, Err(SourceError::Unavailable), "no mark for the new lot");
+    assert_eq!(
+        day(&p).await,
+        Err(SourceError::Unavailable),
+        "no mark for the new lot"
+    );
     mark(&env, &marks, "XYZ", "100");
-    assert_eq!(day(&p).await, figure("-3015", "150000"), "true post-fill figure");
+    assert_eq!(
+        day(&p).await,
+        figure("-3015", "150000"),
+        "true post-fill figure"
+    );
     let (b, _a) = breaker(&env, p).await;
     assert_eq!(b.tripped(env.clock.now_ist()).await, Some(true));
 }

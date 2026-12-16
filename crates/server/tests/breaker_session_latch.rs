@@ -7,9 +7,8 @@ mod pnl_rig;
 mod restore_common;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::{KillSwitchRepo, SourceError};
+use bazaar_core::ports::SourceError;
 use bazaar_execution::breaker::PnlSource;
-use bazaar_server::state::KillSwitchRead;
 use pnl_rig::*;
 use restore_common::{Env, TUE, d};
 use serde_json::json;
@@ -25,7 +24,8 @@ async fn open_loss_past_the_limit_trips_and_no_mark_is_unavailable_ac4() {
         ("94", Some(true), "-6010"),
     ] {
         let env = Env::new().await;
-        env.fill(1, TUE, true, "ABC", "cnc", 1000, "100", "10").await;
+        env.fill(1, TUE, true, "ABC", "cnc", 1000, "100", "10")
+            .await;
         let (p, marks) = pnl_with(&env, "250000", max_age()).await;
         mark(&env, &marks, "ABC", price);
         let (b, audit) = breaker(&env, p).await;
@@ -43,13 +43,22 @@ async fn open_loss_past_the_limit_trips_and_no_mark_is_unavailable_ac4() {
     }
 
     let env = Env::new().await;
-    env.fill(1, TUE, true, "ABC", "cnc", 1000, "100", "10").await;
+    env.fill(1, TUE, true, "ABC", "cnc", 1000, "100", "10")
+        .await;
     let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
     assert_eq!(p.day_pnl().await, Err(SourceError::Unavailable));
     let (b, audit) = breaker(&env, p).await;
-    assert_eq!(b.tripped(env.clock.now_ist()).await, Some(true), "fails closed");
+    assert_eq!(
+        b.tripped(env.clock.now_ist()).await,
+        Some(true),
+        "fails closed"
+    );
     let rows = trip_rows(&audit).await;
-    assert_eq!(rows[0]["pnl"], serde_json::Value::Null, "never a zero figure");
+    assert_eq!(
+        rows[0]["pnl"],
+        serde_json::Value::Null,
+        "never a zero figure"
+    );
     assert_eq!(rows[0]["session"], json!(1));
 }
 
@@ -146,10 +155,20 @@ async fn loss_latch_and_kill_switch_survive_new_session_and_restart_ac5() {
         let (b, _a) = breaker(&env, p).await;
         assert_eq!(b.tripped(env.clock.now_ist()).await, Some(true));
     }
-    env.store().await.set_kill_switch(true, "tester", "stay").await.unwrap();
+    {
+        let first = env.start_ok("engage").await;
+        first
+            .handle
+            .set_kill_switch(true, "tester", "stay")
+            .await
+            .unwrap();
+    }
     second_session(&env, 2, "250000").await;
     let rt = env.start_ok("restart").await;
-    assert!(rt.kill_switch.read().await.engaged, "kill switch stays engaged");
+    assert!(
+        rt.kill_switch.read().await.engaged,
+        "kill switch stays engaged"
+    );
 
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
     let got = p.day_pnl().await.unwrap();
@@ -157,12 +176,20 @@ async fn loss_latch_and_kill_switch_survive_new_session_and_restart_ac5() {
     let week = oracle(&env, "250000", |_| None).await.week;
     assert_eq!(week.pnl, d("-6020"));
     let (b, audit) = breaker(&env, p).await;
-    assert_eq!(b.tripped(env.clock.now_ist()).await, Some(false), "still latched");
+    assert_eq!(
+        b.tripped(env.clock.now_ist()).await,
+        Some(false),
+        "still latched"
+    );
     assert_eq!(trip_rows(&audit).await.len(), 1, "no second row");
     drop(rt);
 
     env.set_time(WED, 10, 30);
     let (p, _m) = pnl_with(&env, "250000", max_age()).await;
     let (b, _a) = breaker(&env, p).await;
-    assert_eq!(b.tripped(env.clock.now_ist()).await, None, "next trading day clears");
+    assert_eq!(
+        b.tripped(env.clock.now_ist()).await,
+        None,
+        "next trading day clears"
+    );
 }
