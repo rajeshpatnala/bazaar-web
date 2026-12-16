@@ -1,6 +1,6 @@
 ---
 name: review-file-edits
-description: hand edits to review files break the kit fingerprint; save-review is reviewer-only; `just backlog --set` is blocked by the guard and `kit` is not a known feature
+description: hand edits to review files break the kit fingerprint; save-review is reviewer-only; `just backlog <F> --set <id> high` works again since 2026-12-16; `kit` is not a known feature
 metadata:
   type: feedback
 ---
@@ -16,6 +16,8 @@ row still "needs tech lead", and a wrong "fix now (auto)" on a security row keep
 
 Still no decision-cell writer on 2026-12-06 (PR 241, kit 202612022000; triage only writes auto cells): pre-approval
 decisions go to the manager as text for the fix brief.
+2026-12-16 (PR 368, group `owner`): `just backlog owner --set` fails with the usage message because `backlog_known` (kit.py ~2940) accepts only known features plus `agents`. merge-check still asks for priorities on `owner` items (they have no date yet, so they count as overdue). Kit gap reported; don't create a plan file to get past it.
+UPDATE 2026-12-16 (PR 367): `just backlog LIVE --set CR-367-7 high` worked (bare word; "priority high" is refused). `just decide <pr> <id> <id> "fix now"` takes the bare decision only, ids space-separated. merge-check accepted security `PASS WITH MINORS` and code `APPROVE` but failed risk-guardian `APPROVE WITH MINORS`: that reviewer re-saves `Verdict: APPROVE`.
 Still blocked on 2026-12-06 PR 246 (`just backlog F10 --set RISK-246-4 low`): guard rejects `--set` (a just flag) anywhere; calling kit.py directly would bypass the guard, so don't.
 Still blocked on 2026-12-06 (`just backlog kit --set CR-224-1 normal`, PR 244: "just with another justfile, shell or command line"); report priorities to the manager as text.
 Still blocked on 2026-12-05 (PR 239, `just backlog LIVE --set TS-239-1 high`) (first seen kit 202612022000): the guard (git_guard.py ~1990) checks every `-` arg, even after the recipe name.
