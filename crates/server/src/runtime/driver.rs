@@ -1,5 +1,5 @@
 //! Clock-tick driver (BZ-511 S2): feeds the paper executor, expires stale approvals, raises the
-//! `square_off_blocked` alarm (RISK-119-6) and supplies the breaker's P&L from the ledger.
+//! `square_off_blocked` alarm (RISK-119-6) and keeps each tick's price for the breaker's P&L.
 //!
 //! A blocked MIS square-off leaves a position open, so it is loud: an alarm on `GET /status` and
 //! an error log (first pass, then every [`LOG_EVERY`] passes; the paper executor itself logs on
@@ -11,21 +11,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::{PaperLedgerRepo, SourceError};
-use bazaar_execution::breaker::{DayPnl, PnlSource};
 use bazaar_execution::pipeline::PipelineHandle;
-use bazaar_paper::account::LedgerKind;
 use bazaar_paper::executor::{ClockOutcome, TickOutcome};
 use bazaar_paper::fill::Tick;
 use bazaar_paper::line_cap::{EXIT_READ_GUARD, SESSION_BUY_CAP};
 use bazaar_paper::watch::SquareOffWatch;
 use bazaar_store::SqliteStore;
-use rust_decimal::Decimal;
 use thiserror::Error;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::Paper;
+use super::{MarkSource, Paper};
 use crate::state::AlarmBoard;
 
 /// Alarm code shown on `GET /status` while a square-off is blocked.
@@ -59,81 +55,9 @@ pub const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Floor on the pass interval (a zero interval would spin).
 const MIN_EVERY: Duration = Duration::from_millis(100);
 
-/// Whether any position is open (the P&L would need a mark price).
-type HasOpenPositions = Arc<dyn Fn() -> bool + Send + Sync>;
-
-/// Day P&L for the breaker, derived from the current-epoch ledger. Fail closed: with any open
-/// position the P&L needs a mark price that is not available, so it is `Unavailable`; so is any
-/// unreadable ledger line or a non-positive opening equity. Never a guessed zero.
-/// Still wired into the runtime until the next F10 slice 4 PR swaps in [`super::LedgerPnl`].
-#[derive(Clone)]
-pub struct SessionPnl {
-    store: SqliteStore,
-    has_open: HasOpenPositions,
-    clock: Arc<dyn Clock>,
-}
-
-impl std::fmt::Debug for SessionPnl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SessionPnl").finish_non_exhaustive()
-    }
-}
-
 impl std::fmt::Debug for Driver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Driver").finish_non_exhaustive()
-    }
-}
-
-impl SessionPnl {
-    #[must_use]
-    pub fn new(store: SqliteStore, has_open: HasOpenPositions, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            store,
-            has_open,
-            clock,
-        }
-    }
-
-    async fn compute(&self) -> Result<DayPnl, SourceError> {
-        let today = self.clock.now_ist().date_naive().to_string();
-        let lines = PaperLedgerRepo::current_epoch(&self.store)
-            .await
-            .map_err(|_| SourceError::Unavailable)?;
-        // Checked AFTER the ledger read: a fill booked in between shows as a loss (a false trip),
-        // never as a hidden one.
-        if (self.has_open)() {
-            return Err(SourceError::Unavailable);
-        }
-        let (mut base, mut pnl) = (Decimal::ZERO, Decimal::ZERO);
-        for l in &lines {
-            let kind = LedgerKind::parse(&l.kind).ok_or(SourceError::Unavailable)?;
-            // Ledger lines are stamped with the IST clock (`+05:30`); anything else is refused.
-            let day = l
-                .ts_ist_rfc3339
-                .strip_suffix("+05:30")
-                .and_then(|t| t.get(..10))
-                .ok_or(SourceError::Unavailable)?;
-            let slot = if day < today.as_str() || kind == LedgerKind::Opening {
-                &mut base
-            } else {
-                &mut pnl
-            };
-            *slot = slot.checked_add(l.amount).ok_or(SourceError::Unavailable)?;
-        }
-        if base <= Decimal::ZERO {
-            return Err(SourceError::Unavailable);
-        }
-        Ok(DayPnl {
-            pnl,
-            equity_base: base,
-        })
-    }
-}
-
-impl PnlSource for SessionPnl {
-    fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send {
-        self.compute()
     }
 }
 
@@ -147,6 +71,8 @@ pub struct Driver {
     watch: Mutex<SquareOffWatch>,
     /// The store whose audit anchor health is watched (`None`: nothing watched).
     anchor: Option<SqliteStore>,
+    /// Where each tick's price is kept for the breaker (`None`: no marks, so P&L fails closed).
+    marks: Option<Arc<MarkSource>>,
     /// Passes since the alarm went up (for the log rate limit).
     up_passes: AtomicU32,
 }
@@ -166,6 +92,7 @@ impl Driver {
             clock,
             watch: Mutex::new(SquareOffWatch::default()),
             anchor: None,
+            marks: None,
             up_passes: AtomicU32::new(0),
         }
     }
@@ -175,6 +102,13 @@ impl Driver {
     #[must_use]
     pub fn with_anchor(mut self, store: SqliteStore) -> Self {
         self.anchor = Some(store);
+        self
+    }
+
+    /// Keep each tick's price in `marks` (AC-28), before the tick reaches the executor.
+    #[must_use]
+    pub fn with_marks(mut self, marks: Arc<MarkSource>) -> Self {
+        self.marks = Some(marks);
         self
     }
 
@@ -258,6 +192,9 @@ impl Driver {
 
     /// Feed one market tick (the quote feed calls this when one is wired).
     pub async fn on_tick(&self, tick: &Tick) {
+        if let Some(m) = &self.marks {
+            m.record(tick);
+        }
         let out = self.paper.on_tick(tick).await;
         self.apply_tick(&out);
         self.check_session().await;
@@ -411,7 +348,6 @@ mod tests {
 
     use bazaar_core::calendar::MarketCalendar;
     use bazaar_core::config::{CalendarConfig, load};
-    use bazaar_core::ports::LedgerEntry;
     use bazaar_core::testutil::FakeClock;
     use bazaar_execution::executor::ExecError;
     use bazaar_execution::types::{IntentId, Product};
@@ -419,6 +355,7 @@ mod tests {
     use bazaar_risk::types::Side;
     use chrono::TimeZone;
     use chrono_tz::Asia::Kolkata;
+    use rust_decimal::Decimal;
 
     use super::*;
     use crate::runtime::{Runtime, start};
@@ -708,94 +645,30 @@ mod tests {
         t.abort();
     }
 
+    /// AC-28: a tick fed to the driver is kept as the breaker's mark; without marks it is not.
+    #[tokio::test]
+    async fn on_tick_keeps_the_price_as_a_mark_only_when_wired() {
+        let c = clock();
+        let (r, _d) = rt(&c).await;
+        let tick = Tick {
+            symbol: "ABC".into(),
+            price: Decimal::from(51),
+            volume: 1,
+            at: c.now_ist(),
+            lower_circuit: None,
+            upper_circuit: None,
+        };
+        driver(&r, &c).0.on_tick(&tick).await;
+        assert!(r.marks.snapshot().is_empty());
+        let d = driver(&r, &c).0.with_marks(r.marks.clone());
+        d.on_tick(&tick).await;
+        assert_eq!(r.marks.snapshot().get("ABC"), Some(&Decimal::from(51)));
+    }
+
     #[tokio::test]
     async fn stop_aborts_a_task_that_does_not_finish() {
         let mut t = tokio::spawn(std::future::pending::<()>());
         assert!(!stop(&mut t, Duration::from_millis(50)).await);
         assert!(t.await.unwrap_err().is_cancelled());
-    }
-
-    /// One booked fill: its charge line, then its `kind` line.
-    async fn booked(r: &Runtime, kind: &str, charge: i64, amount: i64, ts: String) {
-        let epoch = PaperLedgerRepo::current_epoch(&r.store).await.unwrap()[0].epoch;
-        let charge = LedgerEntry {
-            epoch,
-            kind: "charge".into(),
-            amount: Decimal::from(charge),
-            ref_id: Some(1),
-            ts_ist_rfc3339: ts,
-            fill: None,
-        };
-        let (symbol, product) = ("INFY".into(), "cnc".into());
-        let trade = LedgerEntry {
-            kind: kind.into(),
-            amount: Decimal::from(amount),
-            fill: Some(bazaar_core::ports::LedgerFill {
-                symbol,
-                qty: 1,
-                product,
-            }),
-            ..charge.clone()
-        };
-        PaperLedgerRepo::append_many(&r.store, vec![charge, trade])
-            .await
-            .unwrap();
-    }
-
-    fn pnl(r: &Runtime, c: &Arc<FakeClock>, open: bool) -> SessionPnl {
-        SessionPnl::new(r.store.clone(), Arc::new(move || open), c.clone())
-    }
-
-    #[tokio::test]
-    async fn ledger_pnl_splits_today_from_the_opening_base() {
-        let c = clock();
-        let (r, _d) = rt(&c).await;
-        let p = pnl(&r, &c, false);
-        let got = p.day_pnl().await.unwrap();
-        assert_eq!(got.pnl, Decimal::ZERO);
-        assert_eq!(got.equity_base, Decimal::from(250_000));
-        // Yesterday's line moves the base, today's the P&L.
-        booked(&r, "sell", -10, 1010, "2026-11-18T15:00:00+05:30".into()).await;
-        booked(&r, "buy", -10, -20, c.now_ist().to_rfc3339()).await;
-        let got = p.day_pnl().await.unwrap();
-        assert_eq!(got.pnl, Decimal::from(-30));
-        assert_eq!(got.equity_base, Decimal::from(251_000));
-    }
-
-    #[tokio::test]
-    async fn ledger_pnl_is_unavailable_on_an_unreadable_line() {
-        let c = clock();
-        let (r, _d) = rt(&c).await;
-        booked(&r, "buy", -1, -1, "2026-11-19T11:00:00+00:00".into()).await;
-        assert_eq!(
-            pnl(&r, &c, false).day_pnl().await,
-            Err(SourceError::Unavailable)
-        );
-    }
-
-    /// CR-142-1: the two other fail-closed branches.
-    #[tokio::test]
-    async fn ledger_pnl_is_unavailable_with_an_open_position_or_a_non_positive_base() {
-        let c = clock();
-        let (r, _d) = rt(&c).await;
-        assert_eq!(
-            pnl(&r, &c, true).day_pnl().await,
-            Err(SourceError::Unavailable),
-            "open position"
-        );
-        // A prior-day loss that wipes the base out.
-        booked(
-            &r,
-            "buy",
-            -1000,
-            -249_000,
-            "2026-11-18T15:00:00+05:30".into(),
-        )
-        .await;
-        assert_eq!(
-            pnl(&r, &c, false).day_pnl().await,
-            Err(SourceError::Unavailable),
-            "base is zero"
-        );
     }
 }
