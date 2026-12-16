@@ -1,5 +1,5 @@
 //! F9E s17a3 AC-83: the evidence a walk-forward gates its windows with carries the run's own
-//! instrument basis (never a hardcoded AsOf).
+//! instrument basis (never a hardcoded `AsOf`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};

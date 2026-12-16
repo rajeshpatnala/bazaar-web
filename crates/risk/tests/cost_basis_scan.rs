@@ -234,7 +234,9 @@ fn instrument_basis_set_at_every_site_no_hardcoded_asof() {
         .unwrap();
     let code = production(scanner);
     let arm = |start: &str| {
-        let at = code.find(start).unwrap_or_else(|| panic!("no `{start}` arm"));
+        let found = code.find(start);
+        assert!(found.is_some(), "no `{start}` arm");
+        let at = found.unwrap_or_default();
         flat(literals(&code[at..]).first().unwrap())
     };
     assert!(

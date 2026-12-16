@@ -1083,8 +1083,8 @@ const LOT_TICK_PAPER_ONLY: &str = "approximate lot and tick count for paper only
 /// Assumed whole message (same shape as `PAPER_ONLY` for the cost basis).
 const G01_LOT_TICK_REFUSED: &str = "Refused: approximate lot and tick count for paper only. (G01)";
 
-/// AC-83: every instrument basis x `mode.live` x side, in the paper, semi_auto and auto configs.
-/// Only AsOf passes a live or unknown-mode entry; Known(false) passes Approximate and Unknown; exits
+/// AC-83: every instrument basis x `mode.live` x side, in the paper, `semi_auto` and auto configs.
+/// Only `AsOf` passes a live or unknown-mode entry; `Known(false)` passes Approximate and Unknown; exits
 /// and stop moves never refuse; no override lifts the refusal.
 #[test]
 fn g01_instrument_basis_matrix() {
@@ -1131,6 +1131,9 @@ fn g01_instrument_basis_matrix() {
                 assert!(r.message().contains(LOT_TICK_PAPER_ONLY), "{case}: {}", r.message());
                 assert!(r.is_input_missing(), "no override lifts it: {case}");
                 assert!(!e.verdict().overridable(), "{case}");
+            } else if bad {
+                // Paper pass with a bad basis is labelled (TL Q3).
+                assert!(r.message().contains(", approximate lot and tick"), "{case}: {}", r.message());
             } else {
                 assert!(!r.message().contains("lot and tick"), "{case}: {}", r.message());
             }
@@ -1166,7 +1169,11 @@ fn ac83_instrument_basis_refusal_is_not_overridable_and_is_g01_alone() {
             "{basis:?} {live:?}"
         );
         let e = rig.eval(&intent(Side::Buy, 10), &snap());
-        assert_eq!(failed(&e), vec![RuleId::G01], "{basis:?} {live:?}");
+        // G16 (mode check) also refuses live Known(true)/Unknown in the paper config.
+        let f = failed(&e);
+        assert!(f.contains(&RuleId::G01), "{basis:?} {live:?}: {f:?}");
+        assert!(f.contains(&RuleId::G16), "{basis:?} {live:?}: {f:?}");
+        assert_eq!(f.len(), 2, "no other rule fails: {basis:?} {live:?}: {f:?}");
     }
 }
 
@@ -1242,7 +1249,7 @@ fn ac83_both_bad_bases_list_both_reasons() {
     }
 }
 
-/// AC-83 (approval re-run): proposed with AsOf, approved after the basis turned Approximate or
+/// AC-83 (approval re-run): proposed with `AsOf`, approved after the basis turned Approximate or
 /// Unknown: the gate re-run at approval refuses with G01.
 #[test]
 fn ac83_basis_change_between_propose_and_approval_is_refused_by_g01() {
