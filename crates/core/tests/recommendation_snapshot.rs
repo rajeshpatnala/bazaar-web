@@ -2,6 +2,11 @@
 //! the repo port. Written before the code: every name below is assumed (see the shared test list);
 //! adjust `base()` / `evidence()` in ONE place if a name moves.
 //!
+//! Which slice owns which test: AC-03, AC-04 and AC-05 (snapshot, evidence fields, idea id) are
+//! slice 0b's; they sit in this one file and compile once 0a and 0b are merged, so the slice-0
+//! developer does NOT rebuild them. Slice 0 itself is AC-06 (repo port), AC-07 (proposal
+//! contract, `check_key`) and AC-08 (`idea_id_parse.rs`).
+//!
 //! Idea id formula the vectors below pin (plan AC-05): lowercase hex SHA-256 of the raw tag
 //! `bazaar-idea-v1`, then strategy id, instrument token, symbol, side, entry, stop, target, qty,
 //! scan `as_of`. `LP(text)` = 4-byte big-endian length + UTF-8. The fields that are always known
@@ -16,7 +21,7 @@ use std::str::FromStr;
 use std::task::{Context, Poll, Waker};
 
 use bazaar_core::backtest_run::{CostBasis, RunId};
-use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN, PutOutcome, ReplayError};
+use bazaar_core::decision_replay::{KEY_MAX, KEY_MIN, PutOutcome, ReplayError, check_key};
 use bazaar_core::evidence::{RunEvidence, RunEvidenceInput, UniverseBasis};
 use bazaar_core::ports::RepoError;
 use bazaar_core::recommendation::{
@@ -404,7 +409,7 @@ fn snapshot_id_is_derived_never_supplied_ac5() {
 }
 
 #[test]
-fn proposal_carries_no_client_price_or_qty_ac5() {
+fn proposal_carries_no_client_price_or_qty_ac7() {
     let p = ProposalRequest {
         idea_id: IdeaId::parse(BASE_ID).unwrap(),
         idempotency_key: IdempotencyKey::parse("key-0001").unwrap(),
@@ -427,7 +432,7 @@ fn decode(v: serde_json::Value) -> Result<ProposalRequest, serde_json::Error> {
 }
 
 #[test]
-fn proposal_refuses_client_price_or_qty_ac5() {
+fn proposal_refuses_client_price_or_qty_ac7() {
     let ok = decode(body(BASE_ID, "key-0001")).expect("the two fields alone are accepted");
     assert_eq!(ok.idea_id.as_str(), BASE_ID);
     assert_eq!(ok.idempotency_key.as_str(), "key-0001");
@@ -446,7 +451,7 @@ fn proposal_refuses_client_price_or_qty_ac5() {
 
 /// Decoding goes through the same parsers: it is not a way around them.
 #[test]
-fn proposal_decoding_validates_the_id_and_key_ac5() {
+fn proposal_decoding_validates_the_id_and_key_ac7() {
     let upper = BASE_ID.to_uppercase();
     for bad in ["", &BASE_ID[..63], upper.as_str(), "../etc/passwd"] {
         let want = IdeaId::parse(bad).unwrap_err().to_string();
@@ -470,7 +475,7 @@ fn proposal_decoding_validates_the_id_and_key_ac5() {
 }
 
 #[test]
-fn proposal_idempotency_key_is_bounded_ac5() {
+fn proposal_idempotency_key_is_bounded_ac7() {
     assert!(IdempotencyKey::parse(&"k".repeat(KEY_MIN)).is_ok());
     assert!(IdempotencyKey::parse(&"k".repeat(KEY_MAX)).is_ok());
     let bad = [
@@ -488,6 +493,52 @@ fn proposal_idempotency_key_is_bounded_ac5() {
             ReplayError::InvalidKey,
             "{k:?}"
         );
+    }
+}
+
+/// AC-07: one key rule. `decision_replay::check_key` is what the approvals route and
+/// `IdempotencyKey::parse` both call, so for every input they give the same answer.
+#[test]
+fn proposal_key_rule_is_one_shared_check_key_ac7() {
+    let long = "k".repeat(KEY_MAX + 1);
+    let short = "k".repeat(KEY_MIN - 1);
+    let edge_lo = "k".repeat(KEY_MIN);
+    let edge_hi = "k".repeat(KEY_MAX);
+    let good: [&str; 2] = [&edge_lo, &edge_hi];
+    let bad: [&str; 8] = [
+        "",
+        &short,
+        &long,
+        "key 0001",
+        "key-0001\n",
+        "key-\u{0}001",
+        "key-\u{e9}001",
+        "\u{1F600}\u{1F600}\u{1F600}",
+    ];
+    for k in good {
+        assert_eq!(check_key(k), Ok(()), "{k:?}");
+        assert!(IdempotencyKey::parse(k).is_ok(), "{k:?}");
+    }
+    for k in bad {
+        assert_eq!(check_key(k), Err(ReplayError::InvalidKey), "{k:?}");
+        assert_eq!(
+            IdempotencyKey::parse(k).unwrap_err(),
+            ReplayError::InvalidKey,
+            "{k:?}"
+        );
+    }
+}
+
+/// AC-07: the approvals route and `IdempotencyKey` call the shared rule and keep no copy of it.
+#[test]
+fn approvals_route_uses_the_shared_check_key_ac7() {
+    let split = |s: &'static str| s.split("#[cfg(test)]").next().unwrap();
+    let approvals = split(include_str!("../../server/src/routes/approvals.rs"));
+    let rec = split(include_str!("../src/recommendation.rs"));
+    for (name, src) in [("approvals", approvals), ("IdempotencyKey", rec)] {
+        assert!(src.contains("check_key"), "{name} does not call check_key");
+        assert!(!src.contains("is_ascii_graphic"), "{name} keeps its own key rule");
+        assert!(!src.contains("KEY_MIN"), "{name} keeps its own length bounds");
     }
 }
 
