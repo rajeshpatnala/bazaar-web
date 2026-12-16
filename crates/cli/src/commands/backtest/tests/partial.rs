@@ -994,7 +994,7 @@ async fn regime_lookback_names_an_unadjusted_day() {
     let all = testkit::bars_dec(&rows, true);
     let store = store_series(&[("NIFTY 50", &all), ("ABC", &all)]).await;
     let db = crate::compose::open_store(&store.1).await.unwrap();
-    let spiked = Spiked(db,testkit::bars_dec(&rows, false).swap_remove(37));
+    let spiked = Spiked(db, testkit::bars_dec(&rows, false).swap_remove(37));
     let (from, to) = (day(&all, 40), day(&all, 99));
     let req = AssembleRequest {
         exchange: Exchange::Nse,
