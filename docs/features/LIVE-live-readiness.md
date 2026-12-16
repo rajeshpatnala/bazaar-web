@@ -120,6 +120,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- RISK-378-1: defer: slice 1 (propose_uses_fresh_quote_not_stored_risk). Acceptance note: the stored snapshot names the idea only. Rupee risk, sizing and charges at propose and at approve come from a gate re-run with a fresh quote, never from stored figures. A store `Conflict`, `Corrupt` or `Unavailable` refuses the proposal and names the rule; none falls back to stored figures.
+- SEC-378-1: defer: slice 1 (propose_oversized_body_refused). Acceptance note: the propose route keeps a request body-size limit, with a test on the route that an oversized body is refused (decoding allocates the whole string before the length check).
 - QUAN-357-1: defer: slice 11b0 (bhavcopy_kept_file_is_atomic_and_byte_identical)
 - QUAN-357-2: defer: slice 11b0 (bhavcopy_range_downloads_only_missing_days)
 - QUAN-357-3: defer: slice 11b0 (bhavcopy_range_keeps_a_special_session_on_a_weekend)
