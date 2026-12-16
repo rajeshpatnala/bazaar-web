@@ -151,8 +151,9 @@ impl RegimeWarmUp {
 }
 
 /// Upper bound of `[regime] history_bars` (about 8 years of trading days), so a typo never reads
-/// years of candles per symbol. source: review CR-379-1 (its example value), verified_on 2026-12-17.
-pub const MAX_HISTORY_BARS: usize = 2000;
+/// years of candles per symbol. Source: review CR-379-1 (its example value), verified on
+/// 2026-12-17.
+pub(crate) const MAX_HISTORY_BARS: usize = 2000;
 
 /// `[regime] history_bars`: present, a whole number above 0, and at least the warm-up of the
 /// same table (AC-112). Its `source` and `verified_on` sit in the comment above the key.

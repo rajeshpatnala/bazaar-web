@@ -37,6 +37,8 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 ## Deferred
 - 15-minute candidate view (defer: F17).
 - RISK-379-3: check `[scanner] min_history_bars` (250) against the regime warm-up (266) at load, or record why 250 is enough (defer: backlog; the tech lead names the slice).
+- QUAN-380-2 and QUAN-380-5: defer: slice 16b2 (walk_forward_instrument_basis_comes_from_assembly)
+- CR-380-4: defer: slice 17b1 (scanner_overlay_takes_basis_and_figures_from_one_run)
 - CR-264-1: done in 15a4 (PR 338): helpers in 15a3, the only-builder part AC-79 (`run_assembler_hashes_params_text_and_is_the_only_builder_of_run_input`)
 - defer: slice 15a (later_non_equity_snapshot_refused)
 - RISK-309-1 (second half): done in 15a4 (PR 338, `plain_run_is_recorded_not_assessed`)
