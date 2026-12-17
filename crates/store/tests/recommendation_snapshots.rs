@@ -692,20 +692,18 @@ async fn put_conflict_keeps_first_row_ac12() {
 #[tokio::test]
 async fn put_identical_decides_on_stored_form_not_debug_text_ac12() {
     // Two snapshots with equal Decimal values but a different scale: `Decimal ==` says equal,
-    // the canonical stored text differs. Whatever the answer, it must be one consistent one:
+    // the canonical stored text differs. The answer is Conflict (the scale is part of the stored text):
     // never a second row, never a changed first row, and a get returns the first figures.
     let db = db().await;
     let first = snap(base());
     let rescaled = snap(with(|i| i.charges = known("47.3")));
     assert_eq!(put(&db, &first).await, Ok(PutOutcome::Stored));
     let before = row_dump(&db.raw, &id_text(&first)).await;
-    let out = put(&db, &rescaled).await;
-    assert!(
-        matches!(
-            out,
-            Ok(PutOutcome::AlreadyStored) | Err(RepoError::Conflict)
-        ),
-        "exactly one of the two codes, got {out:?}"
+    assert_eq!(first.charges(), rescaled.charges(), "same number, different scale");
+    assert_eq!(
+        put(&db, &rescaled).await,
+        Err(RepoError::Conflict),
+        "stored text differs, so Conflict, never AlreadyStored"
     );
     assert_eq!(row_dump(&db.raw, &id_text(&first)).await, before);
     assert_eq!(count(&db.raw, TABLE).await, 1);
