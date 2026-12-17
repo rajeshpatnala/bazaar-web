@@ -11,7 +11,7 @@ use bazaar_core::ports::{AuditRepo, KillSwitchRepo};
 use chrono::DateTime;
 use chrono_tz::Tz;
 
-use crate::breaker::{DailyLossBreaker, PnlSource};
+use crate::breaker::{DailyLossBreaker, PnlSource, Refusal};
 use crate::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use crate::killswitch::KillSwitch;
 use crate::ratelimit::RateLimiter;
@@ -76,8 +76,10 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
         consume: bool,
     ) -> Result<(), ExecError> {
         self.kill.admits(intent.reduce_only).await?;
-        if self.breaker.tripped(now).await.is_some() {
-            if self.breaker_engages_kill_switch {
+        match self.breaker.check(now).await {
+            // Only a latched trip engages the kill switch; `AwaitingMarks` (before the open, no
+            // price yet) refuses entries without latching the day.
+            Some(Refusal::Tripped { .. }) if self.breaker_engages_kill_switch => {
                 // Idempotent; a failed write still leaves the latch set (refuses). After a
                 // same-day release the next check engages again (and audits it): a tripped day
                 // stays blocked (RISK-105-6).
@@ -85,9 +87,9 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
                     tracing::warn!(error = %e, "breaker could not persist the kill switch");
                 }
                 self.kill.admits(intent.reduce_only).await?;
-            } else if !intent.reduce_only {
-                return Err(ExecError::BreakerTripped);
             }
+            Some(_) if !intent.reduce_only => return Err(ExecError::BreakerTripped),
+            _ => {}
         }
         if consume {
             self.limiter.try_acquire(now, intent.reduce_only)
@@ -248,6 +250,28 @@ mod tests {
         let r = rig(-3000, 10, true, true).await;
         assert!(place(&r, true).await.is_ok());
         assert_eq!(place(&r, false).await, Err(ExecError::KillSwitch));
+    }
+
+    /// RISK-384-1 part 2: before the open with no price yet an entry is refused as a breaker
+    /// refusal, the kill switch is not engaged and an exit passes; from the open it engages.
+    #[tokio::test]
+    async fn awaiting_marks_refuses_entries_without_engaging_the_kill_switch() {
+        use crate::breaker::fakes::{NoMark, cal};
+        let repo = Arc::new(MemRepo::default());
+        let words = "RELEASE KILL SWITCH".into();
+        let kill = KillSwitch::new(Shared(repo.clone()), Arc::new(At), words, false).unwrap();
+        let pre = At.now_ist() - chrono::Duration::hours(2);
+        let (two, three) = (2.into(), 3.into());
+        let b = DailyLossBreaker::new(NoMark, repo.clone(), cal(), two, three, pre);
+        let limiter = RateLimiter::new(100, 10, 100).unwrap();
+        let g = SafetyGuard::new(kill, b.await.unwrap(), limiter, true);
+        assert_eq!(g.check(&intent(false), pre).await, Err(ExecError::BreakerTripped));
+        assert_eq!(g.check(&intent(true), pre).await, Ok(()));
+        assert!(!g.kill.is_engaged().await);
+        assert!(repo.rows.lock().unwrap().is_empty(), "no trip or kill switch row");
+        let open = At.now_ist();
+        assert_eq!(g.check(&intent(false), open).await, Err(ExecError::KillSwitch));
+        assert!(g.kill.is_engaged().await);
     }
 
     #[tokio::test]

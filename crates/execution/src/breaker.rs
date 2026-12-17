@@ -15,14 +15,16 @@
 //! unreadable or future row time counts as the start day, so it latches each start day until the
 //! next trading day; the audit chain check (`verify_chain`) is the way to find such a row.
 //! `DayPnl::equity_base` must be the start-of-day capital, not live equity.
+//! Before today's open, a read refused only for [`NO_USABLE_MARK`] refuses entries without
+//! latching the day or writing a trip row ([`Refusal::AwaitingMarks`], RISK-384-1).
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use bazaar_core::calendar::MarketCalendar;
+use bazaar_core::calendar::{MarketCalendar, Session};
 use bazaar_core::ports::{AuditDraft, AuditRepo, AuditRow, SourceError};
-use bazaar_core::segment::Segment;
-use chrono::{DateTime, NaiveDate};
+use bazaar_core::segment::{InstrumentKind, Segment};
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
@@ -30,6 +32,19 @@ use crate::audit::chain_hash;
 use crate::executor::ExecError;
 
 const TRIP_KIND: &str = "breaker_tripped";
+
+/// [`PnlSource::refusal`] for a held position with no usable price yet.
+pub const NO_USABLE_MARK: &str = "no usable mark";
+
+/// Why a breaker check refuses entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Tripped and latched to the next trading day; `newly` on the check that tripped it.
+    Tripped { newly: bool },
+    /// Before today's open with a held position that has no price yet: entries are refused,
+    /// the day is not latched, no trip row is written and the kill switch is not engaged.
+    AwaitingMarks,
+}
 
 /// Today's realised plus open P&L and the equity it is measured against.
 /// `equity_base` is the capital at the start of the day, so intraday profit cannot loosen the limit.
@@ -232,14 +247,41 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
         self.pending.lock().map_or(true, |g| g.is_some())
     }
 
-    /// `None` clear; `Some(newly)` tripped (`newly` on the check that tripped it).
+    /// True before the first session of a trading day for every cash kind; a calendar error
+    /// or a non-trading day is not "before the open" (the check latches as usual).
+    fn before_open(&self, now: DateTime<Tz>) -> bool {
+        let (t, day) = (now.with_timezone(&Utc), now.date_naive());
+        [InstrumentKind::CashNonFno, InstrumentKind::CashFno]
+            .into_iter()
+            .all(|k| {
+                matches!(
+                    self.calendar.session_at(t, Segment::Equity, k),
+                    Ok(Session::Closed | Session::PreOpen)
+                ) && self
+                    .calendar
+                    .close_time(day, Segment::Equity, k)
+                    .is_ok_and(|c| t < c)
+            })
+    }
+
+    /// `None` clear; `Some(newly)` refused (`newly` on the check that tripped it).
     pub async fn tripped(&self, now: DateTime<Tz>) -> Option<bool> {
+        self.check(now)
+            .await
+            .map(|r| r == Refusal::Tripped { newly: true })
+    }
+
+    /// `None` clear; otherwise why entries are refused.
+    pub async fn check(&self, now: DateTime<Tz>) -> Option<Refusal> {
         let today = now.date_naive();
         if self.latched(today) {
             self.flush_pending().await;
-            return Some(false);
+            return Some(Refusal::Tripped { newly: false });
         }
         let pnl = self.over_limit().await?;
+        if pnl.is_none() && self.src.refusal() == Some(NO_USABLE_MARK) && self.before_open(now) {
+            return Some(Refusal::AwaitingMarks);
+        }
         let until = self
             .calendar
             .next_trading_day(today, Segment::Equity)
@@ -249,11 +291,12 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
             });
         // Compare-and-set under one lock: only one concurrent check trips and audits.
         {
+            let latched = Some(Refusal::Tripped { newly: false });
             let Ok(mut u) = self.until.lock() else {
-                return Some(false);
+                return latched;
             };
             if u.is_some_and(|d| today < d) {
-                return Some(false);
+                return latched;
             }
             *u = Some(until);
         }
@@ -290,7 +333,7 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
                 *g = Some(draft);
             }
         }
-        Some(true)
+        Some(Refusal::Tripped { newly: true })
     }
 }
 
@@ -325,6 +368,17 @@ pub(crate) mod fakes {
     impl PnlSource for FakePnl {
         async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
             self.0.lock().unwrap().ok_or(SourceError::Unavailable)
+        }
+    }
+
+    /// P&L refused for a held position with no usable mark.
+    pub(crate) struct NoMark;
+    impl PnlSource for NoMark {
+        async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
+            Err(SourceError::Unavailable)
+        }
+        fn refusal(&self) -> Option<&'static str> {
+            Some(NO_USABLE_MARK)
         }
     }
 
@@ -624,15 +678,6 @@ next trading day;unparsable=2;"
     /// RISK-384-1: a refused P&L read trips (fail closed) and the row says why, never a zero.
     #[tokio::test]
     async fn refused_pnl_trip_row_names_the_reason() {
-        struct NoMark;
-        impl PnlSource for NoMark {
-            fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send {
-                std::future::ready(Err(SourceError::Unavailable))
-            }
-            fn refusal(&self) -> Option<&'static str> {
-                Some("no usable mark")
-            }
-        }
         let r = Arc::new(crate::killswitch::fakes::MemRepo::default());
         let (two, three) = (Decimal::from(2), Decimal::from(3));
         let b = DailyLossBreaker::new(NoMark, r.clone(), cal(), two, three, day(19, 9));
@@ -645,6 +690,35 @@ next trading day;unparsable=2;"
             assert_eq!(v["reason"], want);
             assert_eq!(v["pnl"], serde_json::Value::Null);
         }
+    }
+
+    /// RISK-384-1 part 2: before the open a no-mark read refuses (never clear) without a latch or
+    /// a row; from the open, after the close, on a closed day or for any other refusal it trips.
+    #[tokio::test]
+    async fn pre_open_no_mark_refuses_without_latching() {
+        let at = |d, h, m| Kolkata.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap();
+        let r = Arc::new(MemRepo::default());
+        let (two, three) = (Decimal::from(2), Decimal::from(3));
+        let b = DailyLossBreaker::new(NoMark, r.clone(), cal(), two, three, at(19, 8, 0));
+        let b = b.await.unwrap();
+        for t in [at(19, 0, 1), at(19, 8, 0), at(19, 9, 14)] {
+            assert_eq!(b.check(t).await, Some(Refusal::AwaitingMarks), "{t}");
+            assert_eq!(b.tripped(t).await, Some(false), "never clear: {t}");
+        }
+        assert!(r.rows.lock().unwrap().is_empty());
+        let newly = Some(Refusal::Tripped { newly: true });
+        assert_eq!(b.check(at(19, 9, 15)).await, newly, "the open trips");
+        assert_eq!(r.rows.lock().unwrap().len(), 1);
+        for t in [at(19, 16, 0), at(21, 8, 0)] {
+            let r = Arc::new(MemRepo::default());
+            let b = DailyLossBreaker::new(NoMark, r.clone(), cal(), two, three, t);
+            assert_eq!(b.await.unwrap().check(t).await, newly, "after close / Saturday {t}");
+        }
+        let (b, r) = br(FakePnl(Mutex::new(None))).await;
+        assert_eq!(b.check(at(19, 8, 0)).await, newly, "pnl unavailable is not held back");
+        let (b2, _) = br(FakePnl::set(-3000, false)).await;
+        assert_eq!(b2.check(at(19, 8, 0)).await, newly, "a loss is not held back");
+        assert_eq!(r.rows.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

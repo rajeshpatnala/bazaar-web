@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::SourceError;
-use bazaar_execution::breaker::{DayPnl, PnlSource};
+use bazaar_execution::breaker::{DayPnl, NO_USABLE_MARK, PnlSource};
 use bazaar_paper::account::replay_line;
 use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::fill::Tick;
@@ -105,7 +105,7 @@ impl PnlSource for LedgerPnl {
     fn refusal(&self) -> Option<&'static str> {
         self.no_mark
             .load(Ordering::Relaxed)
-            .then_some("no usable mark")
+            .then_some(NO_USABLE_MARK)
     }
 }
 
