@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use bazaar_cli::commands::{
     AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CandleArgs, CommandError,
-    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_candles_cmd,
+    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_bhavcopy_cmd, fetch_candles_cmd,
     import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
@@ -117,6 +117,22 @@ async fn main() -> ExitCode {
                 symbols: &symbols,
             };
             print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
+        }
+        Some(Command::FetchBhavcopy { from, to }) => {
+            let (code, text) = fetch_bhavcopy_cmd(
+                &cli.config_dir,
+                &cli.data_dir,
+                &from,
+                to.as_deref(),
+                &SystemClock,
+            )
+            .await;
+            if code == 0 {
+                println!("{text}");
+            } else {
+                eprintln!("{text}");
+            }
+            ExitCode::from(code)
         }
         Some(cmd @ Command::FetchCandles { .. }) => {
             run_fetch_candles(&cli.config_dir, &cli.data_dir, &cmd).await

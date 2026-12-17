@@ -148,5 +148,50 @@ pub fn keep(real: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+/// The newest day with a kept file, read from the file names only (nothing is opened). Only
+/// regular `.zip` files in a plain year folder whose name holds that year's date count; stray
+/// temp files, a file in the wrong year folder and symlinks are ignored.
+///
+/// # Errors
+/// A [`FetchError`] when `bhavcopy` or a year folder cannot be listed or is a symlink.
+pub fn newest_kept_bhavcopy_date(data_dir: &Path) -> Result<Option<NaiveDate>, FetchError> {
+    let unreadable = || fail("keep", None, "path rule: the kept folder could not be listed");
+    let root = data_dir.join(KEPT_DIR);
+    let plain = |p: &Path| fs::symlink_metadata(p).map(|m| m.is_dir());
+    match plain(&root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(true) => {}
+        _ => return Err(unreadable()),
+    }
+    let mut newest = None;
+    for year in fs::read_dir(&root).map_err(|_| unreadable())?.flatten() {
+        let folder = year.file_name().to_string_lossy().into_owned();
+        if folder.len() != 4 || !folder.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if !plain(&year.path()).map_err(|_| unreadable())? {
+            continue;
+        }
+        for file in fs::read_dir(year.path()).map_err(|_| unreadable())?.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let regular = file.metadata().is_ok_and(|m| m.is_file());
+            let day = name_date(&name).filter(|d| d.format("%Y").to_string() == folder);
+            if let Some(d) = day.filter(|_| regular) {
+                newest = newest.max(Some(d));
+            }
+        }
+    }
+    Ok(newest)
+}
+
+/// The `yyyymmdd` date inside a kept `.zip` name, if the name has one.
+fn name_date(name: &str) -> Option<NaiveDate> {
+    let stem = name.strip_suffix(".zip")?;
+    let digits = stem
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|run| run.len() == 8)?;
+    NaiveDate::parse_from_str(digits, "%Y%m%d").ok()
+}
+
 #[cfg(test)]
 mod tests;

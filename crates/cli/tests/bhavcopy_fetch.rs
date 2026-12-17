@@ -74,7 +74,7 @@ fn client(server: &MockServer) -> BhavcopyClient {
 }
 
 fn config_dir() -> PathBuf {
-    fixture_path("config") // 2026-03-03 is a holiday here
+    fixture_path("config_bhavcopy") // 2026-03-03 (Holi) is the only holiday here
 }
 
 async fn requests(server: &MockServer) -> Vec<String> {
@@ -307,7 +307,7 @@ async fn bhavcopy_cli_exit_codes_range_stops_at_first_failure_and_keeps_earlier_
 fn run(data: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
         .arg("--config-dir")
-        .arg(fixture_path("config"))
+        .arg(fixture_path("config_bhavcopy"))
         .arg("--data-dir")
         .arg(data)
         .arg("fetch-bhavcopy")
@@ -753,7 +753,8 @@ async fn bhavcopy_fetch_download_failure_keeps_nothing_and_names_the_day() {
                 BhavcopyClient::for_loopback(&cfg).unwrap()
             }
         };
-        let run = bhavcopy_fetch(&c, &config_dir(), data.path(), d, d);
+        let cfg_dir = config_dir();
+        let run = bhavcopy_fetch(&c, &cfg_dir, data.path(), d, d);
         let err = tokio::time::timeout(Duration::from_secs(20), run)
             .await
             .unwrap_or_else(|_| panic!("{case}: not bounded"))
