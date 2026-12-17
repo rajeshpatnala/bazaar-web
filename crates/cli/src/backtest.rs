@@ -13,6 +13,7 @@
 mod error;
 mod params;
 mod record;
+mod universe;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -43,6 +44,7 @@ use rust_decimal::Decimal;
 pub use error::{AssembleError, ParamRule, SourceKind};
 pub use params::{params_sha256, params_text};
 pub use record::{Assembled, WalkForwardAssembled, WindowRun};
+pub use universe::{UniverseSource, UniverseSpec};
 
 /// End of the read that looks for the earliest snapshot after the range. A four-digit year, so
 /// its text form still compares as a date in the store (`NaiveDate::MAX` would not).

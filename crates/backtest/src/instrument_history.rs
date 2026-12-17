@@ -91,6 +91,12 @@ impl InstrumentHistory {
         &self.identity
     }
 
+    /// The instrument token every snapshot of this history shares (same for all dates).
+    #[must_use]
+    pub const fn token(&self) -> u64 {
+        self.identity.token
+    }
+
     /// The instrument row in force on `t`: the latest snapshot dated at or before `t`.
     pub fn as_of(&self, t: NaiveDate) -> Result<&Instrument, BacktestError> {
         self.snapshot_as_of(t).map(|s| &s.instrument)

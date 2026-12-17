@@ -102,11 +102,15 @@ pub fn snapshot(
     tick: &str,
     lot: u32,
 ) -> InstrumentSnapshot {
+    // A token per symbol, as the real master has: universe members must be distinct.
+    let token = symbol
+        .bytes()
+        .fold(7u64, |a, b| a.wrapping_mul(31).wrapping_add(u64::from(b)));
     InstrumentSnapshot {
         fetched_on: on,
         instrument: Instrument {
-            instrument_token: 7,
-            exchange_token: 7,
+            instrument_token: token,
+            exchange_token: token,
             tradingsymbol: symbol.into(),
             name: symbol.into(),
             exchange: Exchange::parse("NSE"),

@@ -29,7 +29,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use super::params::{canonical, canonical_sets};
-use super::{AssembleError, Assembly, WalkForwardDraft, params_sha256, trade_date};
+use super::{AssembleError, Assembly, UniverseSpec, WalkForwardDraft, params_sha256, trade_date};
 
 /// A walk-forward draft and the provenance printed beside it (slice 15b prints both lists).
 /// Fields are private so no caller swaps in another draft (SEC-370-1).
@@ -121,7 +121,8 @@ impl Assembly {
         let outcome = Outcome {
             kind: RunKind::Plain,
             params_text,
-            universe: self.symbols.keys().cloned().collect::<Vec<_>>().join(","),
+            universe: self
+                .universe_spec(&self.symbols.keys().map(String::as_str).collect::<Vec<_>>())?,
             cost_basis: cost_basis(&cost, &legs)?,
             charges,
             trials: 1,
@@ -145,7 +146,7 @@ impl Assembly {
             interval: RunInterval::Day,
             data_from: self.from,
             data_to: self.to,
-            universe: o.universe,
+            universe: o.universe.label().to_owned(),
             cost_basis: o.cost_basis,
             instrument_basis: self.instrument_basis(),
             charges_config_sha256: self.charges_sha256.clone(),
@@ -281,7 +282,7 @@ impl Assembly {
             Outcome {
                 kind: RunKind::WalkForward,
                 params_text,
-                universe: symbol.to_owned(),
+                universe: self.universe_spec(&[symbol])?,
                 cost_basis: if w.approximate {
                     CostBasis::Approximate
                 } else {
@@ -419,7 +420,7 @@ fn tried_sets(
 struct Outcome {
     kind: RunKind,
     params_text: String,
-    universe: String,
+    universe: UniverseSpec,
     cost_basis: CostBasis,
     charges: ChargesRange,
     trials: u32,
