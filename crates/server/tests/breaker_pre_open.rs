@@ -4,7 +4,9 @@
 //!
 //! Names assumed (from AC-69 and the rig): `bazaar_execution::breaker::Refusal` with variants
 //! `AwaitingMarks` and `Tripped { newly: bool }`; `DailyLossBreaker::check(now) -> Option<Refusal>`
-//! (`None` clear). The "pipeline" layer is `SafetyGuard::peek`, the other `GuardedExecutor::place`.
+//! (`None` clear). 4c update (tech lead 2026-12-17): "no mark" is a typed variant of the same P&L
+//! read, so `PnlSource::refusal()` is not used here; fakes implement `day_pnl` only (assumed: the
+//! `Err` type of `day_pnl` stays `SourceError`; a plain `Unavailable` is a non-mark refusal). The "pipeline" layer is `SafetyGuard::peek`, the other `GuardedExecutor::place`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod pnl_rig;
@@ -310,39 +312,105 @@ async fn assert_trips_and_latches(
 ) {
     let now = env.clock.now_ist();
     assert_eq!(b.check(now).await, TRIPPED_NOW, "{why}");
-    assert_eq!(trip_rows(audit).await.len(), 1, "{why}: one trip row");
+    let rows = trip_rows(audit).await;
+    assert_eq!(rows.len(), 1, "{why}: one trip row");
+    // Not a no-mark trip: only a typed result may say that, never a reused reason text.
+    assert_ne!(rows[0]["reason"], serde_json::json!("no usable mark"), "{why}");
     assert_eq!(b.check(now).await, LATCHED, "{why}: latched, not re-announced");
     assert_eq!(trip_rows(audit).await.len(), 1, "{why}: still one row");
 }
 
-/// AC-69: the decision is the typed refusal, never the reason text. A source whose text says "no
-/// usable mark" but which is not the ledger's no-mark refusal trips before the open.
+/// AC-69: the decision is the typed no-mark result of the read, never text or a flag. Sources
+/// that fail for any other reason (plain `Unavailable`, or an Ok read with a zero equity base,
+/// which cannot give a P&L) trip and latch before the open, with the trip row written once.
 #[tokio::test]
-async fn pre_open_decision_ignores_reason_text() {
-    struct TextOnly;
-    impl PnlSource for TextOnly {
+async fn pre_open_untyped_refusals_trip() {
+    struct Fails(Result<DayPnl, SourceError>);
+    impl PnlSource for Fails {
         async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
-            Err(SourceError::Unavailable)
-        }
-        fn refusal(&self) -> Option<&'static str> {
-            Some("no usable mark")
+            self.0.clone()
         }
     }
-    let mut env = Env::new().await;
-    at(&mut env, TUE, 9, 50, 0);
-    let audit = Arc::new(env.store().await);
-    let b = DailyLossBreaker::new(
-        TextOnly,
-        audit.clone(),
-        calendar(),
-        rust_decimal::Decimal::from(2),
-        rust_decimal::Decimal::from(3),
-        env.clock.now_ist(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(b.check(env.clock.now_ist()).await, TRIPPED_NOW);
-    assert_eq!(trip_rows(&audit).await.len(), 1);
+    let zero = DayPnl {
+        pnl: rust_decimal::Decimal::ZERO,
+        equity_base: rust_decimal::Decimal::ZERO,
+    };
+    for (name, read) in [
+        ("unavailable", Err(SourceError::Unavailable)),
+        ("zero equity base", Ok(zero)),
+    ] {
+        let mut env = Env::new().await;
+        at(&mut env, TUE, 9, 50, 0);
+        let audit = Arc::new(env.store().await);
+        let b = DailyLossBreaker::new(
+            Fails(read),
+            audit.clone(),
+            calendar(),
+            rust_decimal::Decimal::from(2),
+            rust_decimal::Decimal::from(3),
+            env.clock.now_ist(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(b.check(env.clock.now_ist()).await, TRIPPED_NOW, "{name}");
+        assert_eq!(trip_rows(&audit).await.len(), 1, "{name}");
+        assert_eq!(b.check(env.clock.now_ist()).await, LATCHED, "{name}");
+    }
+}
+
+/// AC-69 (zero equity base, real ledger read): a marked position but a zero cash base gives no
+/// P&L figure; that is not "no mark", so it trips and latches before the open, never AwaitingMarks.
+#[tokio::test]
+async fn pre_open_zero_equity_base_trips_not_awaiting() {
+    let env = held(TUE, 9, 50, 0).await;
+    let (p, marks) = pnl_with(&env, "0", max_age()).await;
+    mark(&env, &marks, "ABC", "100");
+    let (b, audit) = breaker(&env, p).await;
+    assert_trips_and_latches(&env, &b, &audit, "zero base").await;
+}
+
+/// AC-69 (`no_mark_flag_comes_from_the_same_read`): read 1 is refused for no mark; the ledger
+/// then becomes unreadable, so read 2 is refused for another reason. The breaker's check uses
+/// read 2's own result: it trips and latches. A stale "no mark" memory from read 1 would not.
+#[tokio::test]
+async fn no_mark_flag_comes_from_the_same_read() {
+    let env = held(TUE, 9, 50, 0).await;
+    let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
+    assert!(p.day_pnl().await.is_err()); // read 1: no mark
+    env.forge_unchecked(&format!(
+        "INSERT INTO paper_ledger (epoch, kind, amount, ref_id, ts_ist) \
+         VALUES (1, 'charge', 'not-a-number', '900002', '{}')",
+        restore_common::stamp(TUE)
+    ))
+    .await;
+    let (b, audit) = breaker(&env, p).await;
+    assert_trips_and_latches(&env, &b, &audit, "second read unreadable").await;
+}
+
+/// AC-69 booked loss rule: before the open, today's booked realised loss alone over the limit
+/// trips and latches even though another holding (ABC, held overnight) has no mark. A booked
+/// loss inside the limit does not (AwaitingMarks), so the rule is not "any loss trips".
+#[tokio::test]
+async fn pre_open_booked_loss_over_limit_trips_despite_no_mark() {
+    // Limit: 2 % of 2,50,000 = 5,000. XYZ: buy 100 at 100, sell 100 at `sell`, charge 10 each way:
+    // 40 -> -6,020; 49.5 -> -5,070 (just over); 50.5 -> -4,970 (just inside).
+    for (sell, want) in [("40", TRIPPED_NOW), ("49.5", TRIPPED_NOW), ("50.5", AWAITING)] {
+        let mut env = held(TUE, 9, 50, 0).await;
+        env.fill(1, TUE, true, "XYZ", "cnc", 100, "100", "10").await;
+        env.fill(1, TUE, false, "XYZ", "cnc", 100, sell, "10").await;
+        at(&mut env, TUE, 9, 50, 0);
+        let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
+        let (b, audit) = breaker(&env, p).await;
+        assert_eq!(b.check(env.clock.now_ist()).await, want, "sell {sell}");
+        let rows = trip_rows(&audit).await;
+        assert_eq!(rows.len(), usize::from(want == TRIPPED_NOW), "sell {sell}");
+        if want == TRIPPED_NOW {
+            assert_ne!(rows[0]["reason"], serde_json::json!("no usable mark"), "sell {sell}");
+            assert_eq!(b.check(env.clock.now_ist()).await, LATCHED, "sell {sell}");
+        } else {
+            assert!(!engaged(&audit).await, "sell {sell}");
+        }
+    }
 }
 
 /// AC-69: the first check at or after the open with no mark trips and latches; the last instant
