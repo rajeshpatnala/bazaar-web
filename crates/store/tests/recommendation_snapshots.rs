@@ -1003,9 +1003,7 @@ async fn get_unreadable_row_is_corrupt_ac13() {
         (
             "why is valid JSON holding an escaped escape char (\\u001b)",
             Box::new(|id| {
-                format!(
-                    "UPDATE {TABLE} SET why = '[\"a\\u001b{MARKER}\"]' WHERE idea_id = '{id}'"
-                )
+                format!("UPDATE {TABLE} SET why = '[\"a\\u001b{MARKER}\"]' WHERE idea_id = '{id}'")
             }),
         ),
         (
