@@ -1,11 +1,9 @@
 //! Multi-instrument pooled walk-forward: one shared fold calendar, one parameter set per fold.
 //!
-//! The calendar is the union of every member's bar dates, so folds never depend on one member's
-//! history. Each member's window is its own bars between the fold's dates (plus its own warm-up
-//! history): a member lacking bars is listed in `missing` and never padded. The in-sample choice
-//! is made on the pooled IS metrics: the bar (profit factor and expectancy) is checked as in
-//! `walk_forward`, and sets clearing it are ranked by summed R after charges, never rupees (ties:
-//! lowest index). The chosen set then runs OOS for every member and the trades are pooled.
+//! The calendar is the union of every member's bar dates. A member's window is its own bars
+//! between the fold's dates; one lacking bars is listed in `missing`, never padded. The IS bar is
+//! checked on pooled metrics as in `walk_forward`; sets clearing it are ranked by summed R (never
+//! rupees; ties: lowest index). The chosen set runs OOS for every member and the trades pool.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -60,25 +58,18 @@ pub struct InstrumentOosRow {
     pub sum_r: Decimal,
 }
 
-/// The pooled run: `folds`, `oos_trades`, `pooled`, `assessment`, `vote`, `trials` and
-/// `param_sets` mean what they mean in `WalkForwardResult`, with trades pooled over members.
+/// The pooled run: the first eight fields mean what they mean in `WalkForwardResult`, with IS
+/// and OOS metrics and trades pooled over members (trades per fold in exit-time then token
+/// order; `trials` counts distinct sets, not times the members).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PooledWalkForwardResult {
-    /// One entry per fold; IS and OOS metrics are the pooled ones.
     pub folds: Vec<FoldResult>,
-    /// Pooled OOS trades: per fold in exit-time then token order.
     pub oos_trades: Vec<Trade>,
-    /// Pooled OOS metrics.
     pub pooled: PooledMetrics,
-    /// Label and the partial bar.
     pub assessment: Assessment,
-    /// Fold vote.
     pub vote: FoldVote,
-    /// Declared prior trials plus the distinct sets (not times the members).
     pub trials: u32,
-    /// The distinct sets tried.
     pub param_sets: Vec<ParamSet>,
-    /// Provenance text on the gate evidence assumption.
     pub gate_evidence: &'static str,
     /// Members lacking bars in a fold, fold then token order.
     pub missing: Vec<MissingBars>,
