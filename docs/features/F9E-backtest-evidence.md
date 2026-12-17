@@ -33,6 +33,7 @@ Summary: stored, provenance-carrying backtest runs and verdicts that feed G01 (p
   - An unknown lot and tick basis passes in paper by design, while an unknown cost basis refuses even in paper. Paper moves no money, and production sets Unknown, so live fails closed (CR-380-1, SEC-380-1).
   - The paper-pass note ", approximate lot and tick" also covers an unknown basis; the agreed tests pin this wording (RISK-380-2).
   - The scanner overlay takes its figures from `EvidenceSource` and the bases from `GateContextSource::data_for`. Both must describe the same run; slice 17b1's real adapter must guarantee and test that (QUAN-380-3).
+- Slice 16a (`walkforward/pooled.rs`): `walk_forward_pooled` runs one walk-forward over several instruments on a shared fold calendar (union of bar dates, folds cut by date). The IS choice ranks the sets that clear the pooled IS bar by summed R after charges (ties: lowest index); a member lacking bars in a fold is listed in `missing`, never padded; one failing member run fails the whole run (`PooledRun`). The result carries a per-instrument OOS table and the count of distinct IST entry dates. `summarize`, `trial_bar` and `check_increasing` are shared with `walk_forward`. The gated entry point is slice 16a2.
 
 ## Known limits
 Charges before 2026-11-20 are today's rates (approximate); daily bars only.
