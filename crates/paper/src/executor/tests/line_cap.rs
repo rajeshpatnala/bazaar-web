@@ -1159,9 +1159,10 @@ async fn read_room_counts_working_mis_buys() {
         pad_to(&r, lines);
         assert_eq!(r.ex.working_count(), 999);
         let got = r.ex.accept(&exit(9_002, 100, Product::Cnc)).await;
-        match fits {
-            true => assert!(got.is_ok(), "{lines}: {got:?}"),
-            false => assert_eq!(got, Err(ExecError::SessionReadBound), "{lines}"),
+        if fits {
+            assert!(got.is_ok(), "{lines}: {got:?}");
+        } else {
+            assert_eq!(got, Err(ExecError::SessionReadBound), "{lines}");
         }
     }
 }
