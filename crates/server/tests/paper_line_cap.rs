@@ -654,13 +654,23 @@ async fn read_bound_alarm_raised_when_room_short_below_guard() {
     let got = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
     assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
 
-    // room returns: the filler lines go, the alarm clears on the next tick
-    sqlx::query("DELETE FROM paper_ledger WHERE ref_id >= 1000000")
-        .execute(&env.raw().await)
-        .await
-        .unwrap();
+    // a tick alone raises it too (a fresh board, no timer pass)
+    let (tick_driver, tick_alarms) = env.driver(&rt);
+    tick_driver
+        .on_tick(&env.next_tick("ABC", "100", 1_000_000))
+        .await;
+    assert!(codes(&tick_alarms).contains(&code), "tick");
+
+    // room returns by ending working orders (the ledger refuses deletes): the 999 day buys
+    // expire on the next IST date, the next tick clears the alarm, and a probe sell is accepted
+    env.clock.advance(chrono::Duration::days(1));
+    driver.on_timer().await;
+    assert_eq!(rt.paper.working_count(), 0, "the day buys expired");
     driver
         .on_tick(&env.next_tick("ABC", "100", 1_000_000))
         .await;
     assert!(!codes(&alarms).contains(&code), "cleared when room returns");
+    assert!(!rt.paper.sell_room_short().await, "room is back");
+    let ok = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
+    assert_eq!(ok, Ok(()), "the probe sell is accepted");
 }
