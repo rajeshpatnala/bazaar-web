@@ -598,6 +598,7 @@ async fn outcome_command_moves_order_row() {
 async fn outcome_command_writes_ledger_line_before_the_row() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
+    let (v0, c0) = (version(&store, 1).await, counts(&env).await);
     fail_row_writes(&env).await;
     assert_eq!(
         h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
@@ -610,6 +611,7 @@ async fn outcome_command_writes_ledger_line_before_the_row() {
     );
     assert_eq!(state(&store, 1).await, "sent", "row not moved");
     heal_row_writes(&env).await;
+    assert_eq!(counts(&env).await, c0, "no event or audit row while parked");
     assert_eq!(h.retry_pending_outcomes().await.unwrap(), 1);
     assert_eq!(state(&store, 1).await, "partially_filled");
     assert_eq!(
@@ -617,6 +619,24 @@ async fn outcome_command_writes_ledger_line_before_the_row() {
         50,
         "the retry wrote no second ledger line"
     );
+    assert_eq!(version(&store, 1).await, v0 + 1, "version +1");
+    assert_eq!(
+        counts(&env).await,
+        (c0.0 + 1, c0.1 + 1),
+        "one event, one audit row"
+    );
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0, "pending set empty");
+    assert!(
+        !alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "alarm cleared"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::NoOp,
+        "resending the same fill"
+    );
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
+    assert_eq!(counts(&env).await, (c0.0 + 1, c0.1 + 1));
 }
 
 /// 50 then 150 then 200 cumulative are the increments 50, 100, 50; a repeat of the same cumulative
@@ -793,6 +813,13 @@ async fn pending_set_bounded_alarms_never_drops() {
         alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
         "still alarming at the bound"
     );
+    // pending_full_moves_no_money: the refused outcome wrote no ledger line and moved no row
+    assert_eq!(
+        traded_qty(&ledger(&store).await, n + 1),
+        0,
+        "no ledger line for the refused id"
+    );
+    assert_eq!(state(&store, n + 1).await, "sent");
     assert_eq!(
         h.pending_outcomes().await.unwrap(),
         usize::try_from(max).unwrap(),
@@ -823,6 +850,17 @@ async fn pending_set_bounded_alarms_never_drops() {
             "one ledger line per parked fill"
         );
     }
+    // resending the refused outcome applies exactly once
+    assert_eq!(
+        h.apply_outcome(fill(n + 1, 10, "50")).await.unwrap(),
+        OutcomeResult::Applied
+    );
+    assert_eq!(
+        traded_qty(&ledger(&store).await, n + 1),
+        10,
+        "its increment, once"
+    );
+    assert_eq!(state(&store, n + 1).await, "partially_filled");
 }
 
 /// A late lower cumulative and an exact duplicate change neither the row (version) nor the ledger.
@@ -1444,6 +1482,11 @@ async fn full_set_does_not_block_noop_paths() {
         ),
         "a new row-write failure is the only PendingFull: {over:?}"
     );
+    assert_eq!(
+        traded_qty(&ledger(&store).await, dup),
+        10,
+        "the PendingFull refusal wrote no ledger line"
+    );
 }
 
 /// A flagged outcome whose id HAS a real row is refused with `SyntheticIdHasRow` (neither applied
@@ -1693,4 +1736,162 @@ async fn sell_outcome_books_positive_amount_and_charge() {
         -Decimal::ONE,
         "charge = -(ChargeSource value)"
     );
+}
+
+// ---- risk-guardian money-path lines (2026-12-17T18:19 / 18:31) -------------------------------
+
+async fn sql(env: &Env, q: &str) {
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query(q).execute(&mut c).await.unwrap();
+}
+
+/// A ledger INSERT that fails leaves the row where it was: sent, same version, no event or audit
+/// row; the result is not Applied (the row never claims a fill the ledger lacks).
+#[tokio::test]
+async fn ledger_write_failure_never_advances_row() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    let (row0, c0) = (
+        OrderRepo::get(&store, 1).await.unwrap().unwrap(),
+        counts(&env).await,
+    );
+    let ledger0 = ledger(&store).await;
+    sql(
+        &env,
+        "CREATE TRIGGER fail_ledger BEFORE INSERT ON paper_ledger BEGIN SELECT RAISE(ABORT, 'disk'); END",
+    )
+    .await;
+    let r = h.apply_outcome(fill(1, 50, "50")).await;
+    assert!(
+        !matches!(r, Ok(OutcomeResult::Applied)),
+        "a failed ledger write is never Applied: {r:?}"
+    );
+    assert_eq!(
+        OrderRepo::get(&store, 1).await.unwrap().unwrap(),
+        row0,
+        "row untouched"
+    );
+    assert_eq!(counts(&env).await, c0, "no event, no audit row");
+    assert_eq!(ledger(&store).await, ledger0, "no ledger line");
+}
+
+/// A trigger that fails the orders UPDATE only for order A holds A and B; one retry lands B (one
+/// ledger line) while A stays held with the alarm up; after A heals it lands once, alarm clears.
+#[tokio::test]
+async fn stuck_entry_never_blocks_others() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    for id in [1u128, 2] {
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
+    }
+    let a = OrderRepo::get(&store, 1).await.unwrap().unwrap().order_id;
+    // A first, so a retry loop that stops at the first failure never reaches B
+    fail_row_writes(&env).await;
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::Pending
+    );
+    assert_eq!(
+        h.apply_outcome(fill(2, 70, "50")).await.unwrap(),
+        OutcomeResult::Pending
+    );
+    heal_row_writes(&env).await;
+    sql(
+        &env,
+        &format!(
+            "CREATE TRIGGER fail_a BEFORE UPDATE ON orders WHEN OLD.order_id = '{a}' BEGIN SELECT RAISE(ABORT, 'disk'); END"
+        ),
+    )
+    .await;
+    assert_eq!(h.pending_outcomes().await.unwrap(), 2, "A and B held");
+    assert_eq!(
+        h.retry_pending_outcomes().await.unwrap(),
+        1,
+        "B lands, A stays"
+    );
+    assert_eq!(state(&store, 2).await, "partially_filled");
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 2),
+        70,
+        "B: increments 20 and 50, once each"
+    );
+    assert_eq!(state(&store, 1).await, "sent");
+    assert_eq!(h.pending_outcomes().await.unwrap(), 1);
+    assert!(
+        alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "alarm up while A is held"
+    );
+    sql(&env, "DROP TRIGGER fail_a").await;
+    assert_eq!(h.retry_pending_outcomes().await.unwrap(), 1);
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "A lands once");
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+    assert!(
+        !alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "alarm clears when empty"
+    );
+}
+
+/// The bound is read from the loaded config: with the key set to 2 and to 3 (never the committed
+/// value) the held count and `PendingFull { max }` follow that value, so any literal fails.
+#[tokio::test]
+async fn pending_bound_read_from_loaded_config_not_a_literal() {
+    for n in [2u128, 3] {
+        let risk: String = RISK
+            .lines()
+            .map(|l| {
+                if l.starts_with("pending_outcomes_max") {
+                    format!("pending_outcomes_max = {n}\n")
+                } else {
+                    format!("{l}\n")
+                }
+            })
+            .collect();
+        let env = Env::new();
+        let (store, mut pipe) = build_with(&env, Arc::new(KnownCost), &risk).await;
+        pipe.reload().await.unwrap();
+        let h = pipe.spawn();
+        for id in 1..=n + 1 {
+            h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+                .await
+                .unwrap();
+            h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+                .await
+                .unwrap();
+        }
+        fail_row_writes(&env).await;
+        for id in 1..=n {
+            assert_eq!(
+                h.apply_outcome(fill(id, 10, "50")).await.unwrap(),
+                OutcomeResult::Pending
+            );
+        }
+        assert_eq!(
+            h.pending_outcomes().await.unwrap(),
+            usize::try_from(n).unwrap(),
+            "N={n}"
+        );
+        let over = h.apply_outcome(fill(n + 1, 10, "50")).await;
+        assert!(
+            matches!(
+                over,
+                Err(PipelineError::Outcome(OutcomeError::PendingFull { max })) if max == usize::try_from(n).unwrap()
+            ),
+            "N={n}: {over:?}"
+        );
+        assert_eq!(
+            traded_qty(&ledger(&store).await, n + 1),
+            0,
+            "N={n}: no money moved"
+        );
+    }
 }
