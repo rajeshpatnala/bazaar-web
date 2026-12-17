@@ -28,6 +28,14 @@ market_vol_source = "vix_if_available"  # or "index_atr" (UNVERIFIED)
 # market regime. Not a classifier definition: RegimeParams skips it. Required by `backtest`.
 # source: tech lead decision 2026-12-12 (owner "take recommended"), verified_on 2026-12-12
 market_index = "NIFTY 50"
+# Stored daily bars the backtest run reads before --from, as regime warm-up only (no entry, no
+# fill, no evidence on them). The floor is the regime warm-up of 266, checked at load (at most
+# 2000). 300 is the owner-confirmed value, not a convergence bound: the starting value of the
+# 200-bar average still weighs about 36% on the first run bar, so regime labels early in a run
+# only approximate the scanner's (about 740 bars).
+# source: tech lead ruling AC-112 2026-12-15 (owner OK Q284), confirmed in the PR 379 review
+# (QUAN-379-1), verified_on 2026-12-17
+history_bars = 300
 
 # [strategy.<id>] tables (F8, docs/strategy/F8-first-strategies.md sections 3-5). All ship disabled.
 # Every value below is a convention or proposal, UNVERIFIED for this app, accepted by the owner on

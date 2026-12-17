@@ -11,7 +11,9 @@ use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
 use bazaar_risk::config::{Baseline, GateConfig};
 use bazaar_risk::gate::{CostModel, Gate, ModeEvidence};
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{
+    CostBasis, DataInputs, EventFlags, EvidenceInputs, InstrumentBasis, MarginInputs,
+};
 use bazaar_risk::snapshot::PortfolioSnapshot;
 use bazaar_risk::types::{Side, Tri};
 use bazaar_risk::verdict::RuleId;
@@ -80,7 +82,7 @@ fn snap() -> PortfolioSnapshot {
 }
 
 /// What the source claims; the scanner replaces the trade figures with its own.
-fn data(basis: Tri<CostBasis>) -> DataInputs {
+fn data(basis: Tri<CostBasis>, instrument: Tri<InstrumentBasis>) -> DataInputs {
     DataInputs {
         inputs_as_of: Tri::Known(now()),
         evidence: EvidenceInputs {
@@ -89,6 +91,7 @@ fn data(basis: Tri<CostBasis>) -> DataInputs {
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
             cost_basis: basis,
+            instrument_basis: instrument,
         },
         ban_list: Tri::Unknown,
         stock_fno_underlying: Tri::Known(None),
@@ -127,7 +130,7 @@ fn scanner_cfg() -> ScannerConfig {
     c.scanner.unwrap()
 }
 
-struct Source(Tri<bool>, Tri<CostBasis>);
+struct Source(Tri<bool>, Tri<CostBasis>, Tri<InstrumentBasis>);
 impl GateContextSource for Source {
     fn context(&self) -> Result<ScanGateContext, ContextUnavailable> {
         let cfg = GateConfig::from_toml_str(TEXT).unwrap();
@@ -151,7 +154,7 @@ impl GateContextSource for Source {
         ))
     }
     fn data_for(&self, _: &Instrument, _: &Hit) -> Result<DataInputs, ContextUnavailable> {
-        Ok(data(self.1))
+        Ok(data(self.1, self.2))
     }
 }
 
@@ -229,10 +232,18 @@ fn scored() -> Scored {
 }
 
 fn scan(live: Tri<bool>, basis: Tri<CostBasis>) -> ScanResult {
+    scan_with(live, basis, Tri::Known(InstrumentBasis::AsOf))
+}
+
+fn scan_with(
+    live: Tri<bool>,
+    basis: Tri<CostBasis>,
+    instrument: Tri<InstrumentBasis>,
+) -> ScanResult {
     let gc = GateConfig::from_toml_str(TEXT).unwrap();
     let gate = Gate::new(&gc, &Store, &At);
     let sc = scanner_cfg();
-    let src = Source(live, basis);
+    let src = Source(live, basis, instrument);
     let cx = AssembleCx {
         cfg: &sc,
         gate: &gate,
@@ -268,4 +279,34 @@ fn ac29_a_scan_refuses_approximate_costs_unless_known_paper() {
 fn ac28_a_scan_with_an_unknown_cost_basis_is_refused() {
     let r = scan(Tri::Known(false), Tri::Unknown);
     assert!(r.ideas().is_empty() && g01_hard(&r), "{:?}", r.blocked());
+}
+
+/// F9E s17a3 AC-83: the overlay keeps the SOURCE's instrument basis next to the scanner's own
+/// figures (never `AsOf` made up, never dropped): Approximate or Unknown from the source refuses a
+/// live or unknown-mode idea with G01 as a hard failure; `AsOf` from the source does not.
+#[test]
+fn overlay_carries_source_instrument_basis() {
+    let dated = Tri::Known(CostBasis::Dated);
+    for bad in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
+        for live in [Tri::Known(true), Tri::Unknown] {
+            let r = scan_with(live, dated, bad);
+            assert!(
+                r.ideas().is_empty() && g01_hard(&r),
+                "{bad:?} {live:?}: {:?}",
+                r.blocked()
+            );
+        }
+        // Known paper with the same bad basis still passes G01 at scan.
+        let r = scan_with(Tri::Known(false), dated, bad);
+        assert_eq!(r.ideas().len(), 1, "{bad:?}: {:?}", r.blocked());
+        assert_eq!(r.ideas()[0].gate().hard_failures, []);
+    }
+    let asof = Tri::Known(InstrumentBasis::AsOf);
+    let ok = scan_with(Tri::Known(false), dated, asof);
+    assert_eq!(ok.ideas().len(), 1, "{:?}", ok.blocked());
+    // With AsOf, G01 is never among the hard failures, whatever else blocks a live idea.
+    for live in [Tri::Known(true), Tri::Unknown] {
+        let r = scan_with(live, dated, asof);
+        assert!(!g01_hard(&r), "{live:?}: {:?}", r.blocked());
+    }
 }

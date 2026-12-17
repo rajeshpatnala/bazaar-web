@@ -7,12 +7,14 @@
 //! build has `live-trading`, in which case it is `Unknown` (blocked) until a reconciler exists.
 
 mod driver;
+mod ledger_pnl;
 mod quotes;
 
 pub use driver::{
     ALARM_RESTORED_WITHOUT_SPEC, ALARM_SESSION_NEARLY_FULL, ALARM_SESSION_READ_BOUND,
-    ALARM_SQUARE_OFF, Driver, LedgerPnl, STOP_WAIT, serve_while_driven, shutdown,
+    ALARM_SQUARE_OFF, Driver, STOP_WAIT, SessionPnl, serve_while_driven, shutdown,
 };
+pub use ledger_pnl::{LedgerPnl, MarkSource};
 pub use quotes::GuardedQuotes;
 
 use std::path::Path;
@@ -180,6 +182,7 @@ impl GateContext for ProdBase {
                     expectancy_r: Tri::Unknown,
                     walk_forward_pass: Tri::Unknown,
                     cost_basis: Tri::Unknown,
+                    instrument_basis: Tri::Unknown,
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Unknown,
@@ -225,7 +228,7 @@ impl Executor for SharedPaper {
 }
 
 /// The pipeline the runtime builds.
-pub type Built<Q, B> = BuiltPipeline<SharedPaper, LedgerPnl, GuardedQuotes<Q>, B>;
+pub type Built<Q, B> = BuiltPipeline<SharedPaper, SessionPnl, GuardedQuotes<Q>, B>;
 
 /// Why startup stopped; any of these means the server must not bind.
 #[derive(Debug, Error)]
@@ -580,7 +583,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     }
     let ports = Ports {
         executor: SharedPaper(paper.clone()),
-        pnl: LedgerPnl::new(
+        pnl: SessionPnl::new(
             store.clone(),
             {
                 let p = paper.clone();
@@ -1225,6 +1228,7 @@ mod tests {
                 expectancy_r: Tri::Known(d("0.3")),
                 walk_forward_pass: Tri::Known(true),
                 cost_basis: Tri::Known(CostBasis::Dated),
+                instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
             };
             g.data.stock_fno_underlying = Tri::Known(None);
             g.data.events = EventFlags {
