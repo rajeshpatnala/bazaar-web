@@ -805,7 +805,8 @@ mod tests {
     fn main_wires_the_anchor_and_routes_shutdown_through_the_tested_fn() {
         let src = include_str!("main.rs");
         assert!(src.contains(".with_anchor(rt.store.clone())"));
-        assert!(src.contains("state.clock.clone(),\n            rt.marks.clone(),\n"));
+        let flat: String = src.split_whitespace().collect();
+        assert!(flat.contains("state.clock.clone(),rt.marks.clone(),)"));
         let serve = src.find("serve_while_driven(").unwrap();
         let shut = src.find("runtime::shutdown(").unwrap();
         let flush = src.find("rt.store.anchor_flush()").unwrap();
