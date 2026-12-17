@@ -15,8 +15,13 @@ use super::bhavcopy_fetch::bhavcopy_fetch;
 use super::bhavcopy_kept::{FetchError, FetchReport, fail};
 
 fn parse_day(flag: &str, text: &str) -> Result<NaiveDate, FetchError> {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .map_err(|_| fail("arguments", None, format!("{flag} must be a date as YYYY-MM-DD")))
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| {
+        fail(
+            "arguments",
+            None,
+            format!("{flag} must be a date as YYYY-MM-DD"),
+        )
+    })
 }
 
 /// Run the command; the exit code (0 or 1) and the text for stdout or stderr.
@@ -96,7 +101,11 @@ mod tests {
     #[tokio::test]
     async fn bad_arguments_exit_one_naming_the_arguments_step() {
         let dir = Path::new("nowhere");
-        for (from, to) in [("x", None), ("2026-03-06", Some("2026-03-02")), ("2026-03-05", Some("y"))] {
+        for (from, to) in [
+            ("x", None),
+            ("2026-03-06", Some("2026-03-02")),
+            ("2026-03-05", Some("y")),
+        ] {
             let (code, text) = fetch_bhavcopy_cmd(dir, dir, from, to, &SystemClock).await;
             assert_eq!(code, 1, "{from} {to:?}");
             assert!(text.contains("arguments"), "{text}");
@@ -106,9 +115,14 @@ mod tests {
     #[tokio::test]
     async fn missing_config_exits_one_naming_the_config_step() {
         let dir = tempfile::tempdir().unwrap();
-        let (code, text) =
-            fetch_bhavcopy_cmd(dir.path(), dir.path(), "2026-03-05", Some("2026-03-05"), &SystemClock)
-                .await;
+        let (code, text) = fetch_bhavcopy_cmd(
+            dir.path(),
+            dir.path(),
+            "2026-03-05",
+            Some("2026-03-05"),
+            &SystemClock,
+        )
+        .await;
         assert_eq!(code, 1);
         assert!(text.contains("config"), "{text}");
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());

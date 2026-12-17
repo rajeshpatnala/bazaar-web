@@ -2,7 +2,13 @@
 //! download, and the kept-file folder `<data_dir>/bhavcopy/<yyyy>/`. Temp dirs and a wiremock
 //! server on 127.0.0.1 only; the real binary is run only with arguments that fail before any
 //! request. Written before the code: names marked "assumed" are listed in the shared test list.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, unreachable_pub, dead_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    unreachable_pub,
+    dead_code
+)]
 
 #[path = "../../data/tests/common/bhavcopy_kit.rs"]
 mod kit;
@@ -92,7 +98,9 @@ async fn requests(server: &MockServer) -> Vec<String> {
 /// Every file under `dir`, relative, sorted: proves "no file and no temp file left".
 fn tree(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, at: &Path, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(at) else { return };
+        let Ok(rd) = std::fs::read_dir(at) else {
+            return;
+        };
         for e in rd {
             let p = e.unwrap().path();
             if p.is_dir() {
@@ -123,7 +131,10 @@ async fn bhavcopy_kept_file_is_atomic_and_byte_identical() {
 
     // The exchange's bytes and file name, under the year folder, and nothing else (no .tmp).
     assert_eq!(std::fs::read(kept_path(data.path(), d)).unwrap(), sent);
-    assert_eq!(tree(data.path()), [format!("bhavcopy/2026/{}", zip_name(d))]);
+    assert_eq!(
+        tree(data.path()),
+        [format!("bhavcopy/2026/{}", zip_name(d))]
+    );
     assert_eq!(report.downloaded, [d]);
     assert!(report.from_disk.is_empty());
     assert!(report.refused_kept.is_empty(), "{report:?}");
@@ -139,7 +150,10 @@ async fn bhavcopy_kept_file_is_atomic_leaves_nothing_when_parse_fails() {
         CSV.replace("2026-03-05", "2026-03-04").as_bytes(),
     )]);
     let not_a_zip = b"PK-not-really".to_vec();
-    let no_rows = zip(&[Member::stored(&entry(d), CSV.lines().next().unwrap().as_bytes())]);
+    let no_rows = zip(&[Member::stored(
+        &entry(d),
+        CSV.lines().next().unwrap().as_bytes(),
+    )]);
     for body in [wrong_date, not_a_zip, no_rows] {
         let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
         serve(&server, d, 200, body).await;
@@ -147,7 +161,11 @@ async fn bhavcopy_kept_file_is_atomic_leaves_nothing_when_parse_fails() {
             .await
             .unwrap_err();
         assert_eq!(err.step(), "download"); // assumed accessor
-        assert!(tree(data.path()).is_empty(), "left: {:?}", tree(data.path()));
+        assert!(
+            tree(data.path()).is_empty(),
+            "left: {:?}",
+            tree(data.path())
+        );
     }
 }
 
@@ -156,7 +174,12 @@ async fn bhavcopy_range_downloads_only_missing_days() {
     // Mon 2 .. Fri 6 March 2026: Tue 3 is a holiday in the fixture calendar, so the trading days
     // are 2, 4, 5, 6. Day 4 is kept from an earlier run; 2, 5 and 6 are missing.
     let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
-    let (d2, d4, d5, d6) = (day(2026, 3, 2), day(2026, 3, 4), day(2026, 3, 5), day(2026, 3, 6));
+    let (d2, d4, d5, d6) = (
+        day(2026, 3, 2),
+        day(2026, 3, 4),
+        day(2026, 3, 5),
+        day(2026, 3, 6),
+    );
     for d in [d2, d4, d5, d6] {
         serve(&server, d, 200, day_zip(d)).await;
     }
@@ -201,7 +224,11 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
     // does: not found, refused zip, or even a perfectly good file.
     let d = day(2026, 3, 5);
     let damaged = b"damaged kept file".to_vec();
-    let answers = [(404, Vec::new()), (200, b"not a zip".to_vec()), (200, day_zip(d))];
+    let answers = [
+        (404, Vec::new()),
+        (200, b"not a zip".to_vec()),
+        (200, day_zip(d)),
+    ];
     for (status, body) in answers {
         let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
         let file = kept_path(data.path(), d);
@@ -212,11 +239,17 @@ async fn bhavcopy_refused_redownload_keeps_existing_file() {
         let outcome = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
 
         assert_eq!(std::fs::read(&file).unwrap(), damaged, "status {status}");
-        assert_eq!(tree(data.path()), [format!("bhavcopy/2026/{}", zip_name(d))]);
+        assert_eq!(
+            tree(data.path()),
+            [format!("bhavcopy/2026/{}", zip_name(d))]
+        );
         let text = match outcome {
             Ok(report) => {
                 assert!(!report.from_disk.contains(&d)); // a refused file is not "read from disk"
-                assert!(report.downloaded.is_empty(), "damaged file kept, not downloaded: {report:?}");
+                assert!(
+                    report.downloaded.is_empty(),
+                    "damaged file kept, not downloaded: {report:?}"
+                );
                 assert_eq!(report.refused_kept.len(), 1, "{report:?}");
                 report
                     .refused_kept // assumed
@@ -245,7 +278,10 @@ async fn bhavcopy_download_failure_marks_prices_stale_and_gate_refuses() {
         ("not published", Some(ResponseTemplate::new(404))),
         ("status", Some(ResponseTemplate::new(503))),
         ("timeout", Some(slow)),
-        ("bad zip", Some(ResponseTemplate::new(200).set_body_bytes(b"junk".to_vec()))),
+        (
+            "bad zip",
+            Some(ResponseTemplate::new(200).set_body_bytes(b"junk".to_vec())),
+        ),
         ("transport", None), // the mock server is dropped: connection refused
     ];
     for (label, answer) in cases {
@@ -273,10 +309,17 @@ async fn bhavcopy_download_failure_marks_prices_stale_and_gate_refuses() {
 
         let text = err.to_string();
         assert_eq!(err.step(), "download", "{label}");
-        assert!(text.contains("download") && text.contains("2026-03-05"), "{label}: {text}");
+        assert!(
+            text.contains("download") && text.contains("2026-03-05"),
+            "{label}: {text}"
+        );
         assert!(!kept_path(data.path(), d5).exists(), "{label}");
         assert_eq!(tree(data.path()), before, "{label}: nothing new written");
-        assert_eq!(newest_kept_bhavcopy_date(data.path()).unwrap(), Some(d4), "{label}"); // assumed
+        assert_eq!(
+            newest_kept_bhavcopy_date(data.path()).unwrap(),
+            Some(d4),
+            "{label}"
+        ); // assumed
     }
 }
 
@@ -295,7 +338,10 @@ async fn bhavcopy_cli_exit_codes_range_stops_at_first_failure_and_keeps_earlier_
         .unwrap_err();
 
     assert!(err.to_string().contains("2026-03-05"), "{err}");
-    assert_eq!(std::fs::read(kept_path(data.path(), d4)).unwrap(), day_zip(d4));
+    assert_eq!(
+        std::fs::read(kept_path(data.path(), d4)).unwrap(),
+        day_zip(d4)
+    );
     assert!(!kept_path(data.path(), d5).exists());
     assert!(!kept_path(data.path(), d6).exists());
     assert_eq!(newest_kept_bhavcopy_date(data.path()).unwrap(), Some(d4));
@@ -333,7 +379,11 @@ fn bhavcopy_cli_exit_codes() {
         let err = String::from_utf8(out.stderr).unwrap();
         assert!(!err.trim().is_empty(), "{args:?}: silent failure");
         // Arguments are refused before the data folder is touched: nothing written.
-        assert!(tree(data.path()).is_empty(), "{args:?}: wrote {:?}", tree(data.path()));
+        assert!(
+            tree(data.path()).is_empty(),
+            "{args:?}: wrote {:?}",
+            tree(data.path())
+        );
     }
 }
 
@@ -364,7 +414,10 @@ async fn bhavcopy_kept_path_no_traversal() {
             .and(path(format!("/{}", zip_name(d))))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .insert_header("Content-Disposition", "attachment; filename=\"../../evil.zip\"")
+                    .insert_header(
+                        "Content-Disposition",
+                        "attachment; filename=\"../../evil.zip\"",
+                    )
                     .set_body_bytes(body),
             )
             .mount(&server)
@@ -372,7 +425,10 @@ async fn bhavcopy_kept_path_no_traversal() {
         let _ = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
         assert!(tree(&outside).is_empty(), "{name}: wrote outside");
         let files = tree(root.path());
-        assert!(files.iter().all(|f| f.starts_with("data/bhavcopy/2026/")), "{name}: {files:?}");
+        assert!(
+            files.iter().all(|f| f.starts_with("data/bhavcopy/2026/")),
+            "{name}: {files:?}"
+        );
     }
     #[cfg(unix)]
     {
@@ -383,10 +439,16 @@ async fn bhavcopy_kept_path_no_traversal() {
         std::os::unix::fs::symlink(&outside, data.join("bhavcopy").join("2026")).unwrap();
         serve(&server, d, 200, day_zip(d)).await;
         let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
-        assert!(tree(&outside).is_empty(), "wrote through the symlinked year folder");
+        assert!(
+            tree(&outside).is_empty(),
+            "wrote through the symlinked year folder"
+        );
         let err = outcome.unwrap_err();
         assert_eq!(err.step(), "keep"); // assumed label
-        assert!(err.to_string().contains("path"), "names the path rule: {err}"); // assumed wording
+        assert!(
+            err.to_string().contains("path"),
+            "names the path rule: {err}"
+        ); // assumed wording
     }
 }
 
@@ -399,9 +461,19 @@ async fn bhavcopy_cli_host_allow_list() {
     let uri = server.uri(); // http://127.0.0.1:PORT
     let file = "BhavCopy_NSE_CM_0_0_0_{yyyymmdd}_F_0000.csv.zip";
     let cases = [
-        ("off-list host", "archive.example.test", uri.replace("http://", "https://"), "nse.allowed_hosts"),
+        (
+            "off-list host",
+            "archive.example.test",
+            uri.replace("http://", "https://"),
+            "nse.allowed_hosts",
+        ),
         ("plain http", "127.0.0.1", uri.clone(), "https"),
-        ("user info", "127.0.0.1", uri.replace("http://", "https://user:pw@"), "login"),
+        (
+            "user info",
+            "127.0.0.1",
+            uri.replace("http://", "https://user:pw@"),
+            "login",
+        ),
     ];
     for (label, host, base, rule) in cases {
         let mut cfg = nse(&server);
@@ -409,9 +481,14 @@ async fn bhavcopy_cli_host_allow_list() {
         cfg.bhavcopy_url_template = format!("{base}/{file}");
         // The public client (https only, no port), as the real command builds it.
         let strict = BhavcopyClient::new(&cfg).unwrap();
-        let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d).await.unwrap_err();
+        let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains(rule), "{label}: {err}");
-        assert!(requests(&server).await.is_empty(), "{label}: a request went out");
+        assert!(
+            requests(&server).await.is_empty(),
+            "{label}: a request went out"
+        );
         assert!(tree(data.path()).is_empty(), "{label}");
     }
 }
@@ -431,7 +508,10 @@ async fn bhavcopy_cli_host_allow_list_redirect_off_the_list_is_not_followed() {
         .await
         .unwrap_err();
     assert_eq!(err.step(), "download");
-    assert!(requests(&other).await.is_empty(), "the redirect target was contacted");
+    assert!(
+        requests(&other).await.is_empty(),
+        "the redirect target was contacted"
+    );
     assert!(tree(data.path()).is_empty());
 }
 
@@ -446,7 +526,11 @@ async fn bhavcopy_kept_file_is_atomic_failure_between_write_and_rename_leaves_no
     std::fs::create_dir_all(&real).unwrap();
     let _ = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d).await;
     assert!(real.is_dir());
-    assert!(tree(data.path()).is_empty(), "left: {:?}", tree(data.path()));
+    assert!(
+        tree(data.path()).is_empty(),
+        "left: {:?}",
+        tree(data.path())
+    );
 }
 
 #[cfg(unix)]
@@ -490,7 +574,13 @@ async fn bhavcopy_refused_redownload_keeps_existing_file_tmp_and_symlink_at_targ
         assert!(refused_names(r).contains(&zip_name(d)), "{r:?}");
     }
     assert_eq!(std::fs::read(&precious).unwrap(), b"precious");
-    assert!(std::fs::symlink_metadata(&real).unwrap().file_type().is_symlink(), "target replaced");
+    assert!(
+        std::fs::symlink_metadata(&real)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "target replaced"
+    );
 }
 
 // ---- security reviewer's lines: size cap, unzip bounds, whole-download timeout, no secrets -----
@@ -514,13 +604,25 @@ async fn bhavcopy_download_over_size_cap_refused() {
     let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
     serve(&server, d, 200, sent.clone()).await;
     let over = client_with(&server, |c| c.max_download_bytes = cap - 1);
-    let err = bhavcopy_fetch(&over, &config_dir(), data.path(), d, d).await.unwrap_err();
+    let err = bhavcopy_fetch(&over, &config_dir(), data.path(), d, d)
+        .await
+        .unwrap_err();
     assert_eq!(err.step(), "download");
-    assert!(err.to_string().contains(&format!("larger than {} bytes", cap - 1)), "{err}");
-    assert!(tree(data.path()).is_empty(), "left: {:?}", tree(data.path()));
+    assert!(
+        err.to_string()
+            .contains(&format!("larger than {} bytes", cap - 1)),
+        "{err}"
+    );
+    assert!(
+        tree(data.path()).is_empty(),
+        "left: {:?}",
+        tree(data.path())
+    );
 
     let exact = client_with(&server, |c| c.max_download_bytes = cap);
-    let ok = bhavcopy_fetch(&exact, &config_dir(), data.path(), d, d).await.unwrap();
+    let ok = bhavcopy_fetch(&exact, &config_dir(), data.path(), d, d)
+        .await
+        .unwrap();
     assert_eq!(ok.downloaded, [d], "{ok:?}");
     assert!(ok.from_disk.is_empty(), "{ok:?}");
     assert!(ok.refused_kept.is_empty(), "{ok:?}");
@@ -555,7 +657,11 @@ async fn bhavcopy_unzip_bounded() {
             .unwrap_err();
         assert_eq!(err.step(), "download", "{label}");
         assert!(err.to_string().contains(rule), "{label}: {err}");
-        assert!(tree(data.path()).is_empty(), "{label}: left {:?}", tree(data.path()));
+        assert!(
+            tree(data.path()).is_empty(),
+            "{label}: left {:?}",
+            tree(data.path())
+        );
     }
 }
 
@@ -580,14 +686,23 @@ async fn bhavcopy_timeout_covers_whole_download() {
     let err = bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d, d)
         .await
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(3), "waited {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "waited {:?}",
+        started.elapsed()
+    );
     assert_eq!(err.step(), "download");
-    assert!(err.to_string().contains("took longer than 1 seconds"), "{err}");
+    assert!(
+        err.to_string().contains("took longer than 1 seconds"),
+        "{err}"
+    );
     assert!(tree(data.path()).is_empty());
 
     // A longer configured timeout (8 s) lets the same 4 s reply through: the limit is config.
     let longer = client_with(&server, |c| c.request_timeout_secs = 8);
-    let ok = bhavcopy_fetch(&longer, &config_dir(), data.path(), d, d).await.unwrap();
+    let ok = bhavcopy_fetch(&longer, &config_dir(), data.path(), d, d)
+        .await
+        .unwrap();
     assert_eq!(ok.downloaded, [d], "{ok:?}");
     assert!(ok.from_disk.is_empty(), "{ok:?}");
     assert!(ok.refused_kept.is_empty(), "{ok:?}");
@@ -602,11 +717,18 @@ async fn bhavcopy_fetch_errors_hold_no_secrets() {
     const COOKIE: &str = "COOKIEVALUE-77b1";
     let d = day(2026, 3, 5);
     let with_secret_url = |server: &MockServer| {
-        client_with(server, |c| c.bhavcopy_url_template.push_str(&format!("?token={TOKEN}")))
+        client_with(server, |c| {
+            c.bhavcopy_url_template.push_str(&format!("?token={TOKEN}"))
+        })
     };
-    let leaks = |text: &str| text.contains(TOKEN) || text.contains(COOKIE) || text.contains("hunter2");
+    let leaks =
+        |text: &str| text.contains(TOKEN) || text.contains(COOKIE) || text.contains("hunter2");
 
-    let answers = [(404, Vec::new()), (500, COOKIE.as_bytes().to_vec()), (200, b"not a zip".to_vec())];
+    let answers = [
+        (404, Vec::new()),
+        (500, COOKIE.as_bytes().to_vec()),
+        (200, b"not a zip".to_vec()),
+    ];
     for (status, body) in answers {
         let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
         Mock::given(method("GET"))
@@ -622,7 +744,10 @@ async fn bhavcopy_fetch_errors_hold_no_secrets() {
             .await
             .unwrap_err();
         let (shown, debug) = (err.to_string(), format!("{err:?}"));
-        assert!(!leaks(&shown) && !leaks(&debug), "status {status}: {shown} / {debug}");
+        assert!(
+            !leaks(&shown) && !leaks(&debug),
+            "status {status}: {shown} / {debug}"
+        );
     }
 
     // Off-list address with user info and a password: refused without echoing the password.
@@ -633,7 +758,9 @@ async fn bhavcopy_fetch_errors_hold_no_secrets() {
         server.uri().replace("http://", "https://user:hunter2@")
     );
     let strict = BhavcopyClient::new(&cfg).unwrap();
-    let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d).await.unwrap_err();
+    let err = bhavcopy_fetch(&strict, &config_dir(), data.path(), d, d)
+        .await
+        .unwrap_err();
     let (shown, debug) = (err.to_string(), format!("{err:?}"));
     assert!(!leaks(&shown) && !leaks(&debug), "{shown} / {debug}");
 
@@ -652,9 +779,15 @@ async fn bhavcopy_fetch_errors_hold_no_secrets() {
             .mount(&server)
             .await;
     }
-    let report = bhavcopy_fetch(&with_secret_url(&server), &config_dir(), data.path(), d4, d5)
-        .await
-        .unwrap();
+    let report = bhavcopy_fetch(
+        &with_secret_url(&server),
+        &config_dir(),
+        data.path(),
+        d4,
+        d5,
+    )
+    .await
+    .unwrap();
     assert_eq!(report.downloaded, [d4, d5], "{report:?}");
     assert!(report.from_disk.is_empty(), "{report:?}");
     assert!(report.refused_kept.is_empty(), "{report:?}");
@@ -687,8 +820,14 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
     match outcome {
         Ok(r) => {
             assert!(!r.from_disk.contains(&d), "4 March prices read as 5 March");
-            assert!(r.downloaded.is_empty(), "the day counts as missing, not downloaded over it");
-            assert!(refused_names(&r).contains(&zip_name(d)), "named in refused_kept: {r:?}");
+            assert!(
+                r.downloaded.is_empty(),
+                "the day counts as missing, not downloaded over it"
+            );
+            assert!(
+                refused_names(&r).contains(&zip_name(d)),
+                "named in refused_kept: {r:?}"
+            );
             assert_eq!(r.refused_kept.len(), 1);
         }
         Err(e) => assert!(e.to_string().contains(&zip_name(d)), "names the file: {e}"),
@@ -707,13 +846,21 @@ async fn bhavcopy_kept_file_for_another_day_is_refused_on_read() {
         serve(&server, d, 200, day_zip(d)).await;
         let outcome = bhavcopy_fetch(&client(&server), &config_dir(), &data, d, d).await;
         assert_eq!(std::fs::read(&target).unwrap(), day_zip(other));
-        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&file)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         match outcome {
             Ok(r) => {
                 assert!(!r.from_disk.contains(&d));
                 assert!(r.downloaded.is_empty());
                 assert_eq!(r.refused_kept.len(), 1, "{r:?}");
-                assert!(refused_names(&r).contains(&zip_name(d)), "named in refused_kept: {r:?}");
+                assert!(
+                    refused_names(&r).contains(&zip_name(d)),
+                    "named in refused_kept: {r:?}"
+                );
             }
             Err(e) => assert!(e.to_string().contains(&zip_name(d)), "names the file: {e}"),
         }
@@ -760,7 +907,10 @@ async fn bhavcopy_fetch_download_failure_keeps_nothing_and_names_the_day() {
             .unwrap_or_else(|_| panic!("{case}: not bounded"))
             .expect_err(&format!("{case}: must be Err, never Ok"));
         assert_eq!(err.step(), "download", "{case}: {err}");
-        assert!(err.to_string().contains("2026-03-05"), "{case}: names the day: {err}");
+        assert!(
+            err.to_string().contains("2026-03-05"),
+            "{case}: names the day: {err}"
+        );
         assert_eq!(tree(data.path()), before, "{case}: tree changed");
         assert!(!kept_path(data.path(), d).exists(), "{case}");
     }
@@ -781,11 +931,25 @@ async fn bhavcopy_fetch_range_failure_is_an_error_not_a_partial_success() {
     assert_eq!(err.step(), "download");
     assert!(err.to_string().contains("2026-03-05"), "{err}");
 
-    assert!(!requests(&server).await.contains(&format!("/{}", zip_name(d6))), "6 requested");
+    assert!(
+        !requests(&server)
+            .await
+            .contains(&format!("/{}", zip_name(d6))),
+        "6 requested"
+    );
     assert!(!kept_path(data.path(), d5).exists());
-    assert!(!kept_path(data.path(), d6).exists(), "a hole behind a newer kept day");
-    assert_eq!(std::fs::read(kept_path(data.path(), d4)).unwrap(), day_zip(d4));
-    assert_eq!(tree(data.path()), [format!("bhavcopy/2026/{}", zip_name(d4))]);
+    assert!(
+        !kept_path(data.path(), d6).exists(),
+        "a hole behind a newer kept day"
+    );
+    assert_eq!(
+        std::fs::read(kept_path(data.path(), d4)).unwrap(),
+        day_zip(d4)
+    );
+    assert_eq!(
+        tree(data.path()),
+        [format!("bhavcopy/2026/{}", zip_name(d4))]
+    );
 }
 
 #[tokio::test]
@@ -811,7 +975,11 @@ async fn bhavcopy_fetch_ignores_stray_tmp_and_wrong_year_folder_file() {
     assert!(report.refused_kept.is_empty(), "{report:?}");
     assert_eq!(requests(&server).await, [format!("/{}", zip_name(d))]);
     assert_eq!(std::fs::read(&real).unwrap(), day_zip(d));
-    assert_eq!(std::fs::read(&wrong_year).unwrap(), day_zip(d), "wrong-year file untouched");
+    assert_eq!(
+        std::fs::read(&wrong_year).unwrap(),
+        day_zip(d),
+        "wrong-year file untouched"
+    );
 }
 
 #[tokio::test]
@@ -826,11 +994,19 @@ async fn bhavcopy_range_year_boundary() {
     let cal = cfg.path().join("calendar.toml");
     let text = std::fs::read_to_string(&cal).unwrap();
     assert!(text.contains("covered_years = [2026]"));
-    std::fs::write(&cal, text.replace("covered_years = [2026]", "covered_years = [2025, 2026]"))
-        .unwrap();
+    std::fs::write(
+        &cal,
+        text.replace("covered_years = [2026]", "covered_years = [2025, 2026]"),
+    )
+    .unwrap();
 
     let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
-    let days = [day(2025, 12, 30), day(2025, 12, 31), day(2026, 1, 1), day(2026, 1, 2)];
+    let days = [
+        day(2025, 12, 30),
+        day(2025, 12, 31),
+        day(2026, 1, 1),
+        day(2026, 1, 2),
+    ];
     for d in days {
         serve(&server, d, 200, day_zip(d)).await;
     }
@@ -849,7 +1025,10 @@ async fn bhavcopy_range_year_boundary() {
     want.sort();
     assert_eq!(tree(data.path()), want);
     for d in days {
-        assert_eq!(std::fs::read(kept_path(data.path(), d)).unwrap(), day_zip(d));
+        assert_eq!(
+            std::fs::read(kept_path(data.path(), d)).unwrap(),
+            day_zip(d)
+        );
     }
 
     // A second run reads all four from disk, each from its own year folder: 0 requests.
@@ -916,11 +1095,30 @@ fn bhavcopy_cli_refused_kept_exits_nonzero_naming_the_day() {
         let out = run(&data, &["--from", "2026-03-04", "--to", "2026-03-06"]);
 
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_eq!(out.status.code(), Some(1), "{label}: must fail, stderr: {err}");
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{label}: must fail, stderr: {err}"
+        );
         assert!(err.contains("2026-03-05"), "{label}: names the day: {err}");
-        assert!(err.contains(&zip_name(d5)), "{label}: names the kept file: {err}");
-        assert_eq!((tree(&data), size(&file)), before, "{label}: nothing added or deleted");
-        assert_eq!(std::fs::read(kept_path(&data, d4)).unwrap(), day_zip(d4), "{label}");
-        assert_eq!(std::fs::read(kept_path(&data, d6)).unwrap(), day_zip(d6), "{label}");
+        assert!(
+            err.contains(&zip_name(d5)),
+            "{label}: names the kept file: {err}"
+        );
+        assert_eq!(
+            (tree(&data), size(&file)),
+            before,
+            "{label}: nothing added or deleted"
+        );
+        assert_eq!(
+            std::fs::read(kept_path(&data, d4)).unwrap(),
+            day_zip(d4),
+            "{label}"
+        );
+        assert_eq!(
+            std::fs::read(kept_path(&data, d6)).unwrap(),
+            day_zip(d6),
+            "{label}"
+        );
     }
 }

@@ -155,7 +155,13 @@ pub fn keep(real: &Path, bytes: &[u8]) -> Result<(), String> {
 /// # Errors
 /// A [`FetchError`] when `bhavcopy` or a year folder cannot be listed or is a symlink.
 pub fn newest_kept_bhavcopy_date(data_dir: &Path) -> Result<Option<NaiveDate>, FetchError> {
-    let unreadable = || fail("keep", None, "path rule: the kept folder could not be listed");
+    let unreadable = || {
+        fail(
+            "keep",
+            None,
+            "path rule: the kept folder could not be listed",
+        )
+    };
     let root = data_dir.join(KEPT_DIR);
     let plain = |p: &Path| fs::symlink_metadata(p).map(|m| m.is_dir());
     match plain(&root) {
@@ -172,7 +178,10 @@ pub fn newest_kept_bhavcopy_date(data_dir: &Path) -> Result<Option<NaiveDate>, F
         if !plain(&year.path()).map_err(|_| unreadable())? {
             continue;
         }
-        for file in fs::read_dir(year.path()).map_err(|_| unreadable())?.flatten() {
+        for file in fs::read_dir(year.path())
+            .map_err(|_| unreadable())?
+            .flatten()
+        {
             let name = file.file_name().to_string_lossy().into_owned();
             let regular = file.metadata().is_ok_and(|m| m.is_file());
             let day = name_date(&name).filter(|d| d.format("%Y").to_string() == folder);

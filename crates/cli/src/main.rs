@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use bazaar_cli::commands::{
     AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CandleArgs, CommandError,
-    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_bhavcopy_cmd, fetch_candles_cmd,
-    import_instruments,
+    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_bhavcopy_cmd,
+    fetch_candles_cmd, import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
