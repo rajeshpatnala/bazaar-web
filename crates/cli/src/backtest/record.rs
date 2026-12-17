@@ -211,6 +211,8 @@ impl Assembly {
             capital,
             sets: &candidates,
             cost: self.cost_model(),
+            // From what assembly did (widened history = Approximate), never assumed.
+            instrument_basis: self.instrument_basis(),
         };
         let mut w = Walked::default();
         // RISK-370-2: a window with more entries than calendar reads did not run through the gate.
