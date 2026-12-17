@@ -86,21 +86,46 @@ pub struct FillLine {
     pub qty: u32,
     pub price: Decimal,
     pub product: Product,
+    /// Paper session (epoch) the order was sent under; a line for an older session is refused.
+    pub epoch: u32,
 }
 
-/// The ledger could not be read, refused the line, or failed to write it.
+/// Why the ledger did not book: retry later, or a refusal that no retry can fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("paper ledger unavailable or refused the line")]
-pub struct LedgerFault;
+pub enum LedgerFault {
+    /// The store could not be read or written; the line is held and retried.
+    #[error("paper ledger unavailable")]
+    Unavailable,
+    /// The ledger refused the line; never retried (alarm, new entries blocked).
+    #[error("paper ledger refused the line: {0:?}")]
+    Refused(LedgerRefusal),
+}
+
+/// The rule that refused a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerRefusal {
+    InsufficientFunds,
+    /// A sell above the held quantity (paper books no shorts).
+    NoPosition,
+    InvalidFill,
+    /// The charge source failed or gave a bad charge.
+    Charges,
+    NotOpened,
+    Corrupt,
+    ReplayBound,
+    /// The line was sent under an earlier session than the current one.
+    StaleEpoch,
+    MixedSides,
+}
 
 /// Boxed future returned by [`FillLedger`].
 pub type LedgerFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, LedgerFault>> + Send + 'a>>;
 
 /// Where a fill's trade and charge lines are booked (paper's account implements it).
 pub trait FillLedger: Send + Sync {
-    /// Quantity already booked for `ref_id` in the active session.
+    /// Quantity already booked for `ref_id` in the active session (one side; both is `MixedSides`).
     fn booked_qty(&self, ref_id: u128) -> LedgerFut<'_, u32>;
-    /// Book one line with its charge, in one write.
+    /// Book one line with its charge in one write; the held check and the write share one lock.
     fn book(&self, line: FillLine) -> LedgerFut<'_, ()>;
 }
 
@@ -110,10 +135,10 @@ pub struct NoLedger;
 
 impl FillLedger for NoLedger {
     fn booked_qty(&self, _: u128) -> LedgerFut<'_, u32> {
-        Box::pin(async { Err(LedgerFault) })
+        Box::pin(async { Err(LedgerFault::Unavailable) })
     }
     fn book(&self, _: FillLine) -> LedgerFut<'_, ()> {
-        Box::pin(async { Err(LedgerFault) })
+        Box::pin(async { Err(LedgerFault::Unavailable) })
     }
 }
 
@@ -206,6 +231,8 @@ mod recording {
 
 #[cfg(test)]
 mod tests {
+    mod no_ledger;
+
     use super::*;
     use crate::pipeline::fakes::MemOrders;
     use crate::state::OrderState;
