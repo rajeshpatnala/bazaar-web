@@ -886,6 +886,42 @@ mod tests {
         assert_eq!(a.apply_fill(&s).await.unwrap().cash, d("1980"));
     }
 
+    /// AC-32: the pipeline's ledger port books increments, reads them back per order, and a sell
+    /// is backed only by what the book holds for that symbol and product.
+    #[tokio::test]
+    async fn fill_ledger_port_books_lines_and_backs_sells_with_the_held_book() {
+        let (a, repo) = acct(Some(d("1")), "100000");
+        open(&a).await;
+        let line = |id, is_buy, qty| FillLine {
+            ref_id: id,
+            symbol: "AAA".into(),
+            is_buy,
+            qty,
+            price: d("100"),
+            product: bazaar_execution::types::Product::Cnc,
+        };
+        a.book(line(3, true, 4)).await.unwrap();
+        a.book(line(3, true, 6)).await.unwrap();
+        assert_eq!(
+            (a.booked_qty(3).await, a.booked_qty(4).await),
+            (Ok(10), Ok(0))
+        );
+        let before = repo.lines(0).len();
+        assert_eq!(
+            a.book(line(4, false, 11)).await,
+            Err(LedgerFault),
+            "held is 10"
+        );
+        assert_eq!(repo.lines(0).len(), before, "refusal writes nothing");
+        a.book(line(4, false, 10)).await.unwrap();
+        assert_eq!(a.booked_qty(4).await, Ok(10));
+        assert_eq!(
+            repo.lines(0).len(),
+            before + 2,
+            "one charge and one trade line"
+        );
+    }
+
     #[tokio::test]
     async fn invalid_fills_and_bad_charges_are_refused_by_check_and_apply() {
         let (a, repo) = acct(Some(d("1")), "100");

@@ -422,7 +422,8 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::InsufficientFunds) => Self::InsufficientFunds,
             PipelineError::Exec(ExecError::MarginUnavailable) => Self::MarginUnavailable,
             // The send outcome is unknown: reconciliation owns it; never described as a user error.
-            PipelineError::Exec(ExecError::Unknown) => Self::Internal,
+            // No route applies broker outcomes, so an outcome error here is a wiring fault.
+            PipelineError::Exec(ExecError::Unknown) | PipelineError::Outcome(_) => Self::Internal,
         }
     }
 }
@@ -765,6 +766,10 @@ mod tests {
             (w.status(), w.code()),
             (StatusCode::FORBIDDEN, "release_phrase_mismatch")
         );
+        let out = ApiError::from(PipelineError::Outcome(
+            bazaar_execution::pipeline::OutcomeError::Overfill,
+        ));
+        assert_eq!(out.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let c = ApiError::PipelineStopped;
         assert_eq!(
             (c.status(), c.code()),

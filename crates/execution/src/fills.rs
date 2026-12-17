@@ -35,7 +35,9 @@ pub const ALARM_SYNTHETIC_ID_HAS_ROW: &str = "synthetic_id_has_row";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutcomeKind {
     /// `cumulative_qty` is the order's running filled total, never an increment.
-    Fill { cumulative_qty: u32 },
+    Fill {
+        cumulative_qty: u32,
+    },
     Reject,
     SquareOffCancel,
     Expiry,
@@ -241,29 +243,49 @@ impl Outcomes {
         };
         let Some(row) = row else {
             if !o.synthetic_square_off {
-                self.raise(ALARM_OUTCOME_NO_ORDER_ROW, id, "outcome for an id with no order row");
+                self.raise(
+                    ALARM_OUTCOME_NO_ORDER_ROW,
+                    id,
+                    "outcome for an id with no order row",
+                );
             }
             return Ok(Step::Done(OutcomeResult::NoOp));
         };
         if o.synthetic_square_off {
-            self.raise(ALARM_SYNTHETIC_ID_HAS_ROW, id, "square-off outcome id has an order row");
+            self.raise(
+                ALARM_SYNTHETIC_ID_HAS_ROW,
+                id,
+                "square-off outcome id has an order row",
+            );
             return Err(OutcomeError::SyntheticIdHasRow { id });
         }
         let state = OrderState::from_label(&row.state);
         let intent = OrderIntent::from_payload(o.intent_id, &row.payload, now);
         let (Some(state), Some(intent)) = (state, intent) else {
-            self.raise(ALARM_OUTCOME_ON_UNKNOWN_ROW, id, "order row unreadable; left as is");
+            self.raise(
+                ALARM_OUTCOME_ON_UNKNOWN_ROW,
+                id,
+                "order row unreadable; left as is",
+            );
             return Ok(Step::Done(OutcomeResult::NoOp));
         };
         match state {
             OrderState::Sent | OrderState::PartiallyFilled => {}
             OrderState::Unknown => {
-                self.raise(ALARM_OUTCOME_ON_UNKNOWN_ROW, id, "row in unknown; left for reconciliation");
+                self.raise(
+                    ALARM_OUTCOME_ON_UNKNOWN_ROW,
+                    id,
+                    "row in unknown; left for reconciliation",
+                );
                 return Ok(Step::Done(OutcomeResult::NoOp));
             }
             s if s.is_terminal() => return Ok(Step::Done(OutcomeResult::NoOp)),
             s => {
-                self.raise(ALARM_OUTCOME_ON_UNSENT_ROW, id, "outcome for an order not sent yet");
+                self.raise(
+                    ALARM_OUTCOME_ON_UNSENT_ROW,
+                    id,
+                    "outcome for an order not sent yet",
+                );
                 return Err(OutcomeError::NotSent { state: s });
             }
         }
@@ -308,7 +330,11 @@ impl Outcomes {
     ) -> Result<Result<ExecEvent, Step>, OutcomeError> {
         let id = o.intent_id.0;
         if cumulative > intent.qty {
-            self.raise(ALARM_OVERFILL_REFUSED, id, "cumulative fill above the order quantity");
+            self.raise(
+                ALARM_OVERFILL_REFUSED,
+                id,
+                "cumulative fill above the order quantity",
+            );
             return Err(OutcomeError::Overfill);
         }
         let Some(Ok(booked)) = within(io, self.ledger.booked_qty(id)).await else {
@@ -558,12 +584,24 @@ mod tests {
         let now = crate::pipeline::fakes::start();
         row(&o, 1, "sent").await;
         let r = s.apply(&o, fill(1, 1), now, IO).await;
-        assert_eq!((r, st(&o, 1).await), (Ok(OutcomeResult::Applied), "partially_filled".into()));
+        assert_eq!(
+            (r, st(&o, 1).await),
+            (Ok(OutcomeResult::Applied), "partially_filled".into())
+        );
         for c in [0, 1] {
-            assert_eq!(s.apply(&o, fill(1, c), now, IO).await, Ok(OutcomeResult::NoOp));
+            assert_eq!(
+                s.apply(&o, fill(1, c), now, IO).await,
+                Ok(OutcomeResult::NoOp)
+            );
         }
-        assert_eq!(s.apply(&o, fill(1, 2), now, IO).await, Ok(OutcomeResult::Applied));
-        assert_eq!(s.apply(&o, fill(1, 2), now, IO).await, Ok(OutcomeResult::NoOp));
+        assert_eq!(
+            s.apply(&o, fill(1, 2), now, IO).await,
+            Ok(OutcomeResult::Applied)
+        );
+        assert_eq!(
+            s.apply(&o, fill(1, 2), now, IO).await,
+            Ok(OutcomeResult::NoOp)
+        );
         assert_eq!(st(&o, 1).await, "filled");
         let lines = l.0.lock().unwrap().clone();
         let want = FillLine {
@@ -575,7 +613,7 @@ mod tests {
             product: Product::Mis,
         };
         assert_eq!(lines, vec![want.clone(), want]);
-        assert!(s.alarms().is_empty());
+        assert_eq!(codes(&s), Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -583,10 +621,15 @@ mod tests {
         let (o, l, mut s) = rig(4);
         let now = crate::pipeline::fakes::start();
         row(&o, 1, "sent").await;
-        assert_eq!(s.apply(&o, fill(1, 3), now, IO).await, Err(OutcomeError::Overfill));
+        assert_eq!(
+            s.apply(&o, fill(1, 3), now, IO).await,
+            Err(OutcomeError::Overfill)
+        );
         assert_eq!(codes(&s), [ALARM_OVERFILL_REFUSED]);
         row(&o, 2, "pending_approval").await;
-        let e = Err(OutcomeError::NotSent { state: OrderState::PendingApproval });
+        let e = Err(OutcomeError::NotSent {
+            state: OrderState::PendingApproval,
+        });
         assert_eq!(s.apply(&o, fill(2, 1), now, IO).await, e);
         let mut sq = out(2, OutcomeKind::SquareOffCancel);
         sq.synthetic_square_off = true;
@@ -595,9 +638,15 @@ mod tests {
         sq.intent_id = IntentId(9); // flagged, no row: quiet no-op
         assert_eq!(s.apply(&o, sq, now, IO).await, Ok(OutcomeResult::NoOp));
         assert!(!codes(&s).contains(&ALARM_OUTCOME_NO_ORDER_ROW.to_owned()));
-        assert_eq!(s.apply(&o, fill(9, 1), now, IO).await, Ok(OutcomeResult::NoOp));
+        assert_eq!(
+            s.apply(&o, fill(9, 1), now, IO).await,
+            Ok(OutcomeResult::NoOp)
+        );
         row(&o, 3, "unknown").await;
-        assert_eq!(s.apply(&o, fill(3, 1), now, IO).await, Ok(OutcomeResult::NoOp));
+        assert_eq!(
+            s.apply(&o, fill(3, 1), now, IO).await,
+            Ok(OutcomeResult::NoOp)
+        );
         let mut want = vec![
             ALARM_OUTCOME_NO_ORDER_ROW,
             ALARM_OUTCOME_ON_UNKNOWN_ROW,
@@ -623,7 +672,10 @@ mod tests {
             let r = s.apply(&o, out(id, OutcomeKind::Reject), now, IO).await;
             assert_eq!(r, Ok(OutcomeResult::Applied));
         }
-        assert_eq!((st(&o, 1).await, st(&o, 2).await), ("rejected".into(), "cancelled".into()));
+        assert_eq!(
+            (st(&o, 1).await, st(&o, 2).await),
+            ("rejected".into(), "cancelled".into())
+        );
     }
 
     #[tokio::test]
@@ -633,8 +685,14 @@ mod tests {
         row(&o, 1, "sent").await;
         row(&o, 2, "sent").await;
         *o.1.lock().unwrap() = Some("partially_filled".into());
-        assert_eq!(s.apply(&o, fill(1, 1), now, IO).await, Ok(OutcomeResult::Pending));
-        assert_eq!((s.held(), codes(&s)), (1, vec![ALARM_ORDER_ROW_PENDING.to_owned()]));
+        assert_eq!(
+            s.apply(&o, fill(1, 1), now, IO).await,
+            Ok(OutcomeResult::Pending)
+        );
+        assert_eq!(
+            (s.held(), codes(&s)),
+            (1, vec![ALARM_ORDER_ROW_PENDING.to_owned()])
+        );
         let full = Err(OutcomeError::PendingFull { max: 1 });
         assert_eq!(s.apply(&o, fill(2, 1), now, IO).await, full);
         assert_eq!(s.apply(&o, fill(1, 2), now, IO).await, full); // queued id, set full
@@ -644,7 +702,7 @@ mod tests {
         assert_eq!(s.retry(&o, now, IO).await, 1);
         assert_eq!((s.held(), st(&o, 1).await), (0, "partially_filled".into()));
         assert_eq!(l.0.lock().unwrap().len(), 1, "the fill is booked once");
-        assert!(s.alarms().is_empty());
+        assert_eq!(codes(&s), Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -659,11 +717,21 @@ mod tests {
         }
         l.1.lock().unwrap().remove(&2);
         assert_eq!((s.retry(&o, now, IO).await, s.held()), (1, 2));
-        assert_eq!((st(&o, 1).await, st(&o, 2).await), ("sent".into(), "filled".into()));
+        assert_eq!(
+            (st(&o, 1).await, st(&o, 2).await),
+            ("sent".into(), "filled".into())
+        );
         l.1.lock().unwrap().clear();
         assert_eq!((s.retry(&o, now, IO).await, s.held()), (2, 0));
         assert_eq!(st(&o, 1).await, "filled");
-        assert_eq!(l.0.lock().unwrap().iter().map(|x| x.qty).collect::<Vec<_>>(), [2, 1, 1]);
+        assert_eq!(
+            l.0.lock()
+                .unwrap()
+                .iter()
+                .map(|x| x.qty)
+                .collect::<Vec<_>>(),
+            [2, 1, 1]
+        );
     }
 
     #[tokio::test]
@@ -672,7 +740,10 @@ mod tests {
         let mut s = Outcomes::new(Arc::new(NoLedger), 2);
         let now = crate::pipeline::fakes::start();
         row(&o, 1, "sent").await;
-        assert_eq!(s.apply(&o, fill(1, 1), now, IO).await, Ok(OutcomeResult::Pending));
+        assert_eq!(
+            s.apply(&o, fill(1, 1), now, IO).await,
+            Ok(OutcomeResult::Pending)
+        );
         assert_eq!(st(&o, 1).await, "sent");
     }
 

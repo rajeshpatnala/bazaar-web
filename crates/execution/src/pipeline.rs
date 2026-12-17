@@ -317,7 +317,12 @@ impl PipelineHandle {
     /// # Errors
     /// `Closed` or `ReplyLost` when the pipeline stopped.
     pub async fn alarm_codes(&self) -> Result<Vec<String>, PipelineError> {
-        Ok(self.alarm_snapshot().await?.into_iter().map(|(c, _)| c).collect())
+        Ok(self
+            .alarm_snapshot()
+            .await?
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect())
     }
 }
 
@@ -2174,9 +2179,24 @@ mod tests {
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"),
         ))
         .unwrap();
-        let c = PipelineConfig::from_section(&r.execution);
+        let mut c = PipelineConfig::from_section(&r.execution);
         assert_eq!(c.approval_ttl_secs(), r.execution.approval_ttl_secs);
         assert_eq!(c.io_timeout(), Duration::from_secs(5));
+        assert_eq!(
+            u32::try_from(c.held_max()).unwrap(),
+            r.execution.pending_outcomes_max
+        );
+        let (lo, hi) = PENDING_OUTCOMES_MAX_RANGE;
+        let mut e = r.execution.clone();
+        for (v, want) in [(0, lo), (hi + 1, hi)] {
+            e.pending_outcomes_max = v;
+            c = PipelineConfig::from_section(&e);
+            assert_eq!(
+                u32::try_from(c.held_max()).unwrap(),
+                want,
+                "second-layer clamp"
+            );
+        }
         assert!(
             r.execution.breaker_engages_kill_switch,
             "owner confirmed 2026-11-22"
