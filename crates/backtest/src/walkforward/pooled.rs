@@ -149,6 +149,10 @@ impl InstrumentOosRow {
 /// The fold's pooled equity curve: members' curves summed at every timestamp any of them has
 /// (a member's last value carried forward, its capital before its first point), starting from
 /// `capital` per member. Drawdown is measured on this, never left at zero.
+///
+/// A member with an empty curve adds no capital (it had no bars in the window). That cannot hide
+/// a member that ran: the ledger records an equity point at every mark, so a run over non-empty
+/// bars does not return an empty curve today.
 fn combined_curve(
     capital: Decimal,
     curves: &[Vec<EquityPoint>],
