@@ -31,6 +31,20 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   `decision_replay::check_key` (8 to 64 printable ASCII), serves the approvals route and proposals.
   `RecommendationSnapshotRepo` is the storage port (first write wins, same id with other content is `Conflict`,
   unknown id is `None`), with an in-memory fake; the real store is slice 1. Nothing calls them yet.
+  AC-05 still holds: `Deserialize` is on `IdeaId`, `IdempotencyKey` and `ProposalRequest` only (client input,
+  each checked on decode). `snapshot_has_no_default_and_no_decoding_ac5` checks, at compile time, that
+  `RecommendationSnapshot` is not `DeserializeOwned` and that neither the snapshot nor `IdeaId` is `Default`.
+  `snapshot_and_proposal_cannot_be_built_around_their_checks_ac5` scans for no pub field on the snapshot or `IdeaId`.
+  Both pass unchanged from develop.
+  Signed tests changed after the tester's tip 56bd4a2e8, test by test, for the tester's re-sign:
+  `run_evidence.rs` and the scanner's `run_evidence_source.rs` are byte-identical to develop (the tip predated
+  0a/0b). In `recommendation_snapshot.rs`, the 0b tests and helpers (`evidence`, `base`, `with`, `snap`,
+  `idea_id_changes_with_price_qty_stop_ac5`, `snapshot_and_proposal_cannot_be_built_around_their_checks_ac5`
+  and the rest) are develop's versions, not the tip's older copies. The slice 0 tests are the tip's, unchanged except:
+  `approvals_route_uses_the_shared_check_key_ac7` and `proposal_refusals_name_the_field_and_never_echo_input_ac7`
+  were rustfmt-wrapped; `snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6` had 3 closures
+  wrapped in braces with a `;` (clippy). No assertion was removed or loosened. Only the header and imports
+  were merged.
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
   and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Details: `F3-kite-data.md`.
 - Slice 9a2, newer stock list (BZ-408 part a2): an import now replaces the stored list in one step; a symbol the
