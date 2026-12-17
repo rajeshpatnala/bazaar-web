@@ -11,13 +11,12 @@ mod pnl_rig;
 mod restore_common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{KillSwitchRepo, SourceError};
 use bazaar_execution::breaker::{DailyLossBreaker, DayPnl, PnlSource, Refusal};
-use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
-use bazaar_execution::guarded::{GuardedExecutor, SafetyGuard};
+use bazaar_execution::executor::ExecError;
+use bazaar_execution::guarded::SafetyGuard;
 use bazaar_execution::killswitch::KillSwitch;
 use bazaar_execution::ratelimit::RateLimiter;
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product};
@@ -144,19 +143,6 @@ fn exits() -> Vec<OrderIntent> {
     ]
 }
 
-struct Counting(Arc<AtomicU32>);
-impl Executor for Counting {
-    async fn place(&self, o: &ApprovedOrder) -> Result<ExecAck, ExecError> {
-        self.0.fetch_add(1, SeqCst);
-        Ok(ExecAck {
-            intent_id: o.intent().id,
-            external_id: "x".into(),
-            filled_qty: o.intent().qty,
-            avg_price: None,
-        })
-    }
-}
-
 type Guard = SafetyGuard<SqliteStore, LedgerPnl, SqliteStore>;
 
 async fn guard(env: &Env, engage: bool, allow_reduce: bool) -> (Guard, Arc<SqliteStore>) {
@@ -203,31 +189,9 @@ async fn pre_open_no_mark_refuses_without_latching() {
         assert!(trip_rows(&audit).await.is_empty(), "peek rows: {case}");
         assert!(!engaged(&audit).await, "peek store: {case}");
 
-        // Layer 2: the executor wrapper (`place`), alone, on a fresh book and guard.
-        let env = held(TUE, 9, 50, 0).await;
-        let (g, audit) = guard(&env, engage, allow_reduce).await;
-        let calls = Arc::new(AtomicU32::new(0));
-        let ex = GuardedExecutor::new(Counting(calls.clone()), g, env.clock.clone());
-        for i in entries() {
-            assert_eq!(
-                ex.place(&ApprovedOrder::new(i.clone())).await,
-                Err(ExecError::BreakerTripped),
-                "place entry {}: {case}",
-                i.id
-            );
-        }
-        assert_eq!(calls.load(SeqCst), 0, "no entry reached the executor: {case}");
-        for i in exits() {
-            assert!(
-                ex.place(&ApprovedOrder::new(i.clone())).await.is_ok(),
-                "place exit {}: {case}",
-                i.id
-            );
-        }
-        assert_eq!(calls.load(SeqCst), 2, "both exits reached it: {case}");
-        assert!(!ex.guard().kill().is_engaged().await, "place: {case}");
-        assert!(trip_rows(&audit).await.is_empty(), "place rows: {case}");
-        assert!(!engaged(&audit).await, "place store: {case}");
+        // The `GuardedExecutor::place` layer cannot be driven from here: `ApprovedOrder::new` is
+        // pub(crate) by design. It is asserted alone by an in-crate unit test in `guarded.rs`
+        // (developer, on the test list): same entries refused, exits passed, nothing latched.
     }
 }
 
