@@ -107,13 +107,15 @@ async fn within<T>(
         .map_err(|_| RepoError::Unavailable)?
 }
 
-fn field_text<T>(f: &Field<T>, known: impl Fn(&T) -> String) -> String {
+fn field_text<T>(f: &Field<T>, known: impl Fn(&T) -> String) -> Result<String, RepoError> {
     match f {
-        Field::Known(v) => known(v),
-        Field::Unknown(r) => {
-            let code = REASONS.iter().find(|(x, _)| x == r).map_or("", |(_, c)| *c);
-            [UNKNOWN, code].concat()
-        }
+        Field::Known(v) => Ok(known(v)),
+        // A reason with no code is refused, never stored as an `unknown:` row that reads Corrupt.
+        Field::Unknown(r) => REASONS
+            .iter()
+            .find(|(x, _)| x == r)
+            .map(|(_, c)| [UNKNOWN, c].concat())
+            .ok_or(RepoError::Other),
     }
 }
 
@@ -220,7 +222,7 @@ fn to_cols(s: &RecommendationSnapshot) -> Result<Cols, RepoError> {
     };
     let zone = field_text(s.zone(), |(lo, hi)| {
         [lo.to_string(), hi.to_string()].join("|")
-    });
+    })?;
     let why = serde_json::to_string(s.why()).map_err(|_| RepoError::Other)?;
     let as_of = s
         .as_of()
@@ -232,17 +234,17 @@ fn to_cols(s: &RecommendationSnapshot) -> Result<Cols, RepoError> {
             s.strategy_id().to_owned(),
             s.symbol().to_owned(),
             side.to_owned(),
-            money(s.entry()),
+            money(s.entry())?,
             zone,
-            money(s.stop()),
-            money(s.target()),
-            field_text(s.qty(), u32::to_string),
-            money(s.charges()),
-            money(s.risk_inr()),
-            field_text(s.regime(), |r| regime_text(*r).to_owned()),
+            money(s.stop())?,
+            money(s.target())?,
+            field_text(s.qty(), u32::to_string)?,
+            money(s.charges())?,
+            money(s.risk_inr())?,
+            field_text(s.regime(), |r| regime_text(*r).to_owned())?,
             why,
             as_of,
-            field_text(s.evidence(), evidence_text),
+            field_text(s.evidence(), evidence_text)?,
         ],
         token: i64::try_from(s.instrument_token()).map_err(|_| RepoError::Other)?,
         min_trades: i64::from(s.min_trades_evidence()),
