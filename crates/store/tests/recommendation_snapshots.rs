@@ -977,6 +977,32 @@ async fn get_unreadable_row_is_corrupt_ac13() {
             }),
         ),
         (
+            "as_of with a non-IST offset (same instant in UTC)",
+            Box::new(|id| {
+                format!(
+                    "UPDATE {TABLE} SET as_of = '2026-12-10T10:00:00+00:00' WHERE idea_id = '{id}'"
+                )
+            }),
+        ),
+        (
+            "unknown: code not in the reason list (charges)",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET charges = 'unknown:nope' WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
+            "negative instrument token",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET instrument_token = -1 WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
+            "negative min_trades_evidence",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET min_trades_evidence = -1 WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
             "id field damaged: stop on the wrong side (buy, stop above entry)",
             Box::new(|id| format!("UPDATE {TABLE} SET stop = '2600.00' WHERE idea_id = '{id}'")),
         ),
@@ -1042,9 +1068,10 @@ async fn get_unreadable_row_is_corrupt_ac13() {
         // A put of the good original over its damaged id is not a way to hide the damage.
         if !id_change {
             let again = put(&db, &bad).await;
-            assert!(
-                matches!(again, Err(RepoError::Corrupt | RepoError::Conflict)),
-                "{name}: damaged row is never silently AlreadyStored, got {again:?}"
+            assert_eq!(
+                again,
+                Err(RepoError::Conflict),
+                "{name}: damaged row is never silently AlreadyStored"
             );
         }
     }
