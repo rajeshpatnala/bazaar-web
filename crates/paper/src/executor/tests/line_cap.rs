@@ -1280,3 +1280,23 @@ fn sell_fits_read_bound_exact_fit_accepts_and_one_pair_over_refuses() {
     assert!(!sell_fits_read_bound(max, rr(max, max, max)));
     assert!(!sell_fits_read_bound(0, rr(max, 0, 0)));
 }
+
+/// TS-394-1 (fix round; a new test beside the signed `past_read_guard_mis_square_off_still_
+/// fits_read_bound`): the read-bound refusal moves nothing else either. Charges paid, ledger
+/// entries, funds reserved for working buys and the working sell qty stay; a tick books no fill.
+#[tokio::test]
+async fn past_read_guard_refusal_moves_no_charge_reserve_or_fill() {
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
+    let r = room_rig(&["ABC", "XYZ"], 999, limit + 1).await;
+    let sold = |r: &Rig| lock(&r.ex.book).working_sell_qty("ABC", Product::Cnc);
+    let (before, reserved) = (money(&r).await, r.ex.reserved_for_working_buys());
+    assert_eq!(sold(&r), 0, "setup");
+    let got = r.ex.accept(&exit(5_001, 100, Product::Cnc)).await;
+    assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
+    assert_eq!(money(&r).await, before, "cash, charges_paid, entries");
+    assert_eq!(r.ex.reserved_for_working_buys(), reserved, "funds reserved");
+    assert_eq!(sold(&r), 0, "working_sell_qty");
+    let out = tick_at(&r, "100", 1_000_000, 1).await;
+    assert!(out.fills.is_empty(), "no fill: {out:?}");
+    assert_eq!(money(&r).await, before, "nothing booked after the refusal");
+}

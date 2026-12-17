@@ -676,7 +676,10 @@ async fn read_bound_alarm_raised_when_room_short_below_guard() {
     // which refuses sells on its own (RISK-373-6, not 3i code), so the alarm correctly stays up.
     env.clock.advance(chrono::Duration::days(1));
     driver.on_timer().await;
-    assert!(rt.paper.working_count() <= 2, "the day buys expired");
+    assert!(
+        rt.paper.working_count() <= 2,
+        "day buys expired; only square-offs may remain"
+    );
 }
 
 /// Developer test added after sign-off (AC-67, the alarm clears when room returns): no MIS

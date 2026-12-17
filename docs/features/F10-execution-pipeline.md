@@ -237,6 +237,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - Agreed tests: `.agents/handoffs/F10-slice10-s3i-tests.md`, tests 4e1a6822 re-signed by tester, code-reviewer, security-reviewer and risk-guardian (2026-12-18); its Discussion records that the tester dropped the recovery half of `read_bound_alarm_raised_when_room_short_below_guard` (the day advance runs into the static guard, RISK-373-6).
 - Recovery check covered by `read_bound_alarm_clears_when_mis_buys_are_cancelled` (developer test added after sign-off, `crates/server/tests/paper_line_cap.rs`).
 - Guard proof: that test fails at "cleared when room returns" without the alarm clear in `check_session`.
+- PR 394 fix round: TS-394-1's added checks (charges_paid, entries, funds reserved, working_sell_qty, no fill on a later tick) are a new developer test, `past_read_guard_refusal_moves_no_charge_reserve_or_fill`, beside the signed `past_read_guard_mis_square_off_still_fits_read_bound` (left unchanged). RISK-394-1 changes only the message of the signed `working_count() <= 2` check. Pipeline Rejected reason and HTTP text for `SessionReadBound` stay untested (backlog, per TS-394-1).
 
 ## BZ-F10-S10 slice 4 (breaker P&L over every session with tick marks; AC-1/3/4/5/27-31)
 - `LedgerPnl` (`server/src/runtime/ledger_pnl.rs`) takes the `MarkSource` snapshot first, then one `ledger_all_sessions(RESTORE_READ_BOUND)` read (RG-Q1); any fault, a held pool without a usable mark or a session over the bound is `Unavailable`. A mark is kept from a tick only when positive and not after now; it is usable while dated today and at most `max_quote_age_secs` old. A `breaker_tripped` row that cannot be read latches until the trading day after its own time; an unreadable or future time counts as today (RG-Q2). The trip row carries the active `session`.
@@ -274,7 +275,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - CR-371-1 (slice 3f, `crates/paper/src/squareoff/tests/replace.rs` grew 520 lines) — defer: backlog batch (split replace.rs tests by AC).
 - RISK-295-1 — defer: backlog owner Q222 accepted; slice 3e (carried_symbol_flat_clears_overdue_while_todays_mis_open) DONE in 3e.
 - RISK-373-8: defer: slice F10-slice10 3h (past_read_guard_mis_square_off_still_fits_read_bound), owner Q310; guarded meanwhile by mapped_spec_freeze_qty_stays_none_until_f10_slice_3h. DONE in 3i (owner Q309: fixed in code), with the RISK-373-10 tripwire widening.
-- RISK-373-9: defer: slice F10-slice10 3h (past_read_guard_cnc_pool_can_still_be_closed), owner Q310; same guard
+- RISK-373-9: superseded (was slice F10-slice10 3h, owner Q310); moved to slice 8 by Q328, see the next line (RISK-394-2).
 - RISK-373-9 (AC-68, slice 3h2): defer: slice 8, owner Q328 (past_read_guard_cnc_pool_can_still_be_closed)
 - defer: F10 gate wiring (G19 weekly loss limit is produced but not enforced in slice 4; the tech lead numbers the slice before M1)
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
