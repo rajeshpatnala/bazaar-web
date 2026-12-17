@@ -99,8 +99,8 @@ impl LedgerPnl {
         let ids: BTreeSet<u32> = replay.iter().map(|l| l.session).collect();
         let pnl = ids
             .into_iter()
-            .filter_map(|id| sessions.get(PaperSessionId::new(id)?))
-            .try_fold(Decimal::ZERO, |sum, f| sum.checked_add(f.day.realised))
+            .map(|id| PaperSessionId::new(id).and_then(|s| sessions.get(s)))
+            .try_fold(Decimal::ZERO, |sum, f| sum.checked_add(f?.day.realised))
             .ok_or(SourceError::Unavailable)?;
         Ok(Err(WindowPnl {
             pnl,
