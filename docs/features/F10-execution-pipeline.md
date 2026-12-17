@@ -272,6 +272,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - RISK-295-1 — defer: backlog owner Q222 accepted; slice 3e (carried_symbol_flat_clears_overdue_while_todays_mis_open) DONE in 3e.
 - RISK-373-8: defer: slice F10-slice10 3h (past_read_guard_mis_square_off_still_fits_read_bound), owner Q310; guarded meanwhile by mapped_spec_freeze_qty_stays_none_until_f10_slice_3h. DONE in 3i (owner Q309: fixed in code), with the RISK-373-10 tripwire widening.
 - RISK-373-9: defer: slice F10-slice10 3h (past_read_guard_cnc_pool_can_still_be_closed), owner Q310; same guard
+- RISK-373-9 (AC-68, slice 3h2): defer: slice 8, owner Q328 (past_read_guard_cnc_pool_can_still_be_closed)
 - defer: F10 gate wiring (G19 weekly loss limit is produced but not enforced in slice 4; the tech lead numbers the slice before M1)
 - BZ-F10-S10 (ledger lots, realised P&L, human-only `paper-reset`). Hard conditions: no paper day counts and no first production fill before it.
   - Ledger lines carry symbol, qty and product, so positions restore and open P&L is marked (RISK-136-4 follow-up, RISK-142-4).
