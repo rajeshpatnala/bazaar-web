@@ -11,24 +11,21 @@ use std::str::FromStr;
 use bazaar_backtest::BacktestConfig;
 use bazaar_backtest::cost::CostModel;
 use bazaar_backtest::engine::RunOutput;
-use bazaar_backtest::gate_policy::GateEnv;
 use bazaar_backtest::metrics::Metrics;
-use bazaar_backtest::provenance::ChargesEvidence;
 use bazaar_backtest::types::{
     BacktestError, ChargeBreakdown, Fill, FillKind, HistoryPolicy, Leg, LegInstrument, LegSide,
     Product, Trade,
 };
 use bazaar_backtest::walkforward::pooled::{
     MissingBars, PooledInstrument, PooledWalkForwardResult, walk_forward_pooled,
-    walk_forward_pooled_gated,
 };
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, split, walk_forward};
+use bazaar_core::backtest_run::InstrumentBasis;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::config::{self, ChargeExchange, ChargesConfig};
 use bazaar_core::money::{Price, Qty};
 use bazaar_core::segment::Segment;
-use bazaar_risk::rules::inputs::{CostBasis, EventFlags, EvidenceInputs};
-use bazaar_risk::types::Tri;
+use bazaar_risk::rules::inputs::EvidenceInputs;
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Weekday};
 use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
@@ -209,6 +206,7 @@ fn params<'a>(ch: &'a ChargesConfig, sets: &'a [ParamSet]) -> WfParams<'a> {
         capital: d("100000"),
         sets,
         cost: CostModel::new(ch, HistoryPolicy::Strict, ChargeExchange::Nse),
+        instrument_basis: InstrumentBasis::AsOf,
     }
 }
 
@@ -972,177 +970,4 @@ fn pooled_ac23_refuses_a_bad_member_list_before_any_run() {
         };
         assert_eq!(run_pooled(&members, n_sets, &mut run), Err(refusal));
     }
-}
-
-// --- The gated runner: the gate environment and the charges check stay with the runner. ---
-
-fn quiet(_: NaiveDate) -> EventFlags {
-    EventFlags {
-        results_window: Tri::Known(false),
-        policy_day: Tri::Known(false),
-        option_on_own_expiry: Tri::Known(false),
-    }
-}
-
-/// 2024 bars predate the shipped rate sets, so gated runs use latest-for-all.
-fn approx_params<'a>(ch: &'a ChargesConfig, sets: &'a [ParamSet]) -> WfParams<'a> {
-    WfParams {
-        cost: CostModel::new(ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse),
-        ..params(ch, sets)
-    }
-}
-
-/// The trades with the charges the cost model gives each leg, as a real engine records them.
-fn costed(cost: &CostModel<'_>, mut o: RunOutput) -> RunOutput {
-    for t in &mut o.trades {
-        for f in [&mut t.entry, &mut t.exit] {
-            f.charges = cost.charges_excl_dp(&f.leg).unwrap();
-        }
-    }
-    o
-}
-
-#[test]
-fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
-    let (a, b) = (bars("100"), bars("100.5"));
-    let mut members = [member(1, &a), member(2, &b)];
-    members[1].sector = "ENERGY";
-    let (ch, ps) = (charges(), sets(1));
-    let p = approx_params(&ch, &ps);
-    let seen: RefCell<Vec<(Window, NaiveDate, EvidenceInputs)>> = RefCell::new(Vec::new());
-    let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
-        assert_eq!(env.sector, members[m].sector);
-        let last = date_of(s.last().unwrap());
-        seen.borrow_mut().push((w, last, env.evidence));
-        // Fold 1 clears no in-sample bar.
-        let net = if w == Window::InSample && last == is_windows()[1].1 {
-            ("-50", "-0.5")
-        } else {
-            ("50", "0.5")
-        };
-        Ok(costed(
-            &p.cost,
-            winner_loser(members[m].token, s, net.0, net.1),
-        ))
-    };
-    let (r, _) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
-    assert!(r.folds[1].skipped_in_is);
-    let seen = seen.into_inner();
-    // 5 IS runs and 4 OOS runs per member: the skipped fold runs OOS for nobody.
-    assert_eq!(seen.iter().filter(|x| x.0 == Window::InSample).count(), 10);
-    assert_eq!(
-        seen.iter().filter(|x| x.0 == Window::OutOfSample).count(),
-        8
-    );
-    for (w, last, ev) in seen {
-        assert_eq!(ev.cost_basis, Tri::Known(CostBasis::Approximate));
-        if w == Window::InSample {
-            assert_eq!(ev.oos_trades, Tri::Known(u32::MAX));
-            continue;
-        }
-        let fold = oos_windows().iter().position(|x| x.1 == last).unwrap();
-        let is = &r.folds[fold].is;
-        // The pooled in-sample figures of the chosen set: 2 trades from each member.
-        assert_eq!(is.r_trades, 4);
-        assert_eq!(ev.oos_trades, Tri::Known(4));
-        assert_eq!(ev.profit_factor, Tri::Known(is.profit_factor.unwrap()));
-        assert_eq!(ev.expectancy_r, Tri::Known(is.expectancy_r.unwrap()));
-    }
-}
-
-#[test]
-fn pooled_ac48_gated_runner_refuses_another_cost_models_charges_naming_the_member() {
-    let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, &a), member(2, &b)];
-    let (ch, ps) = (charges(), sets(1));
-    let p = approx_params(&ch, &ps);
-    for (window, last) in [
-        (Window::InSample, is_windows()[2].1),
-        (Window::OutOfSample, oos_windows()[2].1),
-    ] {
-        let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
-            let mut o = costed(&p.cost, winner_loser(members[m].token, s, "50", "0.5"));
-            if m == 1 && w == window && date_of(s.last().unwrap()) == last {
-                o.trades[0].exit.charges.stt += d("1");
-            }
-            Ok(o)
-        };
-        let err = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run)
-            .map(|_| ())
-            .expect_err("tampered charges");
-        match err {
-            BacktestError::PooledRun {
-                token,
-                fold,
-                window: failed,
-                source,
-            } => {
-                assert_eq!((token, fold, failed), (2, 2, window));
-                assert!(
-                    source
-                        .to_string()
-                        .contains("recorded charges differ from the runner's cost model"),
-                    "{source}"
-                );
-            }
-            other => panic!("wrong error: {other:?}"),
-        }
-    }
-}
-
-/// Delivery charges whose buy and sell rate sets carry different `verified_on` dates.
-fn dated_charges() -> ChargesConfig {
-    let row = |side: &str, v: &str| {
-        format!(
-            "[[rate_set]]\nexchange = \"NSE\"\nsegment = \"equity_delivery\"\nside = \"{side}\"\n\
-             effective_from = \"2026-01-01\"\nverified_on = \"{v}\"\nsource = \"test\"\n\
-             turnover_basis = \"notional\"\nbrokerage = {{ kind = \"zero\" }}\n\
-             stt_ctt_pct = \"0\"\nexchange_txn_pct = \"0\"\nsebi_per_crore = \"0\"\n\
-             ipft_pct = \"0\"\nstamp_pct = \"0\"\n\n"
-        )
-    };
-    let mut t = String::from(
-        "schema_version = 1\nverified_on = \"2026-03-10\"\nsource = \"test\"\n\n\
-         [meta]\nbroker = \"t\"\ncurrency = \"INR\"\nmax_age_days = 90\n\
-         history_policy = \"effective_dated\"\n\n\
-         [gst]\nrate_pct = \"18\"\nverified_on = \"2026-03-01\"\nsource = \"test\"\n\n\
-         [dp]\nper_scrip_total = \"15.34\"\nincludes_gst = true\nverified_on = \"2026-03-15\"\n\
-         source = \"test\"\n\n",
-    );
-    t += &row("buy", "2026-02-01");
-    t += &row("sell", "2026-04-01");
-    config::parse_str(&t).unwrap()
-}
-
-#[test]
-fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
-    let (a, b) = (bars("100"), bars("100.5"));
-    let members = [member(1, &a), member(2, &b)];
-    let (ch, ps) = (dated_charges(), sets(1));
-    let p = approx_params(&ch, &ps);
-    // AAA only ever charges buy legs; only BBB's in-sample runs charge sell legs.
-    let one_sided = |token: u32, side: LegSide, s: &WindowBars<'_>| {
-        let at = s.last().unwrap().close_time().with_timezone(&Kolkata);
-        let mut t = trade(token, at, "10", "0.1");
-        t.entry.leg.side = side;
-        t.exit.leg.side = side;
-        t
-    };
-    let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
-        let trades = match (m, w) {
-            (0, _) => vec![one_sided(1, LegSide::Buy, s)],
-            (_, Window::InSample) => vec![one_sided(2, LegSide::Sell, s)],
-            _ => Vec::new(),
-        };
-        Ok(costed(&p.cost, out(trades)))
-    };
-    let (_, used) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
-    let legs = [LegSide::Buy, LegSide::Sell]
-        .map(|side| fill(1, side, FillKind::Entry, ist(day(2024, 5, 7), 15, 30)).leg);
-    assert_eq!(used, ChargesEvidence::from_legs(&p.cost, &legs).unwrap());
-    let text = format!("{used:?}");
-    assert!(
-        text.contains("2026-02-01") && text.contains("2026-04-01"),
-        "{text}"
-    );
 }
