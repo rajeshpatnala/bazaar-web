@@ -228,7 +228,7 @@ fn mapped_spec_freeze_qty_stays_none_until_f10_slice_3h() {
             InstrumentKind::DerivativeExpiringIndex,
         ] {
             for f in [Fresh, Stale, ExitOnly] {
-                let none = map_row(r, "X", k, f).map_or(true, |s| s.freeze_qty.is_none());
+                let none = map_row(r, "X", k, f).is_none_or(|s| s.freeze_qty.is_none());
                 assert!(none, "{msg}: {k:?} {f:?}");
             }
         }
