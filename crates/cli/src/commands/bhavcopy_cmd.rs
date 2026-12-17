@@ -75,22 +75,26 @@ fn refused_to_error(
     from: NaiveDate,
     to: NaiveDate,
 ) -> Result<(), FetchError> {
-    for path in &report.refused_kept {
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let day = from
-            .iter_days()
-            .take_while(|d| *d <= to)
-            .find(|d| client.zip_file_name(*d).ok() == file);
-        return Err(fail(
-            "keep",
-            day,
-            format!(
-                "the kept file {} failed its re-check and was left as it is; the day is missing",
-                file.unwrap_or_default()
-            ),
-        ));
-    }
-    Ok(())
+    let files: Vec<String> = report
+        .refused_kept
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let Some(first) = files.first() else {
+        return Ok(());
+    };
+    let day = from
+        .iter_days()
+        .take_while(|d| *d <= to)
+        .find(|d| client.zip_file_name(*d).ok().as_ref() == Some(first));
+    Err(fail(
+        "keep",
+        day,
+        format!(
+            "kept file(s) {} failed the re-check and were left as they are; the day is missing",
+            files.join(", ")
+        ),
+    ))
 }
 
 #[cfg(test)]

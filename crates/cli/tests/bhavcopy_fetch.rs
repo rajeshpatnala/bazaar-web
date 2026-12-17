@@ -6,6 +6,9 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::assert_is_empty,
+    clippy::format_push_string,
+    clippy::semicolon_if_nothing_returned,
     unreachable_pub,
     dead_code
 )]
