@@ -1216,3 +1216,120 @@ fn snapshot_migration_text_has_the_guards_ac11() {
         "no earlier table is touched"
     );
 }
+
+// ---- added after the first list: AC-13, AC-14, AC-15 ---------------------------------------
+
+#[tokio::test]
+async fn snapshot_returns_stored_risk_numbers_unrecomputed_ac15() {
+    // Figures that do NOT agree with entry, stop and qty: (2500.50 - 2450.00) * 8 = 404.00, so
+    // a repo that recomputed risk or charges would return something else. Stored is returned.
+    let db = db().await;
+    let s = snap(with(|i| {
+        i.risk_inr = known("1.10");
+        i.charges = known("0.10");
+    }));
+    put(&db, &s).await.unwrap();
+    let before = row_dump(&db.raw, &id_text(&s)).await;
+    for _ in 0..2 {
+        let back = db.repo.get(s.idea_id()).await.unwrap().unwrap();
+        assert_eq!(back.risk_inr().known().unwrap().to_string(), "1.10");
+        assert_eq!(back.charges().known().unwrap().to_string(), "0.10");
+        assert_eq!(back.qty(), &Field::Known(8));
+    }
+    // A read rewrites nothing, and Unknown risk stays Unknown (not computed from the levels).
+    assert_eq!(row_dump(&db.raw, &id_text(&s)).await, before);
+    let u = snap(with(|i| {
+        i.risk_inr = Field::Unknown(UnknownReason::RiskUnavailable);
+        i.charges = Field::Unknown(UnknownReason::ChargesUnavailable);
+    }));
+    put(&db, &u).await.unwrap();
+    let back = db.repo.get(u.idea_id()).await.unwrap().unwrap();
+    assert_eq!(
+        back.risk_inr(),
+        &Field::Unknown(UnknownReason::RiskUnavailable)
+    );
+    assert_eq!(
+        back.charges(),
+        &Field::Unknown(UnknownReason::ChargesUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn snapshot_hostile_text_is_bound_not_executed_ac14() {
+    let db = db().await;
+    let hostile = [
+        "x'); DROP TABLE recommendation_snapshots; --",
+        "' OR '1'='1",
+        "Robert'); DELETE FROM recommendation_snapshots; --",
+        "%_\\ \"quoted\" `tick` ; PRAGMA writable_schema=1",
+    ];
+    let s = snap(with(|i| {
+        i.why = hostile.iter().map(|t| (*t).to_owned()).collect();
+    }));
+    assert_eq!(put(&db, &s).await, Ok(PutOutcome::Stored));
+    let other = snap(with(|i| i.symbol = "TCS".into()));
+    assert_eq!(put(&db, &other).await, Ok(PutOutcome::Stored));
+    assert_eq!(count(&db.raw, TABLE).await, 2, "nothing dropped or deleted");
+    let back = db.repo.get(s.idea_id()).await.unwrap().unwrap();
+    assert_eq!(back.why(), s.why(), "the text comes back verbatim");
+    assert_eq!(back, s);
+    // The same text again is the identical snapshot, not a second row.
+    assert_eq!(put(&db, &s).await, Ok(PutOutcome::AlreadyStored));
+    assert_eq!(count(&db.raw, TABLE).await, 2);
+}
+
+#[tokio::test]
+async fn get_hostile_idea_id_is_none_ac13() {
+    let db = db().await;
+    let s = snap(base());
+    put(&db, &s).await.unwrap();
+    // Hostile text cannot become an IdeaId at all (parse refuses it), so it never reaches SQL.
+    let underscores = "_".repeat(IDEA_ID_LEN);
+    for text in [
+        "' OR '1'='1",
+        "x' OR idea_id LIKE '%",
+        "%",
+        underscores.as_str(),
+        "a'; DROP TABLE recommendation_snapshots; --",
+    ] {
+        assert!(
+            IdeaId::parse(text).is_err(),
+            "{text:?} must be refused by parse"
+        );
+    }
+    // Well-formed ids that are not stored: None, never the neighbour, never an error.
+    for id in [
+        "a".repeat(IDEA_ID_LEN),
+        "0".repeat(IDEA_ID_LEN),
+        "f".repeat(IDEA_ID_LEN),
+    ] {
+        let id = IdeaId::parse(&id).unwrap();
+        assert_ne!(&id, s.idea_id());
+        assert_eq!(db.repo.get(&id).await, Ok(None));
+    }
+    assert_eq!(count(&db.raw, TABLE).await, 1);
+}
+
+#[tokio::test]
+async fn put_bad_id_is_refused_by_the_check_not_unavailable_ac11() {
+    // A bad id can only reach the table by raw SQL (the core type cannot hold one). It is
+    // refused by the CHECK as a database error, which is not a store outage: the repo keeps
+    // working afterwards and answers Stored, not Unavailable.
+    let db = db().await;
+    let s = snap(base());
+    put(&db, &s).await.unwrap();
+    exec(&db.raw, "PRAGMA ignore_check_constraints = OFF")
+        .await
+        .unwrap();
+    let err = insert_copy_with_id(&db.raw, &id_text(&s), &"A".repeat(IDEA_ID_LEN))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, sqlx::Error::Database(_)),
+        "own error, not a pool or io fault: {err}"
+    );
+    assert!(err.to_string().to_lowercase().contains("check"));
+    let next = snap(with(|i| i.symbol = "TCS".into()));
+    assert_eq!(put(&db, &next).await, Ok(PutOutcome::Stored));
+    assert_eq!(count(&db.raw, TABLE).await, 2);
+}
