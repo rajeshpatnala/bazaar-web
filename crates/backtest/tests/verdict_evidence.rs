@@ -1127,3 +1127,32 @@ fn verdict_reasons_never_hold_control_characters() {
         assert!(r.chars().all(|c| !c.is_control()), "control char in {r:?}");
     }
 }
+
+#[test]
+fn missing_any_verdict_threshold_key_is_load_error() {
+    // Every key the verdict reads: removed in turn, the load fails with a Parse error naming it.
+    let keys = [
+        ("walk_forward", "min_folds"),
+        ("walk_forward", "min_pooled_oos_trades"),
+        ("walk_forward", "min_distinct_entry_dates"),
+        ("evidence", "min_profit_factor"),
+        ("evidence", "min_expectancy_r"),
+        ("evidence", "min_profitable_fold_pct"),
+        ("evidence", "approximate_costs_count_for_paper"),
+        ("fills", "stress_slippage_multiplier"),
+        ("trials", "prior_trials"),
+        ("trials", "tier1_max_trials"),
+        ("trials", "tier1_pf_add"),
+        ("trials", "tier2_max_trials"),
+        ("trials", "tier2_pf_add"),
+        ("trials", "tier3_pf_add"),
+    ];
+    for (table, key) in keys {
+        match parse_without(table, key) {
+            Err(BacktestConfigError::Parse(msg)) => {
+                assert!(msg.contains(key), "{table}.{key}: error must name the key: {msg}");
+            }
+            other => panic!("{table}.{key}: expected Parse naming the key, got {other:?}"),
+        }
+    }
+}
