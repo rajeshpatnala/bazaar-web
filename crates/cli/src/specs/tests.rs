@@ -209,11 +209,25 @@ fn cash_fno_kind_is_carried_from_the_master_not_defaulted() {
 #[test]
 fn mapped_spec_freeze_qty_stays_none_until_f10_slice_3h() {
     use SpecFreshness::{ExitOnly, Fresh, Stale};
+    let msg = "a mapped freeze_qty must stay None until F10 slice 3h (AC-67/68) merges";
     for k in [InstrumentKind::CashNonFno, InstrumentKind::CashFno] {
         for f in [Fresh, Stale, ExitOnly] {
             let s = map_row(&row(), "X", k, f).unwrap();
-            let msg = "a mapped freeze_qty must stay None until F10 slice 3h (AC-67/68) merges";
             assert_eq!(s.freeze_qty, None, "{msg}: {k:?} {f:?}");
+        }
+    }
+    // AC-70 (RISK-373-10): any new spec mapper must join this tripwire. A future-shaped and an
+    // option-shaped row, for both derivative kinds and every freshness mark.
+    let mut future = row();
+    future.expiry = chrono::NaiveDate::from_ymd_opt(2026, 1, 29);
+    let mut option = future.clone();
+    option.strike = Some(100.into());
+    for r in [&future, &option] {
+        for k in [InstrumentKind::Derivative, InstrumentKind::DerivativeExpiringIndex] {
+            for f in [Fresh, Stale, ExitOnly] {
+                let none = map_row(r, "X", k, f).map_or(true, |s| s.freeze_qty.is_none());
+                assert!(none, "{msg}: {k:?} {f:?}");
+            }
         }
     }
 }
