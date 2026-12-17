@@ -72,26 +72,26 @@ impl ExecEvent {
 }
 
 impl OrderState {
+    /// Every state, once each (the test build stops when a state is missing: `tests/all_listed.rs`).
+    pub const ALL: [Self; 12] = [
+        Self::Proposed,
+        Self::PendingApproval,
+        Self::Approved,
+        Self::Sent,
+        Self::PartiallyFilled,
+        Self::Unknown,
+        Self::Blocked,
+        Self::Declined,
+        Self::Expired,
+        Self::Filled,
+        Self::Rejected,
+        Self::Cancelled,
+    ];
+
     /// The state stored under `label` (see [`Self::as_str`]); `None` for an unknown label.
     #[must_use]
     pub fn from_label(label: &str) -> Option<Self> {
-        use OrderState as S;
-        [
-            S::Proposed,
-            S::PendingApproval,
-            S::Approved,
-            S::Sent,
-            S::PartiallyFilled,
-            S::Unknown,
-            S::Blocked,
-            S::Declined,
-            S::Expired,
-            S::Filled,
-            S::Rejected,
-            S::Cancelled,
-        ]
-        .into_iter()
-        .find(|s| s.as_str() == label)
+        Self::ALL.into_iter().find(|s| s.as_str() == label)
     }
 
     /// Terminal states never change.
@@ -157,6 +157,8 @@ impl OrderState {
 
 #[cfg(test)]
 mod tests {
+    mod all_listed;
+
     use super::*;
 
     const STATES: [OrderState; 12] = [
@@ -187,15 +189,6 @@ mod tests {
         ExecEvent::Cancel,
         ExecEvent::Lost,
     ];
-
-    #[test]
-    fn every_label_parses_back_and_an_unknown_label_is_none() {
-        for s in STATES {
-            assert_eq!(OrderState::from_label(s.as_str()), Some(s));
-        }
-        assert_eq!(OrderState::from_label("Sent"), None);
-        assert_eq!(OrderState::from_label(""), None);
-    }
 
     #[test]
     fn happy_path_reaches_filled() {
