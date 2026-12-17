@@ -861,3 +861,65 @@ async fn bhavcopy_range_year_boundary() {
     assert_eq!(again.from_disk, days);
     assert!(again.refused_kept.is_empty(), "{again:?}");
 }
+
+// ---- RISK-354-1 (owner Q285, binding on 11b): a damaged kept day is a non-zero exit -------------
+
+type Damage = fn(&Path, &Path);
+
+fn damage_rows_for_another_day(file: &Path, _root: &Path) {
+    std::fs::write(file, day_zip(day(2026, 3, 4))).unwrap();
+}
+
+#[cfg(unix)]
+fn damage_symlink(file: &Path, root: &Path) {
+    let target = root.join("other.zip");
+    std::fs::write(&target, day_zip(day(2026, 3, 4))).unwrap();
+    std::os::unix::fs::symlink(&target, file).unwrap();
+}
+
+#[cfg(not(unix))]
+fn damage_symlink(file: &Path, _root: &Path) {
+    std::fs::write(file, b"not a zip").unwrap();
+}
+
+fn damage_over_the_size_cap(file: &Path, _root: &Path) {
+    // A sparse file well above any plausible nse.max_download_bytes (32 MiB shipped).
+    let f = std::fs::File::create(file).unwrap();
+    f.set_len(256 * 1024 * 1024).unwrap();
+}
+
+#[test]
+fn bhavcopy_cli_refused_kept_exits_nonzero_naming_the_day() {
+    // 4..6 March with good kept files for 4 and 6 and a damaged kept file for 5 March, so no
+    // request is needed for any day (the real binary has no mock server). The command must
+    // never exit 0 with day 5 missing behind a newer kept day 6.
+    let (d4, d5, d6) = (day(2026, 3, 4), day(2026, 3, 5), day(2026, 3, 6));
+    let damages: [(&str, Damage); 3] = [
+        ("rows for another day", damage_rows_for_another_day),
+        ("symlink", damage_symlink),
+        ("over the size cap", damage_over_the_size_cap),
+    ];
+    for (label, damage) in damages {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        for d in [d4, d6] {
+            let f = kept_path(&data, d);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, day_zip(d)).unwrap();
+        }
+        let file = kept_path(&data, d5);
+        damage(&file, root.path());
+        let size = |p: &Path| std::fs::symlink_metadata(p).unwrap().len();
+        let before = (tree(&data), size(&file));
+
+        let out = run(&data, &["--from", "2026-03-04", "--to", "2026-03-06"]);
+
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{label}: must fail, stderr: {err}");
+        assert!(err.contains("2026-03-05"), "{label}: names the day: {err}");
+        assert!(err.contains(&zip_name(d5)), "{label}: names the kept file: {err}");
+        assert_eq!((tree(&data), size(&file)), before, "{label}: nothing added or deleted");
+        assert_eq!(std::fs::read(kept_path(&data, d4)).unwrap(), day_zip(d4), "{label}");
+        assert_eq!(std::fs::read(kept_path(&data, d6)).unwrap(), day_zip(d6), "{label}");
+    }
+}
