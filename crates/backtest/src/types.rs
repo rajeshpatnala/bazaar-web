@@ -287,13 +287,10 @@ pub enum BacktestError {
     /// or a non-positive tick.
     #[error("inconsistent instrument snapshots on {on}: {reason}")]
     InconsistentSnapshots { on: NaiveDate, reason: String },
-    /// A pooled walk-forward with no instruments.
     #[error("pooled walk-forward needs at least one instrument")]
     PooledEmpty,
-    /// The same instrument twice would double its trades in the pool.
     #[error("instrument {token} is listed twice in the pooled walk-forward")]
     PooledDuplicateInstrument { token: u32 },
-    /// One instrument's run failed in one window: the whole pooled run fails.
     #[error("pooled run failed for instrument {token} in fold {fold} ({window:?}): {source}")]
     PooledRun {
         token: u32,

@@ -25,36 +25,29 @@ use crate::foldvote::FoldVote;
 use crate::metrics::{Assessment, Metrics};
 use crate::types::{BacktestError, Trade};
 
-/// One member of the pool: its bars (strictly increasing in time) and sector.
+/// One member of the pool: unique token, sector (for the gate environment) and its own bars
+/// (strictly increasing in time).
 #[derive(Debug, Clone, Copy)]
 pub struct PooledInstrument<'a> {
-    /// Instrument token (unique in the pool).
     pub token: u32,
-    /// Sector, for the gate environment.
     pub sector: &'a str,
-    /// The member's own bars.
     pub bars: &'a [Candle],
 }
 
 /// A member that lacks bars for part of a fold (IS or OOS window); never padded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingBars {
-    /// Instrument token.
     pub token: u32,
-    /// Fold index.
     pub fold: usize,
 }
 
-/// One member's share of the pooled OOS trades (zeros when it made none).
+/// One member's share of the pooled OOS trades (zeros when it made none): count, net P&L after
+/// charges, and summed R (trades without an R multiple add nothing).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstrumentOosRow {
-    /// Instrument token.
     pub token: u32,
-    /// OOS trades.
     pub trades: u32,
-    /// Net P&L after charges.
     pub net_pnl: Decimal,
-    /// Sum of R multiples (trades without one add nothing).
     pub sum_r: Decimal,
 }
 
@@ -114,7 +107,6 @@ fn sum_r(trades: &[Trade]) -> Result<Decimal, BacktestError> {
 }
 
 impl FoldResult {
-    /// A fold's result; `oos` is `None` when no set cleared the IS bar.
     fn new(cfg: &BacktestConfig, chosen: usize, is: Metrics, oos: Option<Metrics>) -> Self {
         let thin = oos
             .as_ref()
@@ -179,7 +171,6 @@ fn calendar(members: &[PooledInstrument<'_>]) -> Result<Vec<Candle>, BacktestErr
     Ok(cal)
 }
 
-/// Distinct IST entry dates (the fill's own zone is not trusted).
 fn entry_dates(trades: &[Trade]) -> Result<u32, BacktestError> {
     let dates: BTreeSet<_> = trades
         .iter()
