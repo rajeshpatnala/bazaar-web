@@ -660,18 +660,10 @@ async fn put_conflict_keeps_first_row_ac12() {
             first.idea_id(),
             "{name}: same id by construction"
         );
-        if name == "charges scale only is the same value" {
-            // 47.3 and 47.30 are one number, but the scale is part of the stored text, so the
-            // real outcome is Conflict; the first row stays untouched.
-            let db = db().await;
-            assert_eq!(put(&db, &first).await, Ok(PutOutcome::Stored));
-            let before = row_dump(&db.raw, &id_text(&first)).await;
-            assert_eq!(put(&db, &other).await, Err(RepoError::Conflict), "{name}");
-            assert_eq!(row_dump(&db.raw, &id_text(&first)).await, before, "{name}");
-            assert_eq!(count(&db.raw, TABLE).await, 1, "{name}");
-            continue;
+        if name != "charges scale only is the same value" {
+            // 47.3 and 47.30 are one number (equal as Decimal), so only the others differ.
+            assert_ne!(other, first, "{name}: really different content");
         }
-        assert_ne!(other, first, "{name}: really different content");
         let db = db().await;
         assert_eq!(put(&db, &first).await, Ok(PutOutcome::Stored));
         let before = row_dump(&db.raw, &id_text(&first)).await;
@@ -1059,6 +1051,9 @@ async fn get_unreadable_row_is_corrupt_ac13() {
         ),
     ];
     for (name, sql) in cases {
+        // The id-mismatch case skips the retry and the put below: its row now sits under a
+        // different id than the snapshot's own, so `bad.idea_id()` no longer names the damaged
+        // row (the read above uses the stored id instead), and a put of `bad` would hit no row.
         let id_change = name.starts_with("id no longer");
         let (bad, read, good, db) = damaged(|id| sql(id)).await;
         let read = if id_change {
