@@ -21,7 +21,7 @@ use thiserror::Error;
 
 pub use audit_anchor::{AdoptOutcome, AnchorReport, audit_anchor_adopt, audit_anchor_status};
 pub use backtest::{BacktestArgs, BacktestCmdError, CliRegimes, RegimesError, backtest};
-pub use bhavcopy_cmd::fetch_bhavcopy_cmd;
+pub use bhavcopy_cmd::{fetch_bhavcopy_cmd, fetch_bhavcopy_with_client};
 pub use bhavcopy_fetch::bhavcopy_fetch;
 pub use bhavcopy_kept::{FetchError, FetchReport, newest_kept_bhavcopy_date};
 pub use candle_fetch::{

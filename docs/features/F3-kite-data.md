@@ -43,7 +43,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - Read-only client, REST polling for M1, host allowlist from config. The only non-GET calls are two fixed `POST`s, login and order margins; neither places an order and neither is retried.
 
 ## Known limits
-- The A3 block on a stale bhavcopy is not wired yet; no reader of the kept date exists.
+- The A3 block on a stale bhavcopy is not wired yet; `newest_kept_bhavcopy_date` reads the kept date, but nothing in the gate calls it yet.
 - The bhavcopy column list and the printable-ASCII rule for symbol and series are from memory; the owner compares them with a real file (O13) before first real use. `BizDt` is not checked until then.
 - `kite.quote_per_sec` is from memory and listed in `unverified` until the owner confirms Kite's quote limit (O13), before first real use.
 - A quote stamped even one second ahead of this machine's clock is unknown, so a slow local clock blocks entries until it is corrected.

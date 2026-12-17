@@ -45,8 +45,22 @@ async fn run(
     to: Option<&str>,
     clock: &dyn Clock,
 ) -> Result<String, FetchError> {
+    let (from, to_day) = parse_range(from, to, clock)?;
+    let data: DataConfig = bazaar_core::config::load(config_dir)
+        .map_err(|_| fail("config", None, "data.toml could not be loaded"))?;
+    let nse = data
+        .nse()
+        .map_err(|_| fail("config", None, "data.toml has no nse section"))?;
+    let client = BhavcopyClient::new(nse).map_err(|e| fail("config", None, e))?;
+    run_with_client(&client, config_dir, data_dir, (from, to_day), to.is_some()).await
+}
+
+fn parse_range(
+    from: &str,
+    to: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<(NaiveDate, NaiveDate), FetchError> {
     let from = parse_day("--from", from)?;
-    let to_given = to.is_some();
     let to = match to {
         Some(t) => parse_day("--to", t)?,
         None => clock.now_ist().date_naive(),
@@ -54,16 +68,38 @@ async fn run(
     if from > to {
         return Err(fail("arguments", None, "--from is after --to"));
     }
-    let data: DataConfig = bazaar_core::config::load(config_dir)
-        .map_err(|_| fail("config", None, "data.toml could not be loaded"))?;
-    let nse = data
-        .nse()
-        .map_err(|_| fail("config", None, "data.toml has no nse section"))?;
-    let client = BhavcopyClient::new(nse).map_err(|e| fail("config", None, e))?;
-    let report = bhavcopy_fetch(&client, config_dir, data_dir, from, to)
+    Ok((from, to))
+}
+
+/// The command body over a ready client (a test passes the loopback client).
+pub async fn fetch_bhavcopy_with_client(
+    client: &BhavcopyClient,
+    config_dir: &Path,
+    data_dir: &Path,
+    range: (&str, Option<&str>),
+    clock: &dyn Clock,
+) -> (u8, String) {
+    let done = match parse_range(range.0, range.1, clock) {
+        Ok(r) => run_with_client(client, config_dir, data_dir, r, range.1.is_some()).await,
+        Err(e) => Err(e),
+    };
+    match done {
+        Ok(text) => (0, text),
+        Err(e) => (1, format!("not run to the end: {e}")),
+    }
+}
+
+async fn run_with_client(
+    client: &BhavcopyClient,
+    config_dir: &Path,
+    data_dir: &Path,
+    (from, to): (NaiveDate, NaiveDate),
+    to_given: bool,
+) -> Result<String, FetchError> {
+    let report = bhavcopy_fetch(client, config_dir, data_dir, from, to)
         .await
         .map_err(|e| today_note(e, to_given, to))?;
-    refused_to_error(&client, &report, from, to)?;
+    refused_to_error(client, &report, from, to)?;
     Ok(format!(
         "bhavcopy {from}..{to}: {} downloaded, {} already kept",
         report.downloaded.len(),
