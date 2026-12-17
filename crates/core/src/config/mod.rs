@@ -32,7 +32,7 @@ pub use files::{
 };
 pub use risk::{
     Behaviour, CooloffUntil, ExecutionSection, Exposure, HardLimits, Limits, ModeSection,
-    OnDailyLoss, RiskConfig,
+    OnDailyLoss, PENDING_OUTCOMES_MAX_RANGE, RiskConfig,
 };
 
 /// Money and percentages are TOML strings. `rust_decimal::serde::str` also accepts TOML

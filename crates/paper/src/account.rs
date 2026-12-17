@@ -22,6 +22,7 @@ use bazaar_core::ports::{
     PaperLedgerRepo, RepoError, SourceError,
 };
 use bazaar_execution::audit::chain_hash;
+use bazaar_execution::fills::{FillLedger, FillLine, LedgerFault, LedgerFut};
 
 use crate::cost_pool::replay::{LineFault, ReplayLine, replay_pools};
 
@@ -458,6 +459,57 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
     }
 }
 
+/// Signed trade quantity of the active session's lines that `keep` selects (buy +, sell -).
+fn net_qty(lines: &[LedgerEntry], keep: impl Fn(&LedgerEntry, &LedgerFill) -> bool) -> Option<i64> {
+    lines.iter().try_fold(0i64, |acc, e| {
+        let sign = match LedgerKind::parse(&e.kind) {
+            Some(LedgerKind::Buy) => 1,
+            Some(LedgerKind::Sell) => -1,
+            _ => return Some(acc),
+        };
+        match e.fill.as_ref() {
+            Some(f) if keep(e, f) => acc.checked_add(sign * i64::from(f.qty)),
+            _ => Some(acc),
+        }
+    })
+}
+
+/// The pipeline's outcome command books fills here (F10 AC-32, AC-19): the increment as one
+/// charge line and one trade line, through [`PaperAccount::apply_fill`].
+impl<R, C> FillLedger for PaperAccount<R, C>
+where
+    R: PaperLedgerRepo + Send + Sync,
+    C: ChargeSource,
+{
+    fn booked_qty(&self, ref_id: u128) -> LedgerFut<'_, u32> {
+        Box::pin(async move {
+            let lines = self.repo.current_epoch().await.map_err(|_| LedgerFault)?;
+            let n = net_qty(&lines, |e, _| e.ref_id == Some(ref_id)).ok_or(LedgerFault)?;
+            u32::try_from(n.abs()).map_err(|_| LedgerFault)
+        })
+    }
+
+    fn book(&self, l: FillLine) -> LedgerFut<'_, ()> {
+        Box::pin(async move {
+            let lines = self.repo.current_epoch().await.map_err(|_| LedgerFault)?;
+            let product = l.product.as_str();
+            let held = net_qty(&lines, |_, f| f.symbol == l.symbol && f.product == product)
+                .ok_or(LedgerFault)?;
+            let b = FillBooking {
+                ref_id: l.ref_id,
+                symbol: l.symbol,
+                is_buy: l.is_buy,
+                qty: l.qty,
+                price: l.price,
+                product: product.to_owned(),
+                // A net short or overflow holds nothing: a sell is then refused.
+                held_qty: u32::try_from(held).unwrap_or(0),
+            };
+            self.apply_fill(&b).await.map(drop).map_err(|_| LedgerFault)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,6 +884,42 @@ mod tests {
         assert_eq!(repo.lines(0).len(), 3);
         s.held_qty = 10;
         assert_eq!(a.apply_fill(&s).await.unwrap().cash, d("1980"));
+    }
+
+    /// AC-32: the pipeline's ledger port books increments, reads them back per order, and a sell
+    /// is backed only by what the book holds for that symbol and product.
+    #[tokio::test]
+    async fn fill_ledger_port_books_lines_and_backs_sells_with_the_held_book() {
+        let (a, repo) = acct(Some(d("1")), "100000");
+        open(&a).await;
+        let line = |id, is_buy, qty| FillLine {
+            ref_id: id,
+            symbol: "AAA".into(),
+            is_buy,
+            qty,
+            price: d("100"),
+            product: bazaar_execution::types::Product::Cnc,
+        };
+        a.book(line(3, true, 4)).await.unwrap();
+        a.book(line(3, true, 6)).await.unwrap();
+        assert_eq!(
+            (a.booked_qty(3).await, a.booked_qty(4).await),
+            (Ok(10), Ok(0))
+        );
+        let before = repo.lines(0).len();
+        assert_eq!(
+            a.book(line(4, false, 11)).await,
+            Err(LedgerFault),
+            "held is 10"
+        );
+        assert_eq!(repo.lines(0).len(), before, "refusal writes nothing");
+        a.book(line(4, false, 10)).await.unwrap();
+        assert_eq!(a.booked_qty(4).await, Ok(10));
+        assert_eq!(
+            repo.lines(0).len(),
+            before + 2,
+            "one charge and one trade line"
+        );
     }
 
     #[tokio::test]

@@ -72,6 +72,28 @@ impl ExecEvent {
 }
 
 impl OrderState {
+    /// The state stored under `label` (see [`Self::as_str`]); `None` for an unknown label.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        use OrderState as S;
+        [
+            S::Proposed,
+            S::PendingApproval,
+            S::Approved,
+            S::Sent,
+            S::PartiallyFilled,
+            S::Unknown,
+            S::Blocked,
+            S::Declined,
+            S::Expired,
+            S::Filled,
+            S::Rejected,
+            S::Cancelled,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == label)
+    }
+
     /// Terminal states never change.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
@@ -165,6 +187,15 @@ mod tests {
         ExecEvent::Cancel,
         ExecEvent::Lost,
     ];
+
+    #[test]
+    fn every_label_parses_back_and_an_unknown_label_is_none() {
+        for s in STATES {
+            assert_eq!(OrderState::from_label(s.as_str()), Some(s));
+        }
+        assert_eq!(OrderState::from_label("Sent"), None);
+        assert_eq!(OrderState::from_label(""), None);
+    }
 
     #[test]
     fn happy_path_reaches_filled() {
