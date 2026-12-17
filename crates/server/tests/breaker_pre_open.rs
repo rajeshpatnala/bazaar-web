@@ -417,6 +417,13 @@ async fn pre_open_booked_loss_boundary_and_profit_with_unmarked_holding() {
             Some(v) => {
                 assert_eq!(rows.len(), 1, "sell {sell}");
                 assert_eq!(rows[0]["pnl"], serde_json::json!(v), "sell {sell}");
+                assert_eq!(
+                    rows[0]["reason"],
+                    serde_json::json!("loss limit"),
+                    "sell {sell}: a booked loss, not a no-mark trip"
+                );
+                assert_eq!(b.check(env.clock.now_ist()).await, LATCHED, "sell {sell}");
+                assert_eq!(trip_rows(&audit).await.len(), 1, "sell {sell}: still one");
             }
             None => {
                 assert!(rows.is_empty(), "sell {sell}");
