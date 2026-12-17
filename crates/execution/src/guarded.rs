@@ -265,12 +265,21 @@ mod tests {
         let b = DailyLossBreaker::new(NoMark, repo.clone(), cal(), two, three, pre);
         let limiter = RateLimiter::new(100, 10, 100).unwrap();
         let g = SafetyGuard::new(kill, b.await.unwrap(), limiter, true);
-        assert_eq!(g.check(&intent(false), pre).await, Err(ExecError::BreakerTripped));
+        assert_eq!(
+            g.check(&intent(false), pre).await,
+            Err(ExecError::BreakerTripped)
+        );
         assert_eq!(g.check(&intent(true), pre).await, Ok(()));
         assert!(!g.kill.is_engaged().await);
-        assert!(repo.rows.lock().unwrap().is_empty(), "no trip or kill switch row");
+        assert!(
+            repo.rows.lock().unwrap().is_empty(),
+            "no trip or kill switch row"
+        );
         let open = At.now_ist();
-        assert_eq!(g.check(&intent(false), open).await, Err(ExecError::KillSwitch));
+        assert_eq!(
+            g.check(&intent(false), open).await,
+            Err(ExecError::KillSwitch)
+        );
         assert!(g.kill.is_engaged().await);
     }
 

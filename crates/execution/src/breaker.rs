@@ -712,12 +712,24 @@ next trading day;unparsable=2;"
         for t in [at(19, 16, 0), at(21, 8, 0)] {
             let r = Arc::new(MemRepo::default());
             let b = DailyLossBreaker::new(NoMark, r.clone(), cal(), two, three, t);
-            assert_eq!(b.await.unwrap().check(t).await, newly, "after close / Saturday {t}");
+            assert_eq!(
+                b.await.unwrap().check(t).await,
+                newly,
+                "after close / Saturday {t}"
+            );
         }
         let (b, r) = br(FakePnl(Mutex::new(None))).await;
-        assert_eq!(b.check(at(19, 8, 0)).await, newly, "pnl unavailable is not held back");
+        assert_eq!(
+            b.check(at(19, 8, 0)).await,
+            newly,
+            "pnl unavailable is not held back"
+        );
         let (b2, _) = br(FakePnl::set(-3000, false)).await;
-        assert_eq!(b2.check(at(19, 8, 0)).await, newly, "a loss is not held back");
+        assert_eq!(
+            b2.check(at(19, 8, 0)).await,
+            newly,
+            "a loss is not held back"
+        );
         assert_eq!(r.rows.lock().unwrap().len(), 1);
     }
 

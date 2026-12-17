@@ -47,7 +47,11 @@ async fn pre_open_with_no_marks_does_not_latch_the_day() {
     assert!(trip_rows(&audit).await.is_empty(), "the day is not latched");
     age(&env, 11 * 60);
     mark(&env, &marks, "ABC", "100");
-    assert_eq!(b.tripped(env.clock.now_ist()).await, None, "clear after the open");
+    assert_eq!(
+        b.tripped(env.clock.now_ist()).await,
+        None,
+        "clear after the open"
+    );
 }
 
 #[tokio::test]
