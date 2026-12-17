@@ -34,7 +34,6 @@ use bazaar_store::SqliteStore;
 use chrono::{DateTime, TimeZone};
 use chrono_tz::Tz;
 use common::{HOST, ORIGIN, TestApp, body_json};
-use rust_decimal::Decimal;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
@@ -138,13 +137,14 @@ async fn rig_clock(
             .unwrap(),
     ));
     let store = open_store(&db).await.unwrap();
+    let risk = bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK).unwrap();
     let ports = Ports {
         executor: RecordingExecutor::default(),
         pnl: LedgerPnl::new(
             store.clone(),
-            Arc::new(MarkSource::new(clock.clone(), 5)),
+            Arc::new(MarkSource::new(clock.clone(), risk.data.max_quote_age_secs)),
             clock.clone(),
-            Decimal::from(250_000),
+            risk.execution.paper_starting_cash_inr,
         ),
         quotes: UnavailableQuotes,
         base: ProdBase,

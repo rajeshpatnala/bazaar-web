@@ -1476,6 +1476,63 @@ mod tests {
         assert_eq!(pos, 10);
     }
 
+    /// RISK-386-1: a tick fed to the production driver reaches the pipeline's own breaker.
+    /// 10 TESTEQ bought at 1950 (+ 8.63 charge); a tick at 1400 marks them -5,508.63, past
+    /// 2 % of Rs 2,50,000. The trip names the loss, never "no usable mark".
+    #[tokio::test]
+    async fn driver_mark_reaches_the_runtime_breaker() {
+        let e = env(&["TESTEQ"]).await;
+        let rt = e.open().await;
+        let alarms = crate::state::AlarmBoard::new();
+        let drv = Driver::new(
+            rt.paper.clone(),
+            rt.handle.clone(),
+            alarms,
+            e.clock.clone(),
+            rt.marks.clone(),
+        );
+        assert!(matches!(e.approve(&rt, "TESTEQ").await, Outcome::Placed(_)));
+        for price in ["1950", "1945", "1400"] {
+            e.clock.advance(chrono::Duration::seconds(1));
+            drv.on_tick(&Tick {
+                symbol: "TESTEQ".into(),
+                price: d(price),
+                volume: 1_000_000,
+                lower_circuit: None,
+                upper_circuit: None,
+                at: e.clock.now_ist(),
+            })
+            .await;
+        }
+        assert_eq!(rt.paper.position("TESTEQ", Product::Mis), 10);
+        let entry = OrderIntent {
+            id: IntentId(2),
+            created_at: e.clock.now_ist(),
+            ..e.order("TESTEQ")
+        };
+        assert_eq!(rt.handle.submit(entry).await.unwrap(), Outcome::Queued);
+        e.clock.advance(chrono::Duration::seconds(2));
+        let out = rt
+            .handle
+            .decide(IntentId(2), ApprovalDecision::Approve, "owner")
+            .await;
+        assert_eq!(
+            out.unwrap(),
+            Outcome::GuardBlocked(ExecError::BreakerTripped)
+        );
+        let rows = AuditRepo::read_all(&rt.store).await.unwrap();
+        let trips: Vec<serde_json::Value> = rows
+            .iter()
+            .filter(|r| r.draft.kind == "breaker_tripped")
+            .map(|r| serde_json::from_str(&r.draft.payload).unwrap())
+            .collect();
+        assert_eq!(trips.len(), 1, "{trips:?}");
+        assert_eq!(trips[0]["reason"], "loss limit");
+        assert_eq!(trips[0]["pnl"], "-5508.63");
+        assert_eq!(trips[0]["equity_base"], "250000");
+        assert_eq!(rt.paper.working_count(), 0);
+    }
+
     #[tokio::test]
     async fn a_passing_quote_source_alone_does_not_open_production() {
         // The production base with a perfect quote source: still Blocked, never placed. The

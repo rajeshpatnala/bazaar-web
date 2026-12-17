@@ -401,7 +401,7 @@ fn breaker_pnl(env: &Env, rt: &Runtime) -> LedgerPnl {
         rt.store.clone(),
         rt.marks.clone(),
         env.clock.clone(),
-        Decimal::from(250_000),
+        env.risk_config().execution.paper_starting_cash_inr,
     )
 }
 

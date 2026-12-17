@@ -454,6 +454,11 @@ impl Env {
         }
     }
 
+    /// The risk config this env's runtime starts with, parsed.
+    pub fn risk_config(&self) -> RiskConfig {
+        parse_str(&self.risk_text).unwrap()
+    }
+
     pub fn driver(&self, rt: &Runtime) -> (Driver, AlarmBoard) {
         let alarms = AlarmBoard::new();
         let driver = Driver::new(
