@@ -24,7 +24,8 @@ use sqlx::sqlite::SqliteRow;
 
 use crate::sqlite::{SqliteStore, map_err};
 
-/// Longest a put or get may take before it gives up as `Unavailable`.
+/// Longest a put or get may take before it gives up as `Unavailable`: a hang stop only. `within`
+/// is tested with a short bound; this value is not injectable, so no test drops it from `put`/`get`.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const IST_OFFSET_SECS: i32 = 19_800;
 const UNKNOWN: &str = "unknown:";
