@@ -1,6 +1,7 @@
 //! Store for the bhavcopy zips kept byte for byte at `<data_dir>/bhavcopy/<yyyy>/<file name>`.
-//! Part of the 11b `fetch-bhavcopy` library; nothing calls it yet and nothing here reads kept
-//! files back for a date. A file at the real name is never replaced or removed.
+//! Part of the 11b `fetch-bhavcopy` library. `newest_kept_bhavcopy_date` reads kept files back
+//! and re-checks them to date the newest good day. A file at the real name is never replaced or
+//! removed.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
