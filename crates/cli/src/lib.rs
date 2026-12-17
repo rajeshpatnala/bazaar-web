@@ -72,6 +72,19 @@ pub enum Command {
         #[arg(long)]
         symbols: String,
     },
+    /// HUMAN-ONLY: download the NSE bhavcopy day files for a range of trading days into
+    /// `<data-dir>/bhavcopy/<yyyy>/`, each kept as the exchange sent it. Official archive only;
+    /// a kept file is never replaced. Stops at the first failure and exits non-zero; a kept
+    /// file that fails its re-check also exits non-zero.
+    #[command(name = "fetch-bhavcopy")]
+    FetchBhavcopy {
+        /// First day, `YYYY-MM-DD`.
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD`; defaults to today (IST).
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// HUMAN-RUN: fetch one symbol's candles from Kite into the store (read-only market data,
     /// no orders). Without `--replace-series` only the missing bars are appended.
     #[command(name = "fetch-candles")]
