@@ -11,7 +11,7 @@ use bazaar_core::ports::{AuditRepo, KillSwitchRepo};
 use chrono::DateTime;
 use chrono_tz::Tz;
 
-use crate::breaker::{DailyLossBreaker, PnlSource};
+use crate::breaker::{DailyLossBreaker, PnlSource, Refusal};
 use crate::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use crate::killswitch::KillSwitch;
 use crate::ratelimit::RateLimiter;
@@ -76,8 +76,9 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
         consume: bool,
     ) -> Result<(), ExecError> {
         self.kill.admits(intent.reduce_only).await?;
-        if self.breaker.tripped(now).await.is_some() {
-            if self.breaker_engages_kill_switch {
+        match self.breaker.check(now).await {
+            None => {}
+            Some(Refusal::Tripped { .. }) if self.breaker_engages_kill_switch => {
                 // Idempotent; a failed write still leaves the latch set (refuses). After a
                 // same-day release the next check engages again (and audits it): a tripped day
                 // stays blocked (RISK-105-6).
@@ -85,9 +86,11 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
                     tracing::warn!(error = %e, "breaker could not persist the kill switch");
                 }
                 self.kill.admits(intent.reduce_only).await?;
-            } else if !intent.reduce_only {
-                return Err(ExecError::BreakerTripped);
             }
+            // `AwaitingMarks` (before the open, no price yet) never engages the kill switch and
+            // never clears: an entry is refused, an exit passes (RISK-384-1).
+            Some(_) if !intent.reduce_only => return Err(ExecError::BreakerTripped),
+            Some(_) => {}
         }
         if consume {
             self.limiter.try_acquire(now, intent.reduce_only)
@@ -158,6 +161,13 @@ mod tests {
                 filled_qty: o.intent().qty,
                 avg_price: None,
             })
+        }
+    }
+
+    struct Fixed(DateTime<Tz>);
+    impl Clock for Fixed {
+        fn now_ist(&self) -> DateTime<Tz> {
+            self.0
         }
     }
 
@@ -248,6 +258,59 @@ mod tests {
         let r = rig(-3000, 10, true, true).await;
         assert!(place(&r, true).await.is_ok());
         assert_eq!(place(&r, false).await, Err(ExecError::KillSwitch));
+    }
+
+    /// AC-69, the `GuardedExecutor::place` layer alone: before the open with no price yet every
+    /// entry is refused as a breaker refusal and never reaches the executor, every exit passes,
+    /// nothing is latched or engaged; from the open the same book trips and engages.
+    #[tokio::test]
+    async fn awaiting_marks_refuses_entries_at_place_without_latching() {
+        use crate::breaker::fakes::{NoMark, cal};
+        for allow_reduce in [true, false] {
+            let repo = Arc::new(MemRepo::default());
+            let calls = Arc::new(AtomicU32::new(0));
+            let words = "RELEASE KILL SWITCH".into();
+            let kill = KillSwitch::new(Shared(repo.clone()), Arc::new(At), words, allow_reduce);
+            let pre = At.now_ist() - chrono::Duration::hours(2); // 08:00, before the 09:00 pre-open
+            let (two, three) = (2.into(), 3.into());
+            let b = DailyLossBreaker::new(NoMark(0), repo.clone(), cal(), two, three, pre);
+            let limiter = RateLimiter::new(100, 100, 100).unwrap();
+            let g = SafetyGuard::new(kill.unwrap(), b.await.unwrap(), limiter, true);
+            let ex = GuardedExecutor::new(Recording(calls.clone()), g, Arc::new(Fixed(pre)));
+            let order = |side, product, reduce_only| {
+                let mut i = intent(reduce_only);
+                (i.side, i.product) = (side, product);
+                ApprovedOrder::new(i)
+            };
+            for (side, product) in [
+                (Side::Buy, Product::Cnc),
+                (Side::Buy, Product::Mis),
+                (Side::Sell, Product::Mis),
+            ] {
+                let got = ex.place(&order(side, product, false)).await;
+                assert_eq!(got, Err(ExecError::BreakerTripped), "{side:?} {product:?}");
+            }
+            assert_eq!(calls.load(SeqCst), 0, "no entry reached the executor");
+            for product in [Product::Cnc, Product::Mis] {
+                assert!(
+                    ex.place(&order(Side::Sell, product, true)).await.is_ok(),
+                    "{product:?}"
+                );
+            }
+            assert_eq!(calls.load(SeqCst), 2);
+            assert!(!ex.guard.kill.is_engaged().await);
+            assert!(
+                repo.rows.lock().unwrap().is_empty(),
+                "no trip or kill switch row"
+            );
+            let open = At.now_ist();
+            let entry = intent(false);
+            assert_eq!(
+                ex.guard.check(&entry, open).await,
+                Err(ExecError::KillSwitch)
+            );
+            assert!(ex.guard.kill.is_engaged().await);
+        }
     }
 
     #[tokio::test]

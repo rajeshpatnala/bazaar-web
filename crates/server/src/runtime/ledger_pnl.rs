@@ -2,18 +2,19 @@
 //! from the executor's own ticks. Fail closed: any read, replay or mark problem is `Unavailable`,
 //! never a guessed zero.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::SourceError;
-use bazaar_execution::breaker::{DayPnl, PnlSource};
+use bazaar_execution::breaker::{DayPnl, PnlRead, PnlSource};
 use bazaar_paper::account::replay_line;
 use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::line_cap::RESTORE_READ_BOUND;
-use bazaar_paper::pnl::{PnlError, SharedFigures, session_figures, shared_figures};
+use bazaar_paper::pnl::{SharedFigures, WindowPnl, session_figures, shared_figures};
 use bazaar_store::{AllSessions, SqliteStore};
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -29,8 +30,6 @@ pub struct LedgerPnl {
     starting_cash: Decimal,
     /// Active session seen by the last ledger read (0: none yet), for the trip row.
     session: Arc<AtomicU32>,
-    /// The last read was refused for a held pool with no usable mark (RISK-384-1).
-    no_mark: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for LedgerPnl {
@@ -54,7 +53,6 @@ impl LedgerPnl {
             clock,
             starting_cash,
             session: Arc::new(AtomicU32::new(0)),
-            no_mark: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -64,11 +62,18 @@ impl LedgerPnl {
     /// `Unavailable` on a store error, a session over [`RESTORE_READ_BOUND`], any replay or
     /// session-check fault, a held pool without a usable mark, or a non-positive base.
     pub async fn figures(&self) -> Result<SharedFigures, SourceError> {
+        self.read_once()
+            .await?
+            .map_err(|_| SourceError::Unavailable)
+    }
+
+    /// One read: the figures, or (a held pool has no usable mark) today's booked realised P&L
+    /// with no open losses, on the day base. The outcome is this read's own, never a kept flag.
+    async fn read_once(&self) -> Result<Result<SharedFigures, WindowPnl>, SourceError> {
         // RG-Q1: prices first, then the ledger. A fill booked between the two reads is in the
         // ledger with its charge, and its pool either has a mark here or the figure is refused.
         // `today` is read first: across midnight the snapshot keeps only the new day's marks, so
         // an old-day mark is never used for the new day (missing mark: refused).
-        self.no_mark.store(false, Ordering::Relaxed);
         let today = self.clock.now_ist().date_naive();
         let marks = self.marks.snapshot();
         let read = self.store.ledger_all_sessions(RESTORE_READ_BOUND).await;
@@ -78,34 +83,59 @@ impl LedgerPnl {
         let session = PaperSessionId::new(active).ok_or(SourceError::Unavailable)?;
         self.session.store(active, Ordering::Relaxed);
         let replay: Vec<_> = lines.iter().map(replay_line).collect();
-        let sessions = session_figures(&replay, today, session, |s| marks.get(s).copied())
-            .map_err(|e| {
-                self.no_mark
-                    .store(matches!(e, PnlError::MissingMark), Ordering::Relaxed);
-                SourceError::Unavailable
-            })?;
-        shared_figures(&sessions, self.starting_cash).map_err(|_| SourceError::Unavailable)
+        // A held pool with no usable mark is noted and given a stand-in price, so the replay
+        // still yields every session's booked figures; its open loss is never used.
+        let missing = Cell::new(false);
+        let sessions = session_figures(&replay, today, session, |s| {
+            let m = marks.get(s).copied();
+            missing.set(missing.get() || m.is_none());
+            m.or(Some(Decimal::ONE))
+        })
+        .map_err(|_| SourceError::Unavailable)?;
+        let shared =
+            shared_figures(&sessions, self.starting_cash).map_err(|_| SourceError::Unavailable)?;
+        if !missing.get() {
+            return Ok(Ok(shared));
+        }
+        let ids: BTreeSet<u32> = replay.iter().map(|l| l.session).collect();
+        let pnl = ids
+            .into_iter()
+            .filter_map(|id| sessions.get(PaperSessionId::new(id)?))
+            .try_fold(Decimal::ZERO, |sum, f| sum.checked_add(f.day.realised))
+            .ok_or(SourceError::Unavailable)?;
+        Ok(Err(WindowPnl {
+            pnl,
+            equity_base: shared.day.equity_base,
+        }))
+    }
+}
+
+/// The trip row keeps the figure as text: no trailing zeros ("-5000", AC-4).
+fn day(w: WindowPnl) -> DayPnl {
+    DayPnl {
+        pnl: w.pnl.normalize(),
+        equity_base: w.equity_base.normalize(),
     }
 }
 
 impl PnlSource for LedgerPnl {
     async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
-        let day = self.figures().await?.day;
-        Ok(DayPnl {
-            // The trip row keeps the figure as text: no trailing zeros ("-5000", AC-4).
-            pnl: day.pnl.normalize(),
-            equity_base: day.equity_base.normalize(),
+        Ok(day(self.figures().await?.day))
+    }
+
+    /// RISK-384-1: "no usable mark" is a typed result of this one read, carrying today's booked
+    /// realised P&L; any other failure is a plain refusal.
+    async fn read(&self) -> Result<PnlRead, SourceError> {
+        Ok(match self.read_once().await? {
+            Ok(f) => PnlRead::Figures(day(f.day)),
+            Err(booked) => PnlRead::NoMark {
+                booked: day(booked),
+            },
         })
     }
 
     fn session(&self) -> Option<u32> {
         Some(self.session.load(Ordering::Relaxed)).filter(|s| *s > 0)
-    }
-
-    fn refusal(&self) -> Option<&'static str> {
-        self.no_mark
-            .load(Ordering::Relaxed)
-            .then_some("no usable mark")
     }
 }
 

@@ -15,14 +15,17 @@
 //! unreadable or future row time counts as the start day, so it latches each start day until the
 //! next trading day; the audit chain check (`verify_chain`) is the way to find such a row.
 //! `DayPnl::equity_base` must be the start-of-day capital, not live equity.
+//! Before today's open, a read that is [`PnlRead::NoMark`] (and whose booked loss is inside the
+//! limit) refuses entries without latching the day or writing a trip row
+//! ([`Refusal::AwaitingMarks`], RISK-384-1). Every other refusal trips and latches.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use bazaar_core::calendar::MarketCalendar;
+use bazaar_core::calendar::{MarketCalendar, Session};
 use bazaar_core::ports::{AuditDraft, AuditRepo, AuditRow, SourceError};
-use bazaar_core::segment::Segment;
-use chrono::{DateTime, NaiveDate};
+use bazaar_core::segment::{InstrumentKind, Segment};
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
@@ -30,6 +33,26 @@ use crate::audit::chain_hash;
 use crate::executor::ExecError;
 
 const TRIP_KIND: &str = "breaker_tripped";
+
+/// Why a breaker check refuses entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Tripped and latched to the next trading day; `newly` on the check that tripped it.
+    Tripped { newly: bool },
+    /// Before today's open with a held position that has no usable price yet: entries are
+    /// refused, the day is not latched, no trip row is written and the kill switch is not engaged.
+    AwaitingMarks,
+}
+
+/// One P&L read, typed so the breaker never decides on reason text or a flag kept elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PnlRead {
+    /// Today's full P&L.
+    Figures(DayPnl),
+    /// A held position has no usable mark; `booked` is today's booked realised P&L only (no
+    /// open losses), against the same base.
+    NoMark { booked: DayPnl },
+}
 
 /// Today's realised plus open P&L and the equity it is measured against.
 /// `equity_base` is the capital at the start of the day, so intraday profit cannot loosen the limit.
@@ -49,11 +72,21 @@ pub trait PnlSource: Send + Sync {
         None
     }
 
-    /// Why the last `day_pnl` read was refused, in words for the trip row (RISK-384-1), e.g.
-    /// "no usable mark"; `None` when the source gives no reason.
-    fn refusal(&self) -> Option<&'static str> {
-        None
+    /// The read the breaker makes. A source that can tell "no usable mark" apart overrides this;
+    /// the default is `day_pnl` as [`PnlRead::Figures`], so any error stays a plain refusal.
+    fn read(&self) -> impl Future<Output = Result<PnlRead, SourceError>> + Send {
+        async { self.day_pnl().await.map(PnlRead::Figures) }
     }
+}
+
+/// What one read means for the limit.
+enum Reading {
+    Clear,
+    Over(DayPnl),
+    /// Unusable read: the trip row's reason.
+    Refused(&'static str),
+    /// No usable mark and the booked loss is inside the limit.
+    NoMark,
 }
 
 /// Breaker over a P&L source, with its trip audit row going to an `AuditRepo`.
@@ -196,19 +229,48 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
             .map_or(true, |u| u.is_some_and(|d| today < d))
     }
 
-    /// `Some(pnl)` when over the limit (`pnl` is `None` when the source or equity was unusable).
-    async fn over_limit(&self) -> Option<Option<DayPnl>> {
-        let Ok(p) = self.src.day_pnl().await else {
-            return Some(None);
-        };
+    /// `Some(over)` for a usable figure; `None` when the base is not positive or overflows.
+    fn over(&self, p: DayPnl) -> Option<bool> {
         let limit = p
             .equity_base
             .checked_mul(self.max_loss_pct)
-            .and_then(|v| v.checked_div(Decimal::ONE_HUNDRED));
-        match limit {
-            Some(l) if p.equity_base > Decimal::ZERO => (p.pnl <= -l).then_some(Some(p)),
-            _ => Some(None),
+            .and_then(|v| v.checked_div(Decimal::ONE_HUNDRED))?;
+        (p.equity_base > Decimal::ZERO).then_some(p.pnl <= -limit)
+    }
+
+    /// One read of the source. A booked loss over the limit trips even with no mark: certain
+    /// money never waits for marks.
+    async fn reading(&self) -> Reading {
+        let unusable = Reading::Refused("pnl unavailable");
+        let (p, no_mark) = match self.src.read().await {
+            Ok(PnlRead::Figures(p)) => (p, false),
+            Ok(PnlRead::NoMark { booked }) => (booked, true),
+            Err(_) => return unusable,
+        };
+        match self.over(p) {
+            Some(true) => Reading::Over(p),
+            Some(false) if no_mark => Reading::NoMark,
+            Some(false) => Reading::Clear,
+            None => unusable,
         }
+    }
+
+    /// True before the first session of a trading day for every cash kind: each is `Closed` or
+    /// `PreOpen` and today's close is still ahead. A calendar error or a non-trading day is not
+    /// "before the open" (the check trips as usual).
+    fn before_open(&self, now: DateTime<Tz>) -> bool {
+        let (t, day) = (now.with_timezone(&Utc), now.date_naive());
+        [InstrumentKind::CashNonFno, InstrumentKind::CashFno]
+            .into_iter()
+            .all(|k| {
+                matches!(
+                    self.calendar.session_at(t, Segment::Equity, k),
+                    Ok(Session::Closed | Session::PreOpen)
+                ) && self
+                    .calendar
+                    .close_time(day, Segment::Equity, k)
+                    .is_ok_and(|c| t < c)
+            })
     }
 
     async fn flush_pending(&self) {
@@ -232,14 +294,28 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
         self.pending.lock().map_or(true, |g| g.is_some())
     }
 
-    /// `None` clear; `Some(newly)` tripped (`newly` on the check that tripped it).
+    /// `None` clear; `Some(newly)` refused (`newly` only on the check that tripped it).
     pub async fn tripped(&self, now: DateTime<Tz>) -> Option<bool> {
+        self.check(now)
+            .await
+            .map(|r| r == Refusal::Tripped { newly: true })
+    }
+
+    /// `None` clear; otherwise why entries are refused.
+    pub async fn check(&self, now: DateTime<Tz>) -> Option<Refusal> {
+        let latched = Some(Refusal::Tripped { newly: false });
         let today = now.date_naive();
         if self.latched(today) {
             self.flush_pending().await;
-            return Some(false);
+            return latched;
         }
-        let pnl = self.over_limit().await?;
+        let (pnl, reason) = match self.reading().await {
+            Reading::Clear => return None,
+            Reading::Over(p) => (Some(p), "loss limit"),
+            Reading::Refused(why) => (None, why),
+            Reading::NoMark if self.before_open(now) => return Some(Refusal::AwaitingMarks),
+            Reading::NoMark => (None, "no usable mark"),
+        };
         let until = self
             .calendar
             .next_trading_day(today, Segment::Equity)
@@ -250,10 +326,10 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
         // Compare-and-set under one lock: only one concurrent check trips and audits.
         {
             let Ok(mut u) = self.until.lock() else {
-                return Some(false);
+                return latched;
             };
             if u.is_some_and(|d| today < d) {
-                return Some(false);
+                return latched;
             }
             *u = Some(until);
         }
@@ -269,10 +345,7 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
             "equity_base": pnl.map(|p| p.equity_base.to_string()),
             "max_loss_pct": self.max_loss_pct.to_string(),
             "session": self.src.session(),
-            "reason": match pnl {
-                Some(_) => "loss limit",
-                None => self.src.refusal().unwrap_or("pnl unavailable"),
-            },
+            "reason": reason,
         })
         .to_string();
         let draft = AuditDraft {
@@ -290,7 +363,7 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
                 *g = Some(draft);
             }
         }
-        Some(true)
+        Some(Refusal::Tripped { newly: true })
     }
 }
 
@@ -325,6 +398,21 @@ pub(crate) mod fakes {
     impl PnlSource for FakePnl {
         async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
             self.0.lock().unwrap().ok_or(SourceError::Unavailable)
+        }
+    }
+
+    /// P&L refused for a held position with no usable mark; booked realised P&L `.0` on 100000.
+    pub(crate) struct NoMark(pub i64);
+    impl PnlSource for NoMark {
+        async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
+            Err(SourceError::Unavailable)
+        }
+        async fn read(&self) -> Result<PnlRead, SourceError> {
+            let booked = DayPnl {
+                pnl: Decimal::from(self.0),
+                equity_base: Decimal::from(100_000),
+            };
+            Ok(PnlRead::NoMark { booked })
         }
     }
 
@@ -624,18 +712,9 @@ next trading day;unparsable=2;"
     /// RISK-384-1: a refused P&L read trips (fail closed) and the row says why, never a zero.
     #[tokio::test]
     async fn refused_pnl_trip_row_names_the_reason() {
-        struct NoMark;
-        impl PnlSource for NoMark {
-            fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send {
-                std::future::ready(Err(SourceError::Unavailable))
-            }
-            fn refusal(&self) -> Option<&'static str> {
-                Some("no usable mark")
-            }
-        }
         let r = Arc::new(crate::killswitch::fakes::MemRepo::default());
         let (two, three) = (Decimal::from(2), Decimal::from(3));
-        let b = DailyLossBreaker::new(NoMark, r.clone(), cal(), two, three, day(19, 9));
+        let b = DailyLossBreaker::new(NoMark(0), r.clone(), cal(), two, three, day(19, 9));
         assert_eq!(b.await.unwrap().tripped(day(19, 10)).await, Some(true));
         let (b, r2) = br(FakePnl(Mutex::new(None))).await;
         assert_eq!(b.tripped(day(19, 10)).await, Some(true));
@@ -645,6 +724,43 @@ next trading day;unparsable=2;"
             assert_eq!(v["reason"], want);
             assert_eq!(v["pnl"], serde_json::Value::Null);
         }
+    }
+
+    /// AC-69: before the open a no-mark read refuses (never clear) without a latch or a row; the
+    /// open, after the close and a closed day trip; a booked loss over the limit never waits.
+    #[tokio::test]
+    async fn pre_open_no_mark_refuses_without_latching() {
+        let at = |d, h, m| Kolkata.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap();
+        let (two, three) = (Decimal::from(2), Decimal::from(3));
+        let r = Arc::new(MemRepo::default());
+        let b = DailyLossBreaker::new(NoMark(-1999), r.clone(), cal(), two, three, at(19, 8, 0));
+        let b = b.await.unwrap();
+        for t in [at(19, 0, 1), at(19, 8, 0), at(19, 9, 14)] {
+            assert_eq!(b.check(t).await, Some(Refusal::AwaitingMarks), "{t}");
+            assert_eq!(b.tripped(t).await, Some(false), "never clear: {t}");
+        }
+        assert!(r.rows.lock().unwrap().is_empty());
+        let newly = Some(Refusal::Tripped { newly: true });
+        assert_eq!(b.check(at(19, 9, 15)).await, newly, "the open trips");
+        assert_eq!(r.rows.lock().unwrap().len(), 1);
+        for (t, booked, why) in [
+            (at(19, 16, 0), 0, "no usable mark"),
+            (at(21, 8, 0), 0, "no usable mark"),
+            (at(19, 8, 0), -2000, "loss limit"),
+        ] {
+            let r = Arc::new(MemRepo::default());
+            let b = DailyLossBreaker::new(NoMark(booked), r.clone(), cal(), two, three, t);
+            assert_eq!(b.await.unwrap().check(t).await, newly, "{t} {booked}");
+            let row = r.rows.lock().unwrap()[0].draft.payload.clone();
+            let v: serde_json::Value = serde_json::from_str(&row).unwrap();
+            assert_eq!(v["reason"], why, "{t} {booked}");
+        }
+        let (b, _) = br(FakePnl(Mutex::new(None))).await;
+        assert_eq!(
+            b.check(at(19, 8, 0)).await,
+            newly,
+            "pnl unavailable is not held back"
+        );
     }
 
     #[tokio::test]
