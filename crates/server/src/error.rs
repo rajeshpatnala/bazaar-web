@@ -140,6 +140,8 @@ pub enum ApiError {
     KillSwitchEngaged,
     /// 409 the daily-loss breaker is tripped; nothing was sent.
     BreakerTripped,
+    /// 409 before the open a holding has no price yet; new entries wait, nothing was sent.
+    AwaitingMarks,
     /// 409 engaged again since the release dialog read it.
     KillSwitchChanged,
     /// 422 not enough funds; nothing was sent.
@@ -195,10 +197,12 @@ impl ApiError {
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Validation(_) | Self::InsufficientFunds => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::AlreadyDecided(_) | Self::KillSwitchEngaged | Self::BreakerTripped => {
-                StatusCode::CONFLICT
-            }
-            Self::KillSwitchChanged | Self::KiteLoginBusy => StatusCode::CONFLICT,
+            Self::AlreadyDecided(_)
+            | Self::KillSwitchEngaged
+            | Self::BreakerTripped
+            | Self::AwaitingMarks
+            | Self::KillSwitchChanged
+            | Self::KiteLoginBusy => StatusCode::CONFLICT,
             Self::KiteNotConfigured
             | Self::PipelineClosed
             | Self::PipelineStopped
@@ -236,6 +240,7 @@ impl ApiError {
             Self::KillSwitchEngaged => "kill_switch_engaged",
             Self::KillSwitchChanged => "kill_switch_changed",
             Self::BreakerTripped => "breaker_tripped",
+            Self::AwaitingMarks => "awaiting_marks",
             Self::InsufficientFunds => "insufficient_funds",
             Self::MarginUnavailable => "margin_unavailable",
             Self::PipelineClosed => "pipeline_closed",
@@ -272,6 +277,7 @@ impl ApiError {
             Self::KillSwitchEngaged => "Kill switch engaged",
             Self::KillSwitchChanged => "Kill switch changed",
             Self::BreakerTripped => "Daily-loss breaker tripped",
+            Self::AwaitingMarks => "Waiting for today's prices",
             Self::InsufficientFunds => "Insufficient funds",
             Self::MarginUnavailable => "Margin unavailable",
             Self::PipelineClosed => "Trading pipeline unavailable",
@@ -315,6 +321,7 @@ impl ApiError {
                 "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged."
             }
             Self::BreakerTripped => "The daily-loss breaker has tripped. Nothing was sent.",
+            Self::AwaitingMarks => "Waiting for today's prices. Nothing was sent.",
             Self::InsufficientFunds => "Not enough funds for this order. Nothing was sent.",
             Self::MarginUnavailable => "Margin could not be read. Nothing was sent.",
             Self::PipelineClosed => "The trading pipeline is not running. Nothing was done.",
@@ -418,6 +425,7 @@ impl From<PipelineError> for ApiError {
             }]),
             PipelineError::Exec(ExecError::KillSwitch) => Self::KillSwitchEngaged,
             PipelineError::Exec(ExecError::BreakerTripped) => Self::BreakerTripped,
+            PipelineError::Exec(ExecError::AwaitingMarks) => Self::AwaitingMarks,
             PipelineError::Exec(ExecError::RateLimited) => Self::RateLimited,
             PipelineError::Exec(ExecError::InsufficientFunds) => Self::InsufficientFunds,
             PipelineError::Exec(ExecError::MarginUnavailable) => Self::MarginUnavailable,
@@ -779,6 +787,7 @@ mod tests {
         let cases = [
             (ExecError::KillSwitch, 409, "kill_switch_engaged"),
             (ExecError::BreakerTripped, 409, "breaker_tripped"),
+            (ExecError::AwaitingMarks, 409, "awaiting_marks"),
             (ExecError::RateLimited, 429, "rate_limited"),
             (ExecError::InsufficientFunds, 422, "insufficient_funds"),
             (ExecError::MarginUnavailable, 503, "margin_unavailable"),

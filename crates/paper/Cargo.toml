@@ -22,6 +22,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 bazaar-core = { path = "../core", features = ["test-util"] }
+bazaar-execution = { path = "../execution", features = ["test-support"] }
 proptest.workspace = true
 # `test-util`: paused-clock deadline tests.
 tokio = { workspace = true, features = ["test-util"] }
