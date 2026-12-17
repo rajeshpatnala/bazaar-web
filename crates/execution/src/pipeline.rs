@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::config::ExecutionSection;
+use bazaar_core::config::{ExecutionSection, PENDING_OUTCOMES_MAX_RANGE};
 use bazaar_core::ports::{
     ApprovalDecision, ApprovalRepo, AuditRepo, KillSwitchRepo, OrderRecord, OrderRepo,
     QuoteSnapshot, QuoteSource, RepoError,
@@ -23,7 +23,8 @@ use crate::approval::{ApprovalQueue, Begin, Outcome, Pending, Track};
 use crate::audit::chain_hash;
 use crate::breaker::PnlSource;
 use crate::executor::{ApprovedOrder, ExecError, Executor};
-use crate::fills::FillHandler;
+use crate::fills::{FillHandler, FillLedger, NoLedger, Outcomes};
+pub use crate::fills::{OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult};
 use crate::guarded::GuardedExecutor;
 use crate::killswitch::{EngageCounter, ReleaseError};
 use crate::state::{ExecEvent, OrderState};
@@ -133,6 +134,8 @@ pub enum PipelineError {
     /// `release_if`: an engage landed since `engage_count` was read; nothing released.
     #[error("kill switch changed since it was read")]
     CountChanged,
+    #[error(transparent)]
+    Outcome(#[from] OutcomeError),
 }
 
 type Reply<T> = oneshot::Sender<T>;
@@ -154,6 +157,10 @@ enum Cmd {
         reply: Reply<Result<(), PipelineError>>,
     },
     ExpireStale(Reply<usize>),
+    Outcome(OrderOutcome, Reply<Result<OutcomeResult, OutcomeError>>),
+    RetryOutcomes(Reply<usize>),
+    HeldOutcomes(Reply<usize>),
+    Alarms(Reply<Vec<(String, String)>>),
 }
 
 /// Cloneable front door; there is no other way in.
@@ -272,6 +279,46 @@ impl PipelineHandle {
     pub async fn expire_stale(&self) -> Result<usize, PipelineError> {
         self.call(Cmd::ExpireStale).await
     }
+
+    /// Write one order outcome: ledger line first, order row second (F10 AC-32).
+    ///
+    /// # Errors
+    /// `Outcome(..)` when refused by its rule or the held set is full; `Closed` / `ReplyLost`.
+    pub async fn apply_outcome(&self, o: OrderOutcome) -> Result<OutcomeResult, PipelineError> {
+        Ok(self.call(|r| Cmd::Outcome(o, r)).await??)
+    }
+
+    /// Retry every held outcome; returns how many cleared.
+    ///
+    /// # Errors
+    /// `Closed` or `ReplyLost` when the pipeline stopped.
+    pub async fn retry_pending_outcomes(&self) -> Result<usize, PipelineError> {
+        self.call(Cmd::RetryOutcomes).await
+    }
+
+    /// How many outcomes are held for retry.
+    ///
+    /// # Errors
+    /// `Closed` or `ReplyLost` when the pipeline stopped.
+    pub async fn pending_outcomes(&self) -> Result<usize, PipelineError> {
+        self.call(Cmd::HeldOutcomes).await
+    }
+
+    /// (code, message) of every outcome alarm up.
+    ///
+    /// # Errors
+    /// `Closed` or `ReplyLost` when the pipeline stopped.
+    pub async fn alarm_snapshot(&self) -> Result<Vec<(String, String)>, PipelineError> {
+        self.call(Cmd::Alarms).await
+    }
+
+    /// Codes of the outcome alarms up.
+    ///
+    /// # Errors
+    /// `Closed` or `ReplyLost` when the pipeline stopped.
+    pub async fn alarm_codes(&self) -> Result<Vec<String>, PipelineError> {
+        Ok(self.alarm_snapshot().await?.into_iter().map(|(c, _)| c).collect())
+    }
 }
 
 /// I/O timeout used when the supplied one is zero (RISK-109-11).
@@ -285,17 +332,29 @@ pub const MAX_IO_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct PipelineConfig {
     approval_ttl_secs: u32,
     io_timeout: Duration,
+    held_max: usize,
 }
 
 impl PipelineConfig {
-    /// `execution.approval_ttl_secs` and `execution.io_timeout_secs` (loader range 1..=30; the
-    /// pipeline still clamps as a second layer).
+    /// `execution.approval_ttl_secs`, `execution.io_timeout_secs` (loader range 1..=30) and
+    /// `execution.pending_outcomes_max` (loader range [`PENDING_OUTCOMES_MAX_RANGE`]); the
+    /// pipeline still clamps both as a second layer.
     #[must_use]
     pub fn from_section(e: &ExecutionSection) -> Self {
+        let (lo, hi) = PENDING_OUTCOMES_MAX_RANGE;
+        let held = e.pending_outcomes_max.clamp(lo, hi);
         Self {
             approval_ttl_secs: e.approval_ttl_secs,
             io_timeout: clamp_io(e.io_timeout()),
+            // A u32 always fits a usize on the supported targets; zero would refuse every hold.
+            held_max: usize::try_from(held).unwrap_or(0),
         }
+    }
+
+    /// Most outcomes held for retry.
+    #[must_use]
+    pub const fn held_max(&self) -> usize {
+        self.held_max
     }
 
     /// The approval TTL in seconds.
@@ -326,6 +385,7 @@ pub struct Pipeline<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: Ap
     quotes: Q,
     orders: Arc<O>,
     fills: FillHandler<O>,
+    outcomes: Outcomes,
     queue: ApprovalQueue<A>,
     clock: Arc<dyn Clock>,
     io_timeout: Duration,
@@ -359,11 +419,19 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             gate,
             quotes,
             fills: FillHandler::new(orders.clone()),
+            outcomes: Outcomes::new(Arc::new(NoLedger), cfg.held_max),
             orders,
             queue: ApprovalQueue::new(approvals, cfg.approval_ttl_secs),
             clock,
             io_timeout: clamp_io(cfg.io_timeout),
         }
+    }
+
+    /// The ledger outcome fills are booked in; until set, every fill is held (never lost).
+    #[must_use]
+    pub fn with_ledger(mut self, ledger: Arc<dyn FillLedger>) -> Self {
+        self.outcomes.set_ledger(ledger);
+        self
     }
 
     /// Move the pipeline into its task; the handle is the only way to reach it.
@@ -413,6 +481,17 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                         drop(reply.send(res));
                     }
                     Cmd::ExpireStale(r) => drop(r.send(me.expire_stale().await)),
+                    Cmd::Outcome(o, r) => {
+                        let (now, io) = (me.clock.now_ist(), me.io_timeout);
+                        let res = me.outcomes.apply(&*me.orders, o, now, io).await;
+                        let _ = r.send(res);
+                    }
+                    Cmd::RetryOutcomes(r) => {
+                        let (now, io) = (me.clock.now_ist(), me.io_timeout);
+                        let _ = r.send(me.outcomes.retry(&*me.orders, now, io).await);
+                    }
+                    Cmd::HeldOutcomes(r) => drop(r.send(me.outcomes.held())),
+                    Cmd::Alarms(r) => drop(r.send(me.outcomes.alarms())),
                 }
             }
         });
@@ -1211,6 +1290,7 @@ pub(crate) mod fakes {
             PipelineConfig {
                 approval_ttl_secs: 300,
                 io_timeout: Duration::from_millis(150),
+                held_max: 2,
             },
             clock.clone(),
         );

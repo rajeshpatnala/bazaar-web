@@ -22,6 +22,7 @@ use bazaar_core::ports::{
     PaperLedgerRepo, RepoError, SourceError,
 };
 use bazaar_execution::audit::chain_hash;
+use bazaar_execution::fills::{FillLedger, FillLine, LedgerFault, LedgerFut};
 
 use crate::cost_pool::replay::{LineFault, ReplayLine, replay_pools};
 
@@ -455,6 +456,57 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
         let lines = self.check_locked(b).await?;
         self.repo.append_many(lines).await?;
         self.balances().await
+    }
+}
+
+/// Signed trade quantity of the active session's lines that `keep` selects (buy +, sell -).
+fn net_qty(lines: &[LedgerEntry], keep: impl Fn(&LedgerEntry, &LedgerFill) -> bool) -> Option<i64> {
+    lines.iter().try_fold(0i64, |acc, e| {
+        let sign = match LedgerKind::parse(&e.kind) {
+            Some(LedgerKind::Buy) => 1,
+            Some(LedgerKind::Sell) => -1,
+            _ => return Some(acc),
+        };
+        match e.fill.as_ref() {
+            Some(f) if keep(e, f) => acc.checked_add(sign * i64::from(f.qty)),
+            _ => Some(acc),
+        }
+    })
+}
+
+/// The pipeline's outcome command books fills here (F10 AC-32, AC-19): the increment as one
+/// charge line and one trade line, through [`PaperAccount::apply_fill`].
+impl<R, C> FillLedger for PaperAccount<R, C>
+where
+    R: PaperLedgerRepo + Send + Sync,
+    C: ChargeSource,
+{
+    fn booked_qty(&self, ref_id: u128) -> LedgerFut<'_, u32> {
+        Box::pin(async move {
+            let lines = self.repo.current_epoch().await.map_err(|_| LedgerFault)?;
+            let n = net_qty(&lines, |e, _| e.ref_id == Some(ref_id)).ok_or(LedgerFault)?;
+            u32::try_from(n.abs()).map_err(|_| LedgerFault)
+        })
+    }
+
+    fn book(&self, l: FillLine) -> LedgerFut<'_, ()> {
+        Box::pin(async move {
+            let lines = self.repo.current_epoch().await.map_err(|_| LedgerFault)?;
+            let product = l.product.as_str();
+            let held = net_qty(&lines, |_, f| f.symbol == l.symbol && f.product == product)
+                .ok_or(LedgerFault)?;
+            let b = FillBooking {
+                ref_id: l.ref_id,
+                symbol: l.symbol,
+                is_buy: l.is_buy,
+                qty: l.qty,
+                price: l.price,
+                product: product.to_owned(),
+                // A net short or overflow holds nothing: a sell is then refused.
+                held_qty: u32::try_from(held).unwrap_or(0),
+            };
+            self.apply_fill(&b).await.map(drop).map_err(|_| LedgerFault)
+        })
     }
 }
 
