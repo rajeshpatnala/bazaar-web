@@ -14,7 +14,7 @@ use bazaar_core::clock::Clock;
 use bazaar_execution::pipeline::PipelineHandle;
 use bazaar_paper::executor::{ClockOutcome, TickOutcome};
 use bazaar_paper::fill::Tick;
-use bazaar_paper::line_cap::{EXIT_READ_GUARD, SESSION_BUY_CAP};
+use bazaar_paper::line_cap::SESSION_BUY_CAP;
 use bazaar_paper::watch::SquareOffWatch;
 use bazaar_store::SqliteStore;
 use thiserror::Error;
@@ -33,7 +33,8 @@ const FULL_TEXT: &str = "Paper session nearly full: new buys are refused and, ne
 only whole-position exits are accepted. Start a new paper session to buy again.";
 const COUNT_UNREADABLE_TEXT: &str = "Paper session size cannot be read: new buys are refused \
 until it can; exits still work.";
-/// Alarm code while the active session is past `EXIT_READ_GUARD` (RISK-373-6): sells are refused.
+/// Alarm code while a sell would be refused for read-bound room (`PaperExecutor::sell_room_short`,
+/// RISK-373-6/8, AC-67).
 pub const ALARM_SESSION_READ_BOUND: &str = "session_read_bound";
 const READ_BOUND_TEXT: &str = "Paper session at its storage limit: sells are refused so the \
 session can still be restored after a restart. Open positions need attention.";
@@ -165,7 +166,9 @@ impl Driver {
             Some(text) => self.alarms.set(ALARM_SESSION_NEARLY_FULL, text, &now),
             None => _ = self.alarms.clear(ALARM_SESSION_NEARLY_FULL),
         }
-        if read_bound_alarm(lines) {
+        // AC-67 (L10): the executor's accept rule, so the alarm is up exactly while sells are
+        // refused for read-bound room.
+        if self.paper.sell_room_short().await {
             self.alarms
                 .set(ALARM_SESSION_READ_BOUND, READ_BOUND_TEXT, &now);
         } else {
@@ -239,12 +242,6 @@ fn session_alarm(lines: Option<usize>) -> Option<&'static str> {
         Some(_) => Some(FULL_TEXT),
         None => Some(COUNT_UNREADABLE_TEXT),
     }
-}
-
-/// Whether the executor refuses sells for the read bound at this count (an unreadable count
-/// does not: sells still pass then).
-fn read_bound_alarm(lines: Option<usize>) -> bool {
-    lines.is_some_and(|n| n > EXIT_READ_GUARD)
 }
 
 /// A count only, never a symbol (RG-Q4).
