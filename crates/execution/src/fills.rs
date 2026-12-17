@@ -480,6 +480,202 @@ mod tests {
         assert_eq!(h.apply(&mut t, 10, 10, now).await, Err(ExecError::Storage));
     }
 
+    /// Fake ledger: booked qty per order, lines written, ids whose calls fail.
+    #[derive(Default)]
+    struct Ledger(Mutex<Vec<FillLine>>, Mutex<BTreeSet<u128>>);
+    impl FillLedger for Ledger {
+        fn booked_qty(&self, id: u128) -> LedgerFut<'_, u32> {
+            let r = if self.1.lock().unwrap().contains(&id) {
+                Err(LedgerFault)
+            } else {
+                let l = self.0.lock().unwrap();
+                Ok(l.iter().filter(|x| x.ref_id == id).map(|x| x.qty).sum())
+            };
+            Box::pin(async move { r })
+        }
+        fn book(&self, line: FillLine) -> LedgerFut<'_, ()> {
+            let r = if self.1.lock().unwrap().contains(&line.ref_id) {
+                Err(LedgerFault)
+            } else {
+                self.0.lock().unwrap().push(line);
+                Ok(())
+            };
+            Box::pin(async move { r })
+        }
+    }
+
+    use std::sync::Mutex;
+    const IO: Duration = Duration::from_secs(1);
+
+    async fn row(o: &MemOrders, id: u128, state: &str) {
+        let rec = OrderRecord {
+            intent_id: id,
+            version: 0,
+            state: state.into(),
+            payload: crate::pipeline::fakes::intent(id, false).to_payload(),
+        };
+        let d = AuditDraft {
+            ts_ist_rfc3339: String::new(),
+            actor: String::new(),
+            kind: String::new(),
+            payload: String::new(),
+        };
+        o.insert(rec, d, crate::audit::chain_hash).await.unwrap();
+    }
+
+    fn out(id: u128, kind: OutcomeKind) -> OrderOutcome {
+        OrderOutcome {
+            intent_id: IntentId(id),
+            kind,
+            symbol: "ABC".into(),
+            is_buy: true,
+            product: Product::Mis,
+            price: Decimal::new(1005, 1),
+            synthetic_square_off: false,
+        }
+    }
+
+    fn fill(id: u128, c: u32) -> OrderOutcome {
+        out(id, OutcomeKind::Fill { cumulative_qty: c })
+    }
+
+    async fn st(o: &MemOrders, id: u128) -> String {
+        o.get(id).await.unwrap().unwrap().state
+    }
+
+    fn rig(max: usize) -> (MemOrders, Arc<Ledger>, Outcomes) {
+        let l = Arc::new(Ledger::default());
+        (MemOrders::default(), l.clone(), Outcomes::new(l, max))
+    }
+
+    fn codes(s: &Outcomes) -> Vec<String> {
+        s.alarms().into_iter().map(|(c, _)| c).collect()
+    }
+
+    #[tokio::test]
+    async fn fills_book_only_the_increment_and_repeats_are_no_ops() {
+        let (o, l, mut s) = rig(4);
+        let now = crate::pipeline::fakes::start();
+        row(&o, 1, "sent").await;
+        let r = s.apply(&o, fill(1, 1), now, IO).await;
+        assert_eq!((r, st(&o, 1).await), (Ok(OutcomeResult::Applied), "partially_filled".into()));
+        for c in [0, 1] {
+            assert_eq!(s.apply(&o, fill(1, c), now, IO).await, Ok(OutcomeResult::NoOp));
+        }
+        assert_eq!(s.apply(&o, fill(1, 2), now, IO).await, Ok(OutcomeResult::Applied));
+        assert_eq!(s.apply(&o, fill(1, 2), now, IO).await, Ok(OutcomeResult::NoOp));
+        assert_eq!(st(&o, 1).await, "filled");
+        let lines = l.0.lock().unwrap().clone();
+        let want = FillLine {
+            ref_id: 1,
+            symbol: "ABC".into(),
+            is_buy: true,
+            qty: 1,
+            price: Decimal::new(1005, 1),
+            product: Product::Mis,
+        };
+        assert_eq!(lines, vec![want.clone(), want]);
+        assert!(s.alarms().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refusals_name_their_rule_and_change_nothing() {
+        let (o, l, mut s) = rig(4);
+        let now = crate::pipeline::fakes::start();
+        row(&o, 1, "sent").await;
+        assert_eq!(s.apply(&o, fill(1, 3), now, IO).await, Err(OutcomeError::Overfill));
+        assert_eq!(codes(&s), [ALARM_OVERFILL_REFUSED]);
+        row(&o, 2, "pending_approval").await;
+        let e = Err(OutcomeError::NotSent { state: OrderState::PendingApproval });
+        assert_eq!(s.apply(&o, fill(2, 1), now, IO).await, e);
+        let mut sq = out(2, OutcomeKind::SquareOffCancel);
+        sq.synthetic_square_off = true;
+        let e = Err(OutcomeError::SyntheticIdHasRow { id: 2 });
+        assert_eq!(s.apply(&o, sq.clone(), now, IO).await, e);
+        sq.intent_id = IntentId(9); // flagged, no row: quiet no-op
+        assert_eq!(s.apply(&o, sq, now, IO).await, Ok(OutcomeResult::NoOp));
+        assert!(!codes(&s).contains(&ALARM_OUTCOME_NO_ORDER_ROW.to_owned()));
+        assert_eq!(s.apply(&o, fill(9, 1), now, IO).await, Ok(OutcomeResult::NoOp));
+        row(&o, 3, "unknown").await;
+        assert_eq!(s.apply(&o, fill(3, 1), now, IO).await, Ok(OutcomeResult::NoOp));
+        let mut want = vec![
+            ALARM_OUTCOME_NO_ORDER_ROW,
+            ALARM_OUTCOME_ON_UNKNOWN_ROW,
+            ALARM_OUTCOME_ON_UNSENT_ROW,
+            ALARM_OVERFILL_REFUSED,
+            ALARM_SYNTHETIC_ID_HAS_ROW,
+        ];
+        want.sort_unstable();
+        assert_eq!(codes(&s), want);
+        assert!(l.0.lock().unwrap().is_empty());
+        for (id, s2) in [(1, "sent"), (2, "pending_approval"), (3, "unknown")] {
+            assert_eq!(st(&o, id).await, s2);
+        }
+    }
+
+    #[tokio::test]
+    async fn reject_on_sent_is_rejected_and_on_a_partial_fill_is_cancelled() {
+        let (o, _, mut s) = rig(4);
+        let now = crate::pipeline::fakes::start();
+        row(&o, 1, "sent").await;
+        row(&o, 2, "partially_filled").await;
+        for id in [1, 2] {
+            let r = s.apply(&o, out(id, OutcomeKind::Reject), now, IO).await;
+            assert_eq!(r, Ok(OutcomeResult::Applied));
+        }
+        assert_eq!((st(&o, 1).await, st(&o, 2).await), ("rejected".into(), "cancelled".into()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_row_write_is_held_bounded_and_retried_without_rebooking() {
+        let (o, l, mut s) = rig(1);
+        let now = crate::pipeline::fakes::start();
+        row(&o, 1, "sent").await;
+        row(&o, 2, "sent").await;
+        *o.1.lock().unwrap() = Some("partially_filled".into());
+        assert_eq!(s.apply(&o, fill(1, 1), now, IO).await, Ok(OutcomeResult::Pending));
+        assert_eq!((s.held(), codes(&s)), (1, vec![ALARM_ORDER_ROW_PENDING.to_owned()]));
+        let full = Err(OutcomeError::PendingFull { max: 1 });
+        assert_eq!(s.apply(&o, fill(2, 1), now, IO).await, full);
+        assert_eq!(s.apply(&o, fill(1, 2), now, IO).await, full); // queued id, set full
+        assert_eq!(st(&o, 2).await, "sent");
+        assert_eq!(s.retry(&o, now, IO).await, 0);
+        *o.1.lock().unwrap() = None;
+        assert_eq!(s.retry(&o, now, IO).await, 1);
+        assert_eq!((s.held(), st(&o, 1).await), (0, "partially_filled".into()));
+        assert_eq!(l.0.lock().unwrap().len(), 1, "the fill is booked once");
+        assert!(s.alarms().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stuck_id_keeps_its_later_entries_but_never_blocks_another() {
+        let (o, l, mut s) = rig(3);
+        let now = crate::pipeline::fakes::start();
+        row(&o, 1, "sent").await;
+        row(&o, 2, "sent").await;
+        l.1.lock().unwrap().extend([1, 2]);
+        for f in [fill(1, 1), fill(1, 2), fill(2, 2)] {
+            assert_eq!(s.apply(&o, f, now, IO).await, Ok(OutcomeResult::Pending));
+        }
+        l.1.lock().unwrap().remove(&2);
+        assert_eq!((s.retry(&o, now, IO).await, s.held()), (1, 2));
+        assert_eq!((st(&o, 1).await, st(&o, 2).await), ("sent".into(), "filled".into()));
+        l.1.lock().unwrap().clear();
+        assert_eq!((s.retry(&o, now, IO).await, s.held()), (2, 0));
+        assert_eq!(st(&o, 1).await, "filled");
+        assert_eq!(l.0.lock().unwrap().iter().map(|x| x.qty).collect::<Vec<_>>(), [2, 1, 1]);
+    }
+
+    #[tokio::test]
+    async fn without_a_ledger_a_fill_is_held_and_never_moves_the_row() {
+        let o = MemOrders::default();
+        let mut s = Outcomes::new(Arc::new(NoLedger), 2);
+        let now = crate::pipeline::fakes::start();
+        row(&o, 1, "sent").await;
+        assert_eq!(s.apply(&o, fill(1, 1), now, IO).await, Ok(OutcomeResult::Pending));
+        assert_eq!(st(&o, 1).await, "sent");
+    }
+
     #[tokio::test]
     async fn stale_version_loses() {
         let o = Arc::new(MemOrders::default());
