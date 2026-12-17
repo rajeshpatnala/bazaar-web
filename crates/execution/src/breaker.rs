@@ -255,6 +255,7 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
     /// True before the first session of a trading day for every cash kind: each is `Closed` or
     /// `PreOpen` and today's close is still ahead. A calendar error or a non-trading day is not
     /// "before the open" (the check trips as usual).
+    /// Special sessions use their own calendar times; one open cash kind trips (CR-389-1).
     fn before_open(&self, now: DateTime<Tz>) -> bool {
         let (t, day) = (now.with_timezone(&Utc), now.date_naive());
         [InstrumentKind::CashNonFno, InstrumentKind::CashFno]
@@ -291,7 +292,8 @@ impl<P: PnlSource, A: AuditRepo> DailyLossBreaker<P, A> {
         self.pending.lock().map_or(true, |g| g.is_some())
     }
 
-    /// `None` clear; `Some(newly)` refused (`newly` only on the check that tripped it).
+    /// Tests only (RISK-389-2): `Some(false)` is also `AwaitingMarks`; production uses `check`.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn tripped(&self, now: DateTime<Tz>) -> Option<bool> {
         self.check(now)
             .await

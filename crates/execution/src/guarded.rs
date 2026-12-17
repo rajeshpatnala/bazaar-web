@@ -87,7 +87,10 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
                 self.kill.admits(intent.reduce_only).await?;
             }
             // `AwaitingMarks` (before the open, no price yet) never engages the kill switch and
-            // never clears: an entry is refused, an exit passes (RISK-384-1).
+            // never clears: an entry is refused with its own error, an exit passes (RISK-389-1).
+            Some(Refusal::AwaitingMarks) if !intent.reduce_only => {
+                return Err(ExecError::AwaitingMarks);
+            }
             Some(_) if !intent.reduce_only => return Err(ExecError::BreakerTripped),
             None | Some(_) => {} // clear, or an exit
         }
@@ -286,7 +289,7 @@ mod tests {
             };
             for (side, product) in [(Buy, Cnc), (Buy, Mis), (Sell, Mis)] {
                 let got = ex.place(&order(side, product, false)).await;
-                assert_eq!(got, Err(ExecError::BreakerTripped), "{side:?} {product:?}");
+                assert_eq!(got, Err(ExecError::AwaitingMarks), "{side:?} {product:?}");
             }
             assert_eq!(calls.load(SeqCst), 0, "no entry reached the executor");
             for product in [Cnc, Mis] {

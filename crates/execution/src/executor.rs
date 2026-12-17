@@ -54,6 +54,9 @@ pub enum ExecError {
     KillSwitch,
     #[error("daily-loss breaker tripped")]
     BreakerTripped,
+    /// Before today's open a holding has no price yet: entries wait, nothing latched (AC-69).
+    #[error("awaiting today's marks")]
+    AwaitingMarks,
     #[error("rate limit reached")]
     RateLimited,
     #[error("insufficient funds")]

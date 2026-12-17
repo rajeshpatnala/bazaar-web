@@ -14,7 +14,7 @@ use bazaar_paper::account::replay_line;
 use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::line_cap::RESTORE_READ_BOUND;
-use bazaar_paper::pnl::{SharedFigures, WindowPnl, session_figures, shared_figures};
+use bazaar_paper::pnl::{Sessions, SharedFigures, WindowPnl, session_figures, shared_figures};
 use bazaar_store::{AllSessions, SqliteStore};
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -96,17 +96,20 @@ impl LedgerPnl {
         if !missing.get() {
             return Ok(Ok(shared));
         }
-        let ids: BTreeSet<u32> = replay.iter().map(|l| l.session).collect();
-        let pnl = ids
-            .into_iter()
-            .map(|id| PaperSessionId::new(id).and_then(|s| sessions.get(s)))
-            .try_fold(Decimal::ZERO, |sum, f| sum.checked_add(f?.day.realised))
-            .ok_or(SourceError::Unavailable)?;
+        // RISK-389-4, SEC-389-1: stand-in marks stay here; only realised, equity_base read.
         Ok(Err(WindowPnl {
-            pnl,
+            pnl: booked_sum(replay.iter().map(|l| l.session).collect(), &sessions)?,
             equity_base: shared.day.equity_base,
         }))
     }
+}
+
+/// Realised P&L over every replayed session; a missing or invalid one is `Unavailable` (TS-389-1).
+fn booked_sum(ids: BTreeSet<u32>, sessions: &Sessions) -> Result<Decimal, SourceError> {
+    ids.into_iter()
+        .map(|id| PaperSessionId::new(id).and_then(|s| sessions.get(s)))
+        .try_fold(Decimal::ZERO, |sum, f| sum.checked_add(f?.day.realised))
+        .ok_or(SourceError::Unavailable)
 }
 
 /// The trip row keeps the figure as text: no trailing zeros ("-5000", AC-4).
@@ -198,6 +201,8 @@ mod tests {
     use chrono_tz::Asia::Kolkata;
 
     use super::*;
+
+    mod booked;
 
     fn tick(price: i64, at: DateTime<Tz>) -> Tick {
         Tick {

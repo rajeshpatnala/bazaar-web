@@ -161,8 +161,8 @@ async fn guard(env: &Env, engage: bool, allow_reduce: bool) -> (Guard, Arc<Sqlit
     (g, audit)
 }
 
-/// AC-69: both guard layers, each alone, refuse every entry with `BreakerTripped` (never the
-/// kill switch, never let through) and pass every exit; nothing latches.
+/// AC-69: both guard layers, each alone, refuse every entry with `AwaitingMarks` (RISK-389-1;
+/// never the kill switch, never let through) and pass every exit; nothing latches.
 #[tokio::test]
 async fn pre_open_no_mark_refuses_without_latching() {
     for (engage, allow_reduce) in [(false, true), (true, true), (false, false), (true, false)] {
@@ -174,7 +174,7 @@ async fn pre_open_no_mark_refuses_without_latching() {
         for i in entries() {
             assert_eq!(
                 g.peek(&i, env.clock.now_ist()).await,
-                Err(ExecError::BreakerTripped),
+                Err(ExecError::AwaitingMarks),
                 "peek entry {}: {case}",
                 i.id
             );
@@ -207,7 +207,7 @@ async fn pre_open_refusal_then_open_latches_through_the_guard() {
         let entry = intent(1, Side::Buy, Product::Cnc, false);
         assert_eq!(
             g.peek(&entry, env.clock.now_ist()).await,
-            Err(ExecError::BreakerTripped)
+            Err(ExecError::AwaitingMarks)
         );
         assert_eq!(trip_rows(&audit).await.len(), 0);
         env.clock.advance(Duration::seconds(1)); // 10:00:00

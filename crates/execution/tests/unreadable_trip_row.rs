@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::config::{CalendarConfig, load};
 use bazaar_core::ports::{AuditDraft, AuditRepo, AuditRow, ChainFn, RepoError, SourceError};
-use bazaar_execution::breaker::{DailyLossBreaker, DayPnl, PnlSource, restore_latch};
+use bazaar_execution::breaker::{DailyLossBreaker, DayPnl, PnlSource, Refusal, restore_latch};
 use chrono::{DateTime, NaiveDate, TimeZone};
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
@@ -212,8 +212,8 @@ async fn unreadable_trip_row_keeps_breaker_latched_the_same_day_only() {
     };
     let same_day = new(at(12, 1, 14)).await.unwrap();
     assert_eq!(
-        same_day.tripped(at(12, 1, 14)).await,
-        Some(false),
+        same_day.check(at(12, 1, 14)).await,
+        Some(Refusal::Tripped { newly: false }),
         "latched, not re-tripped"
     );
     assert_eq!(
@@ -223,8 +223,8 @@ async fn unreadable_trip_row_keeps_breaker_latched_the_same_day_only() {
     );
     let next = new(at(12, 2, 10)).await.unwrap();
     assert_eq!(
-        next.tripped(at(12, 2, 10)).await,
-        Some(true),
+        next.check(at(12, 2, 10)).await,
+        Some(Refusal::Tripped { newly: true }),
         "no longer latched: evaluated"
     );
 }
@@ -281,7 +281,7 @@ async fn unreadable_trip_row_no_leak() {
     )
     .await
     .unwrap();
-    assert_eq!(b.tripped(now).await, Some(false));
+    assert_eq!(b.check(now).await, Some(Refusal::Tripped { newly: false }));
     assert!(!format!("{b:?}").contains(MARK), "breaker debug");
     let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
     assert!(!log.contains(MARK), "startup log: {log}");
