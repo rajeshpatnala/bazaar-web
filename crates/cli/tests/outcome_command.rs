@@ -15,6 +15,8 @@
 //! square-off marker, set by paper, never inferred from the id), `OutcomeKind::{Fill {
 //! cumulative_qty }, Reject, SquareOffCancel, Expiry}`, `OutcomeResult::{Applied, NoOp, Pending}`,
 //! a full pending set = `Err(PipelineError::Outcome(OutcomeError::PendingFull { max }))`,
+//! `PipelineHandle::alarm_snapshot() -> Result<Vec<(String, String)>, PipelineError>` (code,
+//! message of each alarm up), `OutcomeError: Display`,
 //! `fills::{ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
 //! ALARM_OVERFILL_REFUSED}: &str`, config key `execution.pending_outcomes_max` (loader range
 //! 1..=1000), field `ExecutionSection::pending_outcomes_max`.
@@ -432,12 +434,12 @@ use bazaar_execution::fills::{
     ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
     ALARM_OVERFILL_REFUSED,
 };
-use bazaar_paper::fill::SYNTH_BASE;
 use bazaar_execution::pipeline::{
     OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult, PipelineError,
 };
 use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::cost_pool::replay::{PoolKey, replay_pools};
+use bazaar_paper::fill::SYNTH_BASE;
 
 const ORDER_QTY: u32 = 200;
 
@@ -527,6 +529,29 @@ async fn heal_row_writes(env: &Env) {
         .execute(&mut c)
         .await
         .unwrap();
+}
+
+/// (order_events rows, audit_log rows) in the file DB, read through a separate connection.
+async fn counts(env: &Env) -> (i64, i64) {
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let ev = sqlx::query_scalar("SELECT count(*) FROM order_events")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    let au = sqlx::query_scalar("SELECT count(*) FROM audit_log")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    (ev, au)
+}
+
+async fn version(s: &SqliteStore, id: u128) -> i64 {
+    i64::try_from(OrderRepo::get(s, id).await.unwrap().unwrap().version).unwrap()
 }
 
 // ---- AC-32 -------------------------------------------------------------------------------------
@@ -1027,7 +1052,11 @@ async fn synthetic_square_off_id_writes_no_row() {
             "no row for {id}"
         );
     }
-    assert_eq!(h.pending_outcomes().await.unwrap(), 0, "skipped, not parked");
+    assert_eq!(
+        h.pending_outcomes().await.unwrap(),
+        0,
+        "skipped, not parked"
+    );
     assert_eq!(ledger(&store).await, before, "no ledger line");
     assert!(
         !alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await,
@@ -1153,4 +1182,258 @@ async fn booked_fill_round_trips_into_pool() {
         150,
         "the pool holds the sum of the increments"
     );
+}
+
+// ---- reviewers' cases (code-reviewer, security-reviewer 2026-12-17T18:16) ------------------------
+
+/// Every move of the row is version +1 with exactly one order_event and one audit row; every
+/// no-op or refusal leaves version and both counts as they were.
+#[tokio::test]
+async fn outcome_command_moves_order_row_version_event_audit_counts() {
+    for (i, (kind, partial_first)) in [
+        (OutcomeKind::Fill { cumulative_qty: 50 }, false),
+        (
+            OutcomeKind::Fill {
+                cumulative_qty: ORDER_QTY,
+            },
+            false,
+        ),
+        (OutcomeKind::Reject, false),
+        (OutcomeKind::SquareOffCancel, false),
+        (OutcomeKind::Expiry, false),
+        (OutcomeKind::Reject, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let env = Env::new();
+        let (store, h) = sent_order(&env, 1).await;
+        if partial_first {
+            h.apply_outcome(fill(1, 50, "50")).await.unwrap();
+        }
+        let (v0, (e0, a0)) = (version(&store, 1).await, counts(&env).await);
+        let o = plain(1, kind);
+        let o = OrderOutcome { kind, ..o };
+        assert_eq!(
+            h.apply_outcome(o).await.unwrap(),
+            OutcomeResult::Applied,
+            "case {i}"
+        );
+        assert_eq!(version(&store, 1).await, v0 + 1, "case {i}: version +1");
+        assert_eq!(
+            counts(&env).await,
+            (e0 + 1, a0 + 1),
+            "case {i}: one event, one audit"
+        );
+        // the same outcome again is a no-op: nothing moves
+        let o = OrderOutcome {
+            kind,
+            ..plain(1, kind)
+        };
+        let r = h.apply_outcome(o).await.unwrap();
+        assert_eq!(r, OutcomeResult::NoOp, "case {i}: repeat");
+        assert_eq!(version(&store, 1).await, v0 + 1, "case {i}: version kept");
+        assert_eq!(
+            counts(&env).await,
+            (e0 + 1, a0 + 1),
+            "case {i}: counts kept"
+        );
+    }
+}
+
+/// The key's refusals (missing, 0, 1001) name `pending_outcomes_max`, not only fail; the
+/// committed owner file carries 64 with its source and verified_on and the actor holds no second
+/// literal for the bound.
+#[test]
+fn pending_outcomes_max_refusals_name_the_key_and_owner_value_is_64() {
+    let key = "pending_outcomes_max";
+    let with = |v: Option<&str>| {
+        let mut out = String::new();
+        for l in RISK.lines() {
+            match (l.starts_with(key), v) {
+                (true, Some(v)) => out.push_str(&format!("{key} = {v}\n")),
+                (true, None) => {}
+                _ => {
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    };
+    for v in [None, Some("0"), Some("1001")] {
+        let e = parse_str::<RiskConfig>(&with(v)).unwrap_err().to_string();
+        assert!(e.contains(key), "{v:?}: the refusal names the key: {e}");
+    }
+    let owner = parse_str::<RiskConfig>(OWNER_RISK).unwrap();
+    assert_eq!(owner.execution.pending_outcomes_max, 64, "owner Q324 value");
+    let lines: Vec<&str> = OWNER_RISK.lines().collect();
+    let at = lines.iter().position(|l| l.starts_with(key)).unwrap();
+    let near = lines[at.saturating_sub(1)..=at].join(" ");
+    assert!(
+        near.contains("source") && near.contains("verified_on"),
+        "the key carries its source and verified_on: {near}"
+    );
+    // no second literal for the bound in the execution crate
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../execution/src");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let p = entry.unwrap().path();
+        let src = std::fs::read_to_string(&p).unwrap();
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        for l in prod
+            .lines()
+            .filter(|l| l.to_lowercase().contains("pending"))
+        {
+            let code = l.split("//").next().unwrap();
+            assert!(
+                !code.contains("64") && !code.contains("1000"),
+                "{}: second literal for the pending bound: {l}",
+                p.display()
+            );
+        }
+    }
+}
+
+/// With the pending set at max, a duplicate, a terminal-state outcome, an Unknown-row outcome and
+/// a flagged square-off each still answer by their own rule (NoOp), take no slot and never return
+/// PendingFull; only a NEW row-write failure gets PendingFull.
+#[tokio::test]
+async fn full_set_does_not_block_noop_paths() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    let max = parse_str::<RiskConfig>(RISK)
+        .unwrap()
+        .execution
+        .pending_outcomes_max;
+    let n = u128::from(max);
+    let (dup, term, unk) = (n + 1, n + 2, n + 3);
+    for id in 1..=n + 3 {
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
+    }
+    h.apply_outcome(fill(dup, 10, "50")).await.unwrap();
+    h.apply_outcome(fill(term, ORDER_QTY, "50")).await.unwrap();
+    let unk_row = OrderRepo::get(&store, unk).await.unwrap().unwrap().order_id;
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orders SET state = 'unknown' WHERE order_id = ?")
+        .bind(unk_row)
+        .execute(&mut c)
+        .await
+        .unwrap();
+    fail_row_writes(&env).await;
+    for id in 1..=n {
+        assert_eq!(
+            h.apply_outcome(fill(id, 10, "50")).await.unwrap(),
+            OutcomeResult::Pending
+        );
+    }
+    let full = usize::try_from(max).unwrap();
+    assert_eq!(h.pending_outcomes().await.unwrap(), full);
+    let mut square = plain(SYNTH_BASE, OutcomeKind::SquareOffCancel);
+    square.synthetic_square_off = true;
+    for (what, o) in [
+        ("duplicate", fill(dup, 10, "50")),
+        ("terminal", plain(term, OutcomeKind::Reject)),
+        ("unknown row", fill(unk, 10, "50")),
+        ("flagged square-off", square),
+    ] {
+        let r = h.apply_outcome(o).await;
+        assert!(
+            matches!(r, Ok(OutcomeResult::NoOp)),
+            "{what}: answers by its own rule, not PendingFull: {r:?}"
+        );
+        assert_eq!(h.pending_outcomes().await.unwrap(), full, "{what}: no slot");
+    }
+    assert!(alarm_up(&h, ALARM_OUTCOME_ON_UNKNOWN_ROW).await);
+    let over = h.apply_outcome(fill(dup, 20, "50")).await;
+    assert!(
+        matches!(
+            over,
+            Err(PipelineError::Outcome(OutcomeError::PendingFull { max: m })) if m == full
+        ),
+        "a new row-write failure is the only PendingFull: {over:?}"
+    );
+}
+
+/// A flagged outcome whose id HAS a real row is applied as normal (the flag is ignored, never a
+/// way to skip the ledger or move the row silently): ledger line, row move, event and audit row.
+#[tokio::test]
+async fn synthetic_flag_cannot_bypass_a_real_row() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    let (e0, a0) = counts(&env).await;
+    let mut o = fill(1, 50, "50");
+    o.synthetic_square_off = true;
+    assert_eq!(h.apply_outcome(o).await.unwrap(), OutcomeResult::Applied);
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "ledger written");
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    assert_eq!(counts(&env).await, (e0 + 1, a0 + 1));
+    assert!(!alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await);
+}
+
+/// Alarm codes are the exact strings named in AC-32; alarm messages and the PendingFull and
+/// Overfill error text carry ids and counts only (no price, account id or path).
+#[tokio::test]
+async fn alarms_and_errors_carry_ids_and_counts_only() {
+    assert_eq!(ALARM_ORDER_ROW_PENDING, "order_row_pending");
+    assert_eq!(ALARM_OUTCOME_NO_ORDER_ROW, "outcome_no_order_row");
+    assert_eq!(ALARM_OUTCOME_ON_UNKNOWN_ROW, "outcome_on_unknown_row");
+    assert_eq!(ALARM_OVERFILL_REFUSED, "overfill_refused");
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    let max = parse_str::<RiskConfig>(RISK)
+        .unwrap()
+        .execution
+        .pending_outcomes_max;
+    let n = u128::from(max);
+    for id in 1..=n + 1 {
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
+    }
+    let price = "73.37";
+    let over = h.apply_outcome(fill(n + 1, ORDER_QTY + 1, price)).await;
+    let over_text = format!("{:?}", over.as_ref().unwrap_err());
+    let over_disp = match over {
+        Err(PipelineError::Outcome(e)) => e.to_string(),
+        other => panic!("expected the overfill error: {other:?}"),
+    };
+    h.apply_outcome(fill(777_777, 5, price)).await.ok();
+    fail_row_writes(&env).await;
+    for id in 1..=n {
+        h.apply_outcome(fill(id, 10, price)).await.unwrap();
+    }
+    let full = h.apply_outcome(fill(n + 1, 10, price)).await;
+    let full_disp = match full {
+        Err(PipelineError::Outcome(e @ OutcomeError::PendingFull { .. })) => e.to_string(),
+        other => panic!("expected PendingFull: {other:?}"),
+    };
+    let snap = h.alarm_snapshot().await.unwrap();
+    let mut texts: Vec<String> = vec![over_text, over_disp, full_disp];
+    texts.extend(snap.iter().map(|(c, m)| format!("{c} {m}")));
+    for code in [
+        ALARM_ORDER_ROW_PENDING,
+        ALARM_OVERFILL_REFUSED,
+        ALARM_OUTCOME_NO_ORDER_ROW,
+    ] {
+        assert!(snap.iter().any(|(c, _)| c == code), "{code} is up");
+    }
+    let path = env.path.to_string_lossy().to_string();
+    for t in &texts {
+        assert!(!t.contains(price), "no price in: {t}");
+        assert!(!t.contains(&path), "no path in: {t}");
+        assert!(!t.contains("owner"), "no account or user in: {t}");
+    }
+    let _ = store;
 }
