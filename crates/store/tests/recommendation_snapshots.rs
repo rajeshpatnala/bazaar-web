@@ -699,7 +699,11 @@ async fn put_identical_decides_on_stored_form_not_debug_text_ac12() {
     let rescaled = snap(with(|i| i.charges = known("47.3")));
     assert_eq!(put(&db, &first).await, Ok(PutOutcome::Stored));
     let before = row_dump(&db.raw, &id_text(&first)).await;
-    assert_eq!(first.charges(), rescaled.charges(), "same number, different scale");
+    assert_eq!(
+        first.charges(),
+        rescaled.charges(),
+        "same number, different scale"
+    );
     assert_eq!(
         put(&db, &rescaled).await,
         Err(RepoError::Conflict),

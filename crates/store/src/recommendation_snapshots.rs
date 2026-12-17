@@ -387,7 +387,13 @@ impl SqliteRecommendationSnapshotRepo {
             .await
             .map_err(|e| repo_err(&e))?;
         // Nothing was written: the transaction ends by rollback when it drops.
-        if read_cols(&row)? == *c {
+        let stored = read_cols(&row).inspect_err(|_| {
+            tracing::warn!(
+                idea_id = c.idea_id.as_str(),
+                "stored snapshot is unreadable"
+            );
+        })?;
+        if stored == *c {
             Ok(PutOutcome::AlreadyStored)
         } else {
             Err(RepoError::Conflict)
