@@ -24,8 +24,7 @@ use sqlx::sqlite::SqliteRow;
 
 use crate::sqlite::{SqliteStore, map_err};
 
-/// Longest a put or get may take before it gives up as `Unavailable`: a hang stop only. `within`
-/// is tested with a short bound; this value is not injectable, so no test drops it from `put`/`get`.
+/// Longest a put or get may take before it gives up as `Unavailable` (a hang stop only).
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const IST_OFFSET_SECS: i32 = 19_800;
 const UNKNOWN: &str = "unknown:";
@@ -82,6 +81,7 @@ struct Cols {
 #[derive(Debug, Clone)]
 pub struct SqliteRecommendationSnapshotRepo {
     store: SqliteStore,
+    io_timeout: Duration,
 }
 
 fn repo_err(e: &sqlx::Error) -> RepoError {
@@ -326,7 +326,7 @@ fn from_cols(id: &IdeaId, c: &Cols) -> Result<RecommendationSnapshot, RepoError>
 impl SqliteRecommendationSnapshotRepo {
     #[must_use]
     pub fn new(store: SqliteStore) -> Self {
-        Self { store }
+        Self { store, io_timeout: IO_TIMEOUT }
     }
 
     /// Store the snapshot, or compare it with the row already there.
@@ -339,7 +339,7 @@ impl SqliteRecommendationSnapshotRepo {
         snapshot: &RecommendationSnapshot,
     ) -> Result<PutOutcome, RepoError> {
         let cols = to_cols(snapshot)?;
-        within(IO_TIMEOUT, self.put_cols(&cols)).await
+        within(self.io_timeout, self.put_cols(&cols)).await
     }
 
     /// The snapshot stored for `id`, if any.
@@ -351,7 +351,7 @@ impl SqliteRecommendationSnapshotRepo {
         &self,
         id: &IdeaId,
     ) -> Result<Option<RecommendationSnapshot>, RepoError> {
-        within(IO_TIMEOUT, self.get_one(id)).await
+        within(self.io_timeout, self.get_one(id)).await
     }
 
     async fn put_cols(&self, c: &Cols) -> Result<PutOutcome, RepoError> {
@@ -428,11 +428,12 @@ mod tests {
 
     #[tokio::test]
     async fn get_past_the_timeout_is_unavailable() {
-        // The only connection is held, so the read waits; a short bound makes it give up.
-        let r = repo().await;
+        // The only connection is held, so `get` waits; the repo's short bound makes it give up.
+        let short = Duration::from_millis(50);
+        let r = SqliteRecommendationSnapshotRepo { io_timeout: short, ..repo().await };
         let _held = r.store.pool.acquire().await.unwrap();
-        let out = within(Duration::from_millis(50), r.get_one(&id())).await;
-        assert_eq!(out, Err(RepoError::Unavailable));
+        let out = tokio::time::timeout(Duration::from_secs(2), r.get(&id())).await;
+        assert_eq!(out, Ok(Err(RepoError::Unavailable)));
     }
 
     #[tokio::test]
