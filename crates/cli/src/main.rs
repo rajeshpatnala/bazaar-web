@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use bazaar_cli::commands::{
     AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CandleArgs, CommandError,
-    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_candles_cmd,
-    import_instruments,
+    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_bhavcopy_cmd,
+    fetch_candles_cmd, import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
@@ -19,6 +19,7 @@ use bazaar_store::AnchorFault;
 use clap::{CommandFactory, Parser};
 
 #[tokio::main(flavor = "current_thread")]
+#[allow(clippy::too_many_lines)] // one flat dispatch over the subcommands
 async fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -118,10 +119,29 @@ async fn main() -> ExitCode {
             };
             print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
         }
+        Some(Command::FetchBhavcopy { from, to }) => {
+            run_fetch_bhavcopy(&cli.config_dir, &cli.data_dir, &from, to.as_deref()).await
+        }
         Some(cmd @ Command::FetchCandles { .. }) => {
             run_fetch_candles(&cli.config_dir, &cli.data_dir, &cmd).await
         }
     }
+}
+
+/// Exit 0 only when every trading day of the range is kept whole.
+async fn run_fetch_bhavcopy(
+    config_dir: &Path,
+    data_dir: &Path,
+    from: &str,
+    to: Option<&str>,
+) -> ExitCode {
+    let (code, text) = fetch_bhavcopy_cmd(config_dir, data_dir, from, to, &SystemClock).await;
+    if code == 0 {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+    ExitCode::from(code)
 }
 
 /// The exit code follows the command's result alone: 0 only for a clean, complete run.
