@@ -193,6 +193,7 @@ fn walk_forward_gate_evidence_comes_from_the_result() {
             HistoryPolicy::Strict,
             bazaar_core::config::ChargeExchange::Nse,
         ),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let res = walk_forward(&cfg, &[], &params, &mut |_, _, _, _| unreachable!()).unwrap();
     inp.kind = RunKind::of(&res);

@@ -6,7 +6,6 @@
 mod restore_common;
 
 use std::path::Path;
-use std::sync::Arc;
 
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{RepoError, SourceError};
@@ -398,11 +397,11 @@ async fn restored_symbol_without_spec_is_never_silent_ac25_ac24() {
 
 /// The breaker's P&L source over the restarted runtime, wired as production wires it.
 fn breaker_pnl(env: &Env, rt: &Runtime) -> LedgerPnl {
-    let paper = rt.paper.clone();
     LedgerPnl::new(
         rt.store.clone(),
-        Arc::new(move || paper.has_open_positions()),
+        rt.marks.clone(),
         env.clock.clone(),
+        env.risk_config().execution.paper_starting_cash_inr,
     )
 }
 

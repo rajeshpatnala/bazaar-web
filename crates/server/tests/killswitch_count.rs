@@ -32,7 +32,7 @@ use bazaar_execution::{
 use bazaar_server::{
     dto::ReleaseRequestDto,
     error::ApiError,
-    runtime::{LedgerPnl, NoBaseline, ProdBase, UnavailableQuotes},
+    runtime::{LedgerPnl, MarkSource, NoBaseline, ProdBase, UnavailableQuotes},
     security::SESSION_ACTOR,
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
@@ -96,9 +96,15 @@ async fn boot(dir: Arc<tempfile::TempDir>) -> Rig {
             .unwrap(),
     ));
     let store = open_store(&db).await.unwrap();
+    let risk = bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK).unwrap();
     let ports = Ports {
         executor: RecordingExecutor::default(),
-        pnl: LedgerPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        pnl: LedgerPnl::new(
+            store.clone(),
+            Arc::new(MarkSource::new(clock.clone(), risk.data.max_quote_age_secs)),
+            clock.clone(),
+            risk.execution.paper_starting_cash_inr,
+        ),
         quotes: UnavailableQuotes,
         base: ProdBase,
         clock: clock.clone(),

@@ -7,7 +7,8 @@
 //! `InstrumentHistory::as_of` stays strict. Any failure fails the whole run; nothing is written.
 //! [`Assembly::run`] runs the engine on one symbol with the limits of `risk.toml` (G16 included)
 //! and today's charge rates (`LatestForAll`, labelled approximate; owner's O2 = B).
-//! [`Assembly::plain_record`] (slice 15a4) turns the runs into the run record.
+//! [`Assembly::plain_record`] (slice 15a4) turns the runs into the run record;
+//! [`Assembly::walk_forward`] (slice 15a) runs a walk-forward into an unassessed draft.
 
 mod error;
 mod params;
@@ -41,6 +42,7 @@ use rust_decimal::Decimal;
 
 pub use error::{AssembleError, ParamRule, SourceKind};
 pub use params::{params_sha256, params_text};
+pub use record::{Assembled, WalkForwardAssembled, WindowRun};
 
 /// End of the read that looks for the earliest snapshot after the range. A four-digit year, so
 /// its text form still compares as a date in the store (`NaiveDate::MAX` would not).
@@ -145,6 +147,62 @@ impl Assembly {
             to: self.to,
         };
         read_bars(&req, symbol, &self.calendar, source).await
+    }
+
+    /// Up to `n` stored daily bars of `symbol` before `from`, as regime warm-up only (AC-112): one
+    /// on each of the `n` trading days before `from`, oldest first, kept back to the first missing,
+    /// unadjusted or doubled day, named with the bars when fewer than `n` are kept. Nothing on or
+    /// after `from` is read. The walk back stops where the calendar does (also named).
+    pub(crate) async fn read_lookback<C: CandleSource>(
+        &self,
+        symbol: &str,
+        source: &C,
+        n: usize,
+    ) -> Result<(Vec<Candle>, Option<String>), AssembleError> {
+        let mut days = Vec::new(); // newest first
+        let mut d = self.from;
+        let mut stop = None;
+        while days.len() < n {
+            let Ok(p) = self.calendar.prev_trading_day(d, Segment::Equity) else {
+                stop = Some(format!("the start of the calendar ({d})"));
+                break;
+            };
+            days.push(p);
+            d = p;
+        }
+        let (Some(&first), Some(&last)) = (days.last(), days.first()) else {
+            return Ok((Vec::new(), stop));
+        };
+        let (start, end) = (daily_window(first, first)?.0, daily_window(last, last)?.1);
+        let range = CandleRange::new(symbol, Interval::Day, start, end, true);
+        let bars = source
+            .read_candles(&range)
+            .await
+            .map_err(|cause| AssembleError::Source {
+                origin: SourceKind::Candles,
+                symbol: symbol.to_owned(),
+                cause,
+            })?;
+        let mut by_day: BTreeMap<NaiveDate, Vec<Candle>> = BTreeMap::new();
+        for c in bars.into_iter().filter(|c| c.interval() == Interval::Day) {
+            by_day.entry(trade_date(&c)).or_default().push(c);
+        }
+        let mut out = Vec::new();
+        for day in &days {
+            let why = match by_day.remove(day).as_deref() {
+                Some([one]) if one.adjusted() => {
+                    out.push(one.clone());
+                    continue;
+                }
+                None | Some([]) => "missing",
+                Some([_]) => "unadjusted",
+                Some(_) => "doubled",
+            };
+            stop = Some(format!("{why} day {day}"));
+            break;
+        }
+        out.reverse();
+        Ok((out, stop))
     }
 
     /// One plain engine run of `symbol` over the assembled range: its bars and dated history,
@@ -494,70 +552,82 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
 }
 
 /// An unassessed walk-forward: every figure of the run record except a verdict and a creation
-/// time, read-only. Nothing turns it into a record, an input or a store row (AC-90). Private to
-/// `backtest`, with private accessors, until slice 15a returns it.
+/// time, read-only. Only [`Assembly::walk_forward`] builds one; nothing turns it into a record,
+/// an input or a store row (AC-90): its one field is private and no method hands it out.
 #[derive(Debug)]
-#[expect(dead_code, reason = "slice 15a's walk-forward builds it")]
-struct WalkForwardDraft {
+pub struct WalkForwardDraft {
     input: BacktestRunInput,
 }
 
-#[expect(dead_code, reason = "slice 15a's walk-forward reads it")]
 impl WalkForwardDraft {
     /// Canonical text of the strategy table (AC-89).
-    fn params_text(&self) -> &str {
+    #[must_use]
+    pub fn params_text(&self) -> &str {
         &self.input.params_text
     }
-    /// SHA-256 of the params text.
-    fn params_sha256(&self) -> &str {
+    /// SHA-256 of the params text: the live `Signal.params_hash` (AC-95).
+    #[must_use]
+    pub fn params_sha256(&self) -> &str {
         &self.input.params_sha256
     }
     /// Run kind (always `WalkForward`).
-    const fn kind(&self) -> RunKind {
+    #[must_use]
+    pub const fn kind(&self) -> RunKind {
         self.input.kind
     }
     /// First data date.
-    const fn data_from(&self) -> NaiveDate {
+    #[must_use]
+    pub const fn data_from(&self) -> NaiveDate {
         self.input.data_from
     }
     /// Last data date.
-    const fn data_to(&self) -> NaiveDate {
+    #[must_use]
+    pub const fn data_to(&self) -> NaiveDate {
         self.input.data_to
     }
     /// Universe label (the one symbol).
-    fn universe(&self) -> &str {
+    #[must_use]
+    pub fn universe(&self) -> &str {
         &self.input.universe
     }
     /// Charge-rate basis.
-    const fn cost_basis(&self) -> CostBasis {
+    #[must_use]
+    pub const fn cost_basis(&self) -> CostBasis {
         self.input.cost_basis
     }
     /// Lot/tick basis.
-    const fn instrument_basis(&self) -> InstrumentBasis {
+    #[must_use]
+    pub const fn instrument_basis(&self) -> InstrumentBasis {
         self.input.instrument_basis
     }
     /// SHA-256 of `charges.toml`.
-    fn charges_config_sha256(&self) -> &str {
+    #[must_use]
+    pub fn charges_config_sha256(&self) -> &str {
         &self.input.charges_config_sha256
     }
     /// SHA-256 of `backtest.toml`.
-    fn backtest_config_sha256(&self) -> &str {
+    #[must_use]
+    pub fn backtest_config_sha256(&self) -> &str {
         &self.input.backtest_config_sha256
     }
     /// Charges range used.
-    const fn charges(&self) -> ChargesRange {
+    #[must_use]
+    pub const fn charges(&self) -> ChargesRange {
         self.input.charges
     }
     /// Distinct parameter sets tried.
-    const fn trials(&self) -> u32 {
+    #[must_use]
+    pub const fn trials(&self) -> u32 {
         self.input.trials
     }
     /// One row per out-of-sample run, fold numbers kept.
-    fn folds(&self) -> &[FoldRow] {
+    #[must_use]
+    pub fn folds(&self) -> &[FoldRow] {
         &self.input.folds
     }
     /// Pooled out-of-sample figures.
-    const fn pooled(&self) -> &Pooled {
+    #[must_use]
+    pub const fn pooled(&self) -> &Pooled {
         &self.input.pooled
     }
 }

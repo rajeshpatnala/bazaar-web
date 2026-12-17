@@ -1,15 +1,22 @@
 //! A scan's idea as stored (LIVE slice 0b): `RecommendationSnapshot` with the `IdeaId` it derives
 //! from its own figures. A figure that cannot be known is `Field::Unknown` with a reason, never
 //! zero, and a known one that is never zero is refused at or below zero. Exit levels are `stop`
-//! and `target` only: every exit needs an approval (O7), so there is no auto-exit field. An id
-//! cannot be made from text here: parsing is slice 0 (AC-08).
+//! and `target` only: every exit needs an approval (O7), so there is no auto-exit field.
+//! Slice 0 adds the client's side: an id read from text only through `IdeaId::parse`, the
+//! `ProposalRequest` (an idea id and an idempotency key, never a price, qty or stop) and the
+//! `RecommendationSnapshotRepo` port.
+
+use std::future::Future;
 
 use chrono::{DateTime, SecondsFormat};
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::decision_replay::{PutOutcome, ReplayError, check_key};
 use crate::evidence::RunEvidence;
+use crate::ports::RepoError;
 use crate::text_guard::{name_ok, text_ok};
 
 pub use crate::field::{Field, UnknownReason};
@@ -19,6 +26,8 @@ pub use crate::text_guard::MAX_NAME_LEN;
 pub const MAX_WHY_LEN: usize = 500;
 /// Most why lines.
 pub const MAX_WHY_LINES: usize = 20;
+/// Length of an idea id: lowercase hex SHA-256.
+pub const IDEA_ID_LEN: usize = 64;
 /// Version tag hashed first; a new id layout gets a new tag.
 const ID_TAG: &[u8] = b"bazaar-idea-v1";
 
@@ -239,13 +248,105 @@ fn idea_id_of(i: &SnapshotInput) -> IdeaId {
     )
 }
 
-/// An idea id: 64 lowercase hex characters, made only by `RecommendationSnapshot::new`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// An idea id: `IDEA_ID_LEN` lowercase hex characters, derived by `RecommendationSnapshot::new`
+/// or read from text through `parse` (decoding and `TryFrom` too).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct IdeaId(String);
 
+/// Why text is not an idea id. The text is never echoed: it may be hostile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IdeaIdError {
+    #[error("idea_id is empty")]
+    Empty,
+    #[error("idea_id is shorter than {} characters", IDEA_ID_LEN)]
+    TooShort,
+    #[error("idea_id is longer than {} characters", IDEA_ID_LEN)]
+    TooLong,
+    #[error("idea_id must be lowercase hex")]
+    NotHex,
+}
+
+/// Length first, then every byte `0-9a-f`; nothing is trimmed, and non-ASCII is `NotHex`.
+fn check_idea_id(text: &str) -> Result<(), IdeaIdError> {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    match text.len() {
+        0 => Err(IdeaIdError::Empty),
+        n if n < IDEA_ID_LEN => Err(IdeaIdError::TooShort),
+        n if n > IDEA_ID_LEN => Err(IdeaIdError::TooLong),
+        _ if !text.bytes().all(hex) => Err(IdeaIdError::NotHex),
+        _ => Ok(()),
+    }
+}
+
 impl IdeaId {
+    /// # Errors
+    /// The `IdeaIdError` naming the broken rule.
+    pub fn parse(text: &str) -> Result<Self, IdeaIdError> {
+        check_idea_id(text).map(|()| Self(text.to_owned()))
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl TryFrom<String> for IdeaId {
+    type Error = IdeaIdError;
+    fn try_from(text: String) -> Result<Self, IdeaIdError> {
+        check_idea_id(&text).map(|()| Self(text))
+    }
+}
+
+/// A client's idempotency key, under the approvals route's rule (`check_key`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// # Errors
+    /// `ReplayError::InvalidKey`, which never carries the key.
+    pub fn parse(text: &str) -> Result<Self, ReplayError> {
+        check_key(text).map(|()| Self(text.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for IdempotencyKey {
+    type Error = ReplayError;
+    fn try_from(text: String) -> Result<Self, ReplayError> {
+        check_key(&text).map(|()| Self(text))
+    }
+}
+
+/// What a client sends to propose an idea: its id and an idempotency key, nothing else. Unknown
+/// fields are refused, so a client price, qty or stop cannot ride along: those come from the
+/// stored snapshot and a fresh quote.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalRequest {
+    pub idea_id: IdeaId,
+    pub idempotency_key: IdempotencyKey,
+}
+
+/// Storage port for idea snapshots, by idea id. First write wins; there is no update or delete.
+/// `put`: a new id is `Stored`; the identical snapshot again is `AlreadyStored` and changes
+/// nothing; the same id with other content is `RepoError::Conflict` and the first row stays.
+/// `get`: an unknown id is `Ok(None)`. A store fault is `RepoError::Unavailable` and a row that
+/// fails `RecommendationSnapshot::from_stored` is `RepoError::Corrupt`; neither is ever `None`.
+pub trait RecommendationSnapshotRepo {
+    fn put(
+        &self,
+        snapshot: &RecommendationSnapshot,
+    ) -> impl Future<Output = Result<PutOutcome, RepoError>> + Send;
+
+    fn get(
+        &self,
+        id: &IdeaId,
+    ) -> impl Future<Output = Result<Option<RecommendationSnapshot>, RepoError>> + Send;
 }

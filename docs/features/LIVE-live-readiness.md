@@ -23,8 +23,28 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - Slice 0b, stored trade idea: `core::recommendation::RecommendationSnapshot` holds one scan idea. A figure that
   cannot be known is `Field::Unknown` with a reason, never zero, and a known price, risk or qty at or below zero is
   refused. Its `IdeaId` is a SHA-256 of the figures (layout tag `bazaar-idea-v1`), so it changes when price, qty or
-  stop change. It cannot be built from text yet (slice 0). `low_evidence` is set when the stock's own trades are below
+  stop change. `low_evidence` is set when the stock's own trades are below
   `min_trades_evidence` (a 0 threshold always counts as low). Nothing calls it yet.
+- Slice 0, proposal contract: an idea id is read from text only by `IdeaId::parse` (64 lowercase hex; decoding and
+  `TryFrom` go through it; errors never repeat the text). `ProposalRequest` is an idea id plus an `IdempotencyKey`
+  and refuses any other field, so a client cannot send a price, qty or stop. One key rule,
+  `decision_replay::check_key` (8 to 64 printable ASCII), serves the approvals route and proposals.
+  `RecommendationSnapshotRepo` is the storage port (first write wins, same id with other content is `Conflict`,
+  unknown id is `None`), with an in-memory fake; the real store is slice 1. Nothing calls them yet.
+  AC-05 still holds: `Deserialize` is on `IdeaId`, `IdempotencyKey` and `ProposalRequest` only (client input,
+  each checked on decode). `snapshot_has_no_default_and_no_decoding_ac5` checks, at compile time, that
+  `RecommendationSnapshot` is not `DeserializeOwned` and that neither the snapshot nor `IdeaId` is `Default`.
+  `snapshot_and_proposal_cannot_be_built_around_their_checks_ac5` scans for no pub field on the snapshot or `IdeaId`.
+  Both pass unchanged from develop.
+  Signed tests changed after the tester's tip 56bd4a2e8, test by test, for the tester's re-sign:
+  `run_evidence.rs` and the scanner's `run_evidence_source.rs` are byte-identical to develop (the tip predated
+  0a/0b). In `recommendation_snapshot.rs`, the 0b tests and helpers (`evidence`, `base`, `with`, `snap`,
+  `idea_id_changes_with_price_qty_stop_ac5`, `snapshot_and_proposal_cannot_be_built_around_their_checks_ac5`
+  and the rest) are develop's versions, not the tip's older copies. The slice 0 tests are the tip's, unchanged except:
+  `approvals_route_uses_the_shared_check_key_ac7` and `proposal_refusals_name_the_field_and_never_echo_input_ac7`
+  were rustfmt-wrapped; `snapshot_repo_conflict_on_every_non_id_field_keeps_first_row_ac6` had 3 closures
+  wrapped in braces with a `;` (clippy). No assertion was removed or loosened. Only the header and imports
+  were merged.
 - Slice 9a, instrument rows (BZ-408 part a, first half): a bad instrument file is refused as a whole, naming the row
   and rule (`INDICES` rows are only counted), and the constructor and the store refuse an unchecked row. Details: `F3-kite-data.md`.
 - Slice 9a2, newer stock list (BZ-408 part a2): an import now replaces the stored list in one step; a symbol the
@@ -114,6 +134,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
+- RISK-378-1: defer: slice 1 (propose_uses_fresh_quote_not_stored_risk). Acceptance note: the stored snapshot names the idea only. Rupee risk, sizing and charges at propose and at approve come from a gate re-run with a fresh quote, never from stored figures. A store `Conflict`, `Corrupt` or `Unavailable` refuses the proposal and names the rule; none falls back to stored figures.
+- SEC-378-1: defer: slice 1 (propose_oversized_body_refused). Acceptance note: the propose route keeps a request body-size limit, with a test on the route that an oversized body is refused (decoding allocates the whole string before the length check).
 - QUAN-357-1: defer: slice 11b0 (bhavcopy_kept_file_is_atomic_and_byte_identical)
 - QUAN-357-2: defer: slice 11b0 (bhavcopy_range_downloads_only_missing_days)
 - QUAN-357-3: defer: slice 11b0 (bhavcopy_range_keeps_a_special_session_on_a_weekend)
@@ -136,6 +158,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - PR 372 (slice 9a3): `defer: backlog batch (RISK-372-1 gave_later read-count assert; RISK-372-2 Flaky get_dated passthrough; RISK-372-3 clearer refusal wording)`
 
 ## History
+- 2026-12-17: slice 0 (AC-06 to AC-08): idea id parsing, the proposal contract, the shared idempotency-key rule (the approvals route now calls `check_key`) and the snapshot repo port with its fake. 0b's `idea_id_no_text_yet.rs` is deleted, as its header asked. One PR past the 300-line cap (443 counted with tests at half: 170 code lines, the rest the signed tests), manager decision 2026-12-17 under the owner's Q302/Q303 precedent.
 - 2026-12-16: slice 9a3 (AC-505): a watchlist symbol whose row is not dated the latest import gets no spec (`not_in_master`) and its buy is refused; held ones stay exit-only; read errors fail closed. One PR past the 300-line cap, owner Q302 (the overage is the signed tests).
 - 2026-12-15: slice 11b0e (AC-521): `bhavcopy_fetch` in the cli downloads a range of trading days and keeps each zip (anything already at a day's name fails closed, step `keep`), with its two name-check unit tests; moved unchanged from PR 357, which lands its acceptance tests next. Nothing calls it until slice 11b.
 - 2026-12-15: slice 10b2a (AC-508): a resume re-fetches the last stored bar; if open/high/low/close differ, that symbol and interval is refused with `CandleFetchError::BasisMismatch` (date and both closes), nothing is written, other series go on; a failed overlap fetch is never a match; an empty series skips the check. The whole-series replace is 10b2b (AC-516), so a refused series cannot be repaired until then (fails closed).

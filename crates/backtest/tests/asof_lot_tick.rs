@@ -636,6 +636,7 @@ fn gate_env() -> GateEnv<'static> {
             expectancy_r: Tri::Known(d("1")),
             walk_forward_pass: Tri::Known(true),
             cost_basis: Tri::Known(CostBasis::Dated),
+            instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
         },
         sector: "IT".into(),
         events: &quiet,
