@@ -393,6 +393,126 @@ async fn pre_open_booked_loss_over_limit_trips_despite_no_mark() {
     }
 }
 
+/// AC-69 booked loss boundary (limit 5,000): XYZ buy 100 at 100, sell at `sell`, charge 10 each
+/// way, so P&L = 100 * (sell - 100) - 20. Exactly at the limit trips (as AC-4), one unit beyond
+/// trips, one unit inside is AwaitingMarks; a booked profit with an unmarked holding is
+/// AwaitingMarks too (never a trip, never clear).
+#[tokio::test]
+async fn pre_open_booked_loss_boundary_and_profit_with_unmarked_holding() {
+    for (sell, want, pnl) in [
+        ("50.19", TRIPPED_NOW, Some("-5001")), // one unit beyond
+        ("50.2", TRIPPED_NOW, Some("-5000")),  // exactly at the limit
+        ("50.21", AWAITING, None),             // one unit inside: -4,999
+        ("150", AWAITING, None),               // booked profit +4,980, ABC unmarked
+    ] {
+        let mut env = held(TUE, 9, 50, 0).await;
+        env.fill(1, TUE, true, "XYZ", "cnc", 100, "100", "10").await;
+        env.fill(1, TUE, false, "XYZ", "cnc", 100, sell, "10").await;
+        at(&mut env, TUE, 9, 50, 0);
+        let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
+        let (b, audit) = breaker(&env, p).await;
+        assert_eq!(b.check(env.clock.now_ist()).await, want, "sell {sell}");
+        let rows = trip_rows(&audit).await;
+        match pnl {
+            Some(v) => {
+                assert_eq!(rows.len(), 1, "sell {sell}");
+                assert_eq!(rows[0]["pnl"], serde_json::json!(v), "sell {sell}");
+            }
+            None => {
+                assert!(rows.is_empty(), "sell {sell}");
+                assert!(!engaged(&audit).await, "sell {sell}");
+            }
+        }
+    }
+}
+
+/// AC-69: a day already latched earlier today stays latched before the open: `Tripped{newly:
+/// false}` (never AwaitingMarks, never clear), and through the guard the kill switch is engaged
+/// and entries are refused by it, with no second trip row.
+#[tokio::test]
+async fn day_latched_earlier_today_stays_tripped_pre_open() {
+    let mut env = held(TUE, 9, 45, 0).await;
+    env.fill(1, TUE, true, "XYZ", "cnc", 100, "100", "10").await;
+    env.fill(1, TUE, false, "XYZ", "cnc", 100, "40", "10").await; // booked -6,020
+    at(&mut env, TUE, 9, 45, 0);
+    let (g, audit) = guard(&env, true, true).await;
+    let entry = intent(1, Side::Buy, Product::Cnc, false);
+    assert_eq!(
+        g.peek(&entry, env.clock.now_ist()).await,
+        Err(ExecError::KillSwitch),
+        "first check trips and engages"
+    );
+    assert_eq!(trip_rows(&audit).await.len(), 1);
+    assert!(engaged(&audit).await);
+    env.clock.advance(Duration::minutes(10)); // 09:55, still pre-open, still no mark
+    assert_eq!(
+        g.peek(&entry, env.clock.now_ist()).await,
+        Err(ExecError::KillSwitch),
+        "latched day refuses entries by the kill switch, not AwaitingMarks"
+    );
+    assert!(g.kill().is_engaged().await);
+    assert_eq!(trip_rows(&audit).await.len(), 1, "no second row");
+}
+
+/// AC-69: a holiday (fixture: equity-only Monday 2026-06-15) is a non-trading day: no mark trips
+/// at a pre-open clock time. The read stays on the env's Tuesday (no mark); only the breaker's
+/// check time is the holiday, so the calendar alone decides.
+#[tokio::test]
+async fn no_mark_on_a_holiday_trips() {
+    let env = held(TUE, 9, 50, 0).await;
+    let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
+    let (b, audit) = breaker(&env, p).await;
+    let holiday = Kolkata.with_ymd_and_hms(2026, 6, 15, 9, 50, 0).unwrap();
+    assert_eq!(b.check(holiday).await, TRIPPED_NOW);
+    assert_eq!(trip_rows(&audit).await.len(), 1);
+}
+
+/// AC-69: once latched (trip at the open, no mark), the latch survives a clock stepped back to
+/// pre-open (`Tripped{newly:false}`, not AwaitingMarks), a fresh good mark, and a restart (a new
+/// breaker over the same store); the row count stays one.
+#[tokio::test]
+async fn latch_survives_step_back_fresh_mark_and_restart() {
+    let env = held(TUE, 10, 0, 0).await;
+    let (p, marks) = pnl_with(&env, "250000", max_age()).await;
+    let (b, audit) = breaker(&env, p).await;
+    assert_eq!(b.check(env.clock.now_ist()).await, TRIPPED_NOW);
+
+    let back = Kolkata.with_ymd_and_hms(2026, 12, 1, 9, 50, 0).unwrap();
+    assert_eq!(b.check(back).await, LATCHED, "stepped back to pre-open");
+
+    mark(&env, &marks, "ABC", "100"); // a usable, flat mark: P&L is now readable
+    assert_eq!(b.check(env.clock.now_ist()).await, LATCHED, "fresh mark");
+    assert_eq!(b.check(back).await, LATCHED, "fresh mark, pre-open");
+
+    // Restart: a new source and breaker over the same store, same day.
+    let (p2, marks2) = pnl_with(&env, "250000", max_age()).await;
+    let (b2, audit2) = breaker(&env, p2).await;
+    assert_eq!(b2.check(back).await, LATCHED, "restart, no mark, pre-open");
+    mark(&env, &marks2, "ABC", "100");
+    assert_eq!(
+        b2.check(env.clock.now_ist()).await,
+        LATCHED,
+        "restart, mark"
+    );
+    assert_eq!(trip_rows(&audit2).await.len(), 1, "no second row");
+    assert!(trip_rows(&audit).await.len() == 1);
+}
+
+/// Breaker alone: the latched day reads `Tripped{newly:false}` on the next pre-open check.
+#[tokio::test]
+async fn latched_day_reads_not_newly_tripped_pre_open() {
+    let mut env = held(TUE, 9, 45, 0).await;
+    env.fill(1, TUE, true, "XYZ", "cnc", 100, "100", "10").await;
+    env.fill(1, TUE, false, "XYZ", "cnc", 100, "40", "10").await;
+    at(&mut env, TUE, 9, 45, 0);
+    let (p, _marks) = pnl_with(&env, "250000", max_age()).await;
+    let (b, audit) = breaker(&env, p).await;
+    assert_eq!(b.check(env.clock.now_ist()).await, TRIPPED_NOW);
+    env.clock.advance(Duration::minutes(10));
+    assert_eq!(b.check(env.clock.now_ist()).await, LATCHED);
+    assert_eq!(trip_rows(&audit).await.len(), 1);
+}
+
 /// AC-69: the first check at or after the open with no mark trips and latches; the last instant
 /// before the open does not; after the close and on a non-trading day it trips too.
 #[tokio::test]
