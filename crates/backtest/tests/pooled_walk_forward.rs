@@ -173,6 +173,8 @@ fn out(trades: Vec<Trade>) -> RunOutput {
         skipped: 0,
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
+        order_cap_skips: 0,
+        close_method_changes: Vec::new(),
     }
 }
 
