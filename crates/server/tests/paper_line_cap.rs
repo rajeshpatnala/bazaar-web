@@ -629,7 +629,10 @@ async fn read_bound_alarm_raised_when_room_short_below_guard() {
     use bazaar_server::runtime::ALARM_SESSION_READ_BOUND;
     let code = ALARM_SESSION_READ_BOUND.to_owned();
     let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
-    assert!(limit < EXIT_READ_GUARD, "the reserve must bind, not the guard");
+    assert!(
+        limit < EXIT_READ_GUARD,
+        "the reserve must bind, not the guard"
+    );
     let env = Env::with_cash("5000000").await;
     env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
     env.fill(1, MON, true, "ABC", "mis", 5, "100", "1").await;
@@ -637,21 +640,28 @@ async fn read_bound_alarm_raised_when_room_short_below_guard() {
     let rt = env.start_ok("two MIS pools").await;
     let mut desk = env.desk(&rt).await;
     for _ in 0..MAX_WORKING_ORDERS - 1 {
-        let got = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "99.95").await;
+        let got = desk
+            .order(Side::Buy, "ABC", Product::Cnc, 20, "99.95")
+            .await;
         assert_eq!(got, Ok(()), "setup: a working buy");
     }
     assert_eq!(rt.paper.working_count(), MAX_WORKING_ORDERS - 1);
     let (driver, alarms) = env.driver(&rt);
     env.fill_to(1, lines(limit) - 1).await;
     driver.on_timer().await;
-    assert!(!codes(&alarms).contains(&code), "room for the sell: no alarm");
+    assert!(
+        !codes(&alarms).contains(&code),
+        "room for the sell: no alarm"
+    );
     assert!(!rt.paper.sell_room_short().await);
 
     env.fill_to(1, lines(limit) + 1).await;
     driver.on_timer().await;
     assert!(codes(&alarms).contains(&code), "timer");
     assert!(rt.paper.sell_room_short().await, "same rule as the alarm");
-    let got = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100").await;
+    let got = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
     assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
 
     // a tick alone raises it too (a fresh board, no timer pass)

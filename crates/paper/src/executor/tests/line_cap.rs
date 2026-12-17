@@ -1187,13 +1187,26 @@ async fn read_room_working_cnc_buy_costs_one_pair_less_than_a_mis_buy() {
 #[tokio::test]
 async fn read_room_two_concurrent_sells_exactly_one_accepted() {
     let first_fit = RESTORE_READ_BOUND - 2 * 999 - 2 * 2;
-    assert_eq!(first_fit, crate::line_cap::EXIT_READ_GUARD, "setup arithmetic");
+    assert_eq!(
+        first_fit,
+        crate::line_cap::EXIT_READ_GUARD,
+        "setup arithmetic"
+    );
     let r = room_rig(&["ABC", "XYZ"], 998, first_fit).await;
-    let (a, b) = (exit(7_001, 100, Product::Cnc), exit(7_002, 100, Product::Cnc));
+    let (a, b) = (
+        exit(7_001, 100, Product::Cnc),
+        exit(7_002, 100, Product::Cnc),
+    );
     let (ra, rb) = tokio::join!(r.ex.accept(&a), r.ex.accept(&b));
     let refused = |x: &Result<_, ExecError>| matches!(x, Err(ExecError::SessionReadBound));
-    assert!(refused(&ra) || refused(&rb), "the rule that refused: {ra:?} {rb:?}");
-    assert!(ra.is_ok() ^ rb.is_ok(), "exactly one accepted: {ra:?} {rb:?}");
+    assert!(
+        refused(&ra) || refused(&rb),
+        "the rule that refused: {ra:?} {rb:?}"
+    );
+    assert!(
+        ra.is_ok() ^ rb.is_ok(),
+        "exactly one accepted: {ra:?} {rb:?}"
+    );
     assert_eq!(r.ex.working_count(), 999);
 }
 
@@ -1211,7 +1224,10 @@ async fn read_room_unreadable_count_is_not_short() {
 #[tokio::test]
 async fn sell_room_short_matches_the_accept_guard() {
     let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
-    assert!(limit < crate::line_cap::EXIT_READ_GUARD, "reserve must bind");
+    assert!(
+        limit < crate::line_cap::EXIT_READ_GUARD,
+        "reserve must bind"
+    );
     let fit = room_rig(&["ABC", "XYZ"], 999, limit).await;
     assert!(!fit.ex.sell_room_short().await, "fits");
     let past = room_rig(&["ABC", "XYZ"], 999, limit + 1).await;
@@ -1246,7 +1262,11 @@ fn sell_fits_read_bound_exact_fit_accepts_and_one_pair_over_refuses() {
     let base = rr(1_000, 1_000, 1_000);
     let limit = RESTORE_READ_BOUND - 2 * 1_001 - 2 * 1_000 - 2 * 1_000;
     assert!(sell_fits_read_bound(limit, base));
-    for more in [rr(1_001, 1_000, 1_000), rr(1_000, 1_001, 1_000), rr(1_000, 1_000, 1_001)] {
+    for more in [
+        rr(1_001, 1_000, 1_000),
+        rr(1_000, 1_001, 1_000),
+        rr(1_000, 1_000, 1_001),
+    ] {
         assert!(!sell_fits_read_bound(limit, more), "{more:?}");
         assert!(sell_fits_read_bound(limit - 2, more), "{more:?}");
     }

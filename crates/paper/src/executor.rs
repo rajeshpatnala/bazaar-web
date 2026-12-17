@@ -76,10 +76,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The read-bound reserve of the book (AC-67): a queued square-off counts once, as working.
 fn read_reserve(book: &WorkingBook) -> ReadReserve {
     let mis = |o: &&WorkingOrder| o.product == Product::Mis;
+    let queued = |s: &str| {
+        book.orders
+            .iter()
+            .filter(mis)
+            .any(|o| o.square_off && o.symbol == s)
+    };
     ReadReserve {
         working: book.orders.len(),
         unqueued_mis_pools: (book.open_positions(Product::Mis).iter())
-            .filter(|(s, _)| !book.orders.iter().filter(mis).any(|o| o.square_off && o.symbol == *s))
+            .filter(|(s, _)| !queued(s))
             .count(),
         working_mis_buys: (book.orders.iter().filter(mis))
             .filter(|o| o.side == Side::Buy && !o.square_off)

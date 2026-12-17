@@ -223,7 +223,10 @@ fn mapped_spec_freeze_qty_stays_none_until_f10_slice_3h() {
     let mut option = future.clone();
     option.strike = Some(100.into());
     for r in [&future, &option] {
-        for k in [InstrumentKind::Derivative, InstrumentKind::DerivativeExpiringIndex] {
+        for k in [
+            InstrumentKind::Derivative,
+            InstrumentKind::DerivativeExpiringIndex,
+        ] {
             for f in [Fresh, Stale, ExitOnly] {
                 let none = map_row(r, "X", k, f).map_or(true, |s| s.freeze_qty.is_none());
                 assert!(none, "{msg}: {k:?} {f:?}");
