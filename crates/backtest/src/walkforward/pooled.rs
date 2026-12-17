@@ -5,7 +5,7 @@
 //! checked on pooled metrics as in `walk_forward`; sets clearing it are ranked by summed R (never
 //! rupees; ties: lowest index). The chosen set runs OOS for every member and the trades pool.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use bazaar_core::candle::Candle;
@@ -24,6 +24,8 @@ use crate::fill::trade_date;
 use crate::foldvote::FoldVote;
 use crate::metrics::{Assessment, Metrics};
 use crate::types::{BacktestError, EquityPoint, Trade};
+
+pub use super::pooled_gated::{GatedPooledRun, walk_forward_pooled_gated};
 
 /// One member of the pool: unique token, sector (for the gate environment) and its own bars
 /// (strictly increasing in time).
@@ -144,23 +146,32 @@ impl InstrumentOosRow {
     }
 }
 
-/// Member indices in token order; refuses an empty or repeated pool.
 /// The fold's pooled equity curve: members' curves summed at every timestamp any of them has
 /// (a member's last value carried forward, its capital before its first point), starting from
 /// `capital` per member. Drawdown is measured on this, never left at zero.
+///
+/// A member with an empty curve adds no capital (it had no bars in the window). That cannot hide
+/// a member that ran: the ledger records an equity point at every mark, so a run over non-empty
+/// bars does not return an empty curve today.
 fn combined_curve(
     capital: Decimal,
     curves: &[Vec<EquityPoint>],
 ) -> Result<(Decimal, Vec<EquityPoint>), BacktestError> {
     let ov = || BacktestError::Overflow("pooled equity");
-    let n = Decimal::from(u32::try_from(curves.len()).map_err(|_| ov())?);
+    // Capital counts only members with points in the window (a member without bars adds none).
+    let live = curves.iter().filter(|c| !c.is_empty()).count();
+    let n = Decimal::from(u32::try_from(live.max(1)).map_err(|_| ov())?);
     let start = capital.checked_mul(n).ok_or_else(ov)?;
     let times: BTreeSet<_> = curves.iter().flatten().map(|e| e.time).collect();
     let mut cursor = vec![(0_usize, capital); curves.len()];
     let mut out = Vec::new();
     for time in times {
         let mut total = Decimal::ZERO;
-        for (c, cur) in curves.iter().zip(cursor.iter_mut()) {
+        for (c, cur) in curves
+            .iter()
+            .zip(cursor.iter_mut())
+            .filter(|(c, _)| !c.is_empty())
+        {
             while let Some(e) = c.get(cur.0).filter(|e| e.time <= time) {
                 cur.1 = e.equity;
                 cur.0 += 1;
@@ -175,6 +186,8 @@ fn combined_curve(
     Ok((start, out))
 }
 
+/// Metrics of the pooled trades on the summed curve; the starting capital is `capital` per member
+/// that has points in the window.
 fn pooled_metrics(
     trades: &[Trade],
     capital: Decimal,
@@ -184,6 +197,7 @@ fn pooled_metrics(
     Metrics::from_trades(trades, start, &curve)
 }
 
+/// Member indices in token order; refuses an empty or repeated pool.
 fn token_order(members: &[PooledInstrument<'_>]) -> Result<Vec<usize>, BacktestError> {
     let mut order: Vec<usize> = (0..members.len()).collect();
     order.sort_by_key(|&i| members[i].token);
@@ -204,10 +218,13 @@ fn token_order(members: &[PooledInstrument<'_>]) -> Result<Vec<usize>, BacktestE
 /// The shared calendar: every member's bars, one per close time, after each member's own order check.
 fn calendar(members: &[PooledInstrument<'_>]) -> Result<Vec<Candle>, BacktestError> {
     members.iter().try_for_each(|m| check_increasing(m.bars))?;
-    let mut cal: Vec<Candle> = members.iter().flat_map(|m| m.bars.to_vec()).collect();
-    cal.sort_by_key(Candle::close_time);
-    cal.dedup_by_key(|c| c.close_time());
-    Ok(cal)
+    // Keyed by close time (sorted, one entry per time); only the distinct bars are copied out.
+    let union: BTreeMap<_, &Candle> = members
+        .iter()
+        .flat_map(|m| m.bars.iter())
+        .map(|c| (c.close_time(), c))
+        .collect();
+    Ok(union.into_values().cloned().collect())
 }
 
 fn entry_dates(trades: &[Trade]) -> Result<u32, BacktestError> {
