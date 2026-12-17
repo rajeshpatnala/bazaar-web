@@ -178,6 +178,8 @@ fn out(trades: Vec<Trade>) -> RunOutput {
         skipped: 0,
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
+        order_cap_skips: 0,
+        close_method_changes: Vec::new(),
     }
 }
 
@@ -411,4 +413,79 @@ fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
         text.contains("2026-02-01") && text.contains("2026-04-01"),
         "{text}"
     );
+}
+
+/// PR 387 deferral (QUAN-387-6): a member with no bars in a window adds no capital to that
+/// window's drawdown percentage.
+#[test]
+fn pooled_fold_drawdown_pct_excludes_members_without_bars() {
+    let a = bars("100");
+    // Member 2 has no November or December 2024: fold 3's out-of-sample window.
+    let b: Vec<Candle> = bars("100.5")
+        .into_iter()
+        .filter(|c| !(date_of(c).year() == 2024 && date_of(c).month() >= 11))
+        .collect();
+    let members = [member(1, &a), member(2, &b)];
+    let mut run = |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
+        let mut o = winner_loser(members[m].token, s, "90", "0.9");
+        let at = |c: &Candle| c.close_time().with_timezone(&Kolkata);
+        if let (Some(f), Some(l)) = (s.first(), s.last()) {
+            let end = if m == 0 { "99000" } else { "100000" };
+            o.equity = vec![
+                bazaar_backtest::types::EquityPoint {
+                    time: at(f),
+                    equity: d("100000"),
+                },
+                bazaar_backtest::types::EquityPoint {
+                    time: at(l),
+                    equity: d(end),
+                },
+            ];
+        }
+        Ok(o)
+    };
+    let r = run_pooled(&members, 1, &mut run).unwrap();
+    let m3 = r.folds[3].oos.as_ref().expect("fold 3 runs out of sample");
+    assert_eq!(m3.drawdown.max_abs, d("1000"));
+    // Only member 1 (capital 100000) is in the window: 1000 / 100000, not 1000 / 200000.
+    assert_eq!(m3.drawdown.max_pct, d("0.01"));
+    // A window where both members have bars still uses both members' capital.
+    let m0 = r.folds[0].oos.as_ref().expect("fold 0 runs out of sample");
+    assert_eq!(m0.drawdown.max_pct, d("0.005"));
+}
+
+/// PR 387 deferral (CR-387-2, SEC-387-1): the shared calendar is the sorted union of close
+/// times, whatever the member order or overlap; interleaved members give the same folds as
+/// one member holding every bar.
+#[test]
+fn pooled_calendar_is_sorted_union_of_close_times() {
+    let all = bars("100");
+    let odd: Vec<Candle> = all.iter().step_by(2).cloned().collect();
+    // Odd-position bars plus every third bar: overlaps `odd` on shared close times.
+    let rest: Vec<Candle> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1 || i % 3 == 0)
+        .map(|(_, c)| c.clone())
+        .collect();
+    let folds_of = |members: &[PooledInstrument<'_>]| {
+        let mut run =
+            |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
+                Ok(winner_loser(members[m].token, s, "50", "0.5"))
+            };
+        let r = run_pooled(members, 1, &mut run).unwrap();
+        (
+            r.folds.len(),
+            r.folds
+                .iter()
+                .map(|f| f.oos.as_ref().map(|m| m.trades))
+                .collect::<Vec<_>>(),
+            r.missing.len(),
+        )
+    };
+    let single = folds_of(&[member(9, &all)]);
+    let forward = folds_of(&[member(1, &odd), member(2, &rest)]);
+    let reversed = folds_of(&[member(2, &rest), member(1, &odd)]);
+    assert_eq!(forward.0, single.0, "same fold calendar as the full member");
+    assert_eq!(forward, reversed, "member order never changes the calendar");
 }
