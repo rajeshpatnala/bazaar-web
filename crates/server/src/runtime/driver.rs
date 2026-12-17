@@ -71,8 +71,9 @@ pub struct Driver {
     watch: Mutex<SquareOffWatch>,
     /// The store whose audit anchor health is watched (`None`: nothing watched).
     anchor: Option<SqliteStore>,
-    /// Where each tick's price is kept for the breaker (`None`: no marks, so P&L fails closed).
-    marks: Option<Arc<MarkSource>>,
+    /// Where each tick's price is kept for the breaker's P&L (AC-28); required, so no driver
+    /// can drop ticks silently.
+    marks: Arc<MarkSource>,
     /// Passes since the alarm went up (for the log rate limit).
     up_passes: AtomicU32,
 }
@@ -84,6 +85,7 @@ impl Driver {
         handle: PipelineHandle,
         alarms: AlarmBoard,
         clock: Arc<dyn Clock>,
+        marks: Arc<MarkSource>,
     ) -> Self {
         Self {
             paper,
@@ -92,7 +94,7 @@ impl Driver {
             clock,
             watch: Mutex::new(SquareOffWatch::default()),
             anchor: None,
-            marks: None,
+            marks,
             up_passes: AtomicU32::new(0),
         }
     }
@@ -102,13 +104,6 @@ impl Driver {
     #[must_use]
     pub fn with_anchor(mut self, store: SqliteStore) -> Self {
         self.anchor = Some(store);
-        self
-    }
-
-    /// Keep each tick's price in `marks` (AC-28), before the tick reaches the executor.
-    #[must_use]
-    pub fn with_marks(mut self, marks: Arc<MarkSource>) -> Self {
-        self.marks = Some(marks);
         self
     }
 
@@ -190,11 +185,10 @@ impl Driver {
         }
     }
 
-    /// Feed one market tick (the quote feed calls this when one is wired).
+    /// Feed one market tick (the quote feed calls this when one is wired). Its price is kept as
+    /// the breaker's mark (AC-28) before the tick reaches the executor.
     pub async fn on_tick(&self, tick: &Tick) {
-        if let Some(m) = &self.marks {
-            m.record(tick);
-        }
+        self.marks.record(tick);
         let out = self.paper.on_tick(tick).await;
         self.apply_tick(&out);
         self.check_session().await;
@@ -386,7 +380,13 @@ mod tests {
 
     fn driver(r: &Runtime, c: &Arc<FakeClock>) -> (Driver, AlarmBoard) {
         let alarms = AlarmBoard::new();
-        let d = Driver::new(r.paper.clone(), r.handle.clone(), alarms.clone(), c.clone());
+        let d = Driver::new(
+            r.paper.clone(),
+            r.handle.clone(),
+            alarms.clone(),
+            c.clone(),
+            r.marks.clone(),
+        );
         (d, alarms)
     }
 
@@ -496,8 +496,14 @@ mod tests {
         let c = clock();
         let (r, dir) = rt(&c).await;
         let alarms = AlarmBoard::new();
-        let d = Driver::new(r.paper.clone(), r.handle.clone(), alarms.clone(), c.clone())
-            .with_anchor(r.store.clone());
+        let d = Driver::new(
+            r.paper.clone(),
+            r.handle.clone(),
+            alarms.clone(),
+            c.clone(),
+            r.marks.clone(),
+        )
+        .with_anchor(r.store.clone());
         d.on_timer().await;
         assert_eq!(alarms.snapshot(), vec![], "healthy anchor: no alarm");
         // The first audit row creates the anchor file; a second one then has to rewrite it.
@@ -554,8 +560,14 @@ mod tests {
             .await
             .unwrap();
         let alarms = AlarmBoard::new();
-        let d = Driver::new(r.paper.clone(), r.handle.clone(), alarms.clone(), c.clone())
-            .with_anchor(plain);
+        let d = Driver::new(
+            r.paper.clone(),
+            r.handle.clone(),
+            alarms.clone(),
+            c.clone(),
+            r.marks.clone(),
+        )
+        .with_anchor(plain);
         d.on_timer().await;
         let a = alarms.snapshot();
         assert_eq!(a.len(), 1, "{a:?}");
@@ -645,23 +657,28 @@ mod tests {
         t.abort();
     }
 
-    /// AC-28: a tick fed to the driver is kept as the breaker's mark; without marks it is not.
+    /// AC-28: a tick fed to the driver is kept as the breaker's mark in the runtime's mark
+    /// source; a non-positive or future-dated tick never replaces it.
     #[tokio::test]
-    async fn on_tick_keeps_the_price_as_a_mark_only_when_wired() {
+    async fn on_tick_keeps_the_price_as_a_mark() {
         let c = clock();
         let (r, _d) = rt(&c).await;
-        let tick = Tick {
+        let tick = |price: i64, at| Tick {
             symbol: "ABC".into(),
-            price: Decimal::from(51),
+            price: Decimal::from(price),
             volume: 1,
-            at: c.now_ist(),
+            at,
             lower_circuit: None,
             upper_circuit: None,
         };
-        driver(&r, &c).0.on_tick(&tick).await;
-        assert!(r.marks.snapshot().is_empty());
-        let d = driver(&r, &c).0.with_marks(r.marks.clone());
-        d.on_tick(&tick).await;
+        let d = driver(&r, &c).0;
+        d.on_tick(&tick(0, c.now_ist())).await;
+        assert!(r.marks.snapshot().is_empty(), "a zero price is no mark");
+        d.on_tick(&tick(51, c.now_ist())).await;
+        let later = c.now_ist() + chrono::Duration::minutes(1);
+        for bad in [tick(-1, c.now_ist()), tick(0, c.now_ist()), tick(60, later)] {
+            d.on_tick(&bad).await;
+        }
         assert_eq!(r.marks.snapshot().get("ABC"), Some(&Decimal::from(51)));
     }
 

@@ -461,6 +461,7 @@ impl Env {
             rt.handle.clone(),
             alarms.clone(),
             self.clock.clone(),
+            rt.marks.clone(),
         );
         (driver, alarms)
     }
