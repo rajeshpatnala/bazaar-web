@@ -425,7 +425,9 @@ async fn bought(env: &Env, store: &SqliteStore, qty: u32) {
 
 use bazaar_core::ports::{LedgerEntry, PaperLedgerRepo};
 use bazaar_execution::fills::SYNTHETIC_SQUARE_OFF_BASE;
-use bazaar_execution::pipeline::{OrderOutcome, OutcomeKind, OutcomeResult};
+use bazaar_execution::pipeline::{
+    OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult, PipelineError,
+};
 use bazaar_paper::cost_pool::PaperSessionId;
 use bazaar_paper::cost_pool::replay::{PoolKey, replay_pools};
 
@@ -530,7 +532,8 @@ async fn outcome_command_moves_order_row() {
     for (id, kind, want) in [
         (2u128, OutcomeKind::Reject, "rejected"),
         (3, OutcomeKind::SquareOffCancel, "cancelled"),
-        (4, OutcomeKind::Expiry, "expired"),
+        // DAY expiry of a sent order is a cancel (Expire is legal only from pending_approval)
+        (4, OutcomeKind::Expiry, "cancelled"),
     ] {
         let (store, h) = sent_order(&Env::new(), id).await;
         assert_eq!(
@@ -612,9 +615,10 @@ async fn cumulative_fill_applied_once_on_retry() {
     // a cumulative above the order qty is refused as a whole: no line, no row change
     let over = h.apply_outcome(fill(1, ORDER_QTY + 1, "50")).await;
     assert!(
-        !matches!(over, Ok(OutcomeResult::Applied)),
-        "more than the order qty is never applied"
+        matches!(over, Err(PipelineError::Outcome(OutcomeError::Overfill))),
+        "refused by the overfill rule, not Filled and not parked: {over:?}"
     );
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
     assert!(
         traded_qty(&ledger(&store).await, 1) <= ORDER_QTY,
         "ledger qty never above order qty"
@@ -735,6 +739,192 @@ async fn pending_set_bounded_alarms_never_drops() {
             "one ledger line per parked fill"
         );
     }
+}
+
+/// A late lower cumulative and an exact duplicate change neither the row (version) nor the ledger.
+#[tokio::test]
+async fn late_or_duplicate_outcome_is_noop() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    h.apply_outcome(fill(1, 150, "50")).await.unwrap();
+    let row = OrderRepo::get(&store, 1).await.unwrap().unwrap();
+    let lines = ledger(&store).await;
+    assert_eq!(
+        h.apply_outcome(fill(1, 100, "50")).await.unwrap(),
+        OutcomeResult::NoOp,
+        "late"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, 150, "50")).await.unwrap(),
+        OutcomeResult::NoOp,
+        "dup"
+    );
+    assert_eq!(
+        OrderRepo::get(&store, 1).await.unwrap().unwrap(),
+        row,
+        "version kept"
+    );
+    assert_eq!(ledger(&store).await, lines);
+}
+
+/// A paper reject of a partly filled order becomes `cancelled` keeping its fills (Rejected is legal
+/// only from sent), and is never parked as an illegal transition.
+#[tokio::test]
+async fn reject_after_partial_fill_cancels_and_keeps_fills() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    h.apply_outcome(fill(1, 50, "50")).await.unwrap();
+    assert_eq!(
+        h.apply_outcome(plain(1, OutcomeKind::Reject))
+            .await
+            .unwrap(),
+        OutcomeResult::Applied
+    );
+    assert_eq!(state(&store, 1).await, "cancelled");
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+}
+
+/// Each terminal state x each outcome kind: nothing moves, the result is NoOp (never parked).
+#[tokio::test]
+async fn terminal_state_never_changes_for_every_kind() {
+    for (end, want) in [
+        (OutcomeKind::Reject, "rejected"),
+        (OutcomeKind::SquareOffCancel, "cancelled"),
+        (OutcomeKind::Expiry, "cancelled"),
+        (
+            OutcomeKind::Fill {
+                cumulative_qty: ORDER_QTY,
+            },
+            "filled",
+        ),
+    ] {
+        let (store, h) = sent_order(&Env::new(), 1).await;
+        let first = match end {
+            OutcomeKind::Fill { cumulative_qty } => fill(1, cumulative_qty, "50"),
+            k => plain(1, k),
+        };
+        h.apply_outcome(first).await.unwrap();
+        assert_eq!(state(&store, 1).await, want);
+        let row = OrderRepo::get(&store, 1).await.unwrap().unwrap();
+        let lines = ledger(&store).await;
+        for k in [
+            OutcomeKind::Reject,
+            OutcomeKind::SquareOffCancel,
+            OutcomeKind::Expiry,
+            OutcomeKind::Fill { cumulative_qty: 10 },
+        ] {
+            let o = match k {
+                OutcomeKind::Fill { cumulative_qty } => fill(1, cumulative_qty, "50"),
+                k => plain(1, k),
+            };
+            assert_eq!(
+                h.apply_outcome(o).await.unwrap(),
+                OutcomeResult::NoOp,
+                "{want} x {k:?}"
+            );
+        }
+        assert_eq!(
+            OrderRepo::get(&store, 1).await.unwrap().unwrap(),
+            row,
+            "{want}"
+        );
+        assert_eq!(ledger(&store).await, lines, "{want}");
+        assert_eq!(
+            h.pending_outcomes().await.unwrap(),
+            0,
+            "a no-op is not parked"
+        );
+    }
+}
+
+/// A held fill for order A keeps a later cancel for A behind it; a stuck A never blocks B.
+#[tokio::test]
+async fn pending_outcomes_for_one_order_apply_in_order() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    for id in [1u128, 2] {
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
+    }
+    fail_row_writes(&env).await;
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::Pending
+    );
+    assert_eq!(
+        h.apply_outcome(plain(1, OutcomeKind::SquareOffCancel))
+            .await
+            .unwrap(),
+        OutcomeResult::Pending,
+        "queued behind the held fill"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(2, 20, "50")).await.unwrap(),
+        OutcomeResult::Pending
+    );
+    heal_row_writes(&env).await;
+    assert_eq!(h.retry_pending_outcomes().await.unwrap(), 3);
+    assert_eq!(state(&store, 1).await, "cancelled");
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 1),
+        50,
+        "filled kept = ledger qty"
+    );
+    assert_eq!(state(&store, 2).await, "partially_filled");
+}
+
+/// A row write that hangs past io_timeout is parked; once the lock clears, the retry lands it with
+/// exactly one ledger line and one row move.
+#[tokio::test(start_paused = true)]
+async fn timed_out_row_write_lands_once() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    let r = h.apply_outcome(fill(1, 50, "50")).await.unwrap();
+    assert_eq!(r, OutcomeResult::Pending, "timed out, parked");
+    assert!(h.outcome_alarms() >= 1);
+    sqlx::query("COMMIT").execute(&mut c).await.unwrap();
+    h.retry_pending_outcomes().await.unwrap();
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "one ledger line");
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+}
+
+/// Source scan (L6): fill-type row transitions live only in the actor command's files, and
+/// `FillHandler` is no longer public.
+#[test]
+fn outcome_writer_is_actor_only() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../execution/src");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let p = entry.unwrap().path();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let src = std::fs::read_to_string(&p).unwrap();
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        if name != "pipeline.rs" && name != "fills.rs" && name != "state.rs" {
+            assert!(
+                !prod.contains("ExecEvent::Fill") && !prod.contains("ExecEvent::PartialFill"),
+                "{name}: fill transitions belong to the actor command"
+            );
+        }
+    }
+    let fills = std::fs::read_to_string(dir.join("fills.rs")).unwrap();
+    assert!(
+        !fills.contains("pub struct FillHandler"),
+        "FillHandler stays private"
+    );
 }
 
 /// A synthetic square-off id has no order row: the command writes none and books no trade line.
