@@ -1,5 +1,9 @@
-//! `FakeClock` and `fixture_path`, behind the `test-util` feature.
+//! `FakeClock`, `fixture_path` and `FakeRecommendationSnapshotRepo`, behind the `test-util`
+//! feature.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -7,6 +11,40 @@ use chrono::{DateTime, Duration};
 use chrono_tz::Tz;
 
 use crate::clock::Clock;
+use crate::decision_replay::PutOutcome;
+use crate::ports::RepoError;
+use crate::recommendation::{IdeaId, RecommendationSnapshot, RecommendationSnapshotRepo};
+
+/// In-memory `RecommendationSnapshotRepo` with the port doc's codes: first write wins, the
+/// identical snapshot again is `AlreadyStored`, other content under the same id is `Conflict`
+/// (first row kept), an unknown id is `None`.
+#[derive(Debug, Default)]
+pub struct FakeRecommendationSnapshotRepo(Mutex<HashMap<IdeaId, RecommendationSnapshot>>);
+
+impl RecommendationSnapshotRepo for FakeRecommendationSnapshotRepo {
+    fn put(
+        &self,
+        snapshot: &RecommendationSnapshot,
+    ) -> impl Future<Output = Result<PutOutcome, RepoError>> + Send {
+        let mut rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ready(match rows.entry(snapshot.idea_id().clone()) {
+            Entry::Vacant(row) => {
+                row.insert(snapshot.clone());
+                Ok(PutOutcome::Stored)
+            }
+            Entry::Occupied(row) if row.get() == snapshot => Ok(PutOutcome::AlreadyStored),
+            Entry::Occupied(_) => Err(RepoError::Conflict),
+        })
+    }
+
+    fn get(
+        &self,
+        id: &IdeaId,
+    ) -> impl Future<Output = Result<Option<RecommendationSnapshot>, RepoError>> + Send {
+        let rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ready(Ok(rows.get(id).cloned()))
+    }
+}
 
 /// Deterministic clock for tests; move it with `advance`/`set`, never `sleep`.
 #[derive(Debug)]

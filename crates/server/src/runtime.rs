@@ -12,7 +12,7 @@ mod quotes;
 
 pub use driver::{
     ALARM_RESTORED_WITHOUT_SPEC, ALARM_SESSION_NEARLY_FULL, ALARM_SESSION_READ_BOUND,
-    ALARM_SQUARE_OFF, Driver, STOP_WAIT, SessionPnl, serve_while_driven, shutdown,
+    ALARM_SQUARE_OFF, Driver, STOP_WAIT, serve_while_driven, shutdown,
 };
 pub use ledger_pnl::{LedgerPnl, MarkSource};
 pub use quotes::GuardedQuotes;
@@ -182,6 +182,7 @@ impl GateContext for ProdBase {
                     expectancy_r: Tri::Unknown,
                     walk_forward_pass: Tri::Unknown,
                     cost_basis: Tri::Unknown,
+                    instrument_basis: Tri::Unknown,
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Unknown,
@@ -227,7 +228,7 @@ impl Executor for SharedPaper {
 }
 
 /// The pipeline the runtime builds.
-pub type Built<Q, B> = BuiltPipeline<SharedPaper, SessionPnl, GuardedQuotes<Q>, B>;
+pub type Built<Q, B> = BuiltPipeline<SharedPaper, LedgerPnl, GuardedQuotes<Q>, B>;
 
 /// Why startup stopped; any of these means the server must not bind.
 #[derive(Debug, Error)]
@@ -253,6 +254,8 @@ pub struct Runtime {
     pub report: ReloadReport,
     pub kill_switch: Arc<dyn KillSwitchRead>,
     pub paper: Arc<Paper>,
+    /// Last good price per symbol for the breaker's P&L; the driver records each tick here.
+    pub marks: Arc<MarkSource>,
     pub store: SqliteStore,
     /// Orders awaiting a decision (read only).
     pub pending: Arc<dyn PendingRead>,
@@ -418,7 +421,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         store: store.clone(),
         retention_secs: risk.hard_limits.max_approval_ttl_secs,
     };
-    let (mut pipe, paper) = build(
+    let (mut pipe, paper, marks) = build(
         &store,
         risk_toml,
         config_dir,
@@ -442,6 +445,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         handle,
         report,
         paper,
+        marks,
         store,
         pending,
         replay_retention_secs: replays.retention_secs,
@@ -498,7 +502,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     calendar: MarketCalendar,
     quotes: Q,
     base: B,
-) -> Result<(Built<Q, B>, Arc<Paper>), StartError> {
+) -> Result<(Built<Q, B>, Arc<Paper>, Arc<MarkSource>), StartError> {
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let ex = &risk.execution;
     let (charges, cost) = cost_adapters(config_dir, ex.paper_slippage_bps.equity, &clock);
@@ -580,15 +584,14 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
             "restored paper positions without an instrument spec are kept"
         );
     }
+    let marks = Arc::new(MarkSource::new(clock.clone(), risk.data.max_quote_age_secs));
     let ports = Ports {
         executor: SharedPaper(paper.clone()),
-        pnl: SessionPnl::new(
+        pnl: LedgerPnl::new(
             store.clone(),
-            {
-                let p = paper.clone();
-                Arc::new(move || p.has_open_positions())
-            },
+            marks.clone(),
             clock.clone(),
+            ex.paper_starting_cash_inr,
         ),
         quotes: GuardedQuotes::new(
             quotes,
@@ -602,7 +605,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         baseline: Arc::new(NoBaseline),
         cost,
     };
-    Ok((build_pipeline(store, risk_toml, ports).await?, paper))
+    Ok((build_pipeline(store, risk_toml, ports).await?, paper, marks))
 }
 
 #[cfg(test)]
@@ -802,6 +805,8 @@ mod tests {
     fn main_wires_the_anchor_and_routes_shutdown_through_the_tested_fn() {
         let src = include_str!("main.rs");
         assert!(src.contains(".with_anchor(rt.store.clone())"));
+        let flat: String = src.split_whitespace().collect();
+        assert!(flat.contains("state.clock.clone(),rt.marks.clone(),)"));
         let serve = src.find("serve_while_driven(").unwrap();
         let shut = src.find("runtime::shutdown(").unwrap();
         let flush = src.find("rt.store.anchor_flush()").unwrap();
@@ -1227,6 +1232,7 @@ mod tests {
                 expectancy_r: Tri::Known(d("0.3")),
                 walk_forward_pass: Tri::Known(true),
                 cost_basis: Tri::Known(CostBasis::Dated),
+                instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
             };
             g.data.stock_fno_underlying = Tri::Known(None);
             g.data.events = EventFlags {
@@ -1468,6 +1474,63 @@ mod tests {
             .paper
             .position("TESTEQ", bazaar_execution::types::Product::Mis);
         assert_eq!(pos, 10);
+    }
+
+    /// RISK-386-1: a tick fed to the production driver reaches the pipeline's own breaker.
+    /// 10 TESTEQ bought at 1950 (+ 8.63 charge); a tick at 1400 marks them -5,508.63, past
+    /// 2 % of Rs 2,50,000. The trip names the loss, never "no usable mark".
+    #[tokio::test]
+    async fn driver_mark_reaches_the_runtime_breaker() {
+        let e = env(&["TESTEQ"]).await;
+        let rt = e.open().await;
+        let alarms = crate::state::AlarmBoard::new();
+        let drv = Driver::new(
+            rt.paper.clone(),
+            rt.handle.clone(),
+            alarms,
+            e.clock.clone(),
+            rt.marks.clone(),
+        );
+        assert!(matches!(e.approve(&rt, "TESTEQ").await, Outcome::Placed(_)));
+        for price in ["1950", "1945", "1400"] {
+            e.clock.advance(chrono::Duration::seconds(1));
+            drv.on_tick(&Tick {
+                symbol: "TESTEQ".into(),
+                price: d(price),
+                volume: 1_000_000,
+                lower_circuit: None,
+                upper_circuit: None,
+                at: e.clock.now_ist(),
+            })
+            .await;
+        }
+        assert_eq!(rt.paper.position("TESTEQ", Product::Mis), 10);
+        let entry = OrderIntent {
+            id: IntentId(2),
+            created_at: e.clock.now_ist(),
+            ..e.order("TESTEQ")
+        };
+        assert_eq!(rt.handle.submit(entry).await.unwrap(), Outcome::Queued);
+        e.clock.advance(chrono::Duration::seconds(2));
+        let out = rt
+            .handle
+            .decide(IntentId(2), ApprovalDecision::Approve, "owner")
+            .await;
+        assert_eq!(
+            out.unwrap(),
+            Outcome::GuardBlocked(ExecError::BreakerTripped)
+        );
+        let rows = AuditRepo::read_all(&rt.store).await.unwrap();
+        let trips: Vec<serde_json::Value> = rows
+            .iter()
+            .filter(|r| r.draft.kind == "breaker_tripped")
+            .map(|r| serde_json::from_str(&r.draft.payload).unwrap())
+            .collect();
+        assert_eq!(trips.len(), 1, "{trips:?}");
+        assert_eq!(trips[0]["reason"], "loss limit");
+        assert_eq!(trips[0]["pnl"], "-5508.63");
+        assert_eq!(trips[0]["equity_base"], "250000");
+        assert_eq!(rt.paper.working_count(), 0);
     }
 
     #[tokio::test]

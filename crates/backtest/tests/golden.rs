@@ -390,6 +390,7 @@ fn ac7_folds_do_not_overlap_oos_uses_the_is_choice_and_trials_are_counted() {
         capital: d("100000"),
         sets: &sets,
         cost: model(&e),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let folds = split(&bars, &e.cfg).unwrap();
     assert!(folds.len() >= 2, "got {} folds", folds.len());
@@ -585,6 +586,7 @@ fn ac6_walk_forward_missing_snapshot_is_error() {
         capital: d("100000"),
         sets: &sets,
         cost: model(&e),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let row = e.history.as_of(bars[0].close_time().date_naive()).unwrap();
     let late = NaiveDate::from_ymd_opt(2099, 1, 1).unwrap();

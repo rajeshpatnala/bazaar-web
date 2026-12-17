@@ -26,7 +26,7 @@ use std::ops::Range;
 
 use bazaar_core::backtest_run;
 use bazaar_core::candle::Candle;
-use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs};
+use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs, InstrumentBasis};
 use bazaar_risk::types::Tri;
 use chrono::{Days, Months, NaiveDate};
 use rust_decimal::Decimal;
@@ -146,6 +146,8 @@ pub struct WfParams<'a> {
     pub sets: &'a [ParamSet],
     /// The cost model of the runs; `costs_approximate` comes from it, never the caller.
     pub cost: CostModel<'a>,
+    /// Lot and tick basis of the run (from its assembly); G01 evidence carries it, never a constant.
+    pub instrument_basis: backtest_run::InstrumentBasis,
 }
 
 /// One fold's outcome.
@@ -221,13 +223,18 @@ fn run_cost_basis(cost: &CostModel<'_>) -> CostBasis {
 /// fails closed. The IS trade count is passed as `oos_trades`, so a G01 rejection line reading
 /// "N out-of-sample trades" counts IS trades here.
 #[must_use]
-pub(crate) fn measurement_evidence(is: &Metrics, basis: CostBasis) -> EvidenceInputs {
+pub(crate) fn measurement_evidence(
+    is: &Metrics,
+    basis: CostBasis,
+    instrument: InstrumentBasis,
+) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(is.r_trades),
         profit_factor: is.profit_factor.map_or(Tri::Unknown, Tri::Known),
         expectancy_r: is.expectancy_r.map_or(Tri::Unknown, Tri::Known),
         walk_forward_pass: Tri::Known(true),
         cost_basis: Tri::Known(basis),
+        instrument_basis: Tri::Known(instrument),
     }
 }
 
@@ -236,13 +243,14 @@ pub(crate) fn measurement_evidence(is: &Metrics, basis: CostBasis) -> EvidenceIn
 /// selection-only policy: IS trades are never pooled and never reach a verdict. Never reuse it.
 /// Only G01 reads these fields (a test runs the real gate on them); if another rule ever reads
 /// the evidence, these sentinels must be revisited.
-fn selection_evidence(basis: CostBasis) -> EvidenceInputs {
+fn selection_evidence(basis: CostBasis, instrument: InstrumentBasis) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(u32::MAX),
         profit_factor: Tri::Known(Decimal::MAX),
         expectancy_r: Tri::Known(Decimal::MAX),
         walk_forward_pass: Tri::Known(true),
         cost_basis: Tri::Known(basis),
+        instrument_basis: Tri::Known(instrument),
     }
 }
 
@@ -256,11 +264,12 @@ pub(crate) fn window_env(
     window: Window,
     evidence: Option<EvidenceInputs>,
     basis: CostBasis,
+    instrument: InstrumentBasis,
     sector: String,
     events: EventsFor<'_>,
 ) -> Result<GateEnv<'_>, BacktestError> {
     let evidence = match (window, evidence) {
-        (Window::InSample, _) => selection_evidence(basis),
+        (Window::InSample, _) => selection_evidence(basis, instrument),
         (Window::OutOfSample, Some(e)) => e,
         (Window::OutOfSample, None) => {
             return Err(BacktestError::Invalid(
@@ -425,7 +434,11 @@ pub fn walk_forward(
             continue;
         };
         let oos = if met.is_some() {
-            let ev = Some(measurement_evidence(&is, run_cost_basis(&p.cost)));
+            let ev = Some(measurement_evidence(
+                &is,
+                run_cost_basis(&p.cost),
+                p.instrument_basis.into(),
+            ));
             let out = run(Window::OutOfSample, chosen, &oos_bars, ev)?;
             let m = Metrics::from_trades(&out.trades, p.capital, &out.equity)?;
             pooled.extend(out.trades);
@@ -497,8 +510,9 @@ pub fn walk_forward_gated(
     // Running range merged per run: no leg is kept (CR-94-2).
     let mut range: Option<(NaiveDate, NaiveDate)> = None;
     let basis = run_cost_basis(&p.cost);
+    let instr = p.instrument_basis.into();
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
-        let env = window_env(w, ev, basis, sector.to_owned(), events)?;
+        let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?;
         let out = run(w, c, b, env)?;
         for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
             let want = p.cost.charges_excl_dp(&fill.leg)?;
