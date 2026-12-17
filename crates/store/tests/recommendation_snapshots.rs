@@ -872,6 +872,44 @@ async fn damaged(
     (bad, read, good, db)
 }
 
+/// SQL for the stored evidence text of `evidence(42)` (12 `|` fields) with the cost field
+/// replaced by the SQL expression given.
+fn evidence_with_cost(cost_sql: &str) -> String {
+    format!("'7|400|1.45|0.21|1|' || {cost_sql} || '|50|45|current_members|42|812.40|0.12'")
+}
+
+/// Each damaged why / evidence case above has a twin that differs only by the control
+/// character: it must read Ok, so the shape of the damaged text is right and only the
+/// character (or the unknown cost text it makes) is what refuses the row.
+#[tokio::test]
+async fn get_twin_rows_without_the_control_char_read_ok_ac13() {
+    let twins: Vec<(&str, String)> = vec![
+        (
+            "why, valid JSON, no control char",
+            "UPDATE {T} SET why = '[\"a\"]' WHERE idea_id = '{id}'".into(),
+        ),
+        (
+            "evidence, 12 fields, plain cost field",
+            format!(
+                "UPDATE {{T}} SET evidence = {} WHERE idea_id = '{{id}}'",
+                evidence_with_cost("'approximate'")
+            ),
+        ),
+    ];
+    for (name, tpl) in twins {
+        let (bad, read, _good, _db) =
+            damaged(|id| tpl.replace("{T}", TABLE).replace("{id}", id)).await;
+        let got = read.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let got = got.unwrap_or_else(|| panic!("{name}: row missing"));
+        assert_eq!(got.idea_id(), bad.idea_id(), "{name}");
+        if name.starts_with("why") {
+            assert_eq!(got.why(), ["a".to_owned()], "{name}");
+        } else {
+            assert_eq!(got.evidence(), bad.evidence(), "{name}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn get_unreadable_row_is_corrupt_ac13() {
     type Case = (&'static str, Box<dyn Fn(&str) -> String>);
@@ -945,35 +983,35 @@ async fn get_unreadable_row_is_corrupt_ac13() {
             Box::new(|id| format!("UPDATE {TABLE} SET regime = 'UP' WHERE idea_id = '{id}'")),
         ),
         (
-            "control char in evidence",
+            "evidence, 12 fields kept: bell char inside the cost field",
             Box::new(|id| {
                 format!(
-                    "UPDATE {TABLE} SET evidence = 'a' || char(7) || '{MARKER}' WHERE idea_id = '{id}'"
+                    "UPDATE {TABLE} SET evidence = {} WHERE idea_id = '{id}'",
+                    evidence_with_cost(&format!("'approximate' || char(7) || '{MARKER}'"))
                 )
             }),
         ),
         (
-            "newline in evidence",
+            "evidence, 12 fields kept: newline inside the cost field",
             Box::new(|id| {
                 format!(
-                    "UPDATE {TABLE} SET evidence = 'a' || char(10) || '{MARKER}' WHERE idea_id = '{id}'"
+                    "UPDATE {TABLE} SET evidence = {} WHERE idea_id = '{id}'",
+                    evidence_with_cost(&format!("'approximate' || char(10) || '{MARKER}'"))
                 )
             }),
         ),
         (
-            "escape char in why",
+            "why is valid JSON holding an escaped escape char (\\u001b)",
             Box::new(|id| {
                 format!(
-                    "UPDATE {TABLE} SET why = 'a' || char(27) || '{MARKER}' WHERE idea_id = '{id}'"
+                    "UPDATE {TABLE} SET why = '[\"a\\u001b{MARKER}\"]' WHERE idea_id = '{id}'"
                 )
             }),
         ),
         (
-            "newline in why",
+            "why is valid JSON holding an escaped newline (\\n)",
             Box::new(|id| {
-                format!(
-                    "UPDATE {TABLE} SET why = 'a' || char(10) || '{MARKER}' WHERE idea_id = '{id}'"
-                )
+                format!("UPDATE {TABLE} SET why = '[\"a\\n{MARKER}\"]' WHERE idea_id = '{id}'")
             }),
         ),
         (
