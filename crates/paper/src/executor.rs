@@ -87,6 +87,8 @@ fn read_reserve(book: &WorkingBook) -> ReadReserve {
         unqueued_mis_pools: (book.open_positions(Product::Mis).iter())
             .filter(|(s, _)| !queued(s))
             .count(),
+        // CR-394-1: kept on purpose. A short MIS pool squares off with a buy, and that order is
+        // already counted once in `working`; this term is for buys that may open a new pool.
         working_mis_buys: (book.orders.iter().filter(mis))
             .filter(|o| o.side == Side::Buy && !o.square_off)
             .count(),

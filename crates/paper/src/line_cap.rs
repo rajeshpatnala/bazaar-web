@@ -38,7 +38,8 @@ pub struct ReadReserve {
     pub working: usize,
     /// MIS pools with a non-zero position and no queued square-off (each may still need one).
     pub unqueued_mis_pools: usize,
-    /// Working MIS buys (each may fill and need a square-off of its own).
+    /// Working MIS buys, not square-offs: counted even when its symbol already has a pool
+    /// (conservative: may refuse a sell a pair early, never lets the bound be passed).
     pub working_mis_buys: usize,
 }
 
