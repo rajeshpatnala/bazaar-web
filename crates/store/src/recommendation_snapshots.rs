@@ -326,7 +326,10 @@ fn from_cols(id: &IdeaId, c: &Cols) -> Result<RecommendationSnapshot, RepoError>
 impl SqliteRecommendationSnapshotRepo {
     #[must_use]
     pub fn new(store: SqliteStore) -> Self {
-        Self { store, io_timeout: IO_TIMEOUT }
+        Self {
+            store,
+            io_timeout: IO_TIMEOUT,
+        }
     }
 
     /// Store the snapshot, or compare it with the row already there.
@@ -429,8 +432,8 @@ mod tests {
     #[tokio::test]
     async fn get_past_the_timeout_is_unavailable() {
         // The only connection is held, so `get` waits; the repo's short bound makes it give up.
-        let short = Duration::from_millis(50);
-        let r = SqliteRecommendationSnapshotRepo { io_timeout: short, ..repo().await };
+        let mut r = repo().await;
+        r.io_timeout = Duration::from_millis(50);
         let _held = r.store.pool.acquire().await.unwrap();
         let out = tokio::time::timeout(Duration::from_secs(2), r.get(&id())).await;
         assert_eq!(out, Ok(Err(RepoError::Unavailable)));
