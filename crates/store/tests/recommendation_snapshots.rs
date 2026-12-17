@@ -499,7 +499,7 @@ async fn snapshot_migration_keeps_earlier_tables_ac11() {
                 .unwrap(),
         );
     }
-    assert!(!before[1].is_empty());
+    assert_ne!(before[1], [] as [String; 0]);
     raw.close().await;
 
     // First open applies 0015; the second is a no-op. Both keep everything.
@@ -633,7 +633,7 @@ fn conflicting() -> Vec<(&'static str, SnapshotInput)> {
                 i.why = vec![
                     "Max loss Rs 451.30 including charges!".into(),
                     "Second reason line.".into(),
-                ]
+                ];
             }),
         ),
         ("why extra line", with(|i| i.why.push("Third.".into()))),
