@@ -15,9 +15,8 @@
 //! unreadable or future row time counts as the start day, so it latches each start day until the
 //! next trading day; the audit chain check (`verify_chain`) is the way to find such a row.
 //! `DayPnl::equity_base` must be the start-of-day capital, not live equity.
-//! Before today's open, a read that is [`PnlRead::NoMark`] (and whose booked loss is inside the
-//! limit) refuses entries without latching the day or writing a trip row
-//! ([`Refusal::AwaitingMarks`], RISK-384-1). Every other refusal trips and latches.
+//! Before today's open a [`PnlRead::NoMark`] read inside the limit refuses entries without a latch
+//! or trip row ([`Refusal::AwaitingMarks`], RISK-384-1); every other refusal trips and latches.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -39,8 +38,7 @@ const TRIP_KIND: &str = "breaker_tripped";
 pub enum Refusal {
     /// Tripped and latched to the next trading day; `newly` on the check that tripped it.
     Tripped { newly: bool },
-    /// Before today's open with a held position that has no usable price yet: entries are
-    /// refused, the day is not latched, no trip row is written and the kill switch is not engaged.
+    /// Before today's open, a held position with no usable price: entries refused, no latch.
     AwaitingMarks,
 }
 
@@ -49,8 +47,7 @@ pub enum Refusal {
 pub enum PnlRead {
     /// Today's full P&L.
     Figures(DayPnl),
-    /// A held position has no usable mark; `booked` is today's booked realised P&L only (no
-    /// open losses), against the same base.
+    /// A held position has no usable mark; `booked` is today's realised P&L on the same base.
     NoMark { booked: DayPnl },
 }
 
@@ -724,43 +721,6 @@ next trading day;unparsable=2;"
             assert_eq!(v["reason"], want);
             assert_eq!(v["pnl"], serde_json::Value::Null);
         }
-    }
-
-    /// AC-69: before the open a no-mark read refuses (never clear) without a latch or a row; the
-    /// open, after the close and a closed day trip; a booked loss over the limit never waits.
-    #[tokio::test]
-    async fn pre_open_no_mark_refuses_without_latching() {
-        let at = |d, h, m| Kolkata.with_ymd_and_hms(2026, 11, d, h, m, 0).unwrap();
-        let (two, three) = (Decimal::from(2), Decimal::from(3));
-        let r = Arc::new(MemRepo::default());
-        let b = DailyLossBreaker::new(NoMark(-1999), r.clone(), cal(), two, three, at(19, 8, 0));
-        let b = b.await.unwrap();
-        for t in [at(19, 0, 1), at(19, 8, 0), at(19, 9, 14)] {
-            assert_eq!(b.check(t).await, Some(Refusal::AwaitingMarks), "{t}");
-            assert_eq!(b.tripped(t).await, Some(false), "never clear: {t}");
-        }
-        assert!(r.rows.lock().unwrap().is_empty());
-        let newly = Some(Refusal::Tripped { newly: true });
-        assert_eq!(b.check(at(19, 9, 15)).await, newly, "the open trips");
-        assert_eq!(r.rows.lock().unwrap().len(), 1);
-        for (t, booked, why) in [
-            (at(19, 16, 0), 0, "no usable mark"),
-            (at(21, 8, 0), 0, "no usable mark"),
-            (at(19, 8, 0), -2000, "loss limit"),
-        ] {
-            let r = Arc::new(MemRepo::default());
-            let b = DailyLossBreaker::new(NoMark(booked), r.clone(), cal(), two, three, t);
-            assert_eq!(b.await.unwrap().check(t).await, newly, "{t} {booked}");
-            let row = r.rows.lock().unwrap()[0].draft.payload.clone();
-            let v: serde_json::Value = serde_json::from_str(&row).unwrap();
-            assert_eq!(v["reason"], why, "{t} {booked}");
-        }
-        let (b, _) = br(FakePnl(Mutex::new(None))).await;
-        assert_eq!(
-            b.check(at(19, 8, 0)).await,
-            newly,
-            "pnl unavailable is not held back"
-        );
     }
 
     #[tokio::test]

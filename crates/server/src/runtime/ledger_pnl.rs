@@ -67,8 +67,7 @@ impl LedgerPnl {
             .map_err(|_| SourceError::Unavailable)
     }
 
-    /// One read: the figures, or (a held pool has no usable mark) today's booked realised P&L
-    /// with no open losses, on the day base. The outcome is this read's own, never a kept flag.
+    /// One read: the figures, or `Err(booked)` (realised only) when a held pool has no mark.
     async fn read_once(&self) -> Result<Result<SharedFigures, WindowPnl>, SourceError> {
         // RG-Q1: prices first, then the ledger. A fill booked between the two reads is in the
         // ledger with its charge, and its pool either has a mark here or the figure is refused.
@@ -123,8 +122,7 @@ impl PnlSource for LedgerPnl {
         Ok(day(self.figures().await?.day))
     }
 
-    /// RISK-384-1: "no usable mark" is a typed result of this one read, carrying today's booked
-    /// realised P&L; any other failure is a plain refusal.
+    /// RISK-384-1: "no usable mark" is typed, from this one read; any other failure refuses.
     async fn read(&self) -> Result<PnlRead, SourceError> {
         Ok(match self.read_once().await? {
             Ok(f) => PnlRead::Figures(day(f.day)),

@@ -260,12 +260,15 @@ mod tests {
         assert_eq!(place(&r, false).await, Err(ExecError::KillSwitch));
     }
 
-    /// AC-69, the `GuardedExecutor::place` layer alone: before the open with no price yet every
-    /// entry is refused as a breaker refusal and never reaches the executor, every exit passes,
-    /// nothing is latched or engaged; from the open the same book trips and engages.
+    /// AC-69, `place` alone: before the open with no mark entries are refused, exits pass,
+    /// nothing latches or engages; from the open the same book trips and engages.
     #[tokio::test]
     async fn awaiting_marks_refuses_entries_at_place_without_latching() {
         use crate::breaker::fakes::{NoMark, cal};
+        use {
+            Product::{Cnc, Mis},
+            Side::{Buy, Sell},
+        };
         for allow_reduce in [true, false] {
             let repo = Arc::new(MemRepo::default());
             let calls = Arc::new(AtomicU32::new(0));
@@ -282,33 +285,20 @@ mod tests {
                 (i.side, i.product) = (side, product);
                 ApprovedOrder::new(i)
             };
-            for (side, product) in [
-                (Side::Buy, Product::Cnc),
-                (Side::Buy, Product::Mis),
-                (Side::Sell, Product::Mis),
-            ] {
+            for (side, product) in [(Buy, Cnc), (Buy, Mis), (Sell, Mis)] {
                 let got = ex.place(&order(side, product, false)).await;
                 assert_eq!(got, Err(ExecError::BreakerTripped), "{side:?} {product:?}");
             }
             assert_eq!(calls.load(SeqCst), 0, "no entry reached the executor");
-            for product in [Product::Cnc, Product::Mis] {
-                assert!(
-                    ex.place(&order(Side::Sell, product, true)).await.is_ok(),
-                    "{product:?}"
-                );
+            for product in [Cnc, Mis] {
+                let got = ex.place(&order(Sell, product, true)).await;
+                assert!(got.is_ok(), "{product:?}");
             }
             assert_eq!(calls.load(SeqCst), 2);
             assert!(!ex.guard.kill.is_engaged().await);
-            assert!(
-                repo.rows.lock().unwrap().is_empty(),
-                "no trip or kill switch row"
-            );
-            let open = At.now_ist();
-            let entry = intent(false);
-            assert_eq!(
-                ex.guard.check(&entry, open).await,
-                Err(ExecError::KillSwitch)
-            );
+            assert!(repo.rows.lock().unwrap().is_empty(), "no trip or kill row");
+            let open = ex.guard.check(&intent(false), At.now_ist()).await;
+            assert_eq!(open, Err(ExecError::KillSwitch), "the open trips");
             assert!(ex.guard.kill.is_engaged().await);
         }
     }
