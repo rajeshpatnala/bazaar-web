@@ -391,7 +391,7 @@ async fn build_with(env: &Env, cost: Arc<dyn CostModel>, risk: &str) -> (SqliteS
             placed: env.placed.clone(),
             lose: env.lose.clone(),
             held: env.held.clone(),
-            account,
+            account: account.clone(),
         },
         pnl: Pnl,
         quotes: Quotes(env.quotes.clone()),
@@ -401,9 +401,15 @@ async fn build_with(env: &Env, cost: Arc<dyn CostModel>, risk: &str) -> (SqliteS
         baseline: Arc::new(NoBaseline),
         cost,
     };
-    let pipe = build_pipeline(&store, risk, ports).await.unwrap();
+    let pipe = build_pipeline(&store, risk, ports).await.unwrap().with_ledger(account);
     (store, pipe)
 }
+
+async fn state(s: &SqliteStore, id: u128) -> String {
+    OrderRepo::get(s, id).await.unwrap().unwrap().state
+}
+
+const OWNER: &str = "owner";
 
 /// Boot like startup does: build, reload (must succeed), spawn.
 async fn boot(env: &Env) -> (SqliteStore, PipelineHandle, ReloadReport) {
@@ -1438,7 +1444,7 @@ async fn full_set_does_not_block_noop_paths() {
     }
     h.apply_outcome(fill(dup, 10, "50")).await.unwrap();
     h.apply_outcome(fill(term, ORDER_QTY, "50")).await.unwrap();
-    let unk_row = OrderRepo::get(&store, unk).await.unwrap().unwrap().order_id;
+    let unk_row = OrderRepo::get(&store, unk).await.unwrap().unwrap().intent_id.to_string();
     let mut c = SqliteConnectOptions::new()
         .filename(&env.path)
         .connect()
@@ -1746,7 +1752,7 @@ async fn sql(env: &Env, q: &str) {
         .connect()
         .await
         .unwrap();
-    sqlx::query(q).execute(&mut c).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(q.to_owned())).execute(&mut c).await.unwrap();
 }
 
 /// A ledger INSERT that fails leaves the row where it was: sent, same version, no event or audit
@@ -1793,7 +1799,7 @@ async fn stuck_entry_never_blocks_others() {
             .await
             .unwrap();
     }
-    let a = OrderRepo::get(&store, 1).await.unwrap().unwrap().order_id;
+    let a = OrderRepo::get(&store, 1).await.unwrap().unwrap().intent_id.to_string();
     // A first, so a retry loop that stops at the first failure never reaches B
     fail_row_writes(&env).await;
     assert_eq!(
