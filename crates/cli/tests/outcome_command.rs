@@ -9,10 +9,14 @@
 //! `PipelineHandle::apply_outcome(OrderOutcome) -> Result<OutcomeResult, PipelineError>`,
 //! `PipelineHandle::retry_pending_outcomes() -> Result<usize, PipelineError>` (entries cleared),
 //! `PipelineHandle::pending_outcomes() -> Result<usize, PipelineError>`,
-//! `PipelineHandle::outcome_alarms() -> usize`, `OrderOutcome { intent_id, kind, symbol, is_buy,
-//! product, price }`, `OutcomeKind::{Fill { cumulative_qty }, Reject, SquareOffCancel, Expiry}`,
-//! `OutcomeResult::{Applied, NoOp, Pending, PendingFull}`, `fills::SYNTHETIC_SQUARE_OFF_BASE: u128`
-//! (ids at or above it are synthetic), config key `execution.pending_outcomes_max` (loader range
+//! `PipelineHandle::alarm_codes() -> Result<Vec<String>, PipelineError>` (codes currently up; the
+//! alarms are asserted by their `fills::ALARM_*` code, never by a count), `OrderOutcome {
+//! intent_id, kind, symbol, is_buy, product, price, synthetic_square_off: bool }` (the typed
+//! square-off marker, set by paper, never inferred from the id), `OutcomeKind::{Fill {
+//! cumulative_qty }, Reject, SquareOffCancel, Expiry}`, `OutcomeResult::{Applied, NoOp, Pending}`,
+//! a full pending set = `Err(PipelineError::Outcome(OutcomeError::PendingFull { max }))`,
+//! `fills::{ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
+//! ALARM_OVERFILL_REFUSED}: &str`, config key `execution.pending_outcomes_max` (loader range
 //! 1..=1000), field `ExecutionSection::pending_outcomes_max`.
 #![allow(
     clippy::unwrap_used,
@@ -424,7 +428,11 @@ async fn bought(env: &Env, store: &SqliteStore, qty: u32) {
 // ---- slice 5a helpers ------------------------------------------------------------------------
 
 use bazaar_core::ports::{LedgerEntry, PaperLedgerRepo};
-use bazaar_execution::fills::SYNTHETIC_SQUARE_OFF_BASE;
+use bazaar_execution::fills::{
+    ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
+    ALARM_OVERFILL_REFUSED,
+};
+use bazaar_paper::fill::SYNTH_BASE;
 use bazaar_execution::pipeline::{
     OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult, PipelineError,
 };
@@ -455,7 +463,17 @@ fn fill(id: u128, cumulative_qty: u32, price: &str) -> OrderOutcome {
         is_buy: true,
         product: Product::Mis,
         price: d(price),
+        synthetic_square_off: false,
     }
+}
+
+/// Codes of the alarms currently up.
+async fn alarms(h: &PipelineHandle) -> Vec<String> {
+    h.alarm_codes().await.unwrap()
+}
+
+async fn alarm_up(h: &PipelineHandle, code: &str) -> bool {
+    alarms(h).await.iter().any(|c| c == code)
 }
 
 fn plain(id: u128, kind: OutcomeKind) -> OrderOutcome {
@@ -619,6 +637,7 @@ async fn cumulative_fill_applied_once_on_retry() {
         "refused by the overfill rule, not Filled and not parked: {over:?}"
     );
     assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+    assert!(alarm_up(&h, ALARM_OVERFILL_REFUSED).await);
     assert!(
         traded_qty(&ledger(&store).await, 1) <= ORDER_QTY,
         "ledger qty never above order qty"
@@ -694,7 +713,7 @@ async fn pending_set_bounded_alarms_never_drops() {
             .unwrap();
     }
     fail_row_writes(&env).await;
-    let alarms0 = h.outcome_alarms();
+    assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await, "quiet before");
     for id in 1..=n {
         assert_eq!(
             h.apply_outcome(fill(id, 10, "50")).await.unwrap(),
@@ -705,14 +724,22 @@ async fn pending_set_bounded_alarms_never_drops() {
         h.pending_outcomes().await.unwrap(),
         usize::try_from(max).unwrap()
     );
-    assert!(h.outcome_alarms() > alarms0, "a parked write alarms");
-    let before_full = h.outcome_alarms();
-    assert_eq!(
-        h.apply_outcome(fill(n + 1, 10, "50")).await.unwrap(),
-        OutcomeResult::PendingFull,
-        "one over the bound is refused, not accepted silently"
+    assert!(
+        alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "a parked write alarms"
     );
-    assert!(h.outcome_alarms() > before_full, "a full set alarms");
+    let over = h.apply_outcome(fill(n + 1, 10, "50")).await;
+    assert!(
+        matches!(
+            over,
+            Err(PipelineError::Outcome(OutcomeError::PendingFull { max: m })) if m == usize::try_from(max).unwrap()
+        ),
+        "one over the bound is a typed PendingFull error, never an Ok result: {over:?}"
+    );
+    assert!(
+        alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "still alarming at the bound"
+    );
     assert_eq!(
         h.pending_outcomes().await.unwrap(),
         usize::try_from(max).unwrap(),
@@ -731,6 +758,10 @@ async fn pending_set_bounded_alarms_never_drops() {
         usize::try_from(max).unwrap()
     );
     assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+    assert!(
+        !alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "the pending alarm clears when the set is empty"
+    );
     for id in 1..=n {
         assert_eq!(state(&store, id).await, "partially_filled");
         assert_eq!(
@@ -767,22 +798,69 @@ async fn late_or_duplicate_outcome_is_noop() {
     assert_eq!(ledger(&store).await, lines);
 }
 
-/// A paper reject of a partly filled order becomes `cancelled` keeping its fills (Rejected is legal
-/// only from sent), and is never parked as an illegal transition.
+/// A reject, square-off cancel or expiry of a partly filled order becomes `cancelled` keeping its
+/// fills (Rejected is legal only from sent), never parked as an illegal transition.
 #[tokio::test]
 async fn reject_after_partial_fill_cancels_and_keeps_fills() {
+    for (i, kind) in [
+        OutcomeKind::Reject,
+        OutcomeKind::SquareOffCancel,
+        OutcomeKind::Expiry,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (store, h) = sent_order(&Env::new(), 1).await;
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap();
+        assert_eq!(
+            h.apply_outcome(plain(1, kind)).await.unwrap(),
+            OutcomeResult::Applied,
+            "case {i}"
+        );
+        assert_eq!(state(&store, 1).await, "cancelled", "case {i}");
+        assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "fills kept");
+        assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+        assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
+    }
+}
+
+/// A row in `unknown` is never moved by this command, whatever the outcome: row unchanged, no
+/// ledger line, never parked, and ALARM_OUTCOME_ON_UNKNOWN_ROW is up (slice 6 resolves it).
+#[tokio::test]
+async fn terminal_state_never_changes_unknown_row_untouched() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
-    h.apply_outcome(fill(1, 50, "50")).await.unwrap();
-    assert_eq!(
-        h.apply_outcome(plain(1, OutcomeKind::Reject))
-            .await
-            .unwrap(),
-        OutcomeResult::Applied
-    );
-    assert_eq!(state(&store, 1).await, "cancelled");
-    assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
-    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orders SET state = 'unknown'")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    let row = OrderRepo::get(&store, 1).await.unwrap().unwrap();
+    let before = ledger(&store).await;
+    assert!(!alarm_up(&h, ALARM_OUTCOME_ON_UNKNOWN_ROW).await);
+    for o in [
+        fill(1, 50, "50"),
+        fill(1, ORDER_QTY, "50"),
+        plain(1, OutcomeKind::Reject),
+        plain(1, OutcomeKind::SquareOffCancel),
+        plain(1, OutcomeKind::Expiry),
+    ] {
+        let r = h.apply_outcome(o).await.unwrap();
+        assert_eq!(r, OutcomeResult::NoOp, "unknown row: nothing applied");
+        let now = OrderRepo::get(&store, 1).await.unwrap().unwrap();
+        assert_eq!(now.state, "unknown");
+        assert_eq!(now.version, row.version, "version kept");
+        assert_eq!(ledger(&store).await, before, "no ledger line");
+        assert_eq!(h.pending_outcomes().await.unwrap(), 0, "never parked");
+        assert!(
+            alarm_up(&h, ALARM_OUTCOME_ON_UNKNOWN_ROW).await,
+            "alarm up by its code"
+        );
+    }
 }
 
 /// Each terminal state x each outcome kind: nothing moves, the result is NoOp (never parked).
@@ -895,7 +973,7 @@ async fn timed_out_row_write_lands_once() {
         .unwrap();
     let r = h.apply_outcome(fill(1, 50, "50")).await.unwrap();
     assert_eq!(r, OutcomeResult::Pending, "timed out, parked");
-    assert!(h.outcome_alarms() >= 1);
+    assert!(alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     sqlx::query("COMMIT").execute(&mut c).await.unwrap();
     h.retry_pending_outcomes().await.unwrap();
     assert_eq!(state(&store, 1).await, "partially_filled");
@@ -927,43 +1005,53 @@ fn outcome_writer_is_actor_only() {
     );
 }
 
-/// A synthetic square-off id has no order row: the command writes none and books no trade line.
+/// A paper square-off outcome (typed `synthetic_square_off` marker) has no order row: the command
+/// writes none, books no trade line and raises no alarm. An UNFLAGGED outcome whose id has no row
+/// writes nothing and raises ALARM_OUTCOME_NO_ORDER_ROW, also at or above paper's `SYNTH_BASE`.
 #[tokio::test]
 async fn synthetic_square_off_id_writes_no_row() {
     let env = Env::new();
     let (store, h, _) = boot(&env).await;
-    for id in [
-        SYNTHETIC_SQUARE_OFF_BASE,
-        SYNTHETIC_SQUARE_OFF_BASE + 7,
-        u128::MAX,
-    ] {
-        assert_eq!(
-            h.apply_outcome(fill(id, 5, "50")).await.unwrap(),
-            OutcomeResult::NoOp
-        );
-        assert_eq!(
-            h.apply_outcome(plain(id, OutcomeKind::SquareOffCancel))
-                .await
-                .unwrap(),
-            OutcomeResult::NoOp
-        );
+    let before = ledger(&store).await;
+    for id in [SYNTH_BASE, SYNTH_BASE | 7, u128::MAX] {
+        for kind in [
+            OutcomeKind::Fill { cumulative_qty: 5 },
+            OutcomeKind::SquareOffCancel,
+        ] {
+            let mut o = plain(id, kind);
+            o.synthetic_square_off = true;
+            assert_eq!(h.apply_outcome(o).await.unwrap(), OutcomeResult::NoOp);
+        }
         assert!(
             OrderRepo::get(&store, id).await.unwrap().is_none(),
             "no row for {id}"
         );
     }
-    assert_eq!(
-        h.pending_outcomes().await.unwrap(),
-        0,
-        "skipped, not parked"
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0, "skipped, not parked");
+    assert_eq!(ledger(&store).await, before, "no ledger line");
+    assert!(
+        !alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await,
+        "a flagged square-off is expected, not an alarm"
     );
-    // one below the base is an ordinary id: unknown order, so no row appears either
-    let below = SYNTHETIC_SQUARE_OFF_BASE - 1;
-    let _ = h.apply_outcome(fill(below, 5, "50")).await;
-    assert!(OrderRepo::get(&store, below).await.unwrap().is_none());
+    // unflagged: the id alone never marks a square-off, so each of these alarms and writes nothing
+    for id in [SYNTH_BASE, SYNTH_BASE | 7, SYNTH_BASE - 1] {
+        let r = h.apply_outcome(fill(id, 5, "50")).await;
+        assert!(
+            !matches!(r, Ok(OutcomeResult::Applied | OutcomeResult::Pending)),
+            "{id}: {r:?}"
+        );
+        assert!(OrderRepo::get(&store, id).await.unwrap().is_none());
+        assert!(
+            alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await,
+            "unflagged id {id} raises by code"
+        );
+        assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+        assert_eq!(ledger(&store).await, before);
+    }
 }
 
-/// An outcome for an order id the store has never seen creates no row and no ledger trade line.
+/// An outcome for an order id the store has never seen creates no row and no ledger trade line,
+/// raises ALARM_OUTCOME_NO_ORDER_ROW and is never parked.
 #[tokio::test]
 async fn unknown_order_id_writes_nothing() {
     let env = Env::new();
@@ -972,6 +1060,8 @@ async fn unknown_order_id_writes_nothing() {
     let _ = h.apply_outcome(fill(777, 5, "50")).await;
     assert!(OrderRepo::get(&store, 777).await.unwrap().is_none());
     assert_eq!(ledger(&store).await.len(), before);
+    assert!(alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await);
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
 }
 
 /// The new bound is a config key with core bounds: missing, zero and above the max are refused.
