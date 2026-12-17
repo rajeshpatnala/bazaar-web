@@ -38,6 +38,8 @@ tempfile.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+# `test-util`: paused-clock tests of the outcome write timeout (no new crate).
+tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
 
 [features]
