@@ -1,5 +1,5 @@
-//! F9E-evidence 15a5 (AC-92): the record module's helpers stay private and carry the
-//! `expect(dead_code)` attribute, so nothing outside the module can reach them.
+//! F9E-evidence 15a (AC-96, was 15a5's AC-92 scan): the walk-forward helpers stay private now
+//! that 15a calls them: a definition line starting `pub` or `pub(` (any form) fails.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -18,8 +18,12 @@ fn definition(code: &str, keyword: &str, name: &str) -> (String, Vec<String>) {
         .iter()
         .position(|l| {
             let t = l.trim_start();
-            let t = t.strip_prefix("pub ").unwrap_or(t);
-            let t = t.strip_prefix("pub(crate) ").unwrap_or(t);
+            // Any visibility, so a `pub(super)` or `pub(in ..)` definition is still found.
+            let t = t.strip_prefix("pub").map_or(t, |r| {
+                r.strip_prefix('(')
+                    .map_or(r, |r| r.split_once(')').map_or(r, |p| p.1))
+                    .trim_start()
+            });
             t.starts_with(&needle)
                 && !t[needle.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
         })
@@ -39,23 +43,27 @@ fn definition(code: &str, keyword: &str, name: &str) -> (String, Vec<String>) {
 }
 
 #[test]
-fn record_helpers_are_private_and_expect_dead_code() {
+fn record_helpers_are_private() {
     let code = record_source();
     for (keyword, name) in [
         ("struct", "Walked"),
+        ("fn", "note_legs"),
         ("fn", "fold_row"),
         ("fn", "table_set"),
     ] {
-        let (line, attrs) = definition(&code, keyword, name);
+        let (line, _) = definition(&code, keyword, name);
         assert!(
-            !line.contains("pub"),
+            !line.trim_start().starts_with("pub"),
             "{name} must be private (no pub), found: {line}"
         );
-        assert!(
-            // `fold_row` alone has a unit test, so its expectation holds outside test builds only.
-            attrs.iter().any(|a| a.starts_with("#[expect(dead_code")
-                || (name == "fold_row" && a.starts_with("#[cfg_attr(not(test), expect(dead_code"))),
-            "{name} must carry #[expect(dead_code)], attributes found: {attrs:?}"
-        );
+    }
+    // Every `Walked` method in every impl block, not only the ones named above (RISK-370-5).
+    let blocks: Vec<usize> = code.match_indices("impl Walked").map(|m| m.0).collect();
+    assert!(!blocks.is_empty(), "no `impl Walked` block");
+    for i in blocks {
+        let body = &code[i..i + code[i..].find("\n}").unwrap()];
+        for l in body.lines().map(str::trim_start) {
+            assert!(!l.starts_with("pub ") && !l.starts_with("pub("), "{l}");
+        }
     }
 }

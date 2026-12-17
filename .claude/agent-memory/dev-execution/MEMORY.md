@@ -6,4 +6,6 @@
 - [pre-pr picks the wrong plan](project_pre_pr_wrong_plan.md) - dry-run first; wrong plan, extra other-slice ACs, or agreed tests over the cap: stop and report
 - [pre-pr vs agreed tests](project_pre_pr_vs_agreed_tests.md) — a pre-pr major's fix may break an older slice's agreed tests: gate, revert, ask
 - [pre-pr judges agreed tests](project_pre_pr_judges_agreed_tests.md) — an AC can be "not met" from a signed test's gap; dry-run right after take-tests
+- [Stale tests branch](project_take_tests_stale_branch.md) — add/add conflicts on take-tests, fmt/clippy fails in signed tests: resolve, disclose
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
+- [Brief names an already-merged PR](project_stale_brief_already_merged.md) — fetch + gh pr list --state all --head first; report no-op if merged

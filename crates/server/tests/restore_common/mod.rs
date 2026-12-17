@@ -454,6 +454,11 @@ impl Env {
         }
     }
 
+    /// The risk config this env's runtime starts with, parsed.
+    pub fn risk_config(&self) -> RiskConfig {
+        parse_str(&self.risk_text).unwrap()
+    }
+
     pub fn driver(&self, rt: &Runtime) -> (Driver, AlarmBoard) {
         let alarms = AlarmBoard::new();
         let driver = Driver::new(
@@ -461,6 +466,7 @@ impl Env {
             rt.handle.clone(),
             alarms.clone(),
             self.clock.clone(),
+            rt.marks.clone(),
         );
         (driver, alarms)
     }
@@ -587,6 +593,7 @@ impl GateContext for RestoredBook {
                     expectancy_r: Tri::Known(d("0.3")),
                     walk_forward_pass: Tri::Known(true),
                     cost_basis: Tri::Known(CostBasis::Dated),
+                    instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Known(None),
