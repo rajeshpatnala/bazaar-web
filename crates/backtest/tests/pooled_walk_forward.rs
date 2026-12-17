@@ -13,8 +13,8 @@ use bazaar_backtest::cost::CostModel;
 use bazaar_backtest::engine::RunOutput;
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::types::{
-    BacktestError, ChargeBreakdown, Fill, FillKind, HistoryPolicy, Leg, LegInstrument, LegSide,
-    Product, Trade,
+    BacktestError, ChargeBreakdown, EquityPoint, Fill, FillKind, HistoryPolicy, Leg, LegInstrument,
+    LegSide, Product, Trade,
 };
 use bazaar_backtest::walkforward::pooled::{
     MissingBars, PooledInstrument, PooledWalkForwardResult, walk_forward_pooled,
@@ -531,6 +531,52 @@ fn pooled_run_fails_whole_on_instrument_error() {
     }
 }
 
+/// `run` with a two-point equity curve over the slice: `start` at its first bar, `end` at its last.
+fn with_equity(mut run: RunOutput, s: &WindowBars<'_>, start: &str, end: &str) -> RunOutput {
+    let at = |c: &Candle| c.close_time().with_timezone(&Kolkata);
+    if let (Some(first), Some(last)) = (s.first(), s.last()) {
+        run.equity = vec![
+            EquityPoint {
+                time: at(first),
+                equity: d(start),
+            },
+            EquityPoint {
+                time: at(last),
+                equity: d(end),
+            },
+        ];
+    }
+    run
+}
+
+#[test]
+fn pooled_fold_drawdown_is_measured_or_absent_never_zero() {
+    let (a, b) = (bars("100"), bars("100.5"));
+    let members = [member(1, &a), member(2, &b)];
+    // Member 1 loses 1000 inside every window; member 2 stays flat: pooled start 200000, fall 1000.
+    let mut run = |m: usize, _: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
+        let end = if m == 0 { "99000" } else { "100000" };
+        Ok(with_equity(
+            winner_loser(members[m].token, s, "90", "0.9"),
+            s,
+            "100000",
+            end,
+        ))
+    };
+    let r = run_pooled(&members, 1, &mut run).unwrap();
+    let mut oos_seen = 0;
+    for f in &r.folds {
+        assert_eq!(f.is.drawdown.max_abs, d("1000"));
+        assert_eq!(f.is.drawdown.max_pct, d("0.005"));
+        if let Some(m) = &f.oos {
+            oos_seen += 1;
+            assert_eq!(m.drawdown.max_abs, d("1000"));
+            assert_eq!(m.drawdown.max_pct, d("0.005"));
+        }
+    }
+    assert!(oos_seen > 0, "fixture must reach out-of-sample");
+}
+
 #[test]
 fn pooled_one_instrument_matches_single() {
     let b = bars("100");
@@ -550,11 +596,12 @@ fn pooled_one_instrument_matches_single() {
             return out(Vec::new());
         }
         let favourite = usize::try_from(last.month()).unwrap() % 3;
-        if cand == favourite {
+        let run = if cand == favourite {
             winner_loser(1, s, "90", "0.9")
         } else {
             winner_loser(1, s, "40", "0.4")
-        }
+        };
+        with_equity(run, s, "100000", "99500")
     };
     let (ch, ps) = (charges(), sets(3));
     let mut single_run = |w: Window, cand: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {

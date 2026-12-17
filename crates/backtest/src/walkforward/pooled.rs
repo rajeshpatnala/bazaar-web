@@ -23,7 +23,7 @@ use crate::engine::RunOutput;
 use crate::fill::trade_date;
 use crate::foldvote::FoldVote;
 use crate::metrics::{Assessment, Metrics};
-use crate::types::{BacktestError, Trade};
+use crate::types::{BacktestError, EquityPoint, Trade};
 
 /// One member of the pool: unique token, sector (for the gate environment) and its own bars
 /// (strictly increasing in time).
@@ -145,6 +145,45 @@ impl InstrumentOosRow {
 }
 
 /// Member indices in token order; refuses an empty or repeated pool.
+/// The fold's pooled equity curve: members' curves summed at every timestamp any of them has
+/// (a member's last value carried forward, its capital before its first point), starting from
+/// `capital` per member. Drawdown is measured on this, never left at zero.
+fn combined_curve(
+    capital: Decimal,
+    curves: &[Vec<EquityPoint>],
+) -> Result<(Decimal, Vec<EquityPoint>), BacktestError> {
+    let ov = || BacktestError::Overflow("pooled equity");
+    let n = Decimal::from(u32::try_from(curves.len()).map_err(|_| ov())?);
+    let start = capital.checked_mul(n).ok_or_else(ov)?;
+    let times: BTreeSet<_> = curves.iter().flatten().map(|e| e.time).collect();
+    let mut cursor = vec![(0_usize, capital); curves.len()];
+    let mut out = Vec::new();
+    for time in times {
+        let mut total = Decimal::ZERO;
+        for (c, cur) in curves.iter().zip(cursor.iter_mut()) {
+            while let Some(e) = c.get(cur.0).filter(|e| e.time <= time) {
+                cur.1 = e.equity;
+                cur.0 += 1;
+            }
+            total = total.checked_add(cur.1).ok_or_else(ov)?;
+        }
+        out.push(EquityPoint {
+            time,
+            equity: total,
+        });
+    }
+    Ok((start, out))
+}
+
+fn pooled_metrics(
+    trades: &[Trade],
+    capital: Decimal,
+    curves: &[Vec<EquityPoint>],
+) -> Result<Metrics, BacktestError> {
+    let (start, curve) = combined_curve(capital, curves)?;
+    Metrics::from_trades(trades, start, &curve)
+}
+
 fn token_order(members: &[PooledInstrument<'_>]) -> Result<Vec<usize>, BacktestError> {
     let mut order: Vec<usize> = (0..members.len()).collect();
     order.sort_by_key(|&i| members[i].token);
@@ -227,25 +266,27 @@ pub fn walk_forward_pooled(
                 .map(|(i, is_w, oos_w)| {
                     let bars = if w == Window::InSample { is_w } else { oos_w };
                     if bars.is_empty() {
-                        return Ok(Vec::new());
+                        return Ok((Vec::new(), Vec::new()));
                     }
-                    run(*i, w, c, bars, ev).map(|o| o.trades).map_err(|e| {
-                        BacktestError::PooledRun {
+                    run(*i, w, c, bars, ev)
+                        .map(|o| (o.trades, o.equity))
+                        .map_err(|e| BacktestError::PooledRun {
                             token: members[*i].token,
                             fold: k,
                             window: w,
                             source: Box::new(e),
-                        }
-                    })
+                        })
                 })
-                .collect::<Result<Vec<Vec<Trade>>, BacktestError>>()
+                .collect::<Result<Vec<(Vec<Trade>, Vec<EquityPoint>)>, BacktestError>>()
         };
         let mut all = Vec::new();
         for c in 0..sets.len() {
-            let trades: Vec<Trade> = go(Window::InSample, c, None)?.concat();
+            let (parts, curves): (Vec<_>, Vec<_>) =
+                go(Window::InSample, c, None)?.into_iter().unzip();
+            let trades: Vec<Trade> = parts.concat();
             all.push((
                 c,
-                Metrics::from_trades(&trades, p.capital, &[])?,
+                pooled_metrics(&trades, p.capital, &curves)?,
                 sum_r(&trades)?,
             ));
         }
@@ -260,13 +301,15 @@ pub fn walk_forward_pooled(
         };
         let oos = if met.is_some() {
             let ev = measurement_evidence(&is, basis, instrument);
-            let per = go(Window::OutOfSample, chosen, Some(ev))?;
+            let (per, curves): (Vec<_>, Vec<_>) = go(Window::OutOfSample, chosen, Some(ev))?
+                .into_iter()
+                .unzip();
             rows.iter_mut()
                 .zip(&per)
                 .try_for_each(|(row, t)| row.add(t))?;
             let mut fold_trades = per.concat();
             fold_trades.sort_by_key(|t| (t.exit.bar_time, t.exit.leg.instrument_token));
-            let m = Metrics::from_trades(&fold_trades, p.capital, &[])?;
+            let m = pooled_metrics(&fold_trades, p.capital, &curves)?;
             pooled.extend(fold_trades);
             Some(m)
         } else {
