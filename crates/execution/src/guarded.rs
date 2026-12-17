@@ -77,7 +77,6 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
     ) -> Result<(), ExecError> {
         self.kill.admits(intent.reduce_only).await?;
         match self.breaker.check(now).await {
-            None => {}
             Some(Refusal::Tripped { .. }) if self.breaker_engages_kill_switch => {
                 // Idempotent; a failed write still leaves the latch set (refuses). After a
                 // same-day release the next check engages again (and audits it): a tripped day
@@ -90,7 +89,7 @@ impl<R: KillSwitchRepo, P: PnlSource, A: AuditRepo> SafetyGuard<R, P, A> {
             // `AwaitingMarks` (before the open, no price yet) never engages the kill switch and
             // never clears: an entry is refused, an exit passes (RISK-384-1).
             Some(_) if !intent.reduce_only => return Err(ExecError::BreakerTripped),
-            Some(_) => {}
+            None | Some(_) => {} // clear, or an exit
         }
         if consume {
             self.limiter.try_acquire(now, intent.reduce_only)
