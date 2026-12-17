@@ -1009,12 +1009,17 @@ async fn pending_outcomes_for_one_order_apply_in_order() {
     assert_eq!(state(&store, 2).await, "partially_filled");
 }
 
-/// A row write that hangs past io_timeout is parked; once the lock clears, the retry lands it with
-/// exactly one ledger line and one row move.
+/// A write that hangs past io_timeout is parked. SQLite's write lock is per file, so a held lock
+/// stalls the LEDGER write first (a row-only hang cannot be built on SQLite; the row-write failure
+/// with the ledger line already in is `outcome_command_writes_ledger_line_before_the_row`). While
+/// parked: no ledger line, row still sent, no event or audit row. After the lock clears the retry
+/// lands exactly one ledger line, one row move (version +1), one event and one audit row, and a
+/// second retry adds nothing.
 #[tokio::test(start_paused = true)]
 async fn timed_out_row_write_lands_once() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
+    let (v0, c0) = (version(&store, 1).await, counts(&env).await);
     let mut c = SqliteConnectOptions::new()
         .filename(&env.path)
         .connect()
@@ -1028,30 +1033,80 @@ async fn timed_out_row_write_lands_once() {
     assert_eq!(r, OutcomeResult::Pending, "timed out, parked");
     assert!(alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     sqlx::query("COMMIT").execute(&mut c).await.unwrap();
+    assert_eq!(state(&store, 1).await, "sent", "row not moved while parked");
+    assert_eq!(counts(&env).await, c0, "no event or audit row while parked");
     h.retry_pending_outcomes().await.unwrap();
     assert_eq!(state(&store, 1).await, "partially_filled");
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "one ledger line");
+    assert_eq!(version(&store, 1).await, v0 + 1, "one row move");
+    assert_eq!(
+        counts(&env).await,
+        (c0.0 + 1, c0.1 + 1),
+        "one event, one audit row"
+    );
     assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+    h.retry_pending_outcomes().await.unwrap();
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 1),
+        50,
+        "second retry adds nothing"
+    );
+    assert_eq!(counts(&env).await, (c0.0 + 1, c0.1 + 1));
+    assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
 }
 
-/// Source scan (L6): fill-type row transitions live only in the actor command's files, and
+/// Source scan (L6): the fill, partial fill, reject and cancel transitions live only in the
+/// actor command's files (execution pipeline.rs, fills.rs, state.rs) across EVERY crate, and
 /// `FillHandler` is no longer public.
 #[test]
 fn outcome_writer_is_actor_only() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../execution/src");
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let p = entry.unwrap().path();
-        let name = p.file_name().unwrap().to_string_lossy().to_string();
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    let mut stack = vec![crates.clone()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                let n = p.file_name().unwrap().to_string_lossy().to_string();
+                if n != "target" && n != "tests" && n != "benches" {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|e| e == "rs")
+                && p.to_string_lossy().contains("/src/")
+            {
+                files.push(p);
+            }
+        }
+    }
+    assert!(
+        files.len() > 20,
+        "the scan sees the workspace: {}",
+        files.len()
+    );
+    for p in files {
+        let rel = p
+            .strip_prefix(&crates)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let allowed = [
+            "execution/src/pipeline.rs",
+            "execution/src/fills.rs",
+            "execution/src/state.rs",
+        ];
+        if allowed.contains(&rel.as_str()) || rel.ends_with("tests.rs") || rel.contains("/tests/") {
+            continue;
+        }
         let src = std::fs::read_to_string(&p).unwrap();
         let prod = src.split("#[cfg(test)]").next().unwrap();
-        if name != "pipeline.rs" && name != "fills.rs" && name != "state.rs" {
+        for ev in ["Fill", "PartialFill", "Reject", "Cancel"] {
             assert!(
-                !prod.contains("ExecEvent::Fill") && !prod.contains("ExecEvent::PartialFill"),
-                "{name}: fill transitions belong to the actor command"
+                !prod.contains(&format!("ExecEvent::{ev}")),
+                "{rel}: ExecEvent::{ev} belongs to the actor command"
             );
         }
     }
-    let fills = std::fs::read_to_string(dir.join("fills.rs")).unwrap();
+    let fills = std::fs::read_to_string(crates.join("execution/src/fills.rs")).unwrap();
     assert!(
         !fills.contains("pub struct FillHandler"),
         "FillHandler stays private"
@@ -1469,6 +1524,42 @@ async fn outcome_on_unsent_row_is_refused_before_the_ledger() {
         assert_eq!(h.pending_outcomes().await.unwrap(), 0, "never parked");
         assert!(alarm_up(&h, ALARM_OUTCOME_ON_UNSENT_ROW).await);
     }
+    // an approved-but-not-sent row is refused the same way (the row is set directly: the fake
+    // executor sends at approval)
+    let env4 = Env::new();
+    let (store4, h4) = sent_order(&env4, 4).await;
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env4.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orders SET state = 'approved'")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    let (row4, ledger4, c4) = (
+        OrderRepo::get(&store4, 4).await.unwrap().unwrap(),
+        ledger(&store4).await,
+        counts(&env4).await,
+    );
+    for kind in [
+        OutcomeKind::Fill { cumulative_qty: 50 },
+        OutcomeKind::Reject,
+    ] {
+        let r = h4.apply_outcome(plain(4, kind)).await;
+        assert!(
+            matches!(
+                &r,
+                Err(PipelineError::Outcome(OutcomeError::NotSent { state })) if format!("{state:?}").to_lowercase().contains("approved")
+            ),
+            "approved row, {kind:?}: {r:?}"
+        );
+        assert_eq!(OrderRepo::get(&store4, 4).await.unwrap().unwrap(), row4);
+        assert_eq!(ledger(&store4).await, ledger4);
+        assert_eq!(counts(&env4).await, c4);
+        assert_eq!(h4.pending_outcomes().await.unwrap(), 0);
+        assert!(alarm_up(&h4, ALARM_OUTCOME_ON_UNSENT_ROW).await);
+    }
     // a declined order is terminal: NoOp, not NotSent
     h.submit(env.intent(2, Side::Buy, ORDER_QTY, false))
         .await
@@ -1557,4 +1648,49 @@ async fn alarms_and_errors_carry_ids_and_counts_only() {
         assert!(!t.contains("owner"), "no account or user in: {t}");
     }
     let _ = store;
+}
+
+/// A reduce-only sell fill books amount = +qty x price exactly and its charge line is
+/// -(ChargeSource value); the buy side's charge line carries the same amount (AC-19, minor).
+#[tokio::test]
+async fn sell_outcome_books_positive_amount_and_charge() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    bought(&env, &store, 200).await;
+    env.held.0.lock().unwrap().push(long(200));
+    h.submit(env.intent(1, Side::Sell, 200, true))
+        .await
+        .unwrap();
+    env.advance(2);
+    h.decide(IntentId(1), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
+    assert_eq!(state(&store, 1).await, "sent");
+    let mut o = fill(1, 80, "52.35");
+    o.is_buy = false;
+    assert_eq!(h.apply_outcome(o).await.unwrap(), OutcomeResult::Applied);
+    let lines = ledger(&store).await;
+    let t = trades(&lines, 1);
+    assert_eq!(t.len(), 1);
+    let f = t[0].fill.as_ref().unwrap();
+    assert_eq!(
+        (f.symbol.as_str(), f.qty, f.product.as_str()),
+        ("ABC", 80, "mis")
+    );
+    assert_eq!(t[0].kind, "sell");
+    assert_eq!(
+        t[0].amount,
+        d("52.35") * Decimal::from(80),
+        "sell > 0, qty x price exactly"
+    );
+    let charges: Vec<_> = lines
+        .iter()
+        .filter(|e| e.ref_id == Some(1) && e.kind == "charge")
+        .collect();
+    assert_eq!(charges.len(), 1);
+    assert_eq!(
+        charges[0].amount,
+        -Decimal::ONE,
+        "charge = -(ChargeSource value)"
+    );
 }
