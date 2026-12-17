@@ -32,7 +32,23 @@ pub async fn fetch_bhavcopy_cmd(
     to: Option<&str>,
     clock: &dyn Clock,
 ) -> (u8, String) {
-    match run(config_dir, data_dir, from, to, clock).await {
+    let range = (from, to);
+    exit_of(run(config_dir, data_dir, range, clock, None).await)
+}
+
+/// The same command over a ready client (tests pass the loopback client).
+pub async fn fetch_bhavcopy_with_client(
+    client: &BhavcopyClient,
+    config_dir: &Path,
+    data_dir: &Path,
+    range: (&str, Option<&str>),
+    clock: &dyn Clock,
+) -> (u8, String) {
+    exit_of(run(config_dir, data_dir, range, clock, Some(client)).await)
+}
+
+fn exit_of(done: Result<String, FetchError>) -> (u8, String) {
+    match done {
         Ok(text) => (0, text),
         Err(e) => (1, format!("not run to the end: {e}")),
     }
@@ -41,26 +57,12 @@ pub async fn fetch_bhavcopy_cmd(
 async fn run(
     config_dir: &Path,
     data_dir: &Path,
-    from: &str,
-    to: Option<&str>,
+    (from, to): (&str, Option<&str>),
     clock: &dyn Clock,
+    ready: Option<&BhavcopyClient>,
 ) -> Result<String, FetchError> {
-    let (from, to_day) = parse_range(from, to, clock)?;
-    let data: DataConfig = bazaar_core::config::load(config_dir)
-        .map_err(|_| fail("config", None, "data.toml could not be loaded"))?;
-    let nse = data
-        .nse()
-        .map_err(|_| fail("config", None, "data.toml has no nse section"))?;
-    let client = BhavcopyClient::new(nse).map_err(|e| fail("config", None, e))?;
-    run_with_client(&client, config_dir, data_dir, (from, to_day), to.is_some()).await
-}
-
-fn parse_range(
-    from: &str,
-    to: Option<&str>,
-    clock: &dyn Clock,
-) -> Result<(NaiveDate, NaiveDate), FetchError> {
     let from = parse_day("--from", from)?;
+    let to_given = to.is_some();
     let to = match to {
         Some(t) => parse_day("--to", t)?,
         None => clock.now_ist().date_naive(),
@@ -68,34 +70,18 @@ fn parse_range(
     if from > to {
         return Err(fail("arguments", None, "--from is after --to"));
     }
-    Ok((from, to))
-}
-
-/// The command body over a ready client (a test passes the loopback client).
-pub async fn fetch_bhavcopy_with_client(
-    client: &BhavcopyClient,
-    config_dir: &Path,
-    data_dir: &Path,
-    range: (&str, Option<&str>),
-    clock: &dyn Clock,
-) -> (u8, String) {
-    let done = match parse_range(range.0, range.1, clock) {
-        Ok(r) => run_with_client(client, config_dir, data_dir, r, range.1.is_some()).await,
-        Err(e) => Err(e),
+    let built;
+    let client = if let Some(c) = ready {
+        c
+    } else {
+        let data: DataConfig = bazaar_core::config::load(config_dir)
+            .map_err(|_| fail("config", None, "data.toml could not be loaded"))?;
+        let nse = data
+            .nse()
+            .map_err(|_| fail("config", None, "data.toml has no nse section"))?;
+        built = BhavcopyClient::new(nse).map_err(|e| fail("config", None, e))?;
+        &built
     };
-    match done {
-        Ok(text) => (0, text),
-        Err(e) => (1, format!("not run to the end: {e}")),
-    }
-}
-
-async fn run_with_client(
-    client: &BhavcopyClient,
-    config_dir: &Path,
-    data_dir: &Path,
-    (from, to): (NaiveDate, NaiveDate),
-    to_given: bool,
-) -> Result<String, FetchError> {
     let report = bhavcopy_fetch(client, config_dir, data_dir, from, to)
         .await
         .map_err(|e| today_note(e, to_given, to))?;
