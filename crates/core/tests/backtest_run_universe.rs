@@ -183,7 +183,7 @@ fn ac60_config_named_name_follows_the_label_text_rules() {
 }
 
 #[test]
-fn record_refuses_bad_universe_members() {
+fn record_refuses_bad_universe() {
     // empty
     let mut i = base();
     i.universe_members = vec![];
@@ -238,7 +238,7 @@ fn record_refuses_bad_universe_hash_shape() {
 fn adhoc_universe_cannot_pass() {
     let mut i = base();
     i.universe_source = UniverseSource::AdHoc;
-    refused_naming(i, "verdict");
+    refused_naming(i, "universe_source");
 }
 
 #[test]
@@ -263,6 +263,33 @@ fn record_refuses_distinct_dates_above_trades() {
     let mut i = base();
     i.pooled.distinct_entry_dates = 24; // equal is fine
     BacktestRunRecord::new(i, &clock()).expect("dates == trades is allowed");
+}
+
+#[test]
+fn zero_distinct_dates_with_zero_trades_is_accepted_and_errors_never_echo_the_name() {
+    let mut i = plain();
+    i.pooled.trades = 0;
+    i.pooled.net_before_charges = Decimal::ZERO;
+    i.pooled.net_after_charges = Decimal::ZERO;
+    i.pooled.distinct_entry_dates = 0;
+    i.pooled.profit_factor = None;
+    i.pooled.expectancy_r = None;
+    i.pooled.worst_drawdown = None;
+    i.instrument_rows = vec![
+        row(101, 0, "0", "0"),
+        row(205, 0, "0", "0"),
+        row(309, 0, "0", "0"),
+    ];
+    i.charges = ChargesRange::NoneLevied;
+    BacktestRunRecord::new(i, &clock()).expect("0 dates with 0 trades");
+
+    let mut bad = base();
+    bad.universe = "secret\nname".into();
+    bad.universe_source = UniverseSource::ConfigNamed {
+        name: "secret\nname".into(),
+    };
+    let err = BacktestRunRecord::new(bad, &clock()).unwrap_err();
+    assert!(!err.to_string().contains("secret"), "name echoed: {err}");
 }
 
 #[test]
