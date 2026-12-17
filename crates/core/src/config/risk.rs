@@ -339,7 +339,7 @@ const ORDERS_PER_DAY: (u32, u32) = (1, 1000);
 /// `execution.io_timeout_secs`: a zero would disable the bound, a huge value would stall the writer.
 const IO_TIMEOUT_SECS: (u32, u32) = (1, 30);
 /// `execution.pending_outcomes_max` (inclusive): zero would drop every failed write, a huge value
-/// would hide a stuck store. The pipeline clamps to the same pair.
+/// would hide a stuck store. The loader refuses values outside this range; nothing clamps.
 pub const PENDING_OUTCOMES_MAX_RANGE: (u32, u32) = (1, 1000);
 /// Cutoff for new expiry-day entries, seconds after midnight IST: within the 09:15..15:30 session.
 const EXPIRY_CUTOFF_SECS: (u32, u32) = (9 * 3600 + 15 * 60, 15 * 3600 + 30 * 60);
@@ -959,6 +959,8 @@ impl RiskConfig {
 
 #[cfg(test)]
 mod tests {
+    mod pending_outcomes;
+
     use super::*;
     use crate::config::parse_str;
 
@@ -1313,20 +1315,6 @@ mod tests {
         for (from, to, key) in bad {
             let err = parse_str::<RiskConfig>(&with(from, to)).expect_err(to);
             assert!(err.to_string().contains(key), "{to}: {err}");
-        }
-    }
-
-    #[test]
-    fn pending_outcomes_max_is_bounded_one_to_a_thousand() {
-        let key = "pending_outcomes_max";
-        let (lo, hi) = PENDING_OUTCOMES_MAX_RANGE;
-        let ok = |v: u32| {
-            parse_str::<RiskConfig>(&with(&format!("{key} = 64"), &format!("{key} = {v}")))
-        };
-        assert_eq!(ok(lo).unwrap().execution.pending_outcomes_max, lo);
-        assert_eq!(ok(hi).unwrap().execution.pending_outcomes_max, hi);
-        for bad in [lo - 1, hi + 1] {
-            assert!(ok(bad).unwrap_err().to_string().contains(key), "{bad}");
         }
     }
 
