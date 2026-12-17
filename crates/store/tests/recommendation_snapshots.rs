@@ -661,8 +661,14 @@ async fn put_conflict_keeps_first_row_ac12() {
             "{name}: same id by construction"
         );
         if name == "charges scale only is the same value" {
-            // 47.3 and 47.30 are one number but not the same canonical stored text: the
-            // canonical stored form decides, and the row must not change either way.
+            // 47.3 and 47.30 are one number, but the scale is part of the stored text, so the
+            // real outcome is Conflict; the first row stays untouched.
+            let db = db().await;
+            assert_eq!(put(&db, &first).await, Ok(PutOutcome::Stored));
+            let before = row_dump(&db.raw, &id_text(&first)).await;
+            assert_eq!(put(&db, &other).await, Err(RepoError::Conflict), "{name}");
+            assert_eq!(row_dump(&db.raw, &id_text(&first)).await, before, "{name}");
+            assert_eq!(count(&db.raw, TABLE).await, 1, "{name}");
             continue;
         }
         assert_ne!(other, first, "{name}: really different content");
@@ -821,7 +827,7 @@ async fn get_store_fault_is_unavailable_ac13() {
 }
 
 #[tokio::test]
-async fn get_timeout_is_unavailable_ac13() {
+async fn put_blocked_by_write_lock_is_unavailable_ac13() {
     // A write lock held by another connection: a put cannot run, and past the store's io
     // timeout it is Unavailable (not Other, not a hang). The outer limit only stops a hang.
     let db = db().await;
@@ -871,31 +877,31 @@ async fn get_unreadable_row_is_corrupt_ac13() {
     type Case = (&'static str, Box<dyn Fn(&str) -> String>);
     let cases: Vec<Case> = vec![
         (
-            "bad decimal (entry)",
+            "id field damaged: bad decimal (entry)",
             Box::new(|id| {
                 format!("UPDATE {TABLE} SET entry = 'zz{MARKER}zz' WHERE idea_id = '{id}'")
             }),
         ),
         (
-            "bad decimal (stop, comma)",
+            "id field damaged: bad decimal (stop, comma)",
             Box::new(|id| format!("UPDATE {TABLE} SET stop = '2,450.00' WHERE idea_id = '{id}'")),
         ),
         (
-            "empty decimal",
+            "id field damaged: empty decimal (entry)",
             Box::new(|id| format!("UPDATE {TABLE} SET entry = '' WHERE idea_id = '{id}'")),
         ),
         (
-            "unknown enum text (side)",
+            "id field damaged: unknown enum text (side)",
             Box::new(|id| {
                 format!("UPDATE {TABLE} SET side = 'HODL{MARKER}' WHERE idea_id = '{id}'")
             }),
         ),
         (
-            "lowercase enum text (side)",
+            "id field damaged: lowercase enum text (side)",
             Box::new(|id| format!("UPDATE {TABLE} SET side = 'buy' WHERE idea_id = '{id}'")),
         ),
         (
-            "newline in symbol",
+            "id field damaged: newline in symbol",
             Box::new(|id| {
                 format!(
                     "UPDATE {TABLE} SET symbol = 'REL' || char(10) || '{MARKER}' WHERE idea_id = '{id}'"
@@ -903,10 +909,54 @@ async fn get_unreadable_row_is_corrupt_ac13() {
             }),
         ),
         (
-            "control char in strategy id",
+            "id field damaged: control char in strategy id",
             Box::new(|id| {
                 format!(
                     "UPDATE {TABLE} SET strategy_id = 'or' || char(7) || '{MARKER}' WHERE idea_id = '{id}'"
+                )
+            }),
+        ),
+        (
+            "bad decimal (charges)",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET charges = 'zz{MARKER}zz' WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
+            "bad decimal (risk_inr)",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET risk_inr = '4,51.30' WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
+            "bad decimal (zone)",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET zone = 'zz{MARKER}zz' WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
+            "unknown enum text (regime)",
+            Box::new(|id| {
+                format!("UPDATE {TABLE} SET regime = 'SIDEWAYS{MARKER}' WHERE idea_id = '{id}'")
+            }),
+        ),
+        (
+            "uppercase enum text (regime stores lowercase)",
+            Box::new(|id| format!("UPDATE {TABLE} SET regime = 'UP' WHERE idea_id = '{id}'")),
+        ),
+        (
+            "control char in evidence",
+            Box::new(|id| {
+                format!(
+                    "UPDATE {TABLE} SET evidence = 'a' || char(7) || '{MARKER}' WHERE idea_id = '{id}'"
+                )
+            }),
+        ),
+        (
+            "newline in evidence",
+            Box::new(|id| {
+                format!(
+                    "UPDATE {TABLE} SET evidence = 'a' || char(10) || '{MARKER}' WHERE idea_id = '{id}'"
                 )
             }),
         ),
@@ -927,11 +977,11 @@ async fn get_unreadable_row_is_corrupt_ac13() {
             }),
         ),
         (
-            "stop on the wrong side (buy, stop above entry)",
+            "id field damaged: stop on the wrong side (buy, stop above entry)",
             Box::new(|id| format!("UPDATE {TABLE} SET stop = '2600.00' WHERE idea_id = '{id}'")),
         ),
         (
-            "figures no longer match the id",
+            "id field damaged: figures no longer match the id",
             Box::new(|id| format!("UPDATE {TABLE} SET symbol = 'INFY' WHERE idea_id = '{id}'")),
         ),
         (
