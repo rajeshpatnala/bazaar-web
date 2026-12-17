@@ -1166,6 +1166,37 @@ async fn read_room_counts_working_mis_buys() {
     }
 }
 
+/// Control for the MIS-buy term: the same book with a working CNC buy in place of the MIS buy
+/// reserves one pair less, so the sell that the MIS buy refuses (limit + 1) is accepted.
+#[tokio::test]
+async fn read_room_working_cnc_buy_costs_one_pair_less_than_a_mis_buy() {
+    let mis_limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 - 2;
+    let r = room_rig(&["XYZ"], 998, 100).await;
+    let kind = OrderKind::Limit(super::d("1"));
+    r.ex.accept(&intent(9_001, Side::Buy, 5, kind, Product::Cnc))
+        .await
+        .unwrap();
+    pad_to(&r, mis_limit + 1);
+    assert_eq!(r.ex.working_count(), 999);
+    r.ex.accept(&exit(9_002, 100, Product::Cnc)).await.unwrap();
+}
+
+/// Two at once: room for exactly one more sell (two unqueued MIS pools, 998 working buys,
+/// lines at the fit of the first sell); of two concurrent sells exactly one is accepted and
+/// the other is refused by the read-bound rule, because it counts the first as working.
+#[tokio::test]
+async fn read_room_two_concurrent_sells_exactly_one_accepted() {
+    let first_fit = RESTORE_READ_BOUND - 2 * 999 - 2 * 2;
+    assert_eq!(first_fit, crate::line_cap::EXIT_READ_GUARD, "setup arithmetic");
+    let r = room_rig(&["ABC", "XYZ"], 998, first_fit).await;
+    let (a, b) = (exit(7_001, 100, Product::Cnc), exit(7_002, 100, Product::Cnc));
+    let (ra, rb) = tokio::join!(r.ex.accept(&a), r.ex.accept(&b));
+    let refused = |x: &Result<_, ExecError>| matches!(x, Err(ExecError::SessionReadBound));
+    assert!(refused(&ra) || refused(&rb), "the rule that refused: {ra:?} {rb:?}");
+    assert!(ra.is_ok() ^ rb.is_ok(), "exactly one accepted: {ra:?} {rb:?}");
+    assert_eq!(r.ex.working_count(), 999);
+}
+
 /// An unreadable count: `sell_room_short` is false (nothing known to be short), like the
 /// accept guard, which still lets sells through.
 #[tokio::test]
