@@ -682,6 +682,16 @@ mod tests {
         assert_eq!(r.marks.snapshot().get("ABC"), Some(&Decimal::from(51)));
     }
 
+    /// RG-Q1: `on_tick` records the mark before the executor sees the tick, so a fill the tick
+    /// books always has its mark when the breaker reads (never a false "no usable mark" trip).
+    #[test]
+    fn on_tick_records_the_mark_before_the_executor() {
+        let src = include_str!("driver.rs");
+        let body = &src[src.find("pub async fn on_tick(").unwrap()..];
+        let mark = body.find("self.marks.record(tick)").unwrap();
+        assert!(mark < body.find("self.paper.on_tick(tick)").unwrap());
+    }
+
     #[tokio::test]
     async fn stop_aborts_a_task_that_does_not_finish() {
         let mut t = tokio::spawn(std::future::pending::<()>());
