@@ -493,7 +493,7 @@ async fn snapshot_migration_keeps_earlier_tables_ac11() {
     let mut before = Vec::new();
     for q in dumps {
         before.push(
-            sqlx::query_scalar::<_, String>(q)
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(q.to_string()))
                 .fetch_all(&raw)
                 .await
                 .unwrap(),
@@ -517,7 +517,7 @@ async fn snapshot_migration_keeps_earlier_tables_ac11() {
             "round {round}: 0015 created the table"
         );
         for (i, q) in dumps.iter().enumerate() {
-            let now = sqlx::query_scalar::<_, String>(q)
+            let now = sqlx::query_scalar::<_, String>(AssertSqlSafe(q.to_string()))
                 .fetch_all(&raw)
                 .await
                 .unwrap();
@@ -715,7 +715,7 @@ async fn concurrent_puts_one_wins_ac12() {
     let db = db().await;
     for round in 0..20u32 {
         // A fresh id per round (different token), the two contents differ in a non-id field.
-        let a = snap(with(|i| i.instrument_token = 1000 + round));
+        let a = snap(with(|i| i.instrument_token = 1000 + u64::from(round)));
         let b = snap(SnapshotInput {
             risk_inr: known("999.99"),
             ..s_input(&a)
@@ -1239,6 +1239,8 @@ async fn snapshot_returns_stored_risk_numbers_unrecomputed_ac15() {
     // A read rewrites nothing, and Unknown risk stays Unknown (not computed from the levels).
     assert_eq!(row_dump(&db.raw, &id_text(&s)).await, before);
     let u = snap(with(|i| {
+        // Another symbol: risk and charges are not in the id, so the id must differ.
+        i.symbol = "TCS".into();
         i.risk_inr = Field::Unknown(UnknownReason::RiskUnavailable);
         i.charges = Field::Unknown(UnknownReason::ChargesUnavailable);
     }));
