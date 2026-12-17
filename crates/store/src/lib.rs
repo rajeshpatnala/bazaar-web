@@ -17,6 +17,7 @@ mod ledger;
 mod orders;
 mod parquet;
 mod port_impls;
+mod recommendation_snapshots;
 #[cfg(test)]
 mod session_events_tests;
 #[cfg(test)]
@@ -31,4 +32,5 @@ pub use killswitch::KillSwitchRow;
 pub use ledger::AllSessions;
 pub use orders::{OrderEvent, OrderRow, OrderTransition};
 pub use parquet::ParquetStore;
+pub use recommendation_snapshots::SqliteRecommendationSnapshotRepo;
 pub use sqlite::SqliteStore;

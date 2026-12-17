@@ -122,6 +122,7 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   moves `close_time`, AC-121); the row in `config/calendar.toml` is an UNVERIFIED placeholder (O16, F3 Known limits).
   The backtest shows a series that spans the switch (`close_method_changes`, one CLI warning). QUAN-322-3 and the
   resume test are closed in F3 in a later docs PR.
+- Slice 1, recommendation snapshot store (AC-11..AC-15): migration 0015 `recommendation_snapshots` (append-only: id CHECK, update/delete/replace triggers, money as TEXT) and `SqliteRecommendationSnapshotRepo` (`put` inserts or compares in one transaction: Stored, AlreadyStored or Conflict; `get` gives None, Corrupt or Unavailable). It stores and returns the idea as saved, never recomputes risk, and nothing calls it yet (the propose step uses it in slice 26). Size: about 1,238 changed lines in all (the tester's test file is most of it); the kit's review-plan figure counts 514 developer lines against the Q325 cap of 520, with the tester's file not counted. The tech lead accepted the overage over the 300-line plan on 2026-12-18.
 - Slice 11b0a, safe keeping of a downloaded price file (AC-518): `BhavcopyClient` gains `download_zip`, `check_zip`,
   `zip_file_name` and `max_download_bytes` (and `open_nofollow` in a new data module); new `bhavcopy_kept` store in the cli
   writes a zip via a temp file and a hard link, so a file already at the real name is never replaced. Nothing reads kept
@@ -135,8 +136,8 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - The login page must be under `zerodha.com`, pinned in code, so config cannot widen it (SEC-307-2).
 
 ## Deferred
-- RISK-378-1: defer: slice 1 (propose_uses_fresh_quote_not_stored_risk). Acceptance note: the stored snapshot names the idea only. Rupee risk, sizing and charges at propose and at approve come from a gate re-run with a fresh quote, never from stored figures. A store `Conflict`, `Corrupt` or `Unavailable` refuses the proposal and names the rule; none falls back to stored figures.
-- SEC-378-1: defer: slice 1 (propose_oversized_body_refused). Acceptance note: the propose route keeps a request body-size limit, with a test on the route that an oversized body is refused (decoding allocates the whole string before the length check).
+- RISK-378-1: defer: slice 26 (propose_uses_fresh_quote_not_stored_risk). Acceptance note: the stored snapshot names the idea only. Rupee risk, sizing and charges at propose and at approve come from a gate re-run with a fresh quote, never from stored figures. A store `Conflict`, `Corrupt` or `Unavailable` refuses the proposal and names the rule; none falls back to stored figures.
+- SEC-378-1: defer: slice 26 (propose_oversized_body_refused). Acceptance note: the propose route keeps a request body-size limit, with a test on the route that an oversized body is refused (decoding allocates the whole string before the length check).
 - QUAN-357-1: defer: slice 11b0 (bhavcopy_kept_file_is_atomic_and_byte_identical)
 - QUAN-357-2: defer: slice 11b0 (bhavcopy_range_downloads_only_missing_days)
 - QUAN-357-3: defer: slice 11b0 (bhavcopy_range_keeps_a_special_session_on_a_weekend)
