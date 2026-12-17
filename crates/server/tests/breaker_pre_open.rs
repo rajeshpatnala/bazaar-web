@@ -66,7 +66,7 @@ async fn assert_nothing_latched(
     assert!(!engaged(audit).await, "{why}: kill switch not engaged");
 }
 
-/// AC-69: held position, no mark, every cash segment still Closed or PreOpen: AwaitingMarks
+/// AC-69: held position, no mark, every cash segment still `Closed` or `PreOpen`: `AwaitingMarks`
 /// (never clear), repeated checks write nothing and latch nothing.
 #[tokio::test]
 async fn pre_open_with_no_marks_does_not_latch_the_day() {
@@ -89,7 +89,7 @@ async fn pre_open_with_no_marks_does_not_latch_the_day() {
 #[tokio::test]
 async fn pre_open_awaiting_covers_stale_and_mixed_books_and_flat_stays_clear() {
     // Stale mark (older than the key) with the position held.
-    let mut env = held(TUE, 9, 40, 0).await;
+    let env = held(TUE, 9, 40, 0).await;
     let (p, marks) = pnl_with(&env, "250000", max_age()).await;
     mark(&env, &marks, "ABC", "100");
     age(&env, i64::from(max_age()) + 2);
@@ -209,7 +209,7 @@ async fn pre_open_refusal_then_open_latches_through_the_guard() {
             g.peek(&entry, env.clock.now_ist()).await,
             Err(ExecError::BreakerTripped)
         );
-        assert!(trip_rows(&audit).await.is_empty());
+        assert_eq!(trip_rows(&audit).await.len(), 0);
         env.clock.advance(Duration::seconds(1)); // 10:00:00
         let want = if engage {
             ExecError::KillSwitch
@@ -228,7 +228,7 @@ async fn pre_open_refusal_then_open_latches_through_the_guard() {
 }
 
 /// AC-69: unreadable ledger, read over the bound, calendar error: each trips and latches before
-/// the open, even with a held, unmarked position; never AwaitingMarks.
+/// the open, even with a held, unmarked position; never `AwaitingMarks`.
 #[tokio::test]
 async fn pre_open_other_refusal_still_trips() {
     // Unreadable: a row the store cannot decode, with the position held and unmarked.
@@ -299,8 +299,8 @@ async fn assert_trips_and_latches(
 async fn pre_open_untyped_refusals_trip() {
     struct Fails(Result<DayPnl, SourceError>);
     impl PnlSource for Fails {
-        async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
-            self.0.clone()
+        fn day_pnl(&self) -> impl std::future::Future<Output = Result<DayPnl, SourceError>> + Send {
+            std::future::ready(self.0)
         }
     }
     let zero = DayPnl {
@@ -331,7 +331,7 @@ async fn pre_open_untyped_refusals_trip() {
 }
 
 /// AC-69 (zero equity base, real ledger read): a marked position but a zero cash base gives no
-/// P&L figure; that is not "no mark", so it trips and latches before the open, never AwaitingMarks.
+/// P&L figure; that is not "no mark", so it trips and latches before the open, never `AwaitingMarks`.
 #[tokio::test]
 async fn pre_open_zero_equity_base_trips_not_awaiting() {
     let env = held(TUE, 9, 50, 0).await;
@@ -361,7 +361,7 @@ async fn no_mark_flag_comes_from_the_same_read() {
 
 /// AC-69 booked loss rule: before the open, today's booked realised loss alone over the limit
 /// trips and latches even though another holding (ABC, held overnight) has no mark. A booked
-/// loss inside the limit does not (AwaitingMarks), so the rule is not "any loss trips".
+/// loss inside the limit does not (`AwaitingMarks`), so the rule is not "any loss trips".
 #[tokio::test]
 async fn pre_open_booked_loss_over_limit_trips_despite_no_mark() {
     // Limit: 2 % of 2,50,000 = 5,000. XYZ: buy 100 at 100, sell 100 at `sell`, charge 10 each way:
@@ -395,8 +395,8 @@ async fn pre_open_booked_loss_over_limit_trips_despite_no_mark() {
 
 /// AC-69 booked loss boundary (limit 5,000): XYZ buy 100 at 100, sell at `sell`, charge 10 each
 /// way, so P&L = 100 * (sell - 100) - 20. Exactly at the limit trips (as AC-4), one unit beyond
-/// trips, one unit inside is AwaitingMarks; a booked profit with an unmarked holding is
-/// AwaitingMarks too (never a trip, never clear).
+/// trips, one unit inside is `AwaitingMarks`; a booked profit with an unmarked holding is
+/// `AwaitingMarks` too (never a trip, never clear).
 #[tokio::test]
 async fn pre_open_booked_loss_boundary_and_profit_with_unmarked_holding() {
     for (sell, want, pnl) in [
@@ -413,28 +413,25 @@ async fn pre_open_booked_loss_boundary_and_profit_with_unmarked_holding() {
         let (b, audit) = breaker(&env, p).await;
         assert_eq!(b.check(env.clock.now_ist()).await, want, "sell {sell}");
         let rows = trip_rows(&audit).await;
-        match pnl {
-            Some(v) => {
-                assert_eq!(rows.len(), 1, "sell {sell}");
-                assert_eq!(rows[0]["pnl"], serde_json::json!(v), "sell {sell}");
-                assert_eq!(
-                    rows[0]["reason"],
-                    serde_json::json!("loss limit"),
-                    "sell {sell}: a booked loss, not a no-mark trip"
-                );
-                assert_eq!(b.check(env.clock.now_ist()).await, LATCHED, "sell {sell}");
-                assert_eq!(trip_rows(&audit).await.len(), 1, "sell {sell}: still one");
-            }
-            None => {
-                assert!(rows.is_empty(), "sell {sell}");
-                assert!(!engaged(&audit).await, "sell {sell}");
-            }
+        if let Some(v) = pnl {
+            assert_eq!(rows.len(), 1, "sell {sell}");
+            assert_eq!(rows[0]["pnl"], serde_json::json!(v), "sell {sell}");
+            assert_eq!(
+                rows[0]["reason"],
+                serde_json::json!("loss limit"),
+                "sell {sell}: a booked loss, not a no-mark trip"
+            );
+            assert_eq!(b.check(env.clock.now_ist()).await, LATCHED, "sell {sell}");
+            assert_eq!(trip_rows(&audit).await.len(), 1, "sell {sell}: still one");
+        } else {
+            assert!(rows.is_empty(), "sell {sell}");
+            assert!(!engaged(&audit).await, "sell {sell}");
         }
     }
 }
 
 /// AC-69: a day already latched earlier today stays latched before the open: `Tripped{newly:
-/// false}` (never AwaitingMarks, never clear), and through the guard the kill switch is engaged
+/// false}` (never `AwaitingMarks`, never clear), and through the guard the kill switch is engaged
 /// and entries are refused by it, with no second trip row.
 #[tokio::test]
 async fn day_latched_earlier_today_stays_tripped_pre_open() {
@@ -475,7 +472,7 @@ async fn no_mark_on_a_holiday_trips() {
 }
 
 /// AC-69: once latched (trip at the open, no mark), the latch survives a clock stepped back to
-/// pre-open (`Tripped{newly:false}`, not AwaitingMarks), a fresh good mark, and a restart (a new
+/// pre-open (`Tripped{newly:false}`, not `AwaitingMarks`), a fresh good mark, and a restart (a new
 /// breaker over the same store); the row count stays one.
 #[tokio::test]
 async fn latch_survives_step_back_fresh_mark_and_restart() {
@@ -502,7 +499,7 @@ async fn latch_survives_step_back_fresh_mark_and_restart() {
         "restart, mark"
     );
     assert_eq!(trip_rows(&audit2).await.len(), 1, "no second row");
-    assert!(trip_rows(&audit).await.len() == 1);
+    assert_eq!(trip_rows(&audit).await.len(), 1);
 }
 
 /// Breaker alone: the latched day reads `Tripped{newly:false}` on the next pre-open check.
@@ -524,7 +521,8 @@ async fn latched_day_reads_not_newly_tripped_pre_open() {
 /// before the open does not; after the close and on a non-trading day it trips too.
 #[tokio::test]
 async fn first_check_after_open_without_mark_trips() {
-    let cases: [((u32, u32), (u32, u32, u32), Option<Refusal>); 11] = [
+    type Case = ((u32, u32), (u32, u32, u32), Option<Refusal>);
+    let cases: [Case; 11] = [
         (TUE, (9, 59, 59), AWAITING),
         (TUE, (10, 0, 0), TRIPPED_NOW), // the open instant itself
         (TUE, (10, 0, 1), TRIPPED_NOW),
@@ -549,15 +547,14 @@ async fn first_check_after_open_without_mark_trips() {
             usize::from(want == TRIPPED_NOW),
             "{day:?} {h}:{m}:{s} rows"
         );
-        assert_eq!(
-            engaged(&audit).await,
-            false,
+        assert!(
+            !engaged(&audit).await,
             "the breaker alone never engages the switch"
         );
     }
 }
 
-/// AC-69 (never half right): one breaker, one book: AwaitingMarks at 09:59:59 left no latch, so
+/// AC-69 (never half right): one breaker, one book: `AwaitingMarks` at 09:59:59 left no latch, so
 /// the check one second later trips newly (row written) and the next is latched.
 #[tokio::test]
 async fn awaiting_marks_leaves_no_latch_so_the_open_trips_newly() {
