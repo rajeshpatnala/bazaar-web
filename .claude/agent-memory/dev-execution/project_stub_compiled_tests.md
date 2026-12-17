@@ -9,6 +9,8 @@ Seen 2026-12-10 (LIVE slice 0b): the tester's `evidence(own)` helper built `RunE
 
 Seen 2026-12-16 (F10 3f): agreed tests failed clippy -D warnings, one assert ran after a due call that must cancel what it checks, and three "tick before the call" tests ticked at 09:20, outside the fixture calendar's 10:00-14:00 normal session, so they passed with the guard removed. Always do the guard proof on agreed tests too.
 
+Seen 2026-12-18 (F10 3i): paper `pad_ledger` padded to even counts (lone charge -> OrphanCharge -> Storage; real sessions are odd), and a server setup bought 1 share at 99.95 whose fixture charge rounds to 0 (BadCharge -> MarginUnavailable). Check ledger parity and zero-charge buys first; the build queue can take 25 min per run, so batch all test runs into one.
+
 **Why:** the tests were only compiled against a signature stub, never run against the merged constructors they call.
 
 **How to apply:** right after `just take-tests` + a first build, run the slice's tests; a failure inside a test helper (not an assertion) is a test bug: post it with `just test-list add ... --section question`, prove the code passes with a local uncommitted helper fix, restore the file, and hand back `blocked` (gate cannot pass, so no pre-pr/PR).
