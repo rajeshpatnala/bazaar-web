@@ -242,6 +242,10 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - PR 389 fix round: `tripped()` is test-support only (RISK-389-2). RISK-389-5 (no change, owner to know): after the close or on a holiday a held, unmarked position still trips and, with `breaker_engages_kill_switch`, engages the kill switch until the typed release.
 - The RISK-373-8/9 and G19 defer lines below came from slice 4's brief (tech lead decisions copied unchanged by the manager), so they travel with this slice's record.
 
+## BZ-F10-S10 slice 5a (outcome write-back; AC-32, AC-19 5a; split in PRs)
+- The earlier branch `feat/F10-slice10-s5a-outcome-write-back` held 885 counted lines (cap 300, live money path), so it goes in parts (manager redirect 2026-12-18). Part 1 (this PR, no production caller yet): `execution.pending_outcomes_max` (required, loader range `PENDING_OUTCOMES_MAX_RANGE` 1..=1000, owner Q324 = 64 in `config/risk.toml`), `OrderState::from_label`, the outcome types and alarm codes in `execution::fills` (`OrderOutcome`, `OutcomeKind`, `OutcomeResult`, `OutcomeError`, `ALARM_*`), and the ledger port `FillLedger` (`NoLedger` fails every call so fills are held, never lost) with paper's `PaperAccount` implementing it through `apply_fill` (a sell is backed only by the held book for its symbol and product).
+- Part 2: the outcome engine (ledger first, row second, bounded held set, retry, alarms). Part 3: the pipeline command, `PipelineError::Outcome`, the server mapping and the tester's agreed tests (`crates/cli/tests/outcome_command.rs`, not counted).
+
 ## Deferred
 - Done in 3b: 2d tests D3 (`exit_near_replay_cap_never_strands_position`).
 - Done in 3a (PR 312): RISK-327-1 (one-read half, from LIVE 9a1h PR 327): held symbols and the restored book come from one read: defer: slice F10-slice10 3a as AC-63 (held_symbols_come_from_the_restored_book, over_bound_old_session_with_open_position_serves_no_entry). CR-327-1/2: backlog.
