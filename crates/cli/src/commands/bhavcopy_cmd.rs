@@ -46,6 +46,7 @@ async fn run(
     clock: &dyn Clock,
 ) -> Result<String, FetchError> {
     let from = parse_day("--from", from)?;
+    let to_given = to.is_some();
     let to = match to {
         Some(t) => parse_day("--to", t)?,
         None => clock.now_ist().date_naive(),
@@ -59,13 +60,28 @@ async fn run(
         .nse()
         .map_err(|_| fail("config", None, "data.toml has no nse section"))?;
     let client = BhavcopyClient::new(nse).map_err(|e| fail("config", None, e))?;
-    let report = bhavcopy_fetch(&client, config_dir, data_dir, from, to).await?;
+    let report = bhavcopy_fetch(&client, config_dir, data_dir, from, to)
+        .await
+        .map_err(|e| today_note(e, to_given, to))?;
     refused_to_error(&client, &report, from, to)?;
     Ok(format!(
         "bhavcopy {from}..{to}: {} downloaded, {} already kept",
         report.downloaded.len(),
         report.from_disk.len()
     ))
+}
+
+/// When the failed day is the defaulted `--to` (today), add a note that today's file may simply
+/// not be published yet. The run still fails (fail closed); earlier days stay kept.
+fn today_note(e: FetchError, to_given: bool, to: NaiveDate) -> FetchError {
+    if to_given {
+        return e;
+    }
+    e.with_note(
+        "download",
+        to,
+        "today's file may not be published yet: earlier days are kept, run again later or pass --to",
+    )
 }
 
 /// A kept file that failed its re-check leaves its day missing: name the day and the file.
@@ -83,16 +99,21 @@ fn refused_to_error(
     let Some(first) = files.first() else {
         return Ok(());
     };
-    let day = from
-        .iter_days()
-        .take_while(|d| *d <= to)
-        .find(|d| client.zip_file_name(*d).ok().as_ref() == Some(first));
+    let day_of = |name: &String| {
+        from.iter_days()
+            .take_while(|d| *d <= to)
+            .find(|d| client.zip_file_name(*d).ok().as_ref() == Some(name))
+    };
+    let named: Vec<String> = files
+        .iter()
+        .map(|f| day_of(f).map_or_else(|| f.clone(), |d| format!("{d} ({f})")))
+        .collect();
     Err(fail(
         "keep",
-        day,
+        day_of(first),
         format!(
-            "kept file(s) {} failed the re-check and were left as they are; the day is missing",
-            files.join(", ")
+            "kept file(s) failed the re-check and were left as they are; the days are missing: {}",
+            named.join(", ")
         ),
     ))
 }
@@ -114,6 +135,27 @@ mod tests {
             assert_eq!(code, 1, "{from} {to:?}");
             assert!(text.contains("arguments"), "{text}");
         }
+    }
+
+    #[test]
+    fn today_note_only_when_to_was_defaulted_and_today_failed_to_download() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 3, d).unwrap();
+        let err = || fail("download", Some(day(5)), "not published");
+        assert!(
+            today_note(err(), false, day(5))
+                .to_string()
+                .contains("be published yet")
+        );
+        assert!(
+            !today_note(err(), true, day(5))
+                .to_string()
+                .contains("be published yet")
+        );
+        assert!(
+            !today_note(err(), false, day(6))
+                .to_string()
+                .contains("be published yet")
+        );
     }
 
     #[tokio::test]

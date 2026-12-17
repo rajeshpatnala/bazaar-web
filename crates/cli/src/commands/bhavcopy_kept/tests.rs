@@ -1,23 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use super::{keep, newest_kept_bhavcopy_date};
-
-#[test]
-fn newest_kept_date_counts_only_regular_zips_in_their_own_year_folder() {
-    let data = tempfile::tempdir().unwrap();
-    assert_eq!(newest_kept_bhavcopy_date(data.path()).unwrap(), None);
-    let put = |year: &str, name: &str| {
-        let dir = data.path().join("bhavcopy").join(year);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(name), b"x").unwrap();
-    };
-    put("2026", "BhavCopy_20260304_F.csv.zip");
-    put("2026", "BhavCopy_20260305_F.csv.zip.tmp"); // stray temp
-    put("2025", "BhavCopy_20260306_F.csv.zip"); // wrong year folder
-    assert_eq!(
-        newest_kept_bhavcopy_date(data.path()).unwrap(),
-        chrono::NaiveDate::from_ymd_opt(2026, 3, 4)
-    );
-}
+use super::keep;
 
 #[test]
 fn keep_refuses_existing_target() {

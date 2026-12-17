@@ -822,6 +822,8 @@ async fn bhavcopy_year_folder_that_is_a_file_fails_closed_on_the_path_rule() {
 }
 #[tokio::test]
 async fn bhavcopy_download_failure_marks_prices_stale_and_gate_refuses() {
+    // Gate refusal: defer: slice 22 (bhavcopy_stale_kept_date_blocks_under_a3). This test checks
+    // the download error and the newest kept date only; no staleness verdict or gate runs here.
     // The newest kept day is 4 March; the asked day 5 March fails in every way the download can.
     // Nothing new is kept, the command names the step and the date, and the newest kept date stays
     // 4 March (the true age that `staleness.bhavcopy_max_age_days` is measured from).
@@ -871,10 +873,10 @@ async fn bhavcopy_download_failure_marks_prices_stale_and_gate_refuses() {
         assert!(!kept_path(data.path(), d5).exists(), "{label}");
         assert_eq!(tree(data.path()), before, "{label}: nothing new written");
         assert_eq!(
-            newest_kept_bhavcopy_date(data.path()).unwrap(),
+            newest_kept_bhavcopy_date(data.path(), &asking, day(2026, 3, 31)).unwrap(),
             Some(d4),
             "{label}"
-        ); // assumed
+        );
     }
 }
 
@@ -899,11 +901,14 @@ async fn bhavcopy_cli_exit_codes_range_stops_at_first_failure_and_keeps_earlier_
     );
     assert!(!kept_path(data.path(), d5).exists());
     assert!(!kept_path(data.path(), d6).exists());
-    assert_eq!(newest_kept_bhavcopy_date(data.path()).unwrap(), Some(d4));
+    assert_eq!(
+        newest_kept_bhavcopy_date(data.path(), &client(&server), day(2026, 3, 31)).unwrap(),
+        Some(d4)
+    );
 }
 // ---- AC-116: the real binary, arguments only (no request can happen) ---------------------------
 
-/// The subcommand name `fetch-bhavcopy` and flags `--from`/`--to` are assumed.
+/// Runs the real `fetch-bhavcopy` command with `--from`/`--to`.
 fn run(data: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
         .arg("--config-dir")
@@ -947,7 +952,7 @@ fn bhavcopy_cli_exit_codes_names_the_arguments_step_for_a_range_in_the_wrong_ord
     let out = run(data.path(), &["--from", "2026-03-06", "--to", "2026-03-02"]);
     assert!(!out.status.success());
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("arguments"), "step not named: {err}"); // assumed step label
+    assert!(err.contains("arguments"), "step not named: {err}");
 }
 
 // ---- RISK-354-1 (owner Q285, binding on 11b): a damaged kept day is a non-zero exit -------------
@@ -1029,4 +1034,36 @@ fn bhavcopy_cli_refused_kept_exits_nonzero_naming_the_day() {
             "{label}"
         );
     }
+}
+
+#[tokio::test]
+async fn newest_kept_date_ignores_refused_future_and_foreign_names() {
+    // Kept: a good 4 March. Planted: a damaged 6 March, a future 9 March (good bytes, today is
+    // 6 March) and a foreign-named 5 March file. None may make the newest kept date newer.
+    let (server, data) = (MockServer::start().await, tempfile::tempdir().unwrap());
+    let (d4, d5, d6, d9) = (
+        day(2026, 3, 4),
+        day(2026, 3, 5),
+        day(2026, 3, 6),
+        day(2026, 3, 9),
+    );
+    serve(&server, d4, 200, day_zip(d4)).await;
+    bhavcopy_fetch(&client(&server), &config_dir(), data.path(), d4, d4)
+        .await
+        .unwrap();
+    let year = data.path().join("bhavcopy").join("2026");
+    std::fs::write(kept_path(data.path(), d6), b"junk").unwrap();
+    std::fs::write(kept_path(data.path(), d9), day_zip(d9)).unwrap();
+    std::fs::write(year.join("Other_20260305_F.csv.zip"), day_zip(d5)).unwrap();
+
+    let newest = |today| newest_kept_bhavcopy_date(data.path(), &client(&server), today).unwrap();
+
+    assert_eq!(
+        newest(d6),
+        Some(d4),
+        "damaged, future and foreign are ignored"
+    );
+    assert_eq!(newest(d9), Some(d9), "a day counts once it has come");
+    std::fs::write(kept_path(data.path(), d5), day_zip(d5)).unwrap();
+    assert_eq!(newest(d6), Some(d5), "a good, rightly named file counts");
 }
