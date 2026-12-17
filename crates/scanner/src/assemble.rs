@@ -194,6 +194,12 @@ fn bounded(e: &impl std::fmt::Display) -> String {
     out
 }
 
+/// Puts the scanner's own evidence figures (from `EvidenceSource`) into the gate data.
+///
+/// Assumption (QUAN-380-3): the cost and instrument basis come from `GateContextSource::data_for`,
+/// so the two ports must describe the same backtest run. No real adapter exists yet; slice 17b1's
+/// adapter must serve both from one run and test that. Without scanner evidence both bases are
+/// `Unknown`, so G01 refuses any non-paper entry.
 fn overlay(mut data: DataInputs, s: &Scored) -> DataInputs {
     data.evidence = match s
         .evidence
@@ -206,6 +212,7 @@ fn overlay(mut data: DataInputs, s: &Scored) -> DataInputs {
             expectancy_r: Decimal::from_f64(e.avg_r).map_or(Tri::Unknown, Tri::Known),
             walk_forward_pass: data.evidence.walk_forward_pass,
             cost_basis: data.evidence.cost_basis,
+            instrument_basis: data.evidence.instrument_basis,
         },
         None => EvidenceInputs {
             oos_trades: Tri::Unknown,
@@ -213,6 +220,7 @@ fn overlay(mut data: DataInputs, s: &Scored) -> DataInputs {
             expectancy_r: Tri::Unknown,
             walk_forward_pass: data.evidence.walk_forward_pass,
             cost_basis: Tri::Unknown,
+            instrument_basis: Tri::Unknown,
         },
     };
     // The stricter of the source and the scanner: Unknown beats Known(true) beats Known(false),

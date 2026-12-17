@@ -234,7 +234,8 @@ pub fn replay(entries: &[LedgerEntry]) -> Result<Balances, AccountError> {
 }
 
 /// What replay reads of a line.
-pub(crate) fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
+#[must_use]
+pub fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
     let fill = e.fill.as_ref();
     ReplayLine {
         session: e.epoch,
@@ -290,6 +291,18 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
             ref_id,
             ts_ist_rfc3339: self.clock.now_ist().to_rfc3339(),
             fill: None,
+        }
+    }
+
+    /// Lines of the active session (P17 caps), `None` when the count cannot be read.
+    pub async fn session_lines(&self) -> Option<usize> {
+        match self.repo.active_session_line_count().await {
+            Ok(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+            Err(e) => {
+                // The error kind only: `RepoError` text carries no row content (RISK-373-3).
+                tracing::warn!(error = %e, "paper session line count unreadable");
+                None
+            }
         }
     }
 

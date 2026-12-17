@@ -219,6 +219,14 @@ impl<'a> GatePolicy<'a> {
                 "approximate costs count for paper only: the gate config's mode is {mode:?}"
             )));
         }
+        // Same for lot and tick sizes: Approximate or Unknown needs a paper config (AC-83).
+        let as_of = Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf);
+        if env.evidence.instrument_basis != as_of && mode != bazaar_core::mode::ExecutionMode::Paper
+        {
+            return Err(BacktestError::Invalid(format!(
+                "approximate lot and tick count for paper only: the gate config's mode is {mode:?}"
+            )));
+        }
         Ok(Self {
             spec,
             cfg,

@@ -118,6 +118,7 @@ fn params<'a>(ch: &'a ChargesConfig, sets: &'a [ParamSet]) -> WfParams<'a> {
         capital: d("100000"),
         sets,
         cost: CostModel::new(ch, HistoryPolicy::Strict, ChargeExchange::Nse),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     }
 }
 
@@ -199,7 +200,11 @@ fn is_runs_see_no_oos_bars_get_no_evidence_and_oos_gets_it() {
         assert!(is.3.is_none(), "IS must not receive gate evidence");
         assert_eq!(
             oos.3,
-            Some(measurement_evidence(&r.folds[i].is, CostBasis::Dated))
+            Some(measurement_evidence(
+                &r.folds[i].is,
+                CostBasis::Dated,
+                InstrumentBasis::AsOf
+            ))
         );
         // The IS slice ends before the OOS slice begins.
         assert!(is.2 < trade_date(b[f.oos.start].close_time()));
@@ -309,7 +314,7 @@ fn measurement_evidence_is_the_is_metrics_with_the_named_flag() {
         &[],
     )
     .unwrap();
-    let e = measurement_evidence(&m, CostBasis::Dated);
+    let e = measurement_evidence(&m, CostBasis::Dated, InstrumentBasis::AsOf);
     assert_eq!(e.oos_trades, Tri::Known(2));
     assert_eq!(e.profit_factor, Tri::Known(d("10")));
     assert_eq!(e.expectancy_r, Tri::Known(d("0.225")));
@@ -317,7 +322,7 @@ fn measurement_evidence_is_the_is_metrics_with_the_named_flag() {
     // No losing trade: profit factor is undefined, so the gate would fail closed.
     let none = Metrics::from_trades(&[trade(at, "50", "0.5")], d("1000"), &[]).unwrap();
     assert_eq!(
-        measurement_evidence(&none, CostBasis::Dated).profit_factor,
+        measurement_evidence(&none, CostBasis::Dated, InstrumentBasis::AsOf).profit_factor,
         Tri::Unknown
     );
 }
@@ -519,11 +524,12 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         &[],
     )
     .unwrap();
-    let ev = measurement_evidence(&m, CostBasis::Dated);
+    let ev = measurement_evidence(&m, CostBasis::Dated, InstrumentBasis::AsOf);
     let oos = window_env(
         Window::OutOfSample,
         Some(ev),
         CostBasis::Dated,
+        InstrumentBasis::AsOf,
         "IT".into(),
         &quiet,
     )
@@ -535,6 +541,7 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
             Window::OutOfSample,
             None,
             CostBasis::Dated,
+            InstrumentBasis::AsOf,
             "IT".into(),
             &quiet
         ),
@@ -545,6 +552,7 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         Window::InSample,
         Some(ev),
         CostBasis::Dated,
+        InstrumentBasis::AsOf,
         "IT".into(),
         &quiet,
     )
@@ -553,6 +561,7 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         Window::InSample,
         None,
         CostBasis::Dated,
+        InstrumentBasis::AsOf,
         "IT".into(),
         &quiet,
     )
@@ -792,7 +801,10 @@ fn the_oos_gate_env_evidence_is_the_evidence_given_to_the_closure() {
         .collect();
     assert_eq!(oos.len(), 5);
     for (ev, fold) in oos.iter().zip(&res.folds) {
-        assert_eq!(**ev, measurement_evidence(&fold.is, CostBasis::Approximate));
+        assert_eq!(
+            **ev,
+            measurement_evidence(&fold.is, CostBasis::Approximate, InstrumentBasis::AsOf)
+        );
     }
 }
 

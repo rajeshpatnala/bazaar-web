@@ -149,6 +149,62 @@ impl Assembly {
         read_bars(&req, symbol, &self.calendar, source).await
     }
 
+    /// Up to `n` stored daily bars of `symbol` before `from`, as regime warm-up only (AC-112): one
+    /// on each of the `n` trading days before `from`, oldest first, kept back to the first missing,
+    /// unadjusted or doubled day, named with the bars when fewer than `n` are kept. Nothing on or
+    /// after `from` is read. The walk back stops where the calendar does (also named).
+    pub(crate) async fn read_lookback<C: CandleSource>(
+        &self,
+        symbol: &str,
+        source: &C,
+        n: usize,
+    ) -> Result<(Vec<Candle>, Option<String>), AssembleError> {
+        let mut days = Vec::new(); // newest first
+        let mut d = self.from;
+        let mut stop = None;
+        while days.len() < n {
+            let Ok(p) = self.calendar.prev_trading_day(d, Segment::Equity) else {
+                stop = Some(format!("the start of the calendar ({d})"));
+                break;
+            };
+            days.push(p);
+            d = p;
+        }
+        let (Some(&first), Some(&last)) = (days.last(), days.first()) else {
+            return Ok((Vec::new(), stop));
+        };
+        let (start, end) = (daily_window(first, first)?.0, daily_window(last, last)?.1);
+        let range = CandleRange::new(symbol, Interval::Day, start, end, true);
+        let bars = source
+            .read_candles(&range)
+            .await
+            .map_err(|cause| AssembleError::Source {
+                origin: SourceKind::Candles,
+                symbol: symbol.to_owned(),
+                cause,
+            })?;
+        let mut by_day: BTreeMap<NaiveDate, Vec<Candle>> = BTreeMap::new();
+        for c in bars.into_iter().filter(|c| c.interval() == Interval::Day) {
+            by_day.entry(trade_date(&c)).or_default().push(c);
+        }
+        let mut out = Vec::new();
+        for day in &days {
+            let why = match by_day.remove(day).as_deref() {
+                Some([one]) if one.adjusted() => {
+                    out.push(one.clone());
+                    continue;
+                }
+                None | Some([]) => "missing",
+                Some([_]) => "unadjusted",
+                Some(_) => "doubled",
+            };
+            stop = Some(format!("{why} day {day}"));
+            break;
+        }
+        out.reverse();
+        Ok((out, stop))
+    }
+
     /// One plain engine run of `symbol` over the assembled range: its bars and dated history,
     /// `risk.toml` limits and today's charge rates for every date. This is the plain, ungated run:
     /// its output is always recorded as `NotAssessed`, never as evidence (that is `walk_forward_gated`).

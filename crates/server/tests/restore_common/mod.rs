@@ -26,6 +26,7 @@ use bazaar_core::ports::{
 use bazaar_core::testutil::FakeClock;
 use bazaar_execution::audit::chain_hash;
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
+use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned, RiskGateAdapter};
 use bazaar_execution::killswitch::{EngageCounter, KillSwitch, ReleaseError};
 use bazaar_execution::pipeline::{
     GateOutcome, GatePort, Guarded, Pipeline, PipelineConfig, PipelineHandle,
@@ -35,7 +36,14 @@ use bazaar_paper::cost_pool::replay::{ReplayLine, replay_pools};
 use bazaar_paper::executor::TickOutcome;
 use bazaar_paper::fill::Tick;
 use bazaar_paper::restore::RestoreError;
-use bazaar_risk::types::Side;
+use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
+use bazaar_risk::config::{Baseline, GateConfig};
+use bazaar_risk::gate::{CostModel, ModeEvidence};
+use bazaar_risk::rules::behaviour::EntryZone;
+use bazaar_risk::rules::exposure::ExposureInputs;
+use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
+use bazaar_risk::types::{Side, Tri};
 use bazaar_server::runtime::{Driver, Paper, Runtime, StartError, start};
 use bazaar_server::state::AlarmBoard;
 use bazaar_store::SqliteStore;
@@ -45,6 +53,7 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
+use std::collections::BTreeMap;
 
 const RISK: &str = include_str!("../../../../fixtures/config/risk.toml");
 
@@ -89,12 +98,21 @@ pub struct Env {
     cfg: tempfile::TempDir,
     pub db: PathBuf,
     pub clock: Arc<FakeClock>,
+    risk_text: String,
 }
 
 impl Env {
     /// A database whose first start was on Friday 27 Nov: session 1 holds its opening line only.
     /// The clock is then at Tuesday 1 Dec 10:30, and the instrument master (ABC, XYZ) is fresh.
     pub async fn new() -> Self {
+        Self::with_cash("250000").await
+    }
+
+    /// As `new`, with this much paper cash in the opening line.
+    pub async fn with_cash(cash: &str) -> Self {
+        let line = format!("paper_starting_cash_inr = \"{cash}\"");
+        let risk_text = risk().replace("paper_starting_cash_inr = \"250000\"", &line);
+        assert!(risk_text.contains(&line), "cash replace was a no-op");
         let data = tempfile::tempdir().unwrap();
         let cfg = tempfile::tempdir().unwrap();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -124,6 +142,7 @@ impl Env {
                     .with_ymd_and_hms(2026, FRI.0, FRI.1, 10, 30, 0)
                     .unwrap(),
             )),
+            risk_text,
         };
         drop(env.start_ok("first start").await);
         env.set_time(TUE, 10, 30);
@@ -152,6 +171,11 @@ impl Env {
             .unwrap();
     }
 
+    /// Replaces the watchlists file with `body` (any text, so an unreadable one is possible).
+    pub fn write_watchlists(&self, body: &str) {
+        std::fs::write(self.cfg.path().join("watchlists.toml"), body).unwrap();
+    }
+
     pub fn set_time(&mut self, (month, day): (u32, u32), h: u32, m: u32) {
         let at = Kolkata.with_ymd_and_hms(2026, month, day, h, m, 0).unwrap();
         self.clock = Arc::new(FakeClock::at(at));
@@ -173,7 +197,7 @@ impl Env {
             MarketCalendar::from_config(&load::<CalendarConfig>(self.cfg.path()).unwrap());
         start(
             &self.db,
-            &risk(),
+            &self.risk_text,
             self.cfg.path(),
             self.clock.clone(),
             calendar,
@@ -444,7 +468,32 @@ impl Env {
     /// A pipeline around the runtime's paper executor with a gate that passes everything, so the
     /// executor's own checks are the only thing that can refuse.
     pub async fn desk(&self, rt: &Runtime) -> Desk {
-        let risk: RiskConfig = parse_str(&risk()).unwrap();
+        self.desk_with(rt, Arc::new(PassGate), 1).await
+    }
+
+    /// As `desk`, but the gate is the real `DecisionGate` (through `RiskGateAdapter`) over the
+    /// paper book as restored: the held quantity is read from the runtime's paper executor, the
+    /// cash and equity are `cash`, the instrument row is the master's (lot 1, tick 0.05) and the
+    /// quote is 100. Intent ids start at 5,000 so it can sit beside `desk` on one store.
+    pub async fn desk_real_gate(&self, rt: &Runtime, cash: &str) -> Desk {
+        let risk: RiskConfig = parse_str(&self.risk_text).unwrap();
+        let gate = RiskGateAdapter::new(
+            Arc::new(GateConfig::from_toml_str(&self.risk_text).unwrap()),
+            Arc::new(NoBaseline),
+            self.clock.clone(),
+            Arc::new(FlatCost),
+            RestoredBook {
+                paper: rt.paper.clone(),
+                clock: self.clock.clone(),
+                cash: d(cash),
+            },
+            &risk.execution,
+        );
+        self.desk_with(rt, Arc::new(gate), 5_000).await
+    }
+
+    async fn desk_with<G: GatePort>(&self, rt: &Runtime, gate: Arc<G>, next: u128) -> Desk {
+        let risk: RiskConfig = parse_str(&self.risk_text).unwrap();
         let sent = Arc::new(Mutex::new(None));
         let exec = Send {
             paper: rt.paper.clone(),
@@ -454,7 +503,7 @@ impl Env {
         };
         let mut pipe = Pipeline::new(
             exec,
-            Arc::new(PassGate),
+            gate,
             Quote(self.clock.clone()),
             Arc::new(rt.store.clone()),
             rt.store.clone(),
@@ -466,8 +515,131 @@ impl Env {
             handle: pipe.spawn(),
             clock: self.clock.clone(),
             sent,
-            next: 1,
+            next,
         }
+    }
+}
+
+/// What a restored paper book tells the real gate: the held CNC quantity at cost 100.
+struct RestoredBook {
+    paper: Arc<Paper>,
+    clock: Arc<FakeClock>,
+    cash: Decimal,
+}
+
+impl GateContext for RestoredBook {
+    fn inputs(&self, i: &OrderIntent) -> Option<GateInputsOwned> {
+        let now = self.clock.now_ist();
+        let held = self.paper.position(&i.symbol, Product::Cnc);
+        let mut s = PortfolioSnapshot::unknown();
+        s.as_of = Tri::Known(now);
+        s.positions = Tri::Known(if held == 0 {
+            vec![]
+        } else {
+            vec![Position {
+                symbol: i.symbol.clone(),
+                side: Side::Buy,
+                qty: u32::try_from(held).unwrap(),
+                stop: Tri::Known(d("90")),
+                risk_price: Tri::Known(d("100")),
+                avg_cost: Tri::Known(d("100")),
+            }]
+        });
+        s.consecutive_losses = Tri::Known(0);
+        s.day_pnl = Tri::Known(Decimal::ZERO);
+        s.week_pnl = Tri::Known(Decimal::ZERO);
+        s.week_start = Tri::Known(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        for f in [
+            &mut s.entries_today,
+            &mut s.orders_last_minute,
+            &mut s.orders_today,
+            &mut s.overrides_today,
+            &mut s.overrides_week,
+        ] {
+            *f = Tri::Known(0);
+        }
+        s.kill_switch = Tri::Known(false);
+        s.charges_buffer = Tri::Known(d("20"));
+        s.starting_cash = Tri::Known(self.cash);
+        s.realised_pnl = Tri::Known(Decimal::ZERO);
+        s.equity_mtm = Tri::Known(self.cash);
+        s.marks = Tri::Known(vec![Mark {
+            symbol: i.symbol.clone(),
+            price: d("100"),
+        }]);
+        s.last_losing_exits = Tri::Known(vec![]);
+        let end = now.date_naive();
+        let series = (0..100u32)
+            .map(|n| {
+                (
+                    end - Duration::days(i64::from(99 - n)),
+                    Decimal::new(i64::from(n % 7) - 3, 3),
+                )
+            })
+            .collect();
+        Some(GateInputsOwned {
+            snapshot: s,
+            data: DataInputs {
+                inputs_as_of: Tri::Known(now),
+                evidence: EvidenceInputs {
+                    oos_trades: Tri::Known(100),
+                    profit_factor: Tri::Known(d("2")),
+                    expectancy_r: Tri::Known(d("0.3")),
+                    walk_forward_pass: Tri::Known(true),
+                    cost_basis: Tri::Known(CostBasis::Dated),
+                    instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
+                },
+                ban_list: Tri::Unknown,
+                stock_fno_underlying: Tri::Known(None),
+                events: EventFlags {
+                    results_window: Tri::Known(false),
+                    policy_day: Tri::Known(false),
+                    option_on_own_expiry: Tri::Known(false),
+                },
+                quote_at: Tri::Known(now),
+                session_open: Tri::Known(true),
+                margin: MarginInputs {
+                    qty: i.qty,
+                    required: Tri::Known(d("5000")),
+                    available: Tri::Known(self.cash),
+                },
+            },
+            mode: ModeEvidence {
+                approval: None,
+                compliance_fresh: Tri::Known(false),
+                readiness_report: Tri::Known(false),
+                owner_opt_in: Tri::Known(false),
+                live: Tri::Known(false),
+            },
+            entry_zone: Tri::Known(EntryZone {
+                low: d("95"),
+                high: d("105"),
+            }),
+            exposure: Some(ExposureInputs {
+                sectors: BTreeMap::from([(i.symbol.clone(), "IT".to_string())]),
+                returns: BTreeMap::from([(i.symbol.clone(), series)]),
+            }),
+            defined_max_loss: None,
+            instrument: Some(instrument(1001, &i.symbol)),
+            stop: Some(d("90")),
+            proposed_price: Some(d("100")),
+            pending_exit_qty: Some(Decimal::ZERO),
+        })
+    }
+}
+
+struct NoBaseline;
+impl LimitsBaseline for NoBaseline {
+    fn read(&self) -> Result<Baseline, BaselineError> {
+        Ok(Baseline::none())
+    }
+}
+
+#[derive(Debug)]
+struct FlatCost;
+impl CostModel for FlatCost {
+    fn cost(&self, _: Side, _: u32, _: Decimal) -> Tri<Decimal> {
+        Tri::Known(d("20"))
     }
 }
 

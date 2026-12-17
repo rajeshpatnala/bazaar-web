@@ -17,7 +17,10 @@ use std::time::Duration;
 
 use bazaar_core::config::KiteSection;
 use bazaar_core::secret::Secret;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
+use chrono::NaiveTime;
+use reqwest::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER,
+};
 use reqwest::{Method, RequestBuilder, Url, redirect, retry};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -52,6 +55,7 @@ pub struct KiteClient {
     allowed_hosts: Vec<String>,
     scheme: Scheme,
     max_bytes: u64,
+    instruments_ready_after: NaiveTime,
     limiter: Arc<Limiter>,
     backoff: Backoff,
 }
@@ -105,6 +109,7 @@ impl KiteClient {
             allowed_hosts: config.allowed_hosts.clone(),
             scheme,
             max_bytes: config.max_response_bytes,
+            instruments_ready_after: config.instruments_ready_after_ist,
             backoff: Backoff::new(
                 config.max_retries,
                 config.retry_base_ms,
@@ -178,6 +183,29 @@ impl KiteClient {
             .header(AUTHORIZATION, authorization(credentials)?);
         self.send(Bucket::for_path(path), &Method::GET, request)
             .await
+    }
+
+    /// Like [`Self::get_bytes`] but asks for `Accept-Encoding: gzip` (the instruments dump); the
+    /// body is returned undecoded, the caller unzips it. No other encoding is asked for.
+    pub async fn get_gzip_bytes(
+        &self,
+        path: &str,
+        credentials: KiteCredentials<'_>,
+    ) -> Result<Vec<u8>, KiteError> {
+        let url = self.url(path, &[])?;
+        let request = self
+            .http
+            .get(url)
+            .header(AUTHORIZATION, authorization(credentials)?)
+            .header(ACCEPT_ENCODING, "gzip");
+        self.send(Bucket::for_path(path), &Method::GET, request)
+            .await
+    }
+
+    /// The IST time of day from which the day's instruments dump may be fetched.
+    #[must_use]
+    pub const fn instruments_ready_after(&self) -> NaiveTime {
+        self.instruments_ready_after
     }
 
     /// A fixed write: trade a login's `request_token` for an access token. The path is fixed

@@ -112,6 +112,18 @@ pub trait InstrumentRepo: Send + Sync {
         tradingsymbol: &str,
     ) -> impl Future<Output = Result<Option<Instrument>, RepoError>> + Send;
 
+    /// [`Self::get`] with the row's own `fetched_on`, read in one step; a date that cannot be
+    /// parsed is an error (AC-505). The default refuses (`get_dated_unsupported`, fail-closed):
+    /// a repo must opt in, so no repo answers "listed" by default.
+    fn get_dated(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+    ) -> impl Future<Output = Result<Option<InstrumentSnapshot>, RepoError>> + Send {
+        let _ = (exchange, tradingsymbol);
+        async { Err(RepoError::InvalidArgument("get_dated_unsupported")) }
+    }
+
     /// Earliest expiry on or after `on_or_after` among rows of `exchange` whose `name`
     /// (the underlying) equals `underlying` (trimmed, case-insensitive) and whose type is
     /// `kind`. Filtering by `kind` keeps monthly futures apart from option series.
@@ -383,6 +395,15 @@ pub trait PaperLedgerRepo: Send + Sync {
     ) -> impl Future<Output = Result<(), RepoError>> + Send;
     /// Entries of the active session (the latest session event's, not the highest epoch) in order.
     fn current_epoch(&self) -> impl Future<Output = Result<Vec<LedgerEntry>, RepoError>> + Send;
+    /// Lines of the active session, chosen as in [`Self::current_epoch`] (never `MAX(epoch)`):
+    /// the P17 line caps read this and nothing else. A read failure is an error, never 0.
+    /// The default loads the rows; a store overrides it with a count (the SQLite store does).
+    fn active_session_line_count(&self) -> impl Future<Output = Result<u64, RepoError>> + Send {
+        async {
+            let n = self.current_epoch().await?.len();
+            u64::try_from(n).map_err(|_| RepoError::TooLarge)
+        }
+    }
     /// Every line of every epoch except those with a well-formed timestamp (RFC 3339 ending in
     /// `+05:30`) dated before `day`; malformed and other-offset lines of any date are returned
     /// so the caller can refuse them. More than 10,000 matching lines is `RepoError::TooLarge`,

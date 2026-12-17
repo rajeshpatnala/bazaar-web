@@ -45,6 +45,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
   even off every watchlist or dropped from the stock list, taken from its latest stored row and marked exit-only;
   paper then accepts only a `reduce_only` sell of it. Open positions that cannot be read leave every watchlist spec exit-only, with a start-up warning.
   Details: `F10-execution-pipeline.md`.
+- Slice 9a3, stock dropped from the list (AC-505): a watched stock counts as in the stock list only when its row is
+  dated the latest import day; one missing, older or newer gets no spec at start and is named in a warning, so a buy
+  of it is refused ("unknown instrument"). A held dropped stock stays exit-only; an unreadable imports log or row date
+  gives no spec, never a normal one. Details: `F10-execution-pipeline.md`.
 - Slice 10a, step 1 of 3 (past price download, groundwork): new key `kite.historical_adjusted` in `data.toml`
   (unverified until O13; nothing reads it yet) and the crate-private `bars::normal_window`. Details: `F3-kite-data.md`.
 - Slice 10a2, step 2 of 3: the list of price bars the calendar expects and the checks on Kite's reply
@@ -129,8 +133,10 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - `config/calendar.toml` covers only 2026 while the history fetch asks for 3 or more years: `defer: slice 10b (history_range_inside_calendar_years)`. Closed in slice 10b.
 - Muhurat stays fail-closed in 10a (error names the date and the calendar; never skip and report). `defer: slice 10b (special_session_bar_accepted_when_in_calendar)`: 10b adds special sessions with hours to calendar.toml, each with `source` and `verified_on`, before the first real run. Closed in slice 10b1 for the rule and the config fields; no real entry is listed.
 - Adjusted bases: no change in 10a. `defer: slice 10b (resume_after_corporate_action_never_mixes_bases)`. The overlap check is closed in slice 10b2a; the replace follows in slice 10b2b.
+- PR 372 (slice 9a3): `defer: backlog batch (RISK-372-1 gave_later read-count assert; RISK-372-2 Flaky get_dated passthrough; RISK-372-3 clearer refusal wording)`
 
 ## History
+- 2026-12-16: slice 9a3 (AC-505): a watchlist symbol whose row is not dated the latest import gets no spec (`not_in_master`) and its buy is refused; held ones stay exit-only; read errors fail closed. One PR past the 300-line cap, owner Q302 (the overage is the signed tests).
 - 2026-12-15: slice 11b0e (AC-521): `bhavcopy_fetch` in the cli downloads a range of trading days and keeps each zip (anything already at a day's name fails closed, step `keep`), with its two name-check unit tests; moved unchanged from PR 357, which lands its acceptance tests next. Nothing calls it until slice 11b.
 - 2026-12-15: slice 10b2a (AC-508): a resume re-fetches the last stored bar; if open/high/low/close differ, that symbol and interval is refused with `CandleFetchError::BasisMismatch` (date and both closes), nothing is written, other series go on; a failed overlap fetch is never a match; an empty series skips the check. The whole-series replace is 10b2b (AC-516), so a refused series cannot be repaired until then (fails closed).
 - 2026-12-15: slice 10b (AC-504, AC-124, AC-507): the candle fetch stores a bar only once its close plus `kite.bar_settle_secs` (new, unverified until O13: intraday 60, daily 10800) has passed; intraday rows of an F&O stock inside the closing auction are skipped and counted (`skipped_auction`, a repeated stamp refuses the chunk); both ends of a range must lie in covered calendar years; `default_from` gives the default start from `[history]`. Closes `history_range_inside_calendar_years`.
@@ -146,3 +152,4 @@ Owner area: per slice (Kite data work is also recorded in `F3-kite-data.md`)
 - 2026-12-10: PR 302: file token store (slice 4b) and its review fixes (CR-302-1, CR-302-2, QUAN-302-1, SEC-302-1 to SEC-302-4).
 - 2026-12-15: LIVE 11b0b: `bhavcopy_fetch` in the cli downloads a range of trading days (from `calendar.toml`) into `<data_dir>/bhavcopy/<yyyy>/`; the first failure stops the run naming the day, anything already at a day's real name fails closed (step `keep`) until the re-check slice; test door `BhavcopyClient::for_loopback` behind the `test-util` feature (dev-dependency of cli only, never in default); cli dev-dependency `wiremock` added.
 - 2026-12-15: LIVE 9b0 (AC-522): `InstrumentRepo::upsert_instruments_new_day` refuses a day already imported (`same_day`) inside the replace transaction, so two imports at once give one success; the default body refuses (`same_day_unsupported`); the manual `upsert_instruments` is unchanged.
+- 2026-12-16: LIVE 9b2 (AC-524..AC-526): `refresh_instruments` refuses before `kite.instruments_ready_after_ist` (`before_publish`, nothing requested, day not used up) and refuses a whole file holding a contract that expired before today's IST date (`stale_file`; this backs up the publish-time check and does not prove freshness alone); it asks for `Accept-Encoding: gzip` and has no plain-CSV fallback. The key is an UNVERIFIED placeholder "08:30" until owner input O17; a missing or malformed value is a config error naming the key.

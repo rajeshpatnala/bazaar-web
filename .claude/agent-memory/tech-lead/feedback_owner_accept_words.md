@@ -15,6 +15,9 @@ the reviewer re-saves. I restored the exact bytes (cmp with `.saved/`).
 2026-12-05 Q57 (SEC-240-1, PR 240): "I accept the risk" also fails: kit.py `owner_cleared` fullmatches
 `accept (the |this |that )?risks?` after `_said_norm`, so a leading "I" breaks it (kit regex too strict; reported).
 
+2026-12-16 (PR 373, Q307/Q308): with team.md `owner_answer_proof | off`, `just answered` closes without a `said` meta,
+so no answer clears a safety finding; check the Q line for `said <sha>` first. Fixed by proof back on + new Q310.
+
 **Why:** the kit deliberately ignores agent-written answers (AUD-A-7); I must not work around it.
 **How to apply:** before editing a decision to `accepted: owner Q<n>`, check the Q file's owner words are a bare
 option or "accept the risk"; if not, tell the manager to re-ask. After a valid answer, the edit still needs the

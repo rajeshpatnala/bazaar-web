@@ -26,8 +26,10 @@ use crate::account::{AccountError, ChargeSource, FillBooking, PaperAccount};
 use crate::cost_pool::PoolError;
 use crate::cost_pool::replay::LineFault;
 use crate::fill::{
-    FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook, WorkingOrder,
+    FillMode, FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook,
+    WorkingOrder,
 };
+use crate::line_cap::{EXIT_READ_GUARD, MAX_WORKING_ORDERS, SESSION_BUY_CAP, SESSION_EXIT_CAP};
 use crate::restore::Restored;
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 
@@ -138,9 +140,8 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
     /// Startup only, before the pipeline runs (AC-11, AC-57): the book's positions become the
     /// restored ones (replaced, never added to) and each MIS symbol held since an earlier IST
     /// day is carried, so it is due at once and alarms until flat. A held symbol without a spec
-    /// is kept; returns how many such symbols there are. Until 3b (AC-55) only an MIS one alarms, when its
-    /// square-off fails: at once if held since an earlier day, from the square-off time if held
-    /// since today; a CNC one is silent.
+    /// is kept; returns how many such symbols there are (the driver alarms on
+    /// [`Self::held_without_spec`], AC-55).
     ///
     /// # Errors
     /// `InvalidInput(SEED_AFTER_START)`, nothing changed, once the book holds a position or a
@@ -177,6 +178,29 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         lock(&self.book).orders.len()
     }
 
+    /// Lines of the active session (P17), `None` when unreadable; the driver alarms on it.
+    pub async fn session_lines(&self) -> Option<usize> {
+        self.account.session_lines().await
+    }
+
+    /// Held (non-flat, any product) symbols the spec source has no spec for today, so no exit
+    /// can be accepted, counted per symbol (AC-55). A spec that loads later clears it.
+    #[must_use]
+    pub fn held_without_spec(&self) -> usize {
+        let today = self.clock.now_ist().date_naive();
+        let held: std::collections::BTreeSet<String> = {
+            let b = lock(&self.book);
+            [Product::Mis, Product::Cnc, Product::Nrml]
+                .into_iter()
+                .flat_map(|p| b.open_positions(p))
+                .map(|(s, _)| s)
+                .collect()
+        };
+        held.iter()
+            .filter(|s| self.specs.spec_on(s, today).is_none())
+            .count()
+    }
+
     /// Validate and accept one order into the working book (no fill). Crate-private on purpose:
     /// the only public entry is `Executor::place(&ApprovedOrder)`, so nothing outside this crate
     /// can put an order on the paper book without the gate and the approval.
@@ -203,6 +227,33 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
             return Err(ExecError::InvalidInput(rule));
         }
         let reference = self.validate(i, &spec)?;
+        // AC-51 (P17): an unreadable count refuses a buy, never a sell; past the exit cap a sell
+        // must close its whole (symbol, product) pool, alone or with that pool's working sells.
+        // The driver lock held here serialises accepts, and lines are written only by fills
+        // under the same lock, so the count cannot move before the push below (CR-373-3,
+        // SEC-373-1). Only fills of orders already working pass a cap (`line_cap` bounds them).
+        match (i.side, self.account.session_lines().await) {
+            (Side::Buy, None) => return Err(ExecError::SessionLineCountUnavailable),
+            (Side::Buy, Some(n)) if n >= SESSION_BUY_CAP => return Err(ExecError::SessionLineCap),
+            // RISK-373-6: a freeze or lot cut can need more slices than the proof allows.
+            (Side::Sell, Some(n)) if n > EXIT_READ_GUARD => {
+                return Err(ExecError::SessionReadBound);
+            }
+            (Side::Sell, Some(n)) if n > SESSION_EXIT_CAP => {
+                let book = lock(&self.book);
+                let held = book.position(&i.symbol, i.product).max(0).unsigned_abs();
+                let free = held.saturating_sub(book.working_sell_qty(&i.symbol, i.product));
+                // RISK-373-1: a pool above the freeze quantity closes in freeze-sized slices
+                // (rounded down to a lot), each filled whole: at most held / freeze sells.
+                let step = spec
+                    .freeze_qty
+                    .map_or(free, |f| free.min(u64::from(f - f % spec.lot_size.max(1))));
+                if u64::from(i.qty) != step {
+                    return Err(ExecError::SessionLineCapPartialExit);
+                }
+            }
+            _ => {}
+        }
         if i.side == Side::Buy {
             let b = FillBooking {
                 ref_id: i.id.0,
@@ -232,6 +283,10 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         if book.orders.iter().any(|o| o.id == i.id) {
             return Err(ExecError::InvalidInput("duplicate order"));
         }
+        // Square-offs are pushed by `on_clock`, never through here, so they are exempt.
+        if book.orders.len() >= MAX_WORKING_ORDERS {
+            return Err(ExecError::WorkingOrderLimit);
+        }
         book.specs.insert(i.symbol.clone(), spec.clone());
         book.orders.push(WorkingOrder {
             id: i.id,
@@ -245,6 +300,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
             accepted_at: now,
             stale_flagged: false,
             square_off: false,
+            flats: 0,
         });
         Ok(ExecAck {
             intent_id: i.id,
@@ -301,7 +357,7 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         };
         if i.side == Side::Sell {
             let held = book.position(&i.symbol, i.product).max(0).unsigned_abs();
-            if u64::from(i.qty) + book.working_sell_qty(&i.symbol) > held {
+            if u64::from(i.qty) + book.working_sell_qty(&i.symbol, i.product) > held {
                 return Err(ExecError::InvalidInput("no position to sell"));
             }
         }
@@ -313,9 +369,14 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
     pub async fn on_tick(&self, tick: &Tick) -> TickOutcome {
         let _d = self.driver.lock().await;
         let now = self.clock.now_ist();
+        // AC-26: at the buy cap, or with the count unreadable, an order fills whole or waits.
+        let mode = match self.account.session_lines().await {
+            Some(n) if n < SESSION_BUY_CAP => FillMode::Participation,
+            _ => FillMode::WholeRemainder,
+        };
         let fills = {
             let mut book = lock(&self.book);
-            lock(&self.sim).on_tick(tick, now, &self.cal, &mut book)
+            lock(&self.sim).on_tick_with(tick, now, &self.cal, &mut book, mode)
         };
         let mut out = TickOutcome::default();
         for f in fills {
@@ -1954,6 +2015,8 @@ mod tests {
 
     /// AC-119: an exit-only spec serves only a reduce_only sell.
     mod exit_only;
+    /// AC-26, AC-51: the P17 line cap and the working-order limit.
+    mod line_cap;
     /// AC-65: restored carry without a spec; a carried symbol's working MIS orders.
     mod seed;
     /// AC-97: a stale spec serves only a `reduce_only` sell.

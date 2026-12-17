@@ -20,6 +20,24 @@ async fn restored_stale_mis_without_spec_stays_overdue() {
     assert_eq!(r.ex.position("GONE", Product::Mis), 5);
 }
 
+/// AC-55: held symbols with no spec are counted once per symbol (CNC and MIS of one symbol are
+/// one), a held symbol with a spec is not, and a flat one stops counting.
+#[tokio::test]
+async fn held_without_spec_counts_symbols_the_source_cannot_serve() {
+    let r = restored_rig(&[
+        ("GONE", Product::Cnc, 5, 1),
+        ("GONE", Product::Mis, 5, 1),
+        ("GONE2", Product::Cnc, 5, 1),
+        ("ABC", Product::Cnc, 10, 1),
+    ])
+    .await;
+    assert_eq!(r.ex.held_without_spec(), 2);
+    lock(&r.ex.book).set_positions(&[("GONE".into(), Product::Cnc, 5)]);
+    assert_eq!(r.ex.held_without_spec(), 1);
+    lock(&r.ex.book).set_positions(&[]);
+    assert_eq!(r.ex.held_without_spec(), 0);
+}
+
 /// CR-330-1, SEC-330-1: a reduce-only MIS sell working on a carried symbol between the seed and
 /// the first clock call (not due, not a new date) is cancelled before its square-off is queued,
 /// so the two cannot sell 15 of the 10 held; another symbol's order and its own CNC sell stay.

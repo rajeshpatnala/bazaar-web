@@ -73,11 +73,15 @@ async fn unknown_derivative_and_non_equity_symbols_have_no_spec() {
     for s in ["NOPE", "TESTU25JANFUT", "TESTGB", "testeq", ""] {
         assert_eq!(snap.spec(s), None, "{s}");
     }
-    assert_eq!(warnings.len(), 1);
+    // AC-505: NOPE and the future have no NSE row, so they are named as dropped, not counted.
+    let dropped = "2 watchlist symbol(s) are not in the latest instrument import and will be \
+                   refused (NOPE, TESTU25JANFUT; 0 unnamed)";
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
-        warnings[0].starts_with("3 watchlist symbol"),
+        warnings[0].starts_with("1 watchlist symbol"),
         "{warnings:?}"
     );
+    assert_eq!(warnings[1], dropped);
 }
 
 /// AC-97: the stale-master cases.
@@ -88,6 +92,9 @@ mod warnings;
 
 /// RISK-320-1: held symbols off the watchlists.
 mod held;
+
+/// CR-372-2: a dropped symbol is counted once.
+mod dropped_count;
 
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
@@ -198,6 +205,19 @@ fn cash_fno_kind_is_carried_from_the_master_not_defaulted() {
     assert_eq!(s.freshness, SpecFreshness::Fresh);
 }
 
+/// AC-66 tripwire (RISK-373-8/9): remove only in F10 slice 3h, once its read-bound reserve lands.
+#[test]
+fn mapped_spec_freeze_qty_stays_none_until_f10_slice_3h() {
+    use SpecFreshness::{ExitOnly, Fresh, Stale};
+    for k in [InstrumentKind::CashNonFno, InstrumentKind::CashFno] {
+        for f in [Fresh, Stale, ExitOnly] {
+            let s = map_row(&row(), "X", k, f).unwrap();
+            let msg = "a mapped freeze_qty must stay None until F10 slice 3h (AC-67/68) merges";
+            assert_eq!(s.freeze_qty, None, "{msg}: {k:?} {f:?}");
+        }
+    }
+}
+
 type RepoErr = bazaar_core::ports::RepoError;
 
 /// The real store, except `get` fails for one symbol.
@@ -216,6 +236,16 @@ impl InstrumentRepo for FlakyGet<'_> {
             return Err(RepoErr::Unavailable);
         }
         self.0.get(ex, s).await
+    }
+    async fn get_dated(
+        &self,
+        ex: &Exchange,
+        s: &str,
+    ) -> Result<Option<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        if s == self.1 {
+            return Err(RepoErr::Unavailable);
+        }
+        self.0.get_dated(ex, s).await
     }
     async fn next_expiry(
         &self,
