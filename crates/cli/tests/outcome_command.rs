@@ -1,0 +1,876 @@
+//! F10-slice10 slice 5a (tests first): the pipeline actor's outcome command against a temp SQLite
+//! (real store, real gate adapter, fake clock, quotes and executor). AC-32: each outcome moves the
+//! order row, ledger line first and row second; a cumulative fill becomes its increment once; a
+//! retry or duplicate is a no-op; a terminal state never changes; a failed row write goes to a
+//! bounded pending set that retries and alarms, never drops; a synthetic square-off id writes no
+//! row. AC-19 (5a part): the written fill is this increment and replays into the pool.
+//!
+//! Names assumed (the developer's code may differ; adjust the test, not the rule):
+//! `PipelineHandle::apply_outcome(OrderOutcome) -> Result<OutcomeResult, PipelineError>`,
+//! `PipelineHandle::retry_pending_outcomes() -> Result<usize, PipelineError>` (entries cleared),
+//! `PipelineHandle::pending_outcomes() -> Result<usize, PipelineError>`,
+//! `PipelineHandle::outcome_alarms() -> usize`, `OrderOutcome { intent_id, kind, symbol, is_buy,
+//! product, price }`, `OutcomeKind::{Fill { cumulative_qty }, Reject, SquareOffCancel, Expiry}`,
+//! `OutcomeResult::{Applied, NoOp, Pending, PendingFull}`, `fills::SYNTHETIC_SQUARE_OFF_BASE: u128`
+//! (ids at or above it are synthetic), config key `execution.pending_outcomes_max` (loader range
+//! 1..=1000), field `ExecutionSection::pending_outcomes_max`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unused_async
+)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+
+use bazaar_cli::compose::{
+    BuiltPipeline, Ports, UnknownCost, build_pipeline, open_store, prod_mode_evidence,
+};
+use bazaar_core::calendar::MarketCalendar;
+use bazaar_core::clock::Clock;
+use bazaar_core::config::{CalendarConfig, RiskConfig, parse_str};
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::{
+    ApprovalDecision, ApprovalRepo, AuditDraft, AuditRepo, OrderRecord, OrderRepo, QuoteSnapshot,
+    QuoteSource, RepoError, SourceError,
+};
+use bazaar_core::testutil::FakeClock;
+use bazaar_execution::approval::Outcome;
+use bazaar_execution::audit::{chain_hash, verify_chain};
+use bazaar_execution::breaker::{DayPnl, PnlSource};
+use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
+use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
+use bazaar_execution::pipeline::{PipelineConfig, PipelineHandle, ReloadReport};
+use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product};
+use bazaar_paper::account::{ChargeSource, FillBooking, PaperAccount};
+use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
+use bazaar_risk::config::Baseline;
+use bazaar_risk::gate::{CostModel, ModeEvidence};
+use bazaar_risk::rules::behaviour::EntryZone;
+use bazaar_risk::rules::exposure::ExposureInputs;
+use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
+use bazaar_risk::types::{Side, Tri};
+use bazaar_store::SqliteStore;
+use chrono::{DateTime, Duration, NaiveDate, TimeZone};
+use chrono_tz::{Asia::Kolkata, Tz};
+use rust_decimal::Decimal;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection, Row};
+
+const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
+const OWNER_RISK: &str = include_str!("../../../config/risk.toml");
+
+fn d(s: &str) -> Decimal {
+    s.parse().unwrap()
+}
+fn t0() -> DateTime<Tz> {
+    Kolkata.with_ymd_and_hms(2026, 11, 19, 11, 0, 0).unwrap()
+}
+
+// ---- fakes ---------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Held(
+    Mutex<Vec<Position>>,
+    /// Orders would go to the live broker.
+    AtomicBool,
+    /// The cost basis behind the evidence; `None` means dated.
+    Mutex<Option<Tri<CostBasis>>>,
+    /// The gate cannot tell whether orders would go live.
+    AtomicBool,
+);
+
+fn long(qty: u32) -> Position {
+    Position {
+        symbol: "ABC".into(),
+        side: Side::Buy,
+        qty,
+        stop: Tri::Known(d("40")),
+        risk_price: Tri::Known(d("50")),
+        avg_cost: Tri::Known(d("50")),
+    }
+}
+
+/// Market-side gate inputs (the gate-adapter unit tests' fixture), with positions we control.
+struct Base(Arc<Held>, Arc<FakeClock>);
+impl GateContext for Base {
+    #[allow(clippy::too_many_lines)]
+    fn inputs(&self, _: &OrderIntent) -> Option<GateInputsOwned> {
+        let held = self.0.0.lock().unwrap().clone();
+        let end = t0().date_naive();
+        let series = (0..100u32)
+            .map(|i| {
+                (
+                    end - Duration::days(i64::from(99 - i)),
+                    Decimal::new(i64::from(i % 7) - 3, 3),
+                )
+            })
+            .collect();
+        let mut s = PortfolioSnapshot::unknown();
+        s.as_of = Tri::Known(self.1.now_ist());
+        s.positions = Tri::Known(held.clone());
+        s.consecutive_losses = Tri::Known(0);
+        s.day_pnl = Tri::Known(Decimal::ZERO);
+        s.week_pnl = Tri::Known(Decimal::ZERO);
+        s.week_start = Tri::Known(NaiveDate::from_ymd_opt(2026, 11, 16).unwrap());
+        s.entries_today = Tri::Known(0);
+        s.orders_last_minute = Tri::Known(0);
+        s.orders_today = Tri::Known(0);
+        s.overrides_today = Tri::Known(0);
+        s.overrides_week = Tri::Known(0);
+        s.kill_switch = Tri::Known(false); // the production context overrides this from the store
+        s.charges_buffer = Tri::Known(d("20"));
+        s.starting_cash = Tri::Known(d("250000"));
+        s.realised_pnl = Tri::Known(Decimal::ZERO);
+        s.equity_mtm = Tri::Known(d("250000"));
+        s.marks = Tri::Known(
+            held.iter()
+                .map(|p| Mark {
+                    symbol: p.symbol.clone(),
+                    price: d("50"),
+                })
+                .collect(),
+        );
+        s.last_losing_exits = Tri::Known(vec![]);
+        Some(GateInputsOwned {
+            snapshot: s,
+            data: DataInputs {
+                inputs_as_of: Tri::Known(self.1.now_ist()),
+                evidence: EvidenceInputs {
+                    oos_trades: Tri::Known(100),
+                    profit_factor: Tri::Known(d("2")),
+                    expectancy_r: Tri::Known(d("0.3")),
+                    walk_forward_pass: Tri::Known(true),
+                    cost_basis: (self.0.2.lock().unwrap()).unwrap_or(Tri::Known(CostBasis::Dated)),
+                    instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
+                },
+                ban_list: Tri::Unknown,
+                stock_fno_underlying: Tri::Known(None),
+                events: EventFlags {
+                    results_window: Tri::Known(false),
+                    policy_day: Tri::Known(false),
+                    option_on_own_expiry: Tri::Known(false),
+                },
+                quote_at: Tri::Unknown, // the adapter takes it from the quote
+                session_open: Tri::Known(true),
+                margin: MarginInputs {
+                    qty: 10,
+                    required: Tri::Known(d("5000")),
+                    available: Tri::Known(d("250000")),
+                },
+            },
+            mode: ModeEvidence {
+                live: if self.0.3.load(SeqCst) {
+                    Tri::Unknown
+                } else {
+                    Tri::Known(self.0.1.load(SeqCst))
+                },
+                ..prod_mode_evidence()
+            },
+            entry_zone: Tri::Known(EntryZone {
+                low: d("49.5"),
+                high: d("50.1"),
+            }),
+            exposure: Some(ExposureInputs {
+                sectors: BTreeMap::from([("ABC".to_string(), "IT".to_string())]),
+                returns: BTreeMap::from([("ABC".to_string(), series)]),
+            }),
+            defined_max_loss: None,
+            instrument: Some(Instrument {
+                instrument_token: 1,
+                exchange_token: 1,
+                tradingsymbol: "ABC".into(),
+                name: "ABC".into(),
+                exchange: Exchange::Nse,
+                instrument_type: InstrumentType::Equity,
+                segment: "NSE".into(),
+                expiry: None,
+                strike: None,
+                tick_size: d("0.05"),
+                lot_size: 1,
+            }),
+            stop: Some(d("40")),
+            proposed_price: Some(d("50")),
+            // The production context replaces this; a wrong value here would show.
+            pending_exit_qty: Some(Decimal::from(9999)),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct KnownCost;
+impl CostModel for KnownCost {
+    fn cost(&self, _: Side, _: u32, _: Decimal) -> Tri<Decimal> {
+        Tri::Known(d("20"))
+    }
+}
+
+struct NoBaseline;
+impl LimitsBaseline for NoBaseline {
+    fn read(&self) -> Result<Baseline, BaselineError> {
+        Ok(Baseline::none())
+    }
+}
+
+struct Pnl;
+impl PnlSource for Pnl {
+    async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
+        tokio::task::yield_now().await;
+        Ok(DayPnl {
+            pnl: Decimal::ZERO,
+            equity_base: d("250000"),
+        })
+    }
+}
+
+struct Fee;
+impl ChargeSource for Fee {
+    fn charge(
+        &self,
+        _: &str,
+        _: bool,
+        _: u32,
+        _: Decimal,
+        _: &str,
+    ) -> Result<Decimal, SourceError> {
+        Ok(Decimal::ONE)
+    }
+}
+
+/// Fake quote feed: price is settable, the quote time is the (fake) clock's now.
+struct QuoteState {
+    last: Mutex<Decimal>,
+    lag_secs: Mutex<i64>,
+    down: AtomicBool,
+    clock: Arc<FakeClock>,
+}
+struct Quotes(Arc<QuoteState>);
+impl QuoteSource for Quotes {
+    async fn quote(&self, _: &str) -> Result<QuoteSnapshot, SourceError> {
+        tokio::task::yield_now().await;
+        if self.0.down.load(SeqCst) {
+            return Err(SourceError::Unavailable);
+        }
+        Ok(QuoteSnapshot {
+            last: *self.0.last.lock().unwrap(),
+            lower_circuit: None,
+            upper_circuit: None,
+            bar_volume: None,
+            at_ist_rfc3339: (self.0.clock.now_ist()
+                - Duration::seconds(*self.0.lag_secs.lock().unwrap()))
+            .to_rfc3339(),
+        })
+    }
+}
+
+/// Fake broker/paper executor: fills in full, books the paper ledger and the position; or, when
+/// told, loses the answer (`unknown`). Records every placement attempt.
+
+/// Acks every send with nothing filled yet, so the order rests in `sent`; fills arrive later as
+/// outcomes through the actor command under test.
+struct Broker {
+    placed: Arc<Mutex<Vec<u128>>>,
+    lose: Arc<AtomicBool>,
+    held: Arc<Held>,
+    account: Arc<PaperAccount<SqliteStore, Fee>>,
+}
+impl Executor for Broker {
+    async fn place(&self, order: &ApprovedOrder) -> Result<ExecAck, ExecError> {
+        let i = order.intent();
+        self.placed.lock().unwrap().push(i.id.0);
+        Ok(ExecAck {
+            intent_id: i.id,
+            external_id: format!("paper-{}", i.id.0),
+            filled_qty: 0,
+            avg_price: None,
+        })
+    }
+}
+
+// ---- harness -------------------------------------------------------------------------------
+
+struct Env {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    clock: Arc<FakeClock>,
+    quotes: Arc<QuoteState>,
+    held: Arc<Held>,
+    placed: Arc<Mutex<Vec<u128>>>,
+    lose: Arc<AtomicBool>,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FakeClock::at(t0()));
+        Self {
+            path: dir.path().join("exec.db"),
+            _dir: dir,
+            quotes: Arc::new(QuoteState {
+                last: Mutex::new(d("50")),
+                lag_secs: Mutex::new(0),
+                down: AtomicBool::new(false),
+                clock: clock.clone(),
+            }),
+            clock,
+            held: Arc::default(),
+            placed: Arc::default(),
+            lose: Arc::default(),
+        }
+    }
+    fn advance(&self, secs: i64) {
+        self.clock.advance(Duration::seconds(secs));
+    }
+    fn price(&self, p: &str) {
+        *self.quotes.last.lock().unwrap() = d(p);
+    }
+    fn placed(&self) -> Vec<u128> {
+        self.placed.lock().unwrap().clone()
+    }
+    fn intent(&self, id: u128, side: Side, qty: u32, reduce_only: bool) -> OrderIntent {
+        OrderIntent {
+            id: IntentId(id),
+            symbol: "ABC".into(),
+            side,
+            qty,
+            kind: OrderKind::Limit(d("50")),
+            product: Product::Mis,
+            reduce_only,
+            created_at: self.clock.now_ist(),
+        }
+    }
+}
+
+type Pipe = BuiltPipeline<Broker, Pnl, Quotes, Base>;
+
+fn calendar() -> MarketCalendar {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    MarketCalendar::from_config(
+        &bazaar_core::config::load::<CalendarConfig>(std::path::Path::new(dir)).unwrap(),
+    )
+}
+
+async fn build(env: &Env, cost: Arc<dyn CostModel>) -> (SqliteStore, Pipe) {
+    build_with(env, cost, RISK).await
+}
+
+async fn build_with(env: &Env, cost: Arc<dyn CostModel>, risk: &str) -> (SqliteStore, Pipe) {
+    let store = open_store(&env.path).await.unwrap();
+    let cfg: RiskConfig = parse_str(risk).unwrap();
+    let account = Arc::new(PaperAccount::new(
+        store.clone(),
+        Fee,
+        env.clock.clone(),
+        cfg.execution.paper_starting_cash_inr,
+    ));
+    if account.balances().await.unwrap().epoch.is_none() {
+        account
+            .reset(
+                &bazaar_paper::account::ResetRequest {
+                    reason: bazaar_paper::account::ResetReason::Initial,
+                    actor: "test".into(),
+                },
+                &bazaar_paper::account::RefuseAll,
+            )
+            .await
+            .unwrap();
+    }
+    let ports = Ports {
+        executor: Broker {
+            placed: env.placed.clone(),
+            lose: env.lose.clone(),
+            held: env.held.clone(),
+            account,
+        },
+        pnl: Pnl,
+        quotes: Quotes(env.quotes.clone()),
+        base: Base(env.held.clone(), env.clock.clone()),
+        clock: env.clock.clone(),
+        calendar: calendar(),
+        baseline: Arc::new(NoBaseline),
+        cost,
+    };
+    let pipe = build_pipeline(&store, risk, ports).await.unwrap();
+    (store, pipe)
+}
+
+/// Boot like startup does: build, reload (must succeed), spawn.
+async fn boot(env: &Env) -> (SqliteStore, PipelineHandle, ReloadReport) {
+    let (store, mut pipe) = build(env, Arc::new(KnownCost)).await;
+    let rep = pipe.reload().await.unwrap();
+    (store, pipe.spawn(), rep)
+}
+
+/// Books the ledger buy behind a held long of `qty` (since 2d replay refuses, and the account
+/// will not write, a sell the active session never bought).
+async fn bought(env: &Env, store: &SqliteStore, qty: u32) {
+    let a = PaperAccount::new(store.clone(), Fee, env.clock.clone(), d("100000"));
+    let b = FillBooking {
+        ref_id: 900,
+        symbol: "ABC".into(),
+        is_buy: true,
+        qty,
+        price: d("50"),
+        product: "mis".into(),
+        held_qty: 0,
+    };
+    a.apply_fill(&b).await.unwrap();
+}
+
+// ---- slice 5a helpers ------------------------------------------------------------------------
+
+use bazaar_core::ports::{LedgerEntry, PaperLedgerRepo};
+use bazaar_execution::fills::SYNTHETIC_SQUARE_OFF_BASE;
+use bazaar_execution::pipeline::{OrderOutcome, OutcomeKind, OutcomeResult};
+use bazaar_paper::cost_pool::PaperSessionId;
+use bazaar_paper::cost_pool::replay::{PoolKey, replay_pools};
+
+const ORDER_QTY: u32 = 200;
+
+/// Boots a pipeline whose executor acks with nothing filled, then submits and approves a buy of
+/// `ORDER_QTY` so the order rests in `sent` with its row, ready for outcomes.
+async fn sent_order(env: &Env, id: u128) -> (SqliteStore, PipelineHandle) {
+    let (store, h, _) = boot(env).await;
+    h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
+    assert_eq!(state(&store, id).await, "sent");
+    (store, h)
+}
+
+fn fill(id: u128, cumulative_qty: u32, price: &str) -> OrderOutcome {
+    OrderOutcome {
+        intent_id: IntentId(id),
+        kind: OutcomeKind::Fill { cumulative_qty },
+        symbol: "ABC".into(),
+        is_buy: true,
+        product: Product::Mis,
+        price: d(price),
+    }
+}
+
+fn plain(id: u128, kind: OutcomeKind) -> OrderOutcome {
+    OrderOutcome {
+        kind,
+        ..fill(id, 0, "50")
+    }
+}
+
+async fn ledger(s: &SqliteStore) -> Vec<LedgerEntry> {
+    PaperLedgerRepo::current_epoch(s).await.unwrap()
+}
+
+/// Trade lines (not charges) of one order, in ledger order.
+fn trades(lines: &[LedgerEntry], id: u128) -> Vec<&LedgerEntry> {
+    lines
+        .iter()
+        .filter(|e| e.ref_id == Some(id) && e.kind != "charge")
+        .collect()
+}
+
+fn traded_qty(lines: &[LedgerEntry], id: u128) -> u32 {
+    trades(lines, id)
+        .iter()
+        .map(|e| e.fill.as_ref().unwrap().qty)
+        .sum()
+}
+
+/// A trigger that makes every order-row UPDATE fail, like a locked or full disk.
+async fn fail_row_writes(env: &Env) {
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_row BEFORE UPDATE ON orders BEGIN SELECT RAISE(ABORT, 'disk'); END",
+    )
+    .execute(&mut c)
+    .await
+    .unwrap();
+}
+
+async fn heal_row_writes(env: &Env) {
+    let mut c = SqliteConnectOptions::new()
+        .filename(&env.path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("DROP TRIGGER fail_row")
+        .execute(&mut c)
+        .await
+        .unwrap();
+}
+
+// ---- AC-32 -------------------------------------------------------------------------------------
+
+/// Each outcome kind moves the row to its state; a partial and a full fill both land.
+#[tokio::test]
+async fn outcome_command_moves_order_row() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::Applied
+    );
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    assert_eq!(
+        h.apply_outcome(fill(1, ORDER_QTY, "50")).await.unwrap(),
+        OutcomeResult::Applied
+    );
+    assert_eq!(state(&store, 1).await, "filled");
+
+    for (id, kind, want) in [
+        (2u128, OutcomeKind::Reject, "rejected"),
+        (3, OutcomeKind::SquareOffCancel, "cancelled"),
+        (4, OutcomeKind::Expiry, "expired"),
+    ] {
+        let (store, h) = sent_order(&Env::new(), id).await;
+        assert_eq!(
+            h.apply_outcome(plain(id, kind)).await.unwrap(),
+            OutcomeResult::Applied
+        );
+        assert_eq!(state(&store, id).await, want, "outcome {kind:?}");
+        assert!(
+            trades(&ledger(&store).await, id).is_empty(),
+            "no fill, no ledger trade line"
+        );
+    }
+}
+
+/// Ledger line first, row second: with the row write failing, the ledger already holds the fill
+/// (so a later retry must not write it again), and the row is still `sent`.
+#[tokio::test]
+async fn outcome_command_writes_ledger_line_before_the_row() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    fail_row_writes(&env).await;
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::Pending
+    );
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 1),
+        50,
+        "ledger line written first"
+    );
+    assert_eq!(state(&store, 1).await, "sent", "row not moved");
+    heal_row_writes(&env).await;
+    assert_eq!(h.retry_pending_outcomes().await.unwrap(), 1);
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 1),
+        50,
+        "the retry wrote no second ledger line"
+    );
+}
+
+/// 50 then 150 then 200 cumulative are the increments 50, 100, 50; a repeat of the same cumulative
+/// (retry) writes nothing; the sum never exceeds the order qty.
+#[tokio::test]
+async fn cumulative_fill_applied_once_on_retry() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::Applied
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::NoOp,
+        "retry"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, 150, "50")).await.unwrap(),
+        OutcomeResult::Applied
+    );
+    // out of order: a lower cumulative after a higher one is late, not a negative fill
+    assert_eq!(
+        h.apply_outcome(fill(1, 100, "50")).await.unwrap(),
+        OutcomeResult::NoOp,
+        "late"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, 150, "50")).await.unwrap(),
+        OutcomeResult::NoOp,
+        "dup"
+    );
+    let lines = ledger(&store).await;
+    let qtys: Vec<u32> = trades(&lines, 1)
+        .iter()
+        .map(|e| e.fill.as_ref().unwrap().qty)
+        .collect();
+    assert_eq!(qtys, vec![50, 100], "increments, never cumulative");
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    // a cumulative above the order qty is refused as a whole: no line, no row change
+    let over = h.apply_outcome(fill(1, ORDER_QTY + 1, "50")).await;
+    assert!(
+        !matches!(over, Ok(OutcomeResult::Applied)),
+        "more than the order qty is never applied"
+    );
+    assert!(
+        traded_qty(&ledger(&store).await, 1) <= ORDER_QTY,
+        "ledger qty never above order qty"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, ORDER_QTY, "50")).await.unwrap(),
+        OutcomeResult::Applied
+    );
+    assert_eq!(traded_qty(&ledger(&store).await, 1), ORDER_QTY);
+    assert_eq!(state(&store, 1).await, "filled");
+}
+
+/// A terminal state never changes: after filled, a reject, a cancel, an expiry and another fill
+/// are all no-ops (each kind, not only one), and rows and ledger stay as they were.
+#[tokio::test]
+async fn terminal_state_never_changes() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    h.apply_outcome(fill(1, ORDER_QTY, "50")).await.unwrap();
+    let before = ledger(&store).await;
+    for kind in [
+        OutcomeKind::Reject,
+        OutcomeKind::SquareOffCancel,
+        OutcomeKind::Expiry,
+    ] {
+        assert_eq!(
+            h.apply_outcome(plain(1, kind)).await.unwrap(),
+            OutcomeResult::NoOp,
+            "{kind:?}"
+        );
+        assert_eq!(state(&store, 1).await, "filled");
+    }
+    assert_eq!(
+        h.apply_outcome(fill(1, ORDER_QTY, "50")).await.unwrap(),
+        OutcomeResult::NoOp
+    );
+    assert_eq!(ledger(&store).await, before, "the ledger is untouched");
+
+    // and the other way: a rejected order takes no later fill
+    let (store2, h2) = sent_order(&Env::new(), 2).await;
+    h2.apply_outcome(plain(2, OutcomeKind::Reject))
+        .await
+        .unwrap();
+    assert_eq!(
+        h2.apply_outcome(fill(2, 10, "50")).await.unwrap(),
+        OutcomeResult::NoOp
+    );
+    assert_eq!(state(&store2, 2).await, "rejected");
+    assert!(trades(&ledger(&store2).await, 2).is_empty());
+}
+
+/// A failed row write is parked, not dropped; the set is bounded by `pending_outcomes_max`; at the
+/// bound a new entry alarms and is refused loudly while every parked entry stays and retries.
+#[tokio::test]
+async fn pending_set_bounded_alarms_never_drops() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    let max = parse_str::<RiskConfig>(RISK)
+        .unwrap()
+        .execution
+        .pending_outcomes_max;
+    assert!(
+        max >= 1 && max <= 1000,
+        "bound comes from config within its loader range"
+    );
+    let n = u128::from(max);
+    for id in 1..=n + 1 {
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
+    }
+    fail_row_writes(&env).await;
+    let alarms0 = h.outcome_alarms();
+    for id in 1..=n {
+        assert_eq!(
+            h.apply_outcome(fill(id, 10, "50")).await.unwrap(),
+            OutcomeResult::Pending
+        );
+    }
+    assert_eq!(
+        h.pending_outcomes().await.unwrap(),
+        usize::try_from(max).unwrap()
+    );
+    assert!(h.outcome_alarms() > alarms0, "a parked write alarms");
+    let before_full = h.outcome_alarms();
+    assert_eq!(
+        h.apply_outcome(fill(n + 1, 10, "50")).await.unwrap(),
+        OutcomeResult::PendingFull,
+        "one over the bound is refused, not accepted silently"
+    );
+    assert!(h.outcome_alarms() > before_full, "a full set alarms");
+    assert_eq!(
+        h.pending_outcomes().await.unwrap(),
+        usize::try_from(max).unwrap(),
+        "nothing dropped"
+    );
+    // still failing: a retry clears none and drops none
+    assert_eq!(h.retry_pending_outcomes().await.unwrap(), 0);
+    assert_eq!(
+        h.pending_outcomes().await.unwrap(),
+        usize::try_from(max).unwrap()
+    );
+    // healed: every parked entry lands (one stuck entry never blocked the others)
+    heal_row_writes(&env).await;
+    assert_eq!(
+        h.retry_pending_outcomes().await.unwrap(),
+        usize::try_from(max).unwrap()
+    );
+    assert_eq!(h.pending_outcomes().await.unwrap(), 0);
+    for id in 1..=n {
+        assert_eq!(state(&store, id).await, "partially_filled");
+        assert_eq!(
+            traded_qty(&ledger(&store).await, id),
+            10,
+            "one ledger line per parked fill"
+        );
+    }
+}
+
+/// A synthetic square-off id has no order row: the command writes none and books no trade line.
+#[tokio::test]
+async fn synthetic_square_off_id_writes_no_row() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    for id in [
+        SYNTHETIC_SQUARE_OFF_BASE,
+        SYNTHETIC_SQUARE_OFF_BASE + 7,
+        u128::MAX,
+    ] {
+        assert_eq!(
+            h.apply_outcome(fill(id, 5, "50")).await.unwrap(),
+            OutcomeResult::NoOp
+        );
+        assert_eq!(
+            h.apply_outcome(plain(id, OutcomeKind::SquareOffCancel))
+                .await
+                .unwrap(),
+            OutcomeResult::NoOp
+        );
+        assert!(
+            OrderRepo::get(&store, id).await.unwrap().is_none(),
+            "no row for {id}"
+        );
+    }
+    assert_eq!(
+        h.pending_outcomes().await.unwrap(),
+        0,
+        "skipped, not parked"
+    );
+    // one below the base is an ordinary id: unknown order, so no row appears either
+    let below = SYNTHETIC_SQUARE_OFF_BASE - 1;
+    let _ = h.apply_outcome(fill(below, 5, "50")).await;
+    assert!(OrderRepo::get(&store, below).await.unwrap().is_none());
+}
+
+/// An outcome for an order id the store has never seen creates no row and no ledger trade line.
+#[tokio::test]
+async fn unknown_order_id_writes_nothing() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    let before = ledger(&store).await.len();
+    let _ = h.apply_outcome(fill(777, 5, "50")).await;
+    assert!(OrderRepo::get(&store, 777).await.unwrap().is_none());
+    assert_eq!(ledger(&store).await.len(), before);
+}
+
+/// The new bound is a config key with core bounds: missing, zero and above the max are refused.
+#[test]
+fn pending_outcomes_max_is_bounded_in_core_config() {
+    let key = "pending_outcomes_max";
+    let stripped = |v: &str| {
+        let mut out = String::new();
+        for l in RISK.lines() {
+            if l.starts_with(key) {
+                out.push_str(&format!("{key} = {v}\n"));
+            } else {
+                out.push_str(l);
+                out.push('\n');
+            }
+        }
+        out
+    };
+    assert!(
+        RISK.contains(key),
+        "fixtures/config/risk.toml and config/risk.toml carry the key"
+    );
+    assert!(OWNER_RISK.contains(key));
+    assert!(
+        parse_str::<RiskConfig>(&stripped("0")).is_err(),
+        "zero refused"
+    );
+    assert!(
+        parse_str::<RiskConfig>(&stripped("1001")).is_err(),
+        "above the max refused"
+    );
+    assert!(parse_str::<RiskConfig>(&stripped("1")).is_ok());
+    assert!(parse_str::<RiskConfig>(&stripped("1000")).is_ok());
+    let without: String = RISK
+        .lines()
+        .filter(|l| !l.starts_with(key))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(
+        parse_str::<RiskConfig>(&without).is_err(),
+        "missing refused"
+    );
+}
+
+// ---- AC-19 (5a part) --------------------------------------------------------------------------
+
+/// The fill the command writes: exact symbol, this increment (50 then 100, never 150), product,
+/// signed amount = qty x price exactly, trade line preceded by its charge, one ref_id, and the
+/// replay of the stored lines gives the pool the order's cumulative fill.
+#[tokio::test]
+async fn booked_fill_round_trips_into_pool() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    h.apply_outcome(fill(1, 50, "50.05")).await.unwrap();
+    h.apply_outcome(fill(1, 150, "51.10")).await.unwrap();
+    let lines = ledger(&store).await;
+    let t = trades(&lines, 1);
+    assert_eq!(t.len(), 2);
+    for (e, qty, price) in [(t[0], 50u32, "50.05"), (t[1], 100, "51.10")] {
+        assert_eq!(e.kind, "buy");
+        let f = e.fill.as_ref().unwrap();
+        assert_eq!(
+            (f.symbol.as_str(), f.qty, f.product.as_str()),
+            ("ABC", qty, "mis")
+        );
+        assert_eq!(
+            e.amount,
+            -(d(price) * Decimal::from(qty)),
+            "buy < 0, qty x price exactly"
+        );
+    }
+    let charges = lines
+        .iter()
+        .filter(|e| e.ref_id == Some(1) && e.kind == "charge")
+        .count();
+    assert_eq!(charges, 2, "one charge per fill");
+    let replayed = replay_pools(
+        lines.iter().map(bazaar_paper::account::replay_line),
+        t0().date_naive(),
+    )
+    .unwrap();
+    let key = PoolKey {
+        session: PaperSessionId::new(1).unwrap(),
+        symbol: "ABC".into(),
+        product: Product::Mis,
+    };
+    assert_eq!(
+        replayed.pools[&key].qty(),
+        150,
+        "the pool holds the sum of the increments"
+    );
+}
