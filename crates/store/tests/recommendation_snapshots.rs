@@ -1033,7 +1033,7 @@ async fn get_unreadable_row_is_corrupt_ac13() {
             }),
         ),
         (
-            "id field damaged: stop on the wrong side (buy, stop above entry)",
+            "id field damaged: stop changed (above entry)",
             Box::new(|id| format!("UPDATE {TABLE} SET stop = '2600.00' WHERE idea_id = '{id}'")),
         ),
         (
