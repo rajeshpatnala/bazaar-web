@@ -180,6 +180,15 @@ fn migrations_from_13() -> Vec<Migration> {
             SqlStr::from_static(include_str!("../migrations/0014_backtest_runs.sql")),
             false,
         ),
+        Migration::new(
+            15,
+            Cow::Borrowed("recommendation_snapshots"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!(
+                "../migrations/0015_recommendation_snapshots.sql"
+            )),
+            false,
+        ),
     ]
 }
 

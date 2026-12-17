@@ -287,6 +287,17 @@ pub enum BacktestError {
     /// or a non-positive tick.
     #[error("inconsistent instrument snapshots on {on}: {reason}")]
     InconsistentSnapshots { on: NaiveDate, reason: String },
+    #[error("pooled walk-forward needs at least one instrument")]
+    PooledEmpty,
+    #[error("instrument {token} is listed twice in the pooled walk-forward")]
+    PooledDuplicateInstrument { token: u32 },
+    #[error("pooled run failed for instrument {token} in fold {fold} ({window:?}): {source}")]
+    PooledRun {
+        token: u32,
+        fold: usize,
+        window: crate::walkforward::Window,
+        source: Box<BacktestError>,
+    },
 }
 
 fn fmt_first(first: Option<NaiveDate>) -> String {
