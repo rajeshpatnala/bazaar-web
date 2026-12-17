@@ -15,7 +15,8 @@
 //! square-off marker, set by paper, never inferred from the id), `OutcomeKind::{Fill {
 //! cumulative_qty }, Reject, SquareOffCancel, Expiry}`, `OutcomeResult::{Applied, NoOp, Pending}`,
 //! a full pending set = `Err(PipelineError::Outcome(OutcomeError::PendingFull { max }))`,
-//! `PipelineHandle::alarm_snapshot() -> Result<Vec<(String, String)>, PipelineError>` (code,
+//! `OutcomeError::{NotSent { state }, SyntheticIdHasRow { id }}`, `fills::{ALARM_OUTCOME_ON_UNSENT_ROW,
+//! ALARM_SYNTHETIC_ID_HAS_ROW}`, `PipelineHandle::alarm_snapshot() -> Result<Vec<(String, String)>, PipelineError>` (code,
 //! message of each alarm up), `OutcomeError: Display`,
 //! `fills::{ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
 //! ALARM_OVERFILL_REFUSED}: &str`, config key `execution.pending_outcomes_max` (loader range
@@ -432,7 +433,7 @@ async fn bought(env: &Env, store: &SqliteStore, qty: u32) {
 use bazaar_core::ports::{LedgerEntry, PaperLedgerRepo};
 use bazaar_execution::fills::{
     ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
-    ALARM_OVERFILL_REFUSED,
+    ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW,
 };
 use bazaar_execution::pipeline::{
     OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult, PipelineError,
@@ -624,6 +625,7 @@ async fn outcome_command_writes_ledger_line_before_the_row() {
 async fn cumulative_fill_applied_once_on_retry() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
+    let (base_v, base_c) = (version(&store, 1).await, counts(&env).await);
     assert_eq!(
         h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
         OutcomeResult::Applied
@@ -633,6 +635,12 @@ async fn cumulative_fill_applied_once_on_retry() {
         OutcomeResult::NoOp,
         "retry"
     );
+    assert_eq!(
+        version(&store, 1).await,
+        base_v + 1,
+        "one move, retry added none"
+    );
+    assert_eq!(counts(&env).await, (base_c.0 + 1, base_c.1 + 1));
     assert_eq!(
         h.apply_outcome(fill(1, 150, "50")).await.unwrap(),
         OutcomeResult::Applied
@@ -656,7 +664,23 @@ async fn cumulative_fill_applied_once_on_retry() {
     assert_eq!(qtys, vec![50, 100], "increments, never cumulative");
     assert_eq!(state(&store, 1).await, "partially_filled");
     // a cumulative above the order qty is refused as a whole: no line, no row change
+    let (v_before, c_before) = (version(&store, 1).await, counts(&env).await);
     let over = h.apply_outcome(fill(1, ORDER_QTY + 1, "50")).await;
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 1),
+        150,
+        "exactly 150, not just <= 200"
+    );
+    assert_eq!(
+        version(&store, 1).await,
+        v_before,
+        "version unchanged by the refusal"
+    );
+    assert_eq!(
+        counts(&env).await,
+        c_before,
+        "no event or audit row for a refusal"
+    );
     assert!(
         matches!(over, Err(PipelineError::Outcome(OutcomeError::Overfill))),
         "refused by the overfill rule, not Filled and not parked: {over:?}"
@@ -673,6 +697,10 @@ async fn cumulative_fill_applied_once_on_retry() {
     );
     assert_eq!(traded_qty(&ledger(&store).await, 1), ORDER_QTY);
     assert_eq!(state(&store, 1).await, "filled");
+    // three Applied moves (50, 150, 200): version +3, three events, three audit rows, chain intact
+    assert_eq!(version(&store, 1).await, base_v + 3);
+    assert_eq!(counts(&env).await, (base_c.0 + 3, base_c.1 + 3));
+    verify_chain(&AuditRepo::read_all(&store).await.unwrap()).unwrap();
 }
 
 /// A terminal state never changes: after filled, a reject, a cancel, an expiry and another fill
@@ -1363,20 +1391,96 @@ async fn full_set_does_not_block_noop_paths() {
     );
 }
 
-/// A flagged outcome whose id HAS a real row is applied as normal (the flag is ignored, never a
-/// way to skip the ledger or move the row silently): ledger line, row move, event and audit row.
+/// A flagged outcome whose id HAS a real row is refused with `SyntheticIdHasRow` (neither applied
+/// nor skipped: a mis-set flag and an id collision cannot be told apart): no ledger line, row,
+/// event or audit row moves, nothing is parked, and its alarm is up by code. Both a fill and a
+/// cancel are refused, and an order with the same flag-free outcome still works afterwards.
 #[tokio::test]
 async fn synthetic_flag_cannot_bypass_a_real_row() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
-    let (e0, a0) = counts(&env).await;
-    let mut o = fill(1, 50, "50");
-    o.synthetic_square_off = true;
-    assert_eq!(h.apply_outcome(o).await.unwrap(), OutcomeResult::Applied);
-    assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "ledger written");
-    assert_eq!(state(&store, 1).await, "partially_filled");
-    assert_eq!(counts(&env).await, (e0 + 1, a0 + 1));
-    assert!(!alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await);
+    let (row0, ledger0, c0) = (
+        OrderRepo::get(&store, 1).await.unwrap().unwrap(),
+        ledger(&store).await,
+        counts(&env).await,
+    );
+    assert!(!alarm_up(&h, ALARM_SYNTHETIC_ID_HAS_ROW).await);
+    for kind in [
+        OutcomeKind::Fill { cumulative_qty: 50 },
+        OutcomeKind::SquareOffCancel,
+    ] {
+        let mut o = plain(1, kind);
+        o.synthetic_square_off = true;
+        let r = h.apply_outcome(o).await;
+        assert!(
+            matches!(r, Err(PipelineError::Outcome(OutcomeError::SyntheticIdHasRow { id })) if id == 1),
+            "{kind:?}: refused by the synthetic-id rule, not NotSent or NoOp: {r:?}"
+        );
+        assert_eq!(OrderRepo::get(&store, 1).await.unwrap().unwrap(), row0);
+        assert_eq!(ledger(&store).await, ledger0, "no ledger line");
+        assert_eq!(counts(&env).await, c0, "no event, no audit row");
+        assert_eq!(h.pending_outcomes().await.unwrap(), 0, "not parked");
+        assert!(alarm_up(&h, ALARM_SYNTHETIC_ID_HAS_ROW).await);
+    }
+    assert!(
+        !alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await,
+        "other code stays quiet"
+    );
+    assert_eq!(
+        h.apply_outcome(fill(1, 50, "50")).await.unwrap(),
+        OutcomeResult::Applied,
+        "the unflagged outcome is the real one"
+    );
+}
+
+/// An outcome for an order not yet sent (pending_approval) is refused with `NotSent { state }`
+/// BEFORE any ledger write: nothing moves, nothing is parked, the alarm is up by code. A declined
+/// row stays a plain NoOp (a different rule), so a half-right "everything unsent errors" fails.
+#[tokio::test]
+async fn outcome_on_unsent_row_is_refused_before_the_ledger() {
+    let env = Env::new();
+    let (store, h, _) = boot(&env).await;
+    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    assert_eq!(state(&store, 1).await, "pending_approval");
+    let (row0, ledger0, c0) = (
+        OrderRepo::get(&store, 1).await.unwrap().unwrap(),
+        ledger(&store).await,
+        counts(&env).await,
+    );
+    for kind in [
+        OutcomeKind::Fill { cumulative_qty: 50 },
+        OutcomeKind::Reject,
+        OutcomeKind::SquareOffCancel,
+        OutcomeKind::Expiry,
+    ] {
+        let r = h.apply_outcome(plain(1, kind)).await;
+        assert!(
+            matches!(
+                &r,
+                Err(PipelineError::Outcome(OutcomeError::NotSent { state })) if format!("{state:?}").to_lowercase().contains("pending")
+            ),
+            "{kind:?}: refused by the not-sent rule: {r:?}"
+        );
+        assert_eq!(OrderRepo::get(&store, 1).await.unwrap().unwrap(), row0);
+        assert_eq!(ledger(&store).await, ledger0, "no ledger line");
+        assert_eq!(counts(&env).await, c0);
+        assert_eq!(h.pending_outcomes().await.unwrap(), 0, "never parked");
+        assert!(alarm_up(&h, ALARM_OUTCOME_ON_UNSENT_ROW).await);
+    }
+    // a declined order is terminal: NoOp, not NotSent
+    h.submit(env.intent(2, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    h.decide(IntentId(2), ApprovalDecision::Decline, OWNER)
+        .await
+        .unwrap();
+    assert_eq!(state(&store, 2).await, "declined");
+    assert_eq!(
+        h.apply_outcome(fill(2, 10, "50")).await.unwrap(),
+        OutcomeResult::NoOp
+    );
 }
 
 /// Alarm codes are the exact strings named in AC-32; alarm messages and the PendingFull and
@@ -1387,6 +1491,8 @@ async fn alarms_and_errors_carry_ids_and_counts_only() {
     assert_eq!(ALARM_OUTCOME_NO_ORDER_ROW, "outcome_no_order_row");
     assert_eq!(ALARM_OUTCOME_ON_UNKNOWN_ROW, "outcome_on_unknown_row");
     assert_eq!(ALARM_OVERFILL_REFUSED, "overfill_refused");
+    assert_eq!(ALARM_OUTCOME_ON_UNSENT_ROW, "outcome_on_unsent_row");
+    assert_eq!(ALARM_SYNTHETIC_ID_HAS_ROW, "synthetic_id_has_row");
     let env = Env::new();
     let (store, h, _) = boot(&env).await;
     let max = parse_str::<RiskConfig>(RISK)
@@ -1410,6 +1516,19 @@ async fn alarms_and_errors_carry_ids_and_counts_only() {
         other => panic!("expected the overfill error: {other:?}"),
     };
     h.apply_outcome(fill(777_777, 5, price)).await.ok();
+    h.submit(env.intent(n + 2, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    let unsent = match h.apply_outcome(fill(n + 2, 5, price)).await {
+        Err(PipelineError::Outcome(e @ OutcomeError::NotSent { .. })) => e.to_string(),
+        other => panic!("expected NotSent: {other:?}"),
+    };
+    let mut flagged = fill(1, 5, price);
+    flagged.synthetic_square_off = true;
+    let synth = match h.apply_outcome(flagged).await {
+        Err(PipelineError::Outcome(e @ OutcomeError::SyntheticIdHasRow { .. })) => e.to_string(),
+        other => panic!("expected SyntheticIdHasRow: {other:?}"),
+    };
     fail_row_writes(&env).await;
     for id in 1..=n {
         h.apply_outcome(fill(id, 10, price)).await.unwrap();
@@ -1420,12 +1539,14 @@ async fn alarms_and_errors_carry_ids_and_counts_only() {
         other => panic!("expected PendingFull: {other:?}"),
     };
     let snap = h.alarm_snapshot().await.unwrap();
-    let mut texts: Vec<String> = vec![over_text, over_disp, full_disp];
+    let mut texts: Vec<String> = vec![over_text, over_disp, full_disp, unsent, synth];
     texts.extend(snap.iter().map(|(c, m)| format!("{c} {m}")));
     for code in [
         ALARM_ORDER_ROW_PENDING,
         ALARM_OVERFILL_REFUSED,
         ALARM_OUTCOME_NO_ORDER_ROW,
+        ALARM_OUTCOME_ON_UNSENT_ROW,
+        ALARM_SYNTHETIC_ID_HAS_ROW,
     ] {
         assert!(snap.iter().any(|(c, _)| c == code), "{code} is up");
     }
