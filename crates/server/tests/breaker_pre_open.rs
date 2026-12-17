@@ -275,7 +275,11 @@ async fn assert_trips_and_latches(
     let now = env.clock.now_ist();
     assert_eq!(b.check(now).await, TRIPPED_NOW, "{why}");
     assert_eq!(trip_rows(audit).await.len(), 1, "{why}: one trip row");
-    assert_eq!(b.check(now).await, LATCHED, "{why}: latched, not re-announced");
+    assert_eq!(
+        b.check(now).await,
+        LATCHED,
+        "{why}: latched, not re-announced"
+    );
     assert_eq!(trip_rows(audit).await.len(), 1, "{why}: still one row");
 }
 
@@ -333,7 +337,11 @@ async fn first_check_after_open_without_mark_trips() {
         let got = b.check(env.clock.now_ist()).await;
         assert_eq!(got, want, "{day:?} {h}:{m}:{s}");
         let rows = trip_rows(&audit).await.len();
-        assert_eq!(rows, usize::from(want == TRIPPED_NOW), "{day:?} {h}:{m}:{s} rows");
+        assert_eq!(
+            rows,
+            usize::from(want == TRIPPED_NOW),
+            "{day:?} {h}:{m}:{s} rows"
+        );
         assert_eq!(
             engaged(&audit).await,
             false,
@@ -369,7 +377,8 @@ async fn pre_open_real_loss_still_trips() {
         ("94", TRIPPED_NOW, "-6010"),
     ] {
         let mut env = Env::new().await;
-        env.fill(1, TUE, true, "ABC", "cnc", 1000, "100", "10").await;
+        env.fill(1, TUE, true, "ABC", "cnc", 1000, "100", "10")
+            .await;
         at(&mut env, TUE, 9, 50, 0);
         let (p, marks) = pnl_with(&env, "250000", max_age()).await;
         mark(&env, &marks, "ABC", price);
