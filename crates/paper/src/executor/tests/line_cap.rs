@@ -1108,7 +1108,7 @@ async fn past_read_guard_mis_square_off_still_fits_read_bound() {
     assert_eq!(after, cash, "cash moved");
     assert_eq!(over.ex.position("ABC", Product::Cnc), 500, "position moved");
 
-    let r = room_rig(&["ABC", "XYZ"], 999, limit).await;
+    let r = room_rig(&["ABC", "XYZ"], 999, limit - 1).await;
     r.ex.accept(&exit(5_001, 100, Product::Cnc)).await.unwrap();
     assert_eq!(r.ex.working_count(), MAX_WORKING_ORDERS);
     let run = r.ex.on_clock().await.square_off;
@@ -1152,7 +1152,7 @@ async fn read_room_counts_a_queued_square_off_once() {
 async fn read_room_counts_working_mis_buys() {
     let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 - 2;
     for (lines, fits) in [(limit, true), (limit + 1, false), (limit + 2, false)] {
-        let r = room_rig(&["XYZ"], 998, 100).await;
+        let r = room_rig(&["XYZ"], 998, 101).await;
         let kind = OrderKind::Limit(super::d("1"));
         let mis = intent(9_001, Side::Buy, 5, kind, Product::Mis);
         r.ex.accept(&mis).await.unwrap();
@@ -1171,7 +1171,7 @@ async fn read_room_counts_working_mis_buys() {
 #[tokio::test]
 async fn read_room_working_cnc_buy_costs_one_pair_less_than_a_mis_buy() {
     let mis_limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 - 2;
-    let r = room_rig(&["XYZ"], 998, 100).await;
+    let r = room_rig(&["XYZ"], 998, 101).await;
     let kind = OrderKind::Limit(super::d("1"));
     r.ex.accept(&intent(9_001, Side::Buy, 5, kind, Product::Cnc))
         .await
