@@ -45,7 +45,7 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 `[regime] history_bars = 300` is the owner-confirmed value, not a convergence bound: the starting value of the 200-bar average still weighs about 36% on the first run bar, so regime labels early in a run only approximate the scanner's (about 740 bars) (QUAN-379-1).
 
 ## Deferred
-- Slice 16b1 tests split (tech lead 2026-12-18, 764 > 400): defer: slice 16b1t (verdict_threshold_boundaries) and the other 20 agreed verdict tests listed in the plan row; restored byte-identical from 036a7094.
+- Slice 16b1 split (tech lead 2026-12-18, AC-113): verdict tests land in slice 16b1t, byte-identical from 036a7094: defer: slice 16b1t (verdict_threshold_boundaries); defer: slice 16b1t (verdict_trial_penalty_worked_example); defer: slice 16b1t (verdict_zero_folds_and_zero_trades_fail_named); defer: slice 16b1t (missing_min_distinct_entry_dates_or_zero_is_load_error); defer: slice 16b1t (missing_approximate_key_is_load_error); defer: slice 16b1t (pooled_verdict_fails_when_one_instrument_carries_profit); defer: slice 16b1t (verdict_uses_after_charges_not_before); and the other 14 agreed tests in the plan's 16b1t row.
 - 15-minute candidate view (defer: F17).
 - RISK-379-3: check `[scanner] min_history_bars` (250) against the regime warm-up (266) at load, or record why 250 is enough (defer: backlog; the tech lead names the slice).
 - QUAN-380-2 and QUAN-380-5: defer: slice 16b2 (walk_forward_instrument_basis_comes_from_assembly)
