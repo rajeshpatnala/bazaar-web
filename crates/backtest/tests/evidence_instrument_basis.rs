@@ -129,6 +129,7 @@ fn walk_forward_evidence_carries_the_runs_instrument_basis() {
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
                 close_method_changes: Vec::new(),
+                capital: rust_decimal::Decimal::ZERO,
             })
         })
         .unwrap();

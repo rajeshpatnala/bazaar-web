@@ -1,0 +1,20 @@
+---
+name: helper-branches
+description: helper branches (fix-round or pre-pr helpers) break merge-check; record-only commits after review still need security/risk/quant re-checks
+metadata:
+  type: feedback
+---
+
+On PR 396 (2026-12-18) these went wrong:
+- A fix-round helper branch (`fix/F9E-396-3-table-gone`) fast-forwarded into the PR left its tip inside the PR
+  but not in develop. merge-check "started-early slice caught up" then fails. `just catch-up` does nothing here: it
+  only works for `--after` starts. Removing the ref needs the owner's OK, because owner rule says never delete branches.
+- A pre-pr run on a helper branch is recorded under that helper's ref, not the PR's. Run it on the PR branch itself,
+  at the final head.
+- carry-forward is code/test reviewers only, and only for lines cited by fix-now minor/nit findings. A new
+  docs/features line after the review makes every review stale. `just envelope <pr>` re-checks code and quant in one call;
+  security (on an over-size PR), risk and the tester re-check with their own agents.
+
+**Why:** each of these cost a merge-check round.
+**How to apply:** fix rounds commit straight onto the PR branch. Put the record line in before the last review round.
+Related: [[split-keeps-reviews]], [[verdict-gate]].

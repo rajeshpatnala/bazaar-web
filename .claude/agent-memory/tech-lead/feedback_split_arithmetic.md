@@ -14,5 +14,9 @@ after a review on that branch).
 **Why:** on 2026-12-15 the owner asked to split PR 354 into two parts, but ~830 counted lines can't fit in 2 x 300.
 Signed tests are never trimmed to fit, so the plan needed three parts plus a fourth as a fallback (handoff
 LIVE-s11b0-split.md).
+Also check that each part builds: on 2026-12-18 PR 396 (F9 14c) couldn't be split byte-identically at all, because
+new required fields on core structs are built by struct literals in store, cli and the tests, so ~720 production lines
+only compile together. Only `risk` is safety:true in stack.json, so a part without crates/cli/src (or other risk paths)
+has the 400 cap. pre-pr also stops on envelope_max_diff_chars (120k) and on a feat slice with no docs/features change.
 **How to apply:** when you plan or split a slice, write down per-part counted estimates and the leftover margin.
 If the margin is under ~20 lines, define the fallback part in the same owner question.
