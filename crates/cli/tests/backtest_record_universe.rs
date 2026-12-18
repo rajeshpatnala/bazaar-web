@@ -61,7 +61,11 @@ async fn plain_record_holds_members_hash_and_one_row_per_stock() {
     let mut tokens = vec![token(&a, "ABC"), token(&a, "XYZ")];
     tokens.sort_unstable();
     assert_eq!(r.universe_members(), tokens);
-    let text = tokens.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    let text = tokens
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     assert_eq!(r.universe_sha256(), hash_hex(text.as_bytes()));
     let rows = r.instrument_rows();
     assert_eq!(rows.iter().map(|x| x.token).collect::<Vec<_>>(), tokens);
@@ -138,7 +142,10 @@ async fn worst_drawdown_names_the_stock_with_the_deepest_fall() {
         .iter()
         .map(|(s, o)| {
             let start = o.equity.first().unwrap().equity;
-            (token(&a, s), max_drawdown(start, &o.equity).unwrap().max_pct)
+            (
+                token(&a, s),
+                max_drawdown(start, &o.equity).unwrap().max_pct,
+            )
         })
         .collect();
     let max = per_stock.iter().map(|x| x.1).max().unwrap();

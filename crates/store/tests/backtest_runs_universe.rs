@@ -448,11 +448,7 @@ async fn stored_row_without_universe_is_corrupt() {
         &format!("UPDATE {RUNS} SET universe_source = 'nowhere'"),
     )
     .await;
-    assert_corrupt(
-        RUNS,
-        &format!("UPDATE {RUNS} SET universe_sha256 = 'XYZ'"),
-    )
-    .await;
+    assert_corrupt(RUNS, &format!("UPDATE {RUNS} SET universe_sha256 = 'XYZ'")).await;
     assert_corrupt(
         RUNS,
         &format!("UPDATE {RUNS} SET universe_sha256 = upper(universe_sha256)"),
@@ -703,11 +699,15 @@ async fn stored_plain_run_keeps_worst_drawdown_with_its_token() {
     // "drawdown"; a walk-forward run leaves them all NULL.
     let db = db().await;
     db.store.insert_run(&record(plain(), 9)).await.unwrap();
-    let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('backtest_runs')")
-        .fetch_all(&db.raw)
-        .await
-        .unwrap();
-    let dd: Vec<String> = cols.into_iter().filter(|c| c.contains("drawdown")).collect();
+    let cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('backtest_runs')")
+            .fetch_all(&db.raw)
+            .await
+            .unwrap();
+    let dd: Vec<String> = cols
+        .into_iter()
+        .filter(|c| c.contains("drawdown"))
+        .collect();
     assert!(dd.len() >= 3, "token, Rs and % columns expected: {dd:?}");
     let expr = dd
         .iter()
@@ -777,8 +777,20 @@ async fn assessed_universes_distinct_and_bounded() {
         db.store.assessed_universes("orb", 4).await.unwrap(),
         vec![sha("3,4")]
     );
-    assert!(db.store.assessed_universes("orb", 9).await.unwrap().is_empty());
-    assert!(db.store.assessed_universes("nobody", 3).await.unwrap().is_empty());
+    assert!(
+        db.store
+            .assessed_universes("orb", 9)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db.store
+            .assessed_universes("nobody", 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -818,7 +830,13 @@ async fn assessed_universes_over_the_cap_is_a_typed_error_never_truncated() {
         "over the cap must be a typed (non-Corrupt) error, got {r:?}"
     );
     // Another strategy is unaffected.
-    assert!(db.store.assessed_universes("calm", 3).await.unwrap().is_empty());
+    assert!(
+        db.store
+            .assessed_universes("calm", 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

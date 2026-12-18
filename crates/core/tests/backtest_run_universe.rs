@@ -174,7 +174,11 @@ fn ac60_config_named_label_must_equal_the_name() {
 
 #[test]
 fn ac60_config_named_name_follows_the_label_text_rules() {
-    for bad in [String::new(), "ni\nfty".into(), "x".repeat(MAX_LABEL_LEN + 1)] {
+    for bad in [
+        String::new(),
+        "ni\nfty".into(),
+        "x".repeat(MAX_LABEL_LEN + 1),
+    ] {
         let mut i = base();
         i.universe = bad.clone();
         i.universe_source = UniverseSource::ConfigNamed { name: bad };
@@ -379,7 +383,11 @@ fn order_cap_skips_above_skipped_refused() {
 #[test]
 fn plain_record_keeps_worst_single_stock_drawdown_with_its_token() {
     let r = BacktestRunRecord::new(plain(), &clock()).unwrap();
-    let w = r.pooled().worst_drawdown.as_ref().expect("plain with trades");
+    let w = r
+        .pooled()
+        .worst_drawdown
+        .as_ref()
+        .expect("plain with trades");
     assert_eq!(w.token, 205);
     assert_eq!(w.max_drawdown, dec("900.00"));
     assert_eq!(w.max_drawdown_pct, dec("4.5"));
