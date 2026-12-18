@@ -618,3 +618,113 @@ async fn past_read_guard_sell_refused_with_alarm_on_the_real_store() {
     let again = past.start_ok("restart past the guard").await;
     assert_eq!(again.paper.position("ABC", Product::Cnc), 100);
 }
+
+/// RISK-373-8 (AC-67): one rule, two callers. Two MIS pools and 999 working buys leave no room
+/// for a sell one pair over `RESTORE_READ_BOUND - 2,000 - 4`, which is below `EXIT_READ_GUARD`:
+/// the alarm is raised on the timer and on a tick although the static guard is not passed,
+/// the sell is refused by the read-bound rule. (Recovery is not asserted: see the end.)
+#[tokio::test]
+async fn read_bound_alarm_raised_when_room_short_below_guard() {
+    use bazaar_paper::line_cap::{EXIT_READ_GUARD, MAX_WORKING_ORDERS};
+    use bazaar_server::runtime::ALARM_SESSION_READ_BOUND;
+    let code = ALARM_SESSION_READ_BOUND.to_owned();
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
+    assert!(
+        limit < EXIT_READ_GUARD,
+        "the reserve must bind, not the guard"
+    );
+    let env = Env::with_cash("5000000").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
+    env.fill(1, MON, true, "ABC", "mis", 5, "100", "1").await;
+    env.fill(1, MON, true, "XYZ", "mis", 5, "100", "1").await;
+    let rt = env.start_ok("two MIS pools").await;
+    let mut desk = env.desk(&rt).await;
+    for _ in 0..MAX_WORKING_ORDERS - 1 {
+        let got = desk
+            .order(Side::Buy, "ABC", Product::Cnc, 20, "99.95")
+            .await;
+        assert_eq!(got, Ok(()), "setup: a working buy");
+    }
+    assert_eq!(rt.paper.working_count(), MAX_WORKING_ORDERS - 1);
+    let (driver, alarms) = env.driver(&rt);
+    env.fill_to(1, lines(limit) - 1).await;
+    driver.on_timer().await;
+    assert!(
+        !codes(&alarms).contains(&code),
+        "room for the sell: no alarm"
+    );
+    assert!(!rt.paper.sell_room_short().await);
+
+    env.fill_to(1, lines(limit) + 1).await;
+    driver.on_timer().await;
+    assert!(codes(&alarms).contains(&code), "timer");
+    assert!(rt.paper.sell_room_short().await, "same rule as the alarm");
+    let got = desk
+        .order(Side::Sell, "ABC", Product::Cnc, 100, "100")
+        .await;
+    assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
+
+    // a tick alone raises it too (a fresh board, no timer pass)
+    let (tick_driver, tick_alarms) = env.driver(&rt);
+    tick_driver
+        .on_tick(&env.next_tick("ABC", "100", 1_000_000))
+        .await;
+    assert!(codes(&tick_alarms).contains(&code), "tick");
+
+    // Recovery is not asserted here: the day buys expire on the next IST date, but the overdue
+    // MIS square-offs then fill and add ledger lines past the static EXIT_READ_GUARD (27,998),
+    // which refuses sells on its own (RISK-373-6, not 3i code), so the alarm correctly stays up.
+    env.clock.advance(chrono::Duration::days(1));
+    driver.on_timer().await;
+    assert!(
+        rt.paper.working_count() <= 2,
+        "day buys expired; only square-offs may remain"
+    );
+}
+
+/// Developer test added after sign-off (AC-67, the alarm clears when room returns): no MIS
+/// pool, 997 working CNC day buys and 2 working MIS buys, so the same `limit` as above binds
+/// below `EXIT_READ_GUARD`. At the square-off time the MIS buys are cancelled (no ledger line),
+/// room returns, the next pass clears the alarm and a probe sell is accepted.
+#[tokio::test]
+async fn read_bound_alarm_clears_when_mis_buys_are_cancelled() {
+    use bazaar_paper::line_cap::{EXIT_READ_GUARD, MAX_WORKING_ORDERS};
+    use bazaar_server::runtime::ALARM_SESSION_READ_BOUND;
+    let code = ALARM_SESSION_READ_BOUND.to_owned();
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
+    assert!(limit + 1 < EXIT_READ_GUARD, "the reserve must bind");
+    let env = Env::with_cash("5000000").await;
+    env.fill(1, MON, true, "ABC", "cnc", 100, "100", "1").await;
+    let rt = env.start_ok("one CNC pool").await;
+    let mut desk = env.desk(&rt).await;
+    for _ in 0..MAX_WORKING_ORDERS - 3 {
+        let got = desk.order(Side::Buy, "ABC", Product::Cnc, 20, "99.95");
+        assert_eq!(got.await, Ok(()), "setup: a working CNC buy");
+    }
+    for _ in 0..2 {
+        let got = desk.order(Side::Buy, "XYZ", Product::Mis, 20, "99.95");
+        assert_eq!(got.await, Ok(()), "setup: a working MIS buy");
+    }
+    assert_eq!(rt.paper.working_count(), MAX_WORKING_ORDERS - 1);
+    let (driver, alarms) = env.driver(&rt);
+    env.fill_to(1, lines(limit) + 1).await;
+    driver.on_timer().await;
+    assert!(codes(&alarms).contains(&code), "raised: no room");
+    let got = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100");
+    assert_eq!(
+        got.await,
+        Err(ExecError::SessionReadBound),
+        "read-bound rule"
+    );
+
+    // the fixture's square-off time is 13:30; the clock is near 10:47 after the setup orders
+    env.clock.advance(chrono::Duration::hours(3));
+    driver.on_timer().await;
+    let left = MAX_WORKING_ORDERS - 3;
+    assert_eq!(rt.paper.working_count(), left, "MIS buys cancelled");
+    assert_eq!(env.lines_in(1).await, lines(limit) + 1, "no ledger line");
+    assert!(!codes(&alarms).contains(&code), "cleared when room returns");
+    assert!(!rt.paper.sell_room_short().await, "room is back");
+    let ok = desk.order(Side::Sell, "ABC", Product::Cnc, 100, "100");
+    assert_eq!(ok.await, Ok(()), "the probe sell is accepted");
+}

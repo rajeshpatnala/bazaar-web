@@ -87,6 +87,12 @@ impl InstrumentHistory {
         Self::new(vec![snap])
     }
 
+    /// The instrument token every snapshot of this history shares.
+    #[must_use]
+    pub const fn token(&self) -> u64 {
+        self.identity.token
+    }
+
     pub(crate) const fn identity(&self) -> &Identity {
         &self.identity
     }

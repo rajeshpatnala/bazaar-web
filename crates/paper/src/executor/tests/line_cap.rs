@@ -1070,3 +1070,233 @@ async fn past_exit_cap_slices_stay_within_restore_read_bound_after_freeze_cut() 
         "the pool restores"
     );
 }
+
+// ---- slice 3i (AC-67, RISK-373-8): the read-bound room at sell accept -------------------------
+
+/// A rig holding a CNC pool and the given MIS pools, with `buys` working CNC buys (limit Rs 1,
+/// never filled) and the session padded to exactly `lines` lines.
+async fn room_rig(mis: &[&str], buys: usize, lines: usize) -> Rig {
+    let mut held = vec![("ABC", Product::Cnc, 500, 1)];
+    held.extend(mis.iter().map(|s| (*s, Product::Mis, 5, 1)));
+    let r = restored_rig(&held).await;
+    tick_at(&r, "100", 1000, 0).await;
+    for id in 1..=u128::try_from(buys).unwrap() {
+        let kind = OrderKind::Limit(super::d("1"));
+        r.ex.accept(&intent(id, Side::Buy, 5, kind, Product::Cnc))
+            .await
+            .unwrap();
+    }
+    pad_to(&r, lines);
+    r
+}
+
+/// Read-bound guard proof: with 999 working orders and two unqueued MIS pools the sell fits at
+/// exactly `RESTORE_READ_BOUND - 2 x 1,000 - 2 x 2` lines and not one over; the fitting sell
+/// leaves every square-off and every fill bookable, lines stay within the bound and a restore
+/// reads the pools. Fails if the reserve (working or unqueued pools) is dropped.
+#[tokio::test]
+async fn past_read_guard_mis_square_off_still_fits_read_bound() {
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
+    let over = room_rig(&["ABC", "XYZ"], 999, limit + 1).await;
+    let (n, cash) = (cnt(&over), over.ex.account.balances().await.unwrap().cash);
+    let audits = lock(&over.audit.rows).len();
+    let got = over.ex.accept(&exit(5_001, 100, Product::Cnc)).await;
+    assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
+    assert_eq!((cnt(&over), over.ex.working_count()), (n, 999), "written");
+    assert_eq!(lock(&over.audit.rows).len(), audits, "audit row written");
+    let after = over.ex.account.balances().await.unwrap().cash;
+    assert_eq!(after, cash, "cash moved");
+    assert_eq!(over.ex.position("ABC", Product::Cnc), 500, "position moved");
+
+    let r = room_rig(&["ABC", "XYZ"], 999, limit - 1).await;
+    r.ex.accept(&exit(5_001, 100, Product::Cnc)).await.unwrap();
+    assert_eq!(r.ex.working_count(), MAX_WORKING_ORDERS);
+    let run = r.ex.on_clock().await.square_off;
+    assert!(run.failed.is_empty(), "square-offs never refused: {run:?}");
+    assert_eq!(run.queued.len(), 2, "{run:?}");
+    let mut xyz = crate::fill::tests::tick("100", 1_000_000, 1);
+    xyz.symbol = "XYZ".into();
+    r.clock.set(xyz.at);
+    let mut fills = r.ex.on_tick(&xyz).await.fills.len();
+    fills += tick_at(&r, "100", 1_000_000, 2).await.fills.len();
+    assert!(fills >= 3, "slice sell and both square-offs book: {fills}");
+    assert_eq!(r.ex.position("ABC", Product::Mis), 0);
+    assert_eq!(r.ex.position("XYZ", Product::Mis), 0);
+    assert_eq!(r.ex.position("ABC", Product::Cnc), 400);
+    let worst = cnt(&r) + 2 * r.ex.working_count();
+    assert!(worst <= RESTORE_READ_BOUND, "lines {worst} past the bound");
+    let all = r.ledger.current_epoch().await.unwrap();
+    let day = crate::fill::tests::at(10, 0, 0).date_naive();
+    let restored = crate::restore::restore(&all, 1, day).unwrap();
+    assert!(restored.held().iter().any(|h| h.0 == "ABC"), "CNC restores");
+}
+
+/// A queued square-off is already one of the working orders: counting its pool again would
+/// refuse here (997 buys + 2 queued square-offs = 999 working; the exact fit is the guard).
+#[tokio::test]
+async fn read_room_counts_a_queued_square_off_once() {
+    use crate::line_cap::EXIT_READ_GUARD;
+    let r = room_rig(&["ABC", "XYZ"], 997, SESSION_EXIT_CAP + 1).await;
+    let run = r.ex.on_clock().await.square_off;
+    assert_eq!(run.queued.len(), 2, "{run:?}");
+    assert_eq!(r.ex.working_count(), 999);
+    pad_to(&r, EXIT_READ_GUARD);
+    assert!(!r.ex.sell_room_short().await, "room for one more sell");
+    r.ex.accept(&exit(5_001, 100, Product::Cnc)).await.unwrap();
+    assert_eq!(r.ex.working_count(), MAX_WORKING_ORDERS);
+}
+
+/// The third term: a working MIS buy reserves a pair more (it may fill and need its own
+/// square-off). 998 CNC buys + 1 MIS buy + one unqueued MIS pool: limit is bound - 2,000 - 2 - 2.
+#[tokio::test]
+async fn read_room_counts_working_mis_buys() {
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 - 2;
+    for (lines, fits) in [(limit, true), (limit + 1, false), (limit + 2, false)] {
+        let r = room_rig(&["XYZ"], 998, 101).await;
+        let kind = OrderKind::Limit(super::d("1"));
+        let mis = intent(9_001, Side::Buy, 5, kind, Product::Mis);
+        r.ex.accept(&mis).await.unwrap();
+        pad_to(&r, lines);
+        assert_eq!(r.ex.working_count(), 999);
+        let got = r.ex.accept(&exit(9_002, 100, Product::Cnc)).await;
+        if fits {
+            assert!(got.is_ok(), "{lines}: {got:?}");
+        } else {
+            assert_eq!(got, Err(ExecError::SessionReadBound), "{lines}");
+        }
+    }
+}
+
+/// Control for the MIS-buy term: the same book with a working CNC buy in place of the MIS buy
+/// reserves one pair less, so the sell that the MIS buy refuses (limit + 1) is accepted.
+#[tokio::test]
+async fn read_room_working_cnc_buy_costs_one_pair_less_than_a_mis_buy() {
+    let mis_limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 - 2;
+    let r = room_rig(&["XYZ"], 998, 101).await;
+    let kind = OrderKind::Limit(super::d("1"));
+    r.ex.accept(&intent(9_001, Side::Buy, 5, kind, Product::Cnc))
+        .await
+        .unwrap();
+    pad_to(&r, mis_limit + 1);
+    assert_eq!(r.ex.working_count(), 999);
+    r.ex.accept(&exit(9_002, 100, Product::Cnc)).await.unwrap();
+}
+
+/// Two at once: room for exactly one more sell (two unqueued MIS pools, 998 working buys,
+/// lines at the fit of the first sell); of two concurrent sells exactly one is accepted and
+/// the other is refused by the read-bound rule, because it counts the first as working.
+#[tokio::test]
+async fn read_room_two_concurrent_sells_exactly_one_accepted() {
+    let first_fit = RESTORE_READ_BOUND - 2 * 999 - 2 * 2;
+    assert_eq!(
+        first_fit,
+        crate::line_cap::EXIT_READ_GUARD,
+        "setup arithmetic"
+    );
+    let r = room_rig(&["ABC", "XYZ"], 998, first_fit).await;
+    let (a, b) = (
+        exit(7_001, 100, Product::Cnc),
+        exit(7_002, 100, Product::Cnc),
+    );
+    let (ra, rb) = tokio::join!(r.ex.accept(&a), r.ex.accept(&b));
+    let refused = |x: &Result<_, ExecError>| matches!(x, Err(ExecError::SessionReadBound));
+    assert!(
+        refused(&ra) || refused(&rb),
+        "the rule that refused: {ra:?} {rb:?}"
+    );
+    assert!(
+        ra.is_ok() ^ rb.is_ok(),
+        "exactly one accepted: {ra:?} {rb:?}"
+    );
+    assert_eq!(r.ex.working_count(), 999);
+}
+
+/// An unreadable count: `sell_room_short` is false (nothing known to be short), like the
+/// accept guard, which still lets sells through.
+#[tokio::test]
+async fn read_room_unreadable_count_is_not_short() {
+    let u = unreadable_rig().await;
+    u.fail.store(true, Ordering::SeqCst);
+    assert!(!u.ex.sell_room_short().await);
+}
+
+/// `sell_room_short` is the same rule as the accept guard: false while a sell fits, true one
+/// over the fit while still below `EXIT_READ_GUARD`; an empty book has room.
+#[tokio::test]
+async fn sell_room_short_matches_the_accept_guard() {
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
+    assert!(
+        limit < crate::line_cap::EXIT_READ_GUARD,
+        "reserve must bind"
+    );
+    let fit = room_rig(&["ABC", "XYZ"], 999, limit).await;
+    assert!(!fit.ex.sell_room_short().await, "fits");
+    let past = room_rig(&["ABC", "XYZ"], 999, limit + 1).await;
+    assert!(past.ex.sell_room_short().await, "one over, below the guard");
+    let none = room_rig(&["ABC", "XYZ"], 0, SESSION_EXIT_CAP + 1).await;
+    assert!(!none.ex.sell_room_short().await, "an empty book has room");
+}
+
+/// The pure rule at the limit and one over, per reserve term, and at `EXIT_READ_GUARD`.
+#[test]
+fn sell_fits_read_bound_exact_fit_accepts_and_one_pair_over_refuses() {
+    use crate::line_cap::{EXIT_READ_GUARD, ReadReserve, sell_fits_read_bound};
+    let rr = |working, unqueued_mis_pools, working_mis_buys| ReadReserve {
+        working,
+        unqueued_mis_pools,
+        working_mis_buys,
+    };
+    let cases = [
+        (rr(1_500, 0, 0), RESTORE_READ_BOUND - 2 * 1_501),
+        (rr(0, 2_000, 0), RESTORE_READ_BOUND - 2 - 2 * 2_000),
+        (rr(0, 0, 2_000), RESTORE_READ_BOUND - 2 - 2 * 2_000),
+        (rr(700, 400, 300), RESTORE_READ_BOUND - 2 * 701 - 800 - 600),
+    ];
+    for (r, limit) in cases {
+        assert!(limit < EXIT_READ_GUARD, "the term must bind, not the guard");
+        assert!(sell_fits_read_bound(limit, r), "exact fit {r:?}");
+        assert!(!sell_fits_read_bound(limit + 1, r), "one over {r:?}");
+        assert!(!sell_fits_read_bound(limit + 2, r), "a pair over {r:?}");
+        assert!(sell_fits_read_bound(limit - 1, r), "below {r:?}");
+    }
+    // each term counts on its own: one more of any moves the limit down by a pair
+    let base = rr(1_000, 1_000, 1_000);
+    let limit = RESTORE_READ_BOUND - 2 * 1_001 - 2 * 1_000 - 2 * 1_000;
+    assert!(sell_fits_read_bound(limit, base));
+    for more in [
+        rr(1_001, 1_000, 1_000),
+        rr(1_000, 1_001, 1_000),
+        rr(1_000, 1_000, 1_001),
+    ] {
+        assert!(!sell_fits_read_bound(limit, more), "{more:?}");
+        assert!(sell_fits_read_bound(limit - 2, more), "{more:?}");
+    }
+    let empty = rr(0, 0, 0);
+    assert!(sell_fits_read_bound(EXIT_READ_GUARD, empty));
+    assert!(!sell_fits_read_bound(EXIT_READ_GUARD + 1, empty));
+    assert!(!sell_fits_read_bound(EXIT_READ_GUARD + 2, empty));
+    // a hostile count never panics and never fits
+    let max = usize::MAX;
+    assert!(!sell_fits_read_bound(max, rr(max, max, max)));
+    assert!(!sell_fits_read_bound(0, rr(max, 0, 0)));
+}
+
+/// TS-394-1 (fix round; a new test beside the signed `past_read_guard_mis_square_off_still_
+/// fits_read_bound`): the read-bound refusal moves nothing else either. Charges paid, ledger
+/// entries, funds reserved for working buys and the working sell qty stay; a tick books no fill.
+#[tokio::test]
+async fn past_read_guard_refusal_moves_no_charge_reserve_or_fill() {
+    let limit = RESTORE_READ_BOUND - 2 * MAX_WORKING_ORDERS - 2 * 2;
+    let r = room_rig(&["ABC", "XYZ"], 999, limit + 1).await;
+    let sold = |r: &Rig| lock(&r.ex.book).working_sell_qty("ABC", Product::Cnc);
+    let (before, reserved) = (money(&r).await, r.ex.reserved_for_working_buys());
+    assert_eq!(sold(&r), 0, "setup");
+    let got = r.ex.accept(&exit(5_001, 100, Product::Cnc)).await;
+    assert_eq!(got, Err(ExecError::SessionReadBound), "the read-bound rule");
+    assert_eq!(money(&r).await, before, "cash, charges_paid, entries");
+    assert_eq!(r.ex.reserved_for_working_buys(), reserved, "funds reserved");
+    assert_eq!(sold(&r), 0, "working_sell_qty");
+    let out = tick_at(&r, "100", 1_000_000, 1).await;
+    assert!(out.fills.is_empty(), "no fill: {out:?}");
+    assert_eq!(money(&r).await, before, "nothing booked after the refusal");
+}

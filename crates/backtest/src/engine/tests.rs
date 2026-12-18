@@ -928,6 +928,7 @@ fn stress_pnl_change_reports_overflow() {
             lot_skips: Vec::new(),
             snapshot_dates: Vec::new(),
             close_method_changes: Vec::new(),
+            capital: rust_decimal::Decimal::ZERO,
         }
     };
     let s = |base: Decimal, stress: Decimal| StressedRun {
@@ -965,6 +966,7 @@ fn stress_pnl_change_reports_a_sum_overflow() {
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
         close_method_changes: Vec::new(),
+        capital: rust_decimal::Decimal::ZERO,
     };
     let r = StressedRun {
         stress: two,

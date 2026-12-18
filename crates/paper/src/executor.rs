@@ -29,7 +29,9 @@ use crate::fill::{
     FillMode, FillReason, FillSimulator, InstrumentSpec, SimConfig, SimFill, Tick, WorkingBook,
     WorkingOrder,
 };
-use crate::line_cap::{EXIT_READ_GUARD, MAX_WORKING_ORDERS, SESSION_BUY_CAP, SESSION_EXIT_CAP};
+use crate::line_cap::{
+    MAX_WORKING_ORDERS, ReadReserve, SESSION_BUY_CAP, SESSION_EXIT_CAP, sell_fits_read_bound,
+};
 use crate::restore::Restored;
 use crate::squareoff::{SquareOff, SquareOffRun, ValidatedSquareOffTime};
 
@@ -69,6 +71,28 @@ pub struct ClockOutcome {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The read-bound reserve of the book (AC-67): a queued square-off counts once, as working.
+fn read_reserve(book: &WorkingBook) -> ReadReserve {
+    let mis = |o: &&WorkingOrder| o.product == Product::Mis;
+    let queued = |s: &str| {
+        book.orders
+            .iter()
+            .filter(mis)
+            .any(|o| o.square_off && o.symbol == s)
+    };
+    ReadReserve {
+        working: book.orders.len(),
+        unqueued_mis_pools: (book.open_positions(Product::Mis).iter())
+            .filter(|(s, _)| !queued(s))
+            .count(),
+        // CR-394-1: kept on purpose. A short MIS pool squares off with a buy, and that order is
+        // already counted once in `working`; this term is for buys that may open a new pool.
+        working_mis_buys: (book.orders.iter().filter(mis))
+            .filter(|o| o.side == Side::Buy && !o.square_off)
+            .count(),
+    }
 }
 
 fn esc(s: &str) -> String {
@@ -183,6 +207,15 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         self.account.session_lines().await
     }
 
+    /// Whether a sell would be refused now for read-bound room (AC-67): the accept guard's rule
+    /// at the same count and book, under the same `driver` lock. An unreadable count is not short
+    /// (sells pass then). The driver's `session_read_bound` alarm reads this.
+    pub async fn sell_room_short(&self) -> bool {
+        let _d = self.driver.lock().await;
+        let lines = self.account.session_lines().await;
+        lines.is_some_and(|n| !sell_fits_read_bound(n, read_reserve(&lock(&self.book))))
+    }
+
     /// Held (non-flat, any product) symbols the spec source has no spec for today, so no exit
     /// can be accepted, counted per symbol (AC-55). A spec that loads later clears it.
     #[must_use]
@@ -235,8 +268,9 @@ impl<R: PaperLedgerRepo, C: ChargeSource, A: AuditRepo, S: SpecSource> PaperExec
         match (i.side, self.account.session_lines().await) {
             (Side::Buy, None) => return Err(ExecError::SessionLineCountUnavailable),
             (Side::Buy, Some(n)) if n >= SESSION_BUY_CAP => return Err(ExecError::SessionLineCap),
-            // RISK-373-6: a freeze or lot cut can need more slices than the proof allows.
-            (Side::Sell, Some(n)) if n > EXIT_READ_GUARD => {
+            // RISK-373-6/8: a freeze or lot cut can need more slices than the proof allows, so a
+            // sell needs room for itself, every working order and every MIS square-off (AC-67).
+            (Side::Sell, Some(n)) if !sell_fits_read_bound(n, read_reserve(&lock(&self.book))) => {
                 return Err(ExecError::SessionReadBound);
             }
             (Side::Sell, Some(n)) if n > SESSION_EXIT_CAP => {

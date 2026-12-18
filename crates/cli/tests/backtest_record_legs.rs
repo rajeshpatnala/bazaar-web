@@ -34,7 +34,7 @@ fn try_record(
     runs: &[(String, RunOutput)],
 ) -> Result<BacktestRunRecord, AssembleError> {
     let cfg: StrategiesConfig = config::load(w.config.path()).unwrap();
-    a.plain_record(ID, 1, &cfg.strategy[ID], runs, &w.clock)
+    a.plain_record(ID, 1, &cfg.strategy[ID], d("500000"), runs, &w.clock)
 }
 
 fn refused_as_trades(got: &Result<BacktestRunRecord, AssembleError>) {
