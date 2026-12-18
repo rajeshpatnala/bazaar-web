@@ -61,6 +61,46 @@ async fn fill_ledger_port_debits_trade_and_charge_cash() {
     );
 }
 
+/// TS-393-1, TS-393-2: each line read back carries the fill's symbol, product, side and amounts;
+/// a sell is backed only by the held quantity of its own symbol and product.
+#[tokio::test]
+async fn fill_ledger_port_books_lines_and_backs_sells_with_the_held_book() {
+    let (a, repo) = acct_with(Some(d("2")), d("0.5"), "100000");
+    let e = open(&a).await;
+    a.book(line(1, true, 10, e)).await.unwrap();
+    let sell = |symbol: &str, product| FillLine {
+        symbol: symbol.into(),
+        product,
+        ..line(2, false, 1, e)
+    };
+    refuses(&a, sell("BBB", Product::Cnc), R::NoPosition).await;
+    refuses(&a, sell("AAA", Product::Mis), R::NoPosition).await;
+    refuses(&a, line(2, false, 11, e), R::NoPosition).await;
+    a.book(line(3, true, 1, e)).await.unwrap();
+    a.book(line(2, false, 11, e)).await.unwrap();
+    let f = |q| Some(("AAA".to_owned(), q, "cnc".to_owned()));
+    let lines = repo.lines(0);
+    let got: Vec<_> = lines[1..]
+        .iter()
+        .map(|l| {
+            let fill = l.fill.clone().map(|f| (f.symbol, f.qty, f.product));
+            (l.kind.as_str(), l.ref_id, l.amount, fill)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("charge", Some(1), d("-7"), None),
+            ("buy", Some(1), d("-1000"), f(10)),
+            ("charge", Some(3), d("-2.5"), None),
+            ("buy", Some(3), d("-100"), f(1)),
+            ("charge", Some(2), d("-7.5"), None),
+            ("sell", Some(2), d("1100"), f(11)),
+        ]
+    );
+    assert_eq!(cash(&a).await, d("99983"), "- 1007 - 102.5 + 1092.5");
+}
+
 /// RISK-393-1: two sells of the full held quantity race; the held check and the write share
 /// the account's lock, so only one books.
 #[tokio::test]

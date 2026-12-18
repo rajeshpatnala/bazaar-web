@@ -2,7 +2,7 @@ use super::*;
 
 /// CR-393-2: with no ledger wired both calls fail as retryable, so a fill is held, not lost.
 #[tokio::test]
-async fn no_ledger_fails_both_calls_as_unavailable() {
+async fn no_ledger_fails_both_calls() {
     let line = FillLine {
         ref_id: 1,
         symbol: "AAA".into(),
