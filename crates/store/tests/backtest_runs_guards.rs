@@ -3,7 +3,7 @@
 
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
-    InstrumentBasis, InstrumentRow, Pooled, UniverseSource, RunInterval, RunKind, Verdict,
+    InstrumentBasis, InstrumentRow, Pooled, RunInterval, RunKind, UniverseSource, Verdict,
 };
 use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::RepoError;
@@ -64,7 +64,12 @@ fn input(verdict: Verdict) -> BacktestRunInput {
         universe_members: vec![101],
         universe_sha256: sha("101"),
         universe_basis: UniverseBasis::CurrentMembers,
-        instrument_rows: vec![InstrumentRow { token: 101, trades: 10, net_after_charges: Decimal::new(180, 0), sum_r: Decimal::ZERO }],
+        instrument_rows: vec![InstrumentRow {
+            token: 101,
+            trades: 10,
+            net_after_charges: Decimal::new(180, 0),
+            sum_r: Decimal::ZERO,
+        }],
         cost_basis: CostBasis::Dated,
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),

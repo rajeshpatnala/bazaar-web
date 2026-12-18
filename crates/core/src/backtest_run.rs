@@ -319,7 +319,11 @@ fn check_universe(i: &BacktestRunInput) -> Result<(), RunRecordError> {
     }
     hash(&i.universe_sha256, "universe_sha256")?;
     // Rows are exactly the members, in member order: none missing, extra or repeated.
-    if i.instrument_rows.iter().map(|r| r.token).ne(m.iter().copied()) {
+    if i.instrument_rows
+        .iter()
+        .map(|r| r.token)
+        .ne(m.iter().copied())
+    {
         return Err(err("instrument_rows", "not one row per member"));
     }
     let p = &i.pooled;
@@ -344,7 +348,10 @@ fn check_universe(i: &BacktestRunInput) -> Result<(), RunRecordError> {
             && w.max_drawdown >= Decimal::ZERO
             && w.max_drawdown_pct >= Decimal::ZERO;
         if !ok {
-            return Err(err("worst_drawdown", "not a member's drawdown of a plain run"));
+            return Err(err(
+                "worst_drawdown",
+                "not a member's drawdown of a plain run",
+            ));
         }
     }
     Ok(())

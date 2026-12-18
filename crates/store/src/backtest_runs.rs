@@ -366,7 +366,10 @@ impl BacktestRunRepo for SqliteStore {
             return Err(RepoError::TooLarge);
         }
         rows.into_iter()
-            .map(|h| h.filter(|h| is_hash(h)).ok_or_else(|| corrupt("universe_sha256")))
+            .map(|h| {
+                h.filter(|h| is_hash(h))
+                    .ok_or_else(|| corrupt("universe_sha256"))
+            })
             .collect()
     }
 }

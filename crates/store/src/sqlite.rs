@@ -193,9 +193,7 @@ fn migrations_from_13() -> Vec<Migration> {
             16,
             Cow::Borrowed("backtest_run_universe"),
             MigrationType::Simple,
-            SqlStr::from_static(include_str!(
-                "../migrations/0016_backtest_run_universe.sql"
-            )),
+            SqlStr::from_static(include_str!("../migrations/0016_backtest_run_universe.sql")),
             false,
         ),
     ]

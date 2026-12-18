@@ -20,7 +20,7 @@ use std::str::FromStr;
 
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
-    InstrumentBasis, InstrumentRow, Pooled, UniverseSource, RunInterval, RunKind, Verdict,
+    InstrumentBasis, InstrumentRow, Pooled, RunInterval, RunKind, UniverseSource, Verdict,
 };
 use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::{AuditDraft, RepoError};
@@ -78,11 +78,18 @@ fn input(strategy: &str, text: &str) -> BacktestRunInput {
         data_from: d(2022, 1, 3),
         data_to: d(2026, 12, 4),
         universe: "nifty50".into(),
-        universe_source: UniverseSource::ConfigNamed { name: "nifty50".into() },
+        universe_source: UniverseSource::ConfigNamed {
+            name: "nifty50".into(),
+        },
         universe_members: vec![101],
         universe_sha256: sha("101"),
         universe_basis: UniverseBasis::CurrentMembers,
-        instrument_rows: vec![InstrumentRow { token: 101, trades: 24, net_after_charges: dec("4800.00"), sum_r: Decimal::ZERO }],
+        instrument_rows: vec![InstrumentRow {
+            token: 101,
+            trades: 24,
+            net_after_charges: dec("4800.00"),
+            sum_r: Decimal::ZERO,
+        }],
         cost_basis: CostBasis::Dated,
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),

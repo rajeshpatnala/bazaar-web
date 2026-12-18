@@ -13,12 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bazaar_backtest::engine::{LotSkip, RunOutput};
 use bazaar_backtest::gate_policy::{EventsFor, GateEnv};
+use bazaar_backtest::ledger::max_drawdown;
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, walk_forward_gated};
 use bazaar_backtest::{BacktestError, CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
-    BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, FoldRow, MAX_LABEL_LEN, Pooled,
-    RunInterval, RunKind, Verdict,
+    BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, FoldRow, InstrumentRow,
+    MAX_LABEL_LEN, Pooled, RunInterval, RunKind, UniverseSource, Verdict, WorstDrawdown,
 };
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
@@ -118,15 +119,29 @@ impl Assembly {
             Some((from, to)) => ChargesRange::Range { from, to },
             None => ChargesRange::NoneLevied,
         };
+        let per_symbol: Vec<(&str, &RunOutput)> =
+            runs.iter().map(|(s, o)| (s.as_str(), o)).collect();
+        let (rows, worst) = self.rows_and_worst(&per_symbol)?;
+        let sum = |f: fn(&RunOutput) -> u32| {
+            runs.iter()
+                .try_fold(0_u32, |a, (_, o)| a.checked_add(f(o)))
+                .ok_or(AssembleError::InvalidRequest { field: "trades" })
+        };
+        let skips = Skips {
+            skipped: sum(|o| o.skipped)?,
+            order_cap: sum(|o| o.order_cap_skips)?,
+        };
         let outcome = Outcome {
             kind: RunKind::Plain,
             params_text,
-            universe: self.symbols.keys().cloned().collect::<Vec<_>>().join(","),
+            universe: self
+                .universe_label(self.symbols.keys().cloned().collect::<Vec<_>>().join(",")),
             cost_basis: cost_basis(&cost, &legs)?,
             charges,
             trials: 1,
             folds: Vec::new(),
-            pooled: pooled(&trades)?,
+            pooled: pooled(&trades, skips, worst)?,
+            rows,
         };
         let input = self.run_input(strategy_id, strategy_version, outcome);
         Ok(BacktestRunRecord::new(input, clock)?)
@@ -136,7 +151,18 @@ impl Assembly {
     /// assembly itself knows plus `o`; the params hash is computed here from `o`'s text, never
     /// taken from a caller. The verdict is `NotAssessed`: nothing here assesses a run.
     fn run_input(&self, strategy_id: &str, strategy_version: u32, o: Outcome) -> BacktestRunInput {
+        let universe_members: Vec<u64> = o.rows.iter().map(|r| r.token).collect();
+        let canonical = universe_members
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         BacktestRunInput {
+            universe_source: self.universe_source.clone(),
+            universe_members,
+            universe_sha256: params_sha256(&canonical),
+            universe_basis: self.universe_basis,
+            instrument_rows: o.rows,
             strategy_id: strategy_id.to_owned(),
             strategy_version,
             params_sha256: params_sha256(&o.params_text),
@@ -260,6 +286,8 @@ impl Assembly {
                 }
                 // In-sample windows overlap, so only out-of-sample skips are listed (AC-58).
                 w.lot_skips.extend_from_slice(&out.lot_skips);
+                w.skipped = w.skipped.saturating_add(out.skipped);
+                w.order_cap_skips = w.order_cap_skips.saturating_add(out.order_cap_skips);
                 // Every fold runs each candidate in-sample before its out-of-sample run.
                 let index = w
                     .in_sample_runs
@@ -281,7 +309,11 @@ impl Assembly {
             Outcome {
                 kind: RunKind::WalkForward,
                 params_text,
-                universe: symbol.to_owned(),
+                universe: self.universe_label(symbol.to_owned()),
+                rows: vec![
+                    instrument_row(inputs.history.token(), &result.oos_trades)
+                        .ok_or(invalid("trades"))?,
+                ],
                 cost_basis: if w.approximate {
                     CostBasis::Approximate
                 } else {
@@ -292,7 +324,14 @@ impl Assembly {
                 }),
                 trials: u32::try_from(tried.len()).map_err(|_| invalid("params"))?,
                 folds: w.folds,
-                pooled: pooled(&result.oos_trades)?,
+                pooled: pooled(
+                    &result.oos_trades,
+                    Skips {
+                        skipped: w.skipped,
+                        order_cap: w.order_cap_skips,
+                    },
+                    None,
+                )?,
             };
         Ok(WalkForwardAssembled {
             draft: WalkForwardDraft {
@@ -302,6 +341,51 @@ impl Assembly {
             lot_skips: w.lot_skips,
             tried_params: tried_params.join(";"),
         })
+    }
+
+    /// The record's universe label: the list's name when it is a config list, else `adhoc`.
+    fn universe_label(&self, adhoc: String) -> String {
+        match &self.universe_source {
+            UniverseSource::ConfigNamed { name } => name.clone(),
+            UniverseSource::AdHoc => adhoc,
+        }
+    }
+
+    /// One row per assembled stock, ascending by instrument token (a stock with no run has an
+    /// empty row), and for a plain run the stock with the worst drawdown. Two symbols sharing a
+    /// token are refused: the list would not be distinct.
+    fn rows_and_worst(
+        &self,
+        runs: &[(&str, &RunOutput)],
+    ) -> Result<(Vec<InstrumentRow>, Option<WorstDrawdown>), AssembleError> {
+        let bad = |field| AssembleError::InvalidRequest { field };
+        let mut rows: BTreeMap<u64, InstrumentRow> = BTreeMap::new();
+        let mut worst: Option<WorstDrawdown> = None;
+        for (symbol, inputs) in &self.symbols {
+            let token = inputs.history.token();
+            let out = runs.iter().find(|(s, _)| s == symbol).map(|(_, o)| *o);
+            let trades = out.map_or(&[][..], |o| o.trades.as_slice());
+            let row = instrument_row(token, trades).ok_or(bad("trades"))?;
+            if rows.insert(token, row).is_some() {
+                return Err(bad("universe"));
+            }
+            let start = out.and_then(|o| o.equity.first().map(|p| (o, p.equity)));
+            let Some((o, start)) = start.filter(|_| !trades.is_empty()) else {
+                continue;
+            };
+            let d = max_drawdown(start, &o.equity).map_err(|_| bad("trades"))?;
+            if worst
+                .as_ref()
+                .is_none_or(|w| d.max_pct > w.max_drawdown_pct)
+            {
+                worst = Some(WorstDrawdown {
+                    token,
+                    max_drawdown: d.max_abs,
+                    max_drawdown_pct: d.max_pct,
+                });
+            }
+        }
+        Ok((rows.into_values().collect(), worst))
     }
 
     /// Every trade of `runs`, symbol by symbol in universe order, once each run is matched to
@@ -425,11 +509,39 @@ struct Outcome {
     trials: u32,
     folds: Vec<FoldRow>,
     pooled: Pooled,
+    /// One row per stock, ascending by token: the record's stock list.
+    rows: Vec<InstrumentRow>,
+}
+
+/// Signals not traded, and the part of them refused by the per-order cap.
+#[derive(Clone, Copy)]
+struct Skips {
+    skipped: u32,
+    order_cap: u32,
+}
+
+/// One stock's row: its trades, net after charges and summed R (trades with no R add nothing).
+/// `None` on overflow.
+fn instrument_row(token: u64, trades: &[Trade]) -> Option<InstrumentRow> {
+    let mut net = Decimal::ZERO;
+    let mut sum_r = Decimal::ZERO;
+    for t in trades {
+        net = net.checked_add(t.net_pnl)?;
+        sum_r = sum_r.checked_add(t.r_multiple.unwrap_or(Decimal::ZERO))?;
+    }
+    Some(InstrumentRow {
+        token,
+        trades: u32::try_from(trades.len()).ok()?,
+        net_after_charges: net,
+        sum_r,
+    })
 }
 
 /// What a walk-forward's runs leave behind for the record and its provenance (slice 15a).
 #[derive(Default)]
 struct Walked {
+    skipped: u32,
+    order_cap_skips: u32,
     in_sample_runs: usize,
     folds: Vec<FoldRow>,
     dates: BTreeSet<NaiveDate>,
@@ -512,7 +624,11 @@ fn table_set(table: &toml::Table) -> Option<Vec<(String, String)>> {
 }
 
 /// The pooled figures: sums over the trades, each trade's net checked against its legs.
-fn pooled(trades: &[Trade]) -> Result<Pooled, AssembleError> {
+fn pooled(
+    trades: &[Trade],
+    skips: Skips,
+    worst_drawdown: Option<WorstDrawdown>,
+) -> Result<Pooled, AssembleError> {
     let bad = || AssembleError::InvalidRequest { field: "trades" };
     let mut gross = Decimal::ZERO;
     for t in trades {
@@ -535,6 +651,17 @@ fn pooled(trades: &[Trade]) -> Result<Pooled, AssembleError> {
         net_after_charges: m.net_pnl,
         profit_factor: m.profit_factor,
         expectancy_r: m.expectancy_r,
+        distinct_entry_dates: u32::try_from(
+            trades
+                .iter()
+                .map(|t| t.entry.leg.trade_date)
+                .collect::<BTreeSet<_>>()
+                .len(),
+        )
+        .map_err(|_| bad())?,
+        skipped: skips.skipped,
+        order_cap_skips: skips.order_cap,
+        worst_drawdown,
     })
 }
 

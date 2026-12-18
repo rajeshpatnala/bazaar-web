@@ -14,8 +14,8 @@ use bazaar_core::backtest_run::{
     InstrumentBasis, InstrumentRow, MAX_FOLDS, MAX_PARAMS_TEXT_LEN, Pooled, RunId, RunInterval,
     RunKind, RunRecordError, UniverseSource, Verdict,
 };
-use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::clock::Clock;
+use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::RepoError;
 use bazaar_core::testutil::FakeClock;
 use chrono::{NaiveDate, TimeZone};
@@ -71,7 +71,9 @@ fn base() -> BacktestRunInput {
         data_from: d(2022, 1, 3),
         data_to: d(2026, 12, 4),
         universe: "nifty50".into(),
-        universe_source: UniverseSource::ConfigNamed { name: "nifty50".into() },
+        universe_source: UniverseSource::ConfigNamed {
+            name: "nifty50".into(),
+        },
         universe_members: vec![101],
         universe_sha256: "d".repeat(64),
         universe_basis: UniverseBasis::CurrentMembers,

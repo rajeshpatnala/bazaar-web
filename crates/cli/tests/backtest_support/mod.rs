@@ -105,7 +105,8 @@ pub fn snapshot(
     InstrumentSnapshot {
         fetched_on: on,
         instrument: Instrument {
-            instrument_token: 7,
+            // One token per symbol (a stock list holds each token once).
+            instrument_token: symbol.bytes().fold(7, |a: u64, b| a.wrapping_mul(31).wrapping_add(u64::from(b))),
             exchange_token: 7,
             tradingsymbol: symbol.into(),
             name: symbol.into(),
