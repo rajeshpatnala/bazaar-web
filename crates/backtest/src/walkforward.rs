@@ -538,31 +538,49 @@ pub fn walk_forward_gated(
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
         let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?;
         let out = run(w, c, b, env)?;
-        for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
-            let want = p.cost.charges_excl_dp(&fill.leg)?;
-            let got = ChargeBreakdown {
-                dp: Decimal::ZERO,
-                ..fill.charges
-            };
-            if got != want {
-                return Err(BacktestError::Invalid(format!(
-                    "{}: recorded charges differ from the runner's cost model (the run's engine \
-                     must be built from the same CostModel)",
-                    fill.leg.symbol
-                )));
-            }
-        }
-        let legs = out.trades.iter().flat_map(|t| [&t.entry.leg, &t.exit.leg]);
-        if let Some((lo, hi)) = p.cost.used_verified_range(legs)? {
-            range = Some(range.map_or((lo, hi), |(l, h)| (l.min(lo), h.max(hi))));
-        }
+        range = merge_range(range, checked_range(&p.cost, &out)?);
         Ok(out)
     })?;
     let used = ChargesEvidence::from_range(&p.cost, range);
     Ok((result, used))
 }
 
+/// Verifies every leg's recorded charges against `cost` (QUAN-99-3) and returns the verified-on
+/// range of the rate sets the run's legs used.
+pub(crate) fn checked_range(
+    cost: &CostModel<'_>,
+    out: &RunOutput,
+) -> Result<Option<(NaiveDate, NaiveDate)>, BacktestError> {
+    for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
+        let want = cost.charges_excl_dp(&fill.leg)?;
+        let got = ChargeBreakdown {
+            dp: Decimal::ZERO,
+            ..fill.charges
+        };
+        if got != want {
+            return Err(BacktestError::Invalid(format!(
+                "{}: recorded charges differ from the runner's cost model (the run's engine \
+                 must be built from the same CostModel)",
+                fill.leg.symbol
+            )));
+        }
+    }
+    cost.used_verified_range(out.trades.iter().flat_map(|t| [&t.entry.leg, &t.exit.leg]))
+}
+
+/// Widens a running verified-on range by another run's.
+pub(crate) fn merge_range(
+    a: Option<(NaiveDate, NaiveDate)>,
+    b: Option<(NaiveDate, NaiveDate)>,
+) -> Option<(NaiveDate, NaiveDate)> {
+    match (a, b) {
+        (Some((l, h)), Some((lo, hi))) => Some((l.min(lo), h.max(hi))),
+        (x, None) | (None, x) => x,
+    }
+}
+
 pub mod pooled;
+pub mod pooled_gated;
 
 #[cfg(test)]
 mod tests;
