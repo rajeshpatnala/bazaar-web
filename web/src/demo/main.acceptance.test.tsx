@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DISCLAIMER } from "../shared/disclaimer";
 import { server } from "../mocks/server";
 
-const BANNER = "DEMO DATA: invented figures. Not market data and not paper results. Nothing here reaches the app's server.";
+const BANNER =
+  "DEMO DATA: invented figures. Not market data and not paper results. Nothing here reaches the app's server.";
 
 const h = vi.hoisted(() => ({
   setupWorker: vi.fn(),
@@ -49,7 +50,9 @@ async function boot(flags: { dev: boolean; demo?: string; mock?: string }) {
 beforeEach(() => {
   requests = [];
   h.roots.length = 0;
-  h.setupWorker.mockReset().mockImplementation(() => ({ start: h.demoStart, stop: vi.fn(), use: vi.fn() }));
+  h.setupWorker
+    .mockReset()
+    .mockImplementation(() => ({ start: h.demoStart, stop: vi.fn(), use: vi.fn() }));
   h.demoStart.mockReset().mockResolvedValue(undefined);
   h.mockStart.mockReset().mockResolvedValue(undefined);
   document.body.innerHTML = '<div id="root"></div>';
@@ -97,7 +100,10 @@ describe("slice 45a start-up", () => {
   });
 
   it.each([
-    ["the worker start rejects", () => void h.demoStart.mockRejectedValue(new Error("no service worker"))],
+    [
+      "the worker start rejects",
+      () => void h.demoStart.mockRejectedValue(new Error("no service worker")),
+    ],
     [
       "building the worker throws",
       () =>
@@ -156,7 +162,9 @@ describe("slice 45a start-up", () => {
 
   it("ac452 demo_disabled_outside_dev: main.tsx imports demo code only dynamically (the guard module aside)", () => {
     const src = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
-    const staticDemo = [...src.matchAll(/^\s*(?:import|export)\s[^;]*?["'](\.\/demo\/[^"']+)["']/gm)].map((m) => m[1]!);
+    const staticDemo = [
+      ...src.matchAll(/^\s*(?:import|export)\s[^;]*?["'](\.\/demo\/[^"']+)["']/gm),
+    ].map((m) => m[1]!);
     expect(staticDemo.filter((p) => !/^\.\/demo\/enabled(\.ts)?$/.test(p))).toEqual([]);
     expect(src).toMatch(/import\(\s*["']\.\/demo\//);
   });

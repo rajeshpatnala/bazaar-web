@@ -46,9 +46,15 @@ export const demoKillSwitch = (): S["KillSwitchDto"] => ({
 });
 
 type Refused = 400 | 403 | 409 | 422;
-export type KillAnswer = { status: 200; body: S["KillSwitchDto"] } | { status: Refused; body: S["Problem"] };
+export type KillAnswer =
+  { status: 200; body: S["KillSwitchDto"] } | { status: Refused; body: S["Problem"] };
 
-const refuse = (status: Refused, code: string, detail: string, errors: S["FieldError"][] = []): KillAnswer => ({
+const refuse = (
+  status: Refused,
+  code: string,
+  detail: string,
+  errors: S["FieldError"][] = [],
+): KillAnswer => ({
   status,
   body: { ...problemFixture(status, code), detail, errors },
 });
@@ -59,7 +65,11 @@ const invalid = (errors: S["FieldError"][] = []) =>
   refuse(422, "validation_error", "One or more fields are invalid.", errors);
 
 /** The text fields of a body with exactly those keys, or the refusal (never echoing input). */
-function fields<K extends string>(raw: string, names: readonly K[], named: boolean): Record<K, string> | KillAnswer {
+function fields<K extends string>(
+  raw: string,
+  names: readonly K[],
+  named: boolean,
+): Record<K, string> | KillAnswer {
   let body: unknown;
   try {
     body = JSON.parse(raw);
@@ -71,7 +81,8 @@ function fields<K extends string>(raw: string, names: readonly K[], named: boole
   const out: Partial<Record<K, string>> = {};
   for (const name of names) {
     const value = (body as Record<string, unknown>)[name];
-    if (typeof value !== "string") return invalid(named ? [{ field: name, message: "Required, as a string." }] : []);
+    if (typeof value !== "string")
+      return invalid(named ? [{ field: name, message: "Required, as a string." }] : []);
     out[name] = value;
   }
   const values: string[] = Object.values(out);
@@ -83,7 +94,8 @@ function fields<K extends string>(raw: string, names: readonly K[], named: boole
   return out as Record<K, string>;
 }
 
-const refused = (a: Record<string, string> | KillAnswer): a is KillAnswer => typeof a.status === "number";
+const refused = (a: Record<string, string> | KillAnswer): a is KillAnswer =>
+  typeof a.status === "number";
 
 export function demoEngage(raw: string): KillAnswer {
   const body = fields(raw, ["reason"], false);
@@ -99,7 +111,11 @@ export function demoRelease(raw: string): KillAnswer {
   const body = fields(raw, ["phrase", "engage_count"], true);
   if (refused(body)) return body;
   if (body.phrase !== RELEASE_PHRASE) {
-    return refuse(403, "release_phrase_mismatch", "The typed release phrase does not match. The kill switch is unchanged.");
+    return refuse(
+      403,
+      "release_phrase_mismatch",
+      "The typed release phrase does not match. The kill switch is unchanged.",
+    );
   }
   if (body.engage_count !== engageCount()) {
     return refuse(

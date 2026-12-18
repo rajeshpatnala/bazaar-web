@@ -28,7 +28,10 @@ describe("slice 49 demo socket filter", () => {
     ["another host, wss", "wss://example.com/?token=abc"],
     ["a look-alike host", "ws://localhost:5173.evil.test/?token=abc"],
     ["a host with the page origin as user info", "ws://localhost:5173@evil.test/?token=abc"],
-    ["the loopback address on the same port (not the page origin)", "ws://127.0.0.1:5173/?token=abc"],
+    [
+      "the loopback address on the same port (not the page origin)",
+      "ws://127.0.0.1:5173/?token=abc",
+    ],
     ["an http URL", "http://localhost:5173/?token=abc"],
     ["text that is not a URL", "not a url"],
     ["an empty URL", ""],
@@ -59,14 +62,21 @@ describe("slice 49 demo socket filter", () => {
       const print = { warn: vi.fn(), error: vi.fn() };
       let threw = false;
       try {
-        handle({ frame: { protocol: "ws", data: { connection: { url: new URL(url) } } }, defaults: print });
+        handle({
+          frame: { protocol: "ws", data: { connection: { url: new URL(url) } } },
+          defaults: print,
+        });
       } catch {
         threw = true;
       }
       return { threw, printed: print.error.mock.calls.length };
     };
     expect(outcome(`ws://${location.host}/?token=abc`)).toEqual({ threw: false, printed: 0 });
-    for (const bad of [`ws://${location.host}/api/v1/stream`, `ws://${location.host}/auth/ws`, "ws://example.com/?token=abc"]) {
+    for (const bad of [
+      `ws://${location.host}/api/v1/stream`,
+      `ws://${location.host}/auth/ws`,
+      "ws://example.com/?token=abc",
+    ]) {
       const o = outcome(bad);
       expect(o.threw || o.printed > 0, bad).toBe(true);
     }

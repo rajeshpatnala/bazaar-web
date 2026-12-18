@@ -103,7 +103,8 @@ export const demoIdeaList: Idea[] = [
     data_delayed: false,
     blocked: {
       rule: "G07",
-      reason: "In this invented example, the company reports results today, so new entries are blocked.",
+      reason:
+        "In this invented example, the company reports results today, so new entries are blocked.",
     },
     why: ["In this invented example, the price is holding above a level where it paused before."],
   },
@@ -125,5 +126,8 @@ export const demoIdeasLogin = (): IdeasResponse => ({
 export const demoIdeasNoScan = (): IdeasResponse => ({
   ideas: [],
   as_of: istAt(0),
-  unavailable: { code: "no_scan", reason: "In this invented example, no scan has finished yet today." },
+  unavailable: {
+    code: "no_scan",
+    reason: "In this invented example, no scan has finished yet today.",
+  },
 });

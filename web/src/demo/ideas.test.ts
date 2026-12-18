@@ -13,7 +13,9 @@ const preview = async (id: string) =>
 /** Every idea that can be previewed: a blocked idea has no preview (see the blocked test). */
 async function all() {
   const ideas: Json[] = (await get("/api/v1/ideas")).ideas;
-  return Promise.all(ideas.filter((i) => !i.blocked).map(async (idea) => ({ idea, p: await preview(idea.id) })));
+  return Promise.all(
+    ideas.filter((i) => !i.blocked).map(async (idea) => ({ idea, p: await preview(idea.id) })),
+  );
 }
 
 const MONEY = /^-?\d+\.\d{2}$/;
@@ -27,13 +29,21 @@ describe("demo ideas and previews", () => {
     const list = (await get("/api/v1/ideas")).ideas as Json[];
     expect(list.map((i) => i.symbol).join()).toBe("RELIANCE,HDFCBANK,INFY,HINDUNILVR,MARUTI,TCS");
     const tcs = list.find((i) => i.id === "demo-tcs")!;
-    expect(tcs).toMatchObject({ side: "buy", quantity: null, max_loss: null, blocked: { rule: "G07" } });
+    expect(tcs).toMatchObject({
+      side: "buy",
+      quantity: null,
+      max_loss: null,
+      blocked: { rule: "G07" },
+    });
     expect(tcs.blocked.reason).toBe(
       "In this invented example, the company reports results today, so new entries are blocked.",
     );
     const res = await call("POST", "/api/v1/ideas/demo-tcs/paper-preview");
     expect(res.status).toBe(404);
-    expect(res.body).toMatchObject({ code: "not_found", detail: "This demo idea is blocked, so there is nothing to review." });
+    expect(res.body).toMatchObject({
+      code: "not_found",
+      detail: "This demo idea is blocked, so there is nothing to review.",
+    });
     expect((await get("/api/v1/overview")).ideas_today).toBe(list.length);
   });
 

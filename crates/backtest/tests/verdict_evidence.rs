@@ -120,7 +120,7 @@ fn mk_trade(
 
 /// One passing run, adjustable one figure at a time. Baseline: 13 wins, 10 losses of -10 and
 /// `n_flat` flat trades (net 0, R 0.1) over tokens 1..=3, one trade a day.
-///   profit factor = gross_profit / 100 (1.3 at 130); expectancy = (2.3 + 0.1 x n_flat) / (23 + n_flat)
+///   profit factor = `gross_profit` / 100 (1.3 at 130); expectancy = (2.3 + 0.1 x `n_flat`) / (23 + `n_flat`)
 ///   = 0.1; three-way tie in net per token (10 each); 30 distinct entry dates; 5 folds, 3 profitable.
 #[derive(Clone)]
 struct Spec {
@@ -1150,7 +1150,10 @@ fn missing_any_verdict_threshold_key_is_load_error() {
     for (table, key) in keys {
         match parse_without(table, key) {
             Err(BacktestConfigError::Parse(msg)) => {
-                assert!(msg.contains(key), "{table}.{key}: error must name the key: {msg}");
+                assert!(
+                    msg.contains(key),
+                    "{table}.{key}: error must name the key: {msg}"
+                );
             }
             other => panic!("{table}.{key}: expected Parse naming the key, got {other:?}"),
         }

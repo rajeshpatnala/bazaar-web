@@ -24,7 +24,8 @@ const USE = async (scenario: string) => {
   const { applyScenario } = await import("./scenario");
   server.resetHandlers(...applyScenario(scenario as never, demoHandlers));
 };
-const TCS_REASON = "In this invented example, the company reports results today, so new entries are blocked.";
+const TCS_REASON =
+  "In this invented example, the company reports results today, so new entries are blocked.";
 const LOGIN_REASON = "In this invented example, the daily broker login has ended.";
 const PNL_REASON = "In this invented example, prices need today's broker login.";
 const NO_SCAN_REASON = "In this invented example, no scan has finished yet today.";
@@ -65,7 +66,9 @@ describe("slice 35a demo data (AC-356)", () => {
   });
 
   it("ac356 demo_blocked_idea_unsized: its paper-preview is a 404 not_found Problem with its own detail", async () => {
-    const res = await fetch(new URL("/api/v1/ideas/demo-tcs/paper-preview", location.origin), { method: "POST" });
+    const res = await fetch(new URL("/api/v1/ideas/demo-tcs/paper-preview", location.origin), {
+      method: "POST",
+    });
     expect(res.status).toBe(404);
     expect(res.headers.get("content-type")).toContain("application/problem+json");
     expect(await res.json()).toMatchObject({
@@ -97,7 +100,9 @@ describe("slice 35a demo data (AC-356)", () => {
     expect(o.day_pnl).toBeNull();
     expect(o.unknown_reasons).toEqual({ day_pnl: PNL_REASON });
     const others = (body: object) =>
-      Object.fromEntries(Object.entries(body).filter(([k]) => k !== "day_pnl" && k !== "unknown_reasons"));
+      Object.fromEntries(
+        Object.entries(body).filter(([k]) => k !== "day_pnl" && k !== "unknown_reasons"),
+      );
     expect(others(o)).toEqual(others(normal));
   });
 
@@ -113,7 +118,13 @@ describe("slice 35a demo data (AC-356)", () => {
   it.each(["login", "unavailable"])(
     "ac356 demo_%s_scenario_states: every other route answers as normal and the 501 catch-all stays",
     async (s) => {
-      const routes = ["/api/v1/status", "/api/v1/approvals", "/api/v1/killswitch", "/api/v1/alarms", "/api/v1/auth/me"];
+      const routes = [
+        "/api/v1/status",
+        "/api/v1/approvals",
+        "/api/v1/killswitch",
+        "/api/v1/alarms",
+        "/api/v1/auth/me",
+      ];
       const plain = await Promise.all(routes.map((r) => get(r)));
       const plainPreview = await call("POST", "/api/v1/ideas/demo-reliance/paper-preview");
       await USE(s);
@@ -135,9 +146,14 @@ describe("slice 35a demo data (AC-356)", () => {
       for (const [name, b] of Object.entries(bodies)) {
         expect(moneyProblems(b), `${s} ${name}`).toEqual([]);
         expect(claimProblems(b), `${s} ${name}`).toEqual([]);
-        expect(texts(b).filter((t) => /(https?|wss?):\/\/|^\/\//i.test(t)), `${s} ${name}`).toEqual([]);
+        expect(
+          texts(b).filter((t) => /(https?|wss?):\/\/|^\/\//i.test(t)),
+          `${s} ${name}`,
+        ).toEqual([]);
       }
-      if (s === "normal") for (const [n, b] of Object.entries(await allBodies())) expect(moneyProblems(b), n).toEqual([]);
+      if (s === "normal")
+        for (const [n, b] of Object.entries(await allBodies()))
+          expect(moneyProblems(b), n).toEqual([]);
     },
   );
 
@@ -281,7 +297,9 @@ describe("slice 35a demo screens", () => {
     await USE("login");
     const { renderApp } = await import("../test/render");
     const first = renderApp({ route: "/ideas" });
-    expect(await screen.findByRole("heading", { name: "Login required" }, { timeout: 5_000 })).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "Login required" }, { timeout: 5_000 }),
+    ).toBeVisible();
     expect(screen.getByText(/Log in to Kite again to see today's ideas\./)).toBeVisible();
     expect(screen.getByText(new RegExp(LOGIN_REASON))).toBeVisible();
     expect(screen.queryByRole("button", { name: "Review paper order" })).toBeNull();
@@ -300,7 +318,11 @@ describe("slice 35a demo screens", () => {
     const { renderApp } = await import("../test/render");
     renderApp({ route: "/ideas" });
     expect(
-      await screen.findByRole("heading", { name: "Ideas are not available right now" }, { timeout: 5_000 }),
+      await screen.findByRole(
+        "heading",
+        { name: "Ideas are not available right now" },
+        { timeout: 5_000 },
+      ),
     ).toBeVisible();
     expect(screen.getByText(new RegExp(NO_SCAN_REASON))).toBeVisible();
     expect(screen.queryByRole("heading", { level: 3 })).toBeNull();
@@ -326,9 +348,20 @@ describe("slice 35a2 wording, disclaimer and record (AC-357)", () => {
   it("ac357 the F13 record covers the unknown figure, its provisional fields and the two new scenarios", async () => {
     const { readFileSync } = await import("node:fs");
     const doc = readFileSync("../docs/features/F13-ui.md", "utf8");
-    const section = (title: string) => doc.split(/^## /m).filter((p) => p.startsWith(title)).join("\n");
+    const section = (title: string) =>
+      doc
+        .split(/^## /m)
+        .filter((p) => p.startsWith(title))
+        .join("\n");
     const states = section("Screen states");
-    for (const said of [/blocked/i, /unavailable/i, /login required/i, /stale|delayed/i, /unknown/i, /unknown_reasons/])
+    for (const said of [
+      /blocked/i,
+      /unavailable/i,
+      /login required/i,
+      /stale|delayed/i,
+      /unknown/i,
+      /unknown_reasons/,
+    ])
       expect(states).toMatch(said);
     expect(states).not.toMatch(/Still to come \(35a2\)/);
     const demo = section("Demo mode scenarios");

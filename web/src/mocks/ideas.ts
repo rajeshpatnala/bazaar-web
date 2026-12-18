@@ -32,11 +32,17 @@ export const ideasFixture: Idea[] = [
     low_evidence: true,
     regime: "Sideways",
     data_delayed: true,
-    why: ["The price is near the top of its recent range.", "Few past examples match, so treat this with extra care."],
+    why: [
+      "The price is near the top of its recent range.",
+      "Few past examples match, so treat this with extra care.",
+    ],
   },
 ];
 
-export const ideasResponseFixture: IdeasResponse = { ideas: ideasFixture, as_of: "2026-11-19T10:00:00+05:30" };
+export const ideasResponseFixture: IdeasResponse = {
+  ideas: ideasFixture,
+  as_of: "2026-11-19T10:00:00+05:30",
+};
 
 export const ideasHandlers: RequestHandler[] = [
   http.get("/api/v1/ideas", () => HttpResponse.json(ideasResponseFixture)),

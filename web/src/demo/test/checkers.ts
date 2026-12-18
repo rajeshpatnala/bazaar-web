@@ -31,7 +31,9 @@ export async function allBodies(): Promise<Record<string, any>> {
   out["POST engage"] = (await call("POST", "/api/v1/killswitch/engage", { reason: "" })).body;
   out["GET killswitch engaged"] = await get("/api/v1/killswitch");
   const { engage_count } = out["GET killswitch engaged"] as Json;
-  out["POST release"] = (await call("POST", "/api/v1/killswitch/release", { phrase: PHRASE, engage_count })).body;
+  out["POST release"] = (
+    await call("POST", "/api/v1/killswitch/release", { phrase: PHRASE, engage_count })
+  ).body;
   return out;
 }
 
@@ -115,7 +117,9 @@ export function limitProblems(idea: Json, preview: Json, limits = riskLimits()):
     // As G02: the charges allowance is never below the configured floor.
     const risk = paise(f.max_loss) + Math.max(paise(order.charges), limits.minBuffer);
     if (!(risk <= limits.maxRisk))
-      out.push(`${idea.id} ${name}: max loss plus charges is ${risk} paise, over ${limits.maxRisk}`);
+      out.push(
+        `${idea.id} ${name}: max loss plus charges is ${risk} paise, over ${limits.maxRisk}`,
+      );
     const notional =
       Number.isInteger(f.quantity) && f.quantity > 0 ? f.quantity * paise(f.entry) : Number.NaN;
     if (!(notional <= limits.maxNotional))

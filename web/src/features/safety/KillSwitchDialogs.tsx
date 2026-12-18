@@ -48,7 +48,10 @@ export function EngageDialog({
           Engage now
         </Button>
       </div>
-      <p>This is the emergency stop: new entries are blocked. {notCancelled} It never places an order.</p>
+      <p>
+        This is the emergency stop: new entries are blocked. {notCancelled} It never places an
+        order.
+      </p>
       <p>Once saved, it stays on after a restart. To turn it off, you type the release phrase.</p>
       <label htmlFor={id} className="safety-reason-label">
         Reason (optional)
@@ -66,15 +69,16 @@ export function EngageDialog({
       <div className="safety-warning-slot safety-warning-reason">
         {long && (
           <p id={warning} role="alert">
-            This reason is over {MAX_BYTES} bytes, so it will not be saved: Engage now engages with a blank reason. To
-            keep a reason, shorten it first.
+            This reason is over {MAX_BYTES} bytes, so it will not be saved: Engage now engages with
+            a blank reason. To keep a reason, shorten it first.
           </p>
         )}
       </div>
       <p id={`${id}-hint`} className="lbl">
-        To save a reason, type it before you press Engage now; Enter in this box does the same. Blank is saved as
-        &quot;unspecified&quot;. If the switch is already saved as on, the first reason is kept. The reason is recorded in
-        logs and history, so do not type passwords, keys or tokens.
+        To save a reason, type it before you press Engage now; Enter in this box does the same.
+        Blank is saved as &quot;unspecified&quot;. If the switch is already saved as on, the first
+        reason is kept. The reason is recorded in logs and history, so do not type passwords, keys
+        or tokens.
       </p>
     </Modal>
   );
@@ -100,8 +104,8 @@ export function ReleaseDialog({
   return (
     <Modal title="Release the kill switch" onClose={onCancel}>
       <p>
-        Releasing removes the emergency stop, so new orders can go ahead again. Each order still needs the safety checks
-        and your approval.
+        Releasing removes the emergency stop, so new orders can go ahead again. Each order still
+        needs the safety checks and your approval.
       </p>
       {reason ? (
         <p className="safety-reason">
@@ -132,7 +136,9 @@ export function ReleaseDialog({
       </div>
       <div className="safety-warning-slot safety-warning-stale">
         {stale && (
-          <p role="alert">The kill switch state changed or is no longer confirmed. Close this and check it again.</p>
+          <p role="alert">
+            The kill switch state changed or is no longer confirmed. Close this and check it again.
+          </p>
         )}
       </div>
       <div className="dialog-actions">

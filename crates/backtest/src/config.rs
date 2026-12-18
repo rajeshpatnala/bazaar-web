@@ -115,6 +115,8 @@ pub struct WalkForward {
     pub min_folds: u32,
     pub min_pooled_oos_trades: u32,
     pub thin_fold_trades: u32,
+    /// The pooled OOS trades must start on at least this many distinct dates (P7).
+    pub min_distinct_entry_dates: u32,
 }
 
 /// `[evidence]`: the bar, all after costs and slippage.
@@ -138,6 +140,9 @@ pub struct Evidence {
     pub min_trades_per_regime: u32,
     #[serde(with = "dec")]
     pub max_drawdown_pct: Decimal,
+    /// When true an approximate-cost run that meets every check may pass, for paper only. It
+    /// loosens no number.
+    pub approximate_costs_count_for_paper: bool,
 }
 
 /// `[trials]`: the multiple-testing penalty. It only raises the bar.
@@ -358,6 +363,11 @@ impl BacktestConfig {
             "walk_forward.thin_fold_trades",
             w.thin_fold_trades,
             floor::THIN_FOLD_TRADES,
+        )?;
+        at_least(
+            "walk_forward.min_distinct_entry_dates",
+            w.min_distinct_entry_dates,
+            1,
         )?;
         if w.thin_fold_trades > w.min_pooled_oos_trades {
             return Err(invalid(

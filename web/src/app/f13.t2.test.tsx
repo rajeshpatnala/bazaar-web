@@ -49,23 +49,20 @@ describe("F13 T2 gaps", () => {
   });
 
   // TS-F13-3 (CR-173-4): routes.tsx has an errorElement inside AppShell, so the disclaimer stays.
-  it(
-    "the real /ideas route throwing while rendering still shows the disclaimer (real routes)",
-    async () => {
-      boom.on = true;
-      boom.thrown = 0;
-      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-      try {
-        renderApp({ route: "/ideas" });
-        await vi.waitFor(() => expect(boom.thrown).toBeGreaterThan(0)); // the throw really happened
-        expect(await screen.findByText(DISCLAIMER)).toBeVisible();
-        expect(screen.queryByRole("region", { name: /RELIANCE/ })).toBeNull();
-      } finally {
-        boom.on = false;
-        spy.mockRestore();
-      }
-    },
-  );
+  it("the real /ideas route throwing while rendering still shows the disclaimer (real routes)", async () => {
+    boom.on = true;
+    boom.thrown = 0;
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      renderApp({ route: "/ideas" });
+      await vi.waitFor(() => expect(boom.thrown).toBeGreaterThan(0)); // the throw really happened
+      expect(await screen.findByText(DISCLAIMER)).toBeVisible();
+      expect(screen.queryByRole("region", { name: /RELIANCE/ })).toBeNull();
+    } finally {
+      boom.on = false;
+      spy.mockRestore();
+    }
+  });
 
   it.each(["America/Los_Angeles", "Pacific/Kiritimati", "UTC"])(
     "times are IST whatever the process zone (%s) on home, ideas and the dialog",

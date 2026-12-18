@@ -14,7 +14,9 @@ describe("slice 49 one checker", () => {
       const src = readFileSync(`src/demo/${f}`, "utf8");
       expect(src, f).toMatch(/from\s+["']\.\/test\/checkers["']/);
       for (const name of ["moneyProblems", "MONEY_KEYS", "COUNT_KEYS", "BANNED", "sourceProblems"])
-        expect(src, `${f} defines ${name}`).not.toMatch(new RegExp(`(function|const|let)\\s+${name}\\b`));
+        expect(src, `${f} defines ${name}`).not.toMatch(
+          new RegExp(`(function|const|let)\\s+${name}\\b`),
+        );
     }
   });
 
@@ -23,7 +25,14 @@ describe("slice 49 one checker", () => {
       ["capital", "charges", "day_pnl", "entry", "max_loss", "stop", "target", "total"].sort(),
     );
     expect(list(COUNT_KEYS)).toEqual(
-      expect.arrayContaining(["quantity", "qty", "open_positions", "ideas_today", "version", "status"]),
+      expect.arrayContaining([
+        "quantity",
+        "qty",
+        "open_positions",
+        "ideas_today",
+        "version",
+        "status",
+      ]),
     );
   });
 
@@ -38,13 +47,25 @@ describe("slice 49 one checker", () => {
 
   it("ac493 demo_money_checker_shown_failing: accepts good money and known counts", () => {
     expect(
-      moneyProblems({ capital: "100000.00", quantity: 3, status: 404, rows: [{ max_loss: "480.00" }] }),
+      moneyProblems({
+        capital: "100000.00",
+        quantity: 3,
+        status: 404,
+        rows: [{ max_loss: "480.00" }],
+      }),
     ).toEqual([]);
   });
 
   it("ac493 demo_banned_is_the_union: names every banned construct of both old lists", () => {
     const names = BANNED.map(([n]) => n);
-    for (const n of ["fetch", "XMLHttpRequest", "WebSocket", "sendBeacon", "EventSource", "import.meta.glob"])
+    for (const n of [
+      "fetch",
+      "XMLHttpRequest",
+      "WebSocket",
+      "sendBeacon",
+      "EventSource",
+      "import.meta.glob",
+    ])
       expect(names, n).toContain(n);
     expect(names.some((n) => /data/i.test(n))).toBe(true);
     expect(names.some((n) => /url/i.test(n))).toBe(true);
