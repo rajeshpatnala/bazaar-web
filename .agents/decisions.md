@@ -431,3 +431,9 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-18 owner answered Q323: The change can't be split without rebuilding it. Raise the size limits for this one change only, or rebuild it as six small pieces? -> Raise limits once (option 1)
 - 2026-12-18 owner answered Q324: A spent helper branch blocks the merge check. May I keep it as a tag and remove the branch name? -> Yes, tag then remove (option 1)
 - 2026-12-18 owner answered Q328: Two old draft branches block the trade verdict change from merging. May I rename them into the archive, as with the helper branch earlier? -> Yes, rename them into the archive
+- 2026-12-18 owner answered Q326: A held-fill safety check will be built in the next change, not this one. Accept that gap for now? -> Accept the gap for now
+- 2026-12-18 owner answered Q327: Two small paper-trade safety checks would come in the next change, not this one; nothing is booked wrongly meanwhile. Accept that gap for now? -> Accept the gap for now
+- 2026-12-18 owner answered Q329: A held trade's send-time session check can only be built in the next part, not this one. Accept that gap for now? -> Accept the risk
+- 2026-12-18 owner answered Q330: The held-outcome fix is 1 line over your 375-line cap. May it merge at 376? -> Yes, allow 376
+- 2026-12-18 owner answered Q331: The fix for the lost-trade problem needs 380 lines, above your 376 limit. Allow 380? -> Yes, allow 380
+- 2026-12-18 owner answered Q332: Until the next change, a held paper fill is not yet counted by the trade safety checks. Accept that gap? -> Accept the risk
