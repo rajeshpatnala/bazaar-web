@@ -115,6 +115,8 @@ pub struct WalkForward {
     pub min_folds: u32,
     pub min_pooled_oos_trades: u32,
     pub thin_fold_trades: u32,
+    /// The pooled OOS trades must start on at least this many distinct dates (P7).
+    pub min_distinct_entry_dates: u32,
 }
 
 /// `[evidence]`: the bar, all after costs and slippage.
@@ -138,6 +140,9 @@ pub struct Evidence {
     pub min_trades_per_regime: u32,
     #[serde(with = "dec")]
     pub max_drawdown_pct: Decimal,
+    /// When true an approximate-cost run that meets every check may pass, for paper only. It
+    /// loosens no number.
+    pub approximate_costs_count_for_paper: bool,
 }
 
 /// `[trials]`: the multiple-testing penalty. It only raises the bar.
@@ -220,6 +225,7 @@ mod floor {
     pub(super) const IN_SAMPLE_MONTHS: u32 = 24;
     pub(super) const OOS_MONTHS: u32 = 6;
     pub(super) const MIN_FOLDS: u32 = 4;
+    pub(super) const MIN_DISTINCT_ENTRY_DATES: u32 = 30;
     pub(super) const WARMUP_BARS: u32 = 250;
     pub(super) const THIN_FOLD_TRADES: u32 = 5;
     pub(super) const TRUSTED_TRADES: u32 = 100;
@@ -359,6 +365,11 @@ impl BacktestConfig {
             w.thin_fold_trades,
             floor::THIN_FOLD_TRADES,
         )?;
+        at_least(
+            "walk_forward.min_distinct_entry_dates",
+            w.min_distinct_entry_dates,
+            floor::MIN_DISTINCT_ENTRY_DATES,
+        )?;
         if w.thin_fold_trades > w.min_pooled_oos_trades {
             return Err(invalid(
                 "walk_forward.thin_fold_trades",
@@ -481,6 +492,8 @@ fn at_least<T: PartialOrd>(key: &str, value: T, floor: T) -> Result<(), Backtest
 
 #[cfg(test)]
 mod tests {
+    mod entry_dates_floor;
+
     use super::*;
     use toml::Value;
 
@@ -566,6 +579,10 @@ mod tests {
         assert_eq!(c.evidence.min_oos_is_ratio, floor::OOS_IS_RATIO);
         assert_eq!(c.evidence.max_drawdown_pct, floor::MAX_DRAWDOWN_PCT);
         assert_eq!(c.walk_forward.warmup_bars, floor::WARMUP_BARS);
+        assert_eq!(
+            c.walk_forward.min_distinct_entry_dates,
+            floor::MIN_DISTINCT_ENTRY_DATES
+        );
         assert_eq!(c.trials.tier1_pf_add, floor::TIER1_ADD);
         assert_eq!(c.trials.tier2_max_trials, floor::TIER2_MAX);
     }
