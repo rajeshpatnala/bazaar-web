@@ -12,3 +12,13 @@ fn pending_outcomes_max_is_bounded_one_to_a_thousand() {
         assert!(ok(bad).unwrap_err().to_string().contains(key), "{bad}");
     }
 }
+
+#[test]
+fn pending_outcomes_max_missing_is_refused_naming_the_key() {
+    let key = "pending_outcomes_max";
+    let text = with(&format!("{key} = 64\n"), "");
+    assert!(!text.contains(key), "the key line must be removed");
+    // No default fills the gap: the load is an error, and it names the missing key.
+    let err = parse_str::<RiskConfig>(&text).expect_err("a missing bound must not load");
+    assert!(err.to_string().contains(key), "{err}");
+}
