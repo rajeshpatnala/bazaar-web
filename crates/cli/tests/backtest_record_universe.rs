@@ -114,7 +114,11 @@ fn spec(w: &World, symbols: &[&str]) -> Option<UniverseSpec> {
 #[tokio::test]
 async fn plain_record_refuses_capital_other_than_the_runs() {
     let (w, a, runs) = two().await;
-    assert_eq!(runs[0].1.capital, d("500000"), "the run carries its capital");
+    assert_eq!(
+        runs[0].1.capital,
+        d("500000"),
+        "the run carries its capital"
+    );
     let r = a.plain_record(ID, 1, &table(&w), d("400000"), &runs, &w.clock);
     assert!(
         matches!(r, Err(AssembleError::InvalidRequest { field: "capital" })),
