@@ -115,6 +115,9 @@ pub struct RunOutput {
     pub snapshot_dates: Vec<NaiveDate>,
     /// The closing-price method break inside the bars, if any (AC-123): shown, never hidden.
     pub close_method_changes: Vec<CloseMethodChange>,
+    /// The starting capital this run was sized and measured from: a record's drawdown must use
+    /// this very figure (QUAN-396-10).
+    pub capital: rust_decimal::Decimal,
 }
 
 /// An entry sized on `signal_date` whose quantity is not a whole number of `fill_date`'s lots.
@@ -232,6 +235,7 @@ pub fn run(
         lot_skips: e.lot_skips,
         snapshot_dates: snapshot_dates.into_iter().collect(),
         close_method_changes: close_method::changes(spec),
+        capital: spec.capital,
     })
 }
 

@@ -145,6 +145,8 @@ async fn migrations_after_7_apply_on_an_existing_v7_database() {
         "DROP TRIGGER audit_log_continuity",
         "DROP TABLE paper_ledger",
         "DROP TABLE paper_session_events",
+        "DROP TABLE backtest_universe_members",
+        "DROP TABLE backtest_instrument_rows",
         "DROP TABLE backtest_runs",
         "DROP TABLE backtest_folds",
         "DROP TABLE backtest_verdicts",

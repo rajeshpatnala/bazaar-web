@@ -67,7 +67,7 @@ fn try_record(
     table: &toml::Table,
     runs: &[(String, RunOutput)],
 ) -> Result<BacktestRunRecord, AssembleError> {
-    a.plain_record(id, 1, table, runs, &w.clock)
+    a.plain_record(id, 1, table, d("500000"), runs, &w.clock)
 }
 
 fn record(w: &World, a: &Assembly, runs: &[(String, RunOutput)]) -> BacktestRunRecord {

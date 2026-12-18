@@ -96,6 +96,7 @@ fn out(trades: Vec<Trade>) -> RunOutput {
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
         close_method_changes: Vec::new(),
+        capital: rust_decimal::Decimal::ZERO,
     }
 }
 
