@@ -13,17 +13,18 @@ use bazaar_store::SqliteStore;
 use chrono::TimeZone;
 use rust_decimal::Decimal;
 
-struct Flat;
-impl ChargeSource for Flat {
+/// Charge from the fill's own qty, 2 + 0.5 x qty, so a stored charge traces to its fill.
+struct PerQty;
+impl ChargeSource for PerQty {
     fn charge(
         &self,
         _: &str,
         _: bool,
-        _: u32,
+        qty: u32,
         _: Decimal,
         _: &str,
     ) -> Result<Decimal, SourceError> {
-        Ok(Decimal::from(20))
+        Ok(d("2") + d("0.5") * Decimal::from(qty))
     }
 }
 
@@ -50,7 +51,7 @@ async fn fill_ledger_sqlite_round_trip_ac74a() {
     let store = SqliteStore::open(&dir.path().join("x.db")).await.unwrap();
     let now = chrono_tz::Asia::Kolkata.with_ymd_and_hms(2026, 12, 1, 10, 0, 0);
     let clock = Arc::new(FakeClock::at(now.unwrap()));
-    let a = PaperAccount::new(store.clone(), Flat, clock, d("1000000"));
+    let a = PaperAccount::new(store.clone(), PerQty, clock, d("1000000"));
     let req = ResetRequest {
         reason: ResetReason::Initial,
         actor: "tester".into(),
@@ -64,11 +65,11 @@ async fn fill_ledger_sqlite_round_trip_ac74a() {
     a.book(line(1, true, 10, "123.45", Product::Cnc))
         .await
         .unwrap();
-    assert_eq!(money().await, (d("998745.50"), d("20")), "-1234.50 - 20");
+    assert_eq!(money().await, (d("998758.50"), d("7")), "-1234.50 - 7");
     a.book(line(2, false, 4, "130.05", Product::Cnc))
         .await
         .unwrap();
-    assert_eq!(money().await, (d("999245.70"), d("40")), "+520.20 - 20");
+    assert_eq!(money().await, (d("999274.70"), d("11")), "+520.20 - 4");
 
     let before = PaperLedgerRepo::current_epoch(&store).await.unwrap();
     let mis = line(3, false, 1, "130.05", Product::Mis);
@@ -78,7 +79,7 @@ async fn fill_ledger_sqlite_round_trip_ac74a() {
     );
     assert_eq!(
         money().await,
-        (d("999245.70"), d("40")),
+        (d("999274.70"), d("11")),
         "refusal moves nothing"
     );
     // RISK-404-1: a sell of a symbol not held, same product, is refused too.
@@ -92,7 +93,7 @@ async fn fill_ledger_sqlite_round_trip_ac74a() {
     );
     assert_eq!(
         money().await,
-        (d("999245.70"), d("40")),
+        (d("999274.70"), d("11")),
         "BBB moves nothing"
     );
     let after = PaperLedgerRepo::current_epoch(&store).await.unwrap();
@@ -112,9 +113,9 @@ async fn fill_ledger_sqlite_round_trip_ac74a() {
     assert_eq!(
         got,
         [
-            ("charge", Some(1), d("-20"), None),
+            ("charge", Some(1), d("-7"), None),
             ("buy", Some(1), d("-1234.50"), fill(10)),
-            ("charge", Some(2), d("-20"), None),
+            ("charge", Some(2), d("-4"), None),
             ("sell", Some(2), d("520.20"), fill(4)),
         ]
     );
