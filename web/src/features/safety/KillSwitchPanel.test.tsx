@@ -18,8 +18,7 @@ const engageBtn = (p: HTMLElement) => within(p).getByRole("button", { name: "Eng
 const read = (body: object) => server.use(http.get(KS, () => HttpResponse.json(body)));
 const problem = (status: number, code: string, detail: string) =>
   HttpResponse.json({ ...problemFixture(status, code), detail }, { status });
-const shows = (p: HTMLElement, tag: string) =>
-  waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
 
 const clickInDialog = async (name: string) =>
   userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
@@ -45,8 +44,7 @@ function controlTimeouts() {
     started.push(c);
     return c.signal;
   });
-  const expire = () =>
-    act(async () => started.forEach((c) => c.abort(new DOMException("limit", "TimeoutError"))));
+  const expire = () => act(async () => started.forEach((c) => c.abort(new DOMException("limit", "TimeoutError"))));
   return { spy, expire };
 }
 
@@ -69,12 +67,7 @@ describe("kill switch state", () => {
       throw new Error("boom");
     };
     const [shell] = routes;
-    const children = [
-      {
-        errorElement: shell!.children![0]!.errorElement,
-        children: [{ index: true, element: <Crash /> }],
-      },
-    ];
+    const children = [{ errorElement: shell!.children![0]!.errorElement, children: [{ index: true, element: <Crash /> }] }];
     const router = createMemoryRouter([{ path: "/", element: shell!.element, children }]);
     render(
       <Providers client={makeQueryClient()}>
@@ -100,8 +93,7 @@ describe("kill switch state", () => {
     expect(within(p).getByText(tag)).toBeVisible();
     expect(within(p).queryByText("OFF")).toBeNull();
     expect(engageBtn(p)).toBeEnabled();
-    if (tag !== "ENGAGED")
-      expect(within(p).queryByRole("button", { name: "Release..." })).toBeNull();
+    if (tag !== "ENGAGED") expect(within(p).queryByRole("button", { name: "Release..." })).toBeNull();
   });
 
   it("is unknown while loading, with Engage already there", async () => {
@@ -263,18 +255,12 @@ describe("engage", () => {
   });
 
   it("says to engage again when the result is unclear and the re-read still says OFF", async () => {
-    server.use(
-      http.post(`${KS}/engage`, () =>
-        problem(408, "request_timeout", "The request took too long."),
-      ),
-    );
+    server.use(http.post(`${KS}/engage`, () => problem(408, "request_timeout", "The request took too long.")));
     renderApp();
     const p = await panel();
     await shows(p, "OFF");
     await engage(p);
-    expect(await within(p).findByRole("alert")).toHaveTextContent(
-      "Engage again unless the state above shows ENGAGED.",
-    );
+    expect(await within(p).findByRole("alert")).toHaveTextContent("Engage again unless the state above shows ENGAGED.");
     await shows(p, "OFF");
     expect(engageBtn(p)).toBeEnabled();
   });
@@ -303,11 +289,7 @@ describe("engage", () => {
   });
 
   it("never promises that an unsaved engage survives a restart", async () => {
-    server.use(
-      http.post(`${KS}/engage`, () =>
-        problem(503, "kill_switch_not_saved", "Latched but not saved."),
-      ),
-    );
+    server.use(http.post(`${KS}/engage`, () => problem(503, "kill_switch_not_saved", "Latched but not saved.")));
     renderApp();
     const p = await panel();
     await shows(p, "OFF");
@@ -332,9 +314,7 @@ describe("engage", () => {
     const p = await panel();
     await shows(p, "OFF");
     await engage(p);
-    expect(await within(p).findByRole("alert")).toHaveTextContent(
-      "Engage failed. Latched but not saved.",
-    );
+    expect(await within(p).findByRole("alert")).toHaveTextContent("Engage failed. Latched but not saved.");
     await shows(p, "ENGAGED");
   });
 
@@ -400,9 +380,7 @@ describe("engage reason", () => {
   ])("warns beforehand about %s and engages with a blank reason", async (_n, reason) => {
     const { body, warned } = await sentFor(reason);
     expect(body).toEqual({ reason: "" });
-    expect(warned).toContain(
-      "over 500 bytes, so it will not be saved: Engage now engages with a blank reason.",
-    );
+    expect(warned).toContain("over 500 bytes, so it will not be saved: Engage now engages with a blank reason.");
   });
 
   it("keeps the too-long text uncut, and drops the warning once it is short enough", async () => {
@@ -514,9 +492,7 @@ describe("engage reason", () => {
     renderApp();
     const p = await panel();
     await shows(p, "OFF");
-    await userEvent.click(
-      within(await openEngage(p, "bad prices")).getByRole("button", { name: "Engage now" }),
-    );
+    await userEvent.click(within(await openEngage(p, "bad prices")).getByRole("button", { name: "Engage now" }));
     await within(p).findByText(/result is unknown/);
     await waitFor(() => expect(engageBtn(p)).toBeEnabled());
     let d = await openEngage(p, "");
@@ -535,9 +511,7 @@ describe("engage reason", () => {
     const sent = countEngages();
     renderApp();
     const p = await panel();
-    await userEvent.click(
-      within(await openEngage(p, "bad prices")).getByRole("button", { name: "Engage now" }),
-    );
+    await userEvent.click(within(await openEngage(p, "bad prices")).getByRole("button", { name: "Engage now" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     await waitFor(() => expect(engageBtn(p)).toBeEnabled());
     const d = await openEngage(p, "");

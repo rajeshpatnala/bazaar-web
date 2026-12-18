@@ -78,10 +78,7 @@ it("demo_login_scenario_states: ideas unavailable, day_pnl unknown, other routes
   server.resetHandlers(...applyScenario("login", demoHandlers));
   expect(await (await call("/api/v1/ideas")).json()).toMatchObject({
     ideas: [],
-    unavailable: {
-      code: "kite_login_required",
-      reason: "In this invented example, the daily broker login has ended.",
-    },
+    unavailable: { code: "kite_login_required", reason: "In this invented example, the daily broker login has ended." },
   });
   expect(await (await call("/api/v1/overview")).json()).toMatchObject({
     day_pnl: null,
@@ -96,10 +93,7 @@ it("demo_unavailable_scenario_state: ideas say no scan, the overview is normal",
   server.resetHandlers(...applyScenario("unavailable", demoHandlers));
   expect(await (await call("/api/v1/ideas")).json()).toMatchObject({
     ideas: [],
-    unavailable: {
-      code: "no_scan",
-      reason: "In this invented example, no scan has finished yet today.",
-    },
+    unavailable: { code: "no_scan", reason: "In this invented example, no scan has finished yet today." },
   });
   expect((await (await call("/api/v1/overview")).json()).day_pnl).toBe("-420.00");
 });

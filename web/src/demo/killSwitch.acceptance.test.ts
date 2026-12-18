@@ -5,17 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { safetyHandlers } from "../mocks/safety";
 import { server } from "../mocks/server";
 import { PHRASE } from "./test/demo";
-import {
-  engage,
-  expectKeepsState,
-  expectProblem,
-  loadDemo,
-  OFF,
-  on,
-  release,
-  send,
-  state,
-} from "./test/killSwitch";
+import { engage, expectKeepsState, expectProblem, loadDemo, OFF, on, release, send, state } from "./test/killSwitch";
 
 beforeEach(loadDemo);
 afterEach(() => {

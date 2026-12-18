@@ -6,11 +6,5 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 
 /** Always type="button" unless overridden, so it never submits a form by accident. */
 export function Button({ variant = "primary", type = "button", className, ...rest }: ButtonProps) {
-  return (
-    <button
-      type={type}
-      className={`ui-btn ui-btn-${variant} ${className ?? ""}`.trim()}
-      {...rest}
-    />
-  );
+  return <button type={type} className={`ui-btn ui-btn-${variant} ${className ?? ""}`.trim()} {...rest} />;
 }

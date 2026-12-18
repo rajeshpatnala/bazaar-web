@@ -38,16 +38,12 @@ function figureOk(value: unknown, reasons: unknown, key: keyof typeof MONEY): bo
 function parseOverview(raw: unknown): Overview {
   const o = raw as Partial<Record<keyof Overview, unknown>> | null;
   if (
-    !o ||
-    !validTime(o.as_of) ||
+    !o || !validTime(o.as_of) ||
     !figureOk(o.capital, o.unknown_reasons, "capital") ||
     !figureOk(o.day_pnl, o.unknown_reasons, "day_pnl") ||
-    !isCount(o.open_positions) ||
-    !isCount(o.ideas_today) ||
-    typeof o.regime !== "string" ||
-    o.regime === "" ||
-    typeof o.execution_mode !== "string" ||
-    o.execution_mode === "" ||
+    !isCount(o.open_positions) || !isCount(o.ideas_today) ||
+    typeof o.regime !== "string" || o.regime === "" ||
+    typeof o.execution_mode !== "string" || o.execution_mode === "" ||
     typeof o.data_delayed !== "boolean"
   ) {
     throw new ApiError(0, "bad_shape", "Unexpected overview from the server.");

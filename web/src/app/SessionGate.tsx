@@ -29,9 +29,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   if (!me.data) return unreachable;
   return (
     <>
-      {me.isError &&
-        !(poll.isSuccess && !pollTooOld && poll.dataUpdatedAt > failedAt) &&
-        unreachable}
+      {me.isError && !(poll.isSuccess && !pollTooOld && poll.dataUpdatedAt > failedAt) && unreachable}
       {children}
     </>
   );

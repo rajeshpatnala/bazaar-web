@@ -32,19 +32,14 @@ export function AlarmsBanner() {
     <div role="alert" className="safety-alarms">
       {unknown && (
         <p>
-          <strong>Alarms unknown.</strong> The alarm list cannot be read, so do not assume all is
-          well.
+          <strong>Alarms unknown.</strong> The alarm list cannot be read, so do not assume all is well.
           {alarms.length > 0 && " Below is the last list that was read; it may be out of date."}
         </p>
       )}
       {alarms.length > 0 && (
         <>
           <p>
-            <strong>
-              {alarms.length === 1
-                ? "1 alarm needs attention"
-                : `${alarms.length} alarms need attention`}
-            </strong>
+            <strong>{alarms.length === 1 ? "1 alarm needs attention" : `${alarms.length} alarms need attention`}</strong>
           </p>
           <ul>
             {alarms.map((a, n) => (

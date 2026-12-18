@@ -13,8 +13,7 @@ export class AlarmsBoundary extends Component<{ children: ReactNode }, { failed:
     return (
       <div role="alert" className="safety-alarms">
         <p>
-          <strong>Alarms unknown.</strong> The alarm list cannot be shown, so do not assume all is
-          well.
+          <strong>Alarms unknown.</strong> The alarm list cannot be shown, so do not assume all is well.
         </p>
       </div>
     );

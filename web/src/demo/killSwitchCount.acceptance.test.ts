@@ -28,20 +28,16 @@ describe("AC-434: demo release checks the engage count", () => {
     const before = await state();
     const bodies: object[] = [
       { phrase: PHRASE },
-      ...[null, 1, true, [before.engage_count], { value: before.engage_count }].map(
-        (engage_count) => ({
-          phrase: PHRASE,
-          engage_count,
-        }),
-      ),
+      ...[null, 1, true, [before.engage_count], { value: before.engage_count }].map((engage_count) => ({
+        phrase: PHRASE,
+        engage_count,
+      })),
     ];
     for (const body of bodies) {
       const label = JSON.stringify(body);
       const r = await post(body);
       expectProblem(r, 422, "validation_error", label);
-      expect(r.body.errors, label).toContainEqual(
-        expect.objectContaining({ field: "engage_count" }),
-      );
+      expect(r.body.errors, label).toContainEqual(expect.objectContaining({ field: "engage_count" }));
       expect(await state(), label).toEqual(before);
     }
   });

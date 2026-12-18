@@ -7,10 +7,7 @@ export const makePreview = (over: Partial<PaperPreview> = {}): PaperPreview => (
   execution_mode: "paper",
   as_of: "2026-11-19T10:00:00+05:30",
   version: 1,
-  gate: {
-    verdict: "allow",
-    reasons: ["Position size is within your limit.", "Daily loss limit not reached."],
-  },
+  gate: { verdict: "allow", reasons: ["Position size is within your limit.", "Daily loss limit not reached."] },
   expires_at: new Date(Date.now() + 300_000).toISOString(),
   order: {
     symbol: "RELIANCE",

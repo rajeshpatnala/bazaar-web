@@ -13,9 +13,7 @@ const isPast = (age: number, maxAgeMs: number) => age >= maxAgeMs || age < -RECH
  */
 export function useTooOld(readAt: number, maxAgeMs: number): boolean {
   // A cached read that fails this is never painted as current, not even for the first frame.
-  const [oldStamp, setOldStamp] = useState(() =>
-    readAt && isPast(Date.now() - readAt, maxAgeMs) ? readAt : 0,
-  );
+  const [oldStamp, setOldStamp] = useState(() => (readAt && isPast(Date.now() - readAt, maxAgeMs) ? readAt : 0));
   useEffect(() => {
     if (!readAt) return;
     let seen = Date.now();

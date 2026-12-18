@@ -14,10 +14,7 @@ export const authMeQuery = queryOptions({
   networkMode: "always", // a localhost app is never "paused offline"
   // A failed probe is repeated until the server answers, so "cannot reach" clears itself. A 401 is an answer.
   refetchInterval: (q) =>
-    q.state.status === "error" &&
-    !(q.state.error instanceof ApiError && q.state.error.status === 401)
-      ? 5_000
-      : false,
+    q.state.status === "error" && !(q.state.error instanceof ApiError && q.state.error.status === 401) ? 5_000 : false,
 });
 
 export const statusQuery = queryOptions({

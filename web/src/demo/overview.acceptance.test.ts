@@ -26,8 +26,7 @@ function stateProblems({ ideas, overview, approvals, alarms, now }: States): str
   const symbols = [...new Set(ideas.map((i) => i.symbol as string))].sort();
   if (JSON.stringify(symbols) !== JSON.stringify(SYMBOLS)) out.push(`symbols are ${symbols}`);
   if (new Set(ideas.map((i) => i.id)).size !== ideas.length) out.push("duplicate idea id");
-  if (!ideas.some((i) => !i.blocked && !i.low_evidence && !i.data_delayed))
-    out.push("no allowed idea");
+  if (!ideas.some((i) => !i.blocked && !i.low_evidence && !i.data_delayed)) out.push("no allowed idea");
   if (!ideas.some((i) => i.low_evidence === true)) out.push("no low-evidence idea");
   if (!ideas.some((i) => i.data_delayed === true)) out.push("no stale-data idea");
   if (!isText(overview.capital)) out.push("overview has no capital");
@@ -246,7 +245,8 @@ describe("slice 45e approval rows", () => {
       { ...good, side: good.side === "buy" ? "sell" : "buy" },
       { ...good, symbol: "OTHER" },
     ];
-    for (const row of bad) expect(await rowProblems([row]), JSON.stringify(row)).not.toEqual([]);
+    for (const row of bad)
+      expect(await rowProblems([row]), JSON.stringify(row)).not.toEqual([]);
   });
 });
 

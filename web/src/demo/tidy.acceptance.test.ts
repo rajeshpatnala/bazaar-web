@@ -26,9 +26,7 @@ describe("slice 49 tidy", () => {
       "scenario.acceptance.test.ts",
     ];
     const hits = files.flatMap((f) =>
-      [
-        ...read(`src/demo/${f}`).matchAll(/["'`]([^"'`]*demo_expire_does_not_slide[^"'`]*)["'`]/g),
-      ].map((m) => m[1]!),
+      [...read(`src/demo/${f}`).matchAll(/["'`]([^"'`]*demo_expire_does_not_slide[^"'`]*)["'`]/g)].map((m) => m[1]!),
     );
     expect(hits.length).toBeGreaterThanOrEqual(1);
     for (const h of hits) expect(h, h).toMatch(/demo_expire_does_not_slide:\s+\S/);
@@ -45,8 +43,7 @@ describe("slice 49 tidy", () => {
   it("ac494 ui.css: one variable sizes the pinned demo block for scroll-padding-bottom and .ui-backdrop", () => {
     const css = read("src/shared/ui/ui.css");
     const scroll = /scroll-padding-bottom:\s*var\((--[\w-]+)\)/.exec(css)?.[1];
-    const backdrop =
-      /\.demo-foot\)?\s*\.ui-backdrop\s*\{[^}]*padding-bottom:\s*var\((--[\w-]+)\)/.exec(css)?.[1];
+    const backdrop = /\.demo-foot\)?\s*\.ui-backdrop\s*\{[^}]*padding-bottom:\s*var\((--[\w-]+)\)/.exec(css)?.[1];
     expect(scroll, "scroll-padding-bottom uses a variable").toBeDefined();
     expect(backdrop, ".ui-backdrop uses a variable").toBeDefined();
     expect(scroll).toBe(backdrop);
