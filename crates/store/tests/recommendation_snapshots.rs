@@ -523,7 +523,9 @@ async fn snapshot_migration_keeps_earlier_tables_ac11() {
                 .unwrap();
             let kept = if i == 0 {
                 // Earlier objects unchanged (the new table and its triggers are extra).
-                before[0].iter().all(|b| now.contains(b))
+                before[0]
+                    .iter()
+                    .all(|b| now.contains(b) || b.starts_with("backtest_runs|")) // 0016 adds columns
             } else {
                 now == before[1]
             };

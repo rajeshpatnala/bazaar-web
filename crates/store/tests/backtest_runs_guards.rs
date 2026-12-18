@@ -3,8 +3,9 @@
 
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
-    InstrumentBasis, Pooled, RunInterval, RunKind, Verdict,
+    InstrumentBasis, InstrumentRow, Pooled, UniverseSource, RunInterval, RunKind, Verdict,
 };
+use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::RepoError;
 use bazaar_core::testutil::FakeClock;
 use bazaar_store::SqliteStore;
@@ -59,6 +60,11 @@ fn input(verdict: Verdict) -> BacktestRunInput {
         data_from: d(2022, 1, 3),
         data_to: d(2026, 12, 4),
         universe: "u".into(),
+        universe_source: UniverseSource::ConfigNamed { name: "u".into() },
+        universe_members: vec![101],
+        universe_sha256: sha("101"),
+        universe_basis: UniverseBasis::CurrentMembers,
+        instrument_rows: vec![InstrumentRow { token: 101, trades: 10, net_after_charges: Decimal::new(180, 0), sum_r: Decimal::ZERO }],
         cost_basis: CostBasis::Dated,
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),
@@ -78,6 +84,10 @@ fn input(verdict: Verdict) -> BacktestRunInput {
             net_after_charges: Decimal::new(180, 0),
             profit_factor: None,
             expectancy_r: None,
+            distinct_entry_dates: 1,
+            skipped: 0,
+            order_cap_skips: 0,
+            worst_drawdown: None,
         },
         verdict,
     }

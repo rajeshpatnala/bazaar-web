@@ -20,8 +20,9 @@ use std::str::FromStr;
 
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
-    InstrumentBasis, Pooled, RunInterval, RunKind, Verdict,
+    InstrumentBasis, InstrumentRow, Pooled, UniverseSource, RunInterval, RunKind, Verdict,
 };
+use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::{AuditDraft, RepoError};
 use bazaar_core::testutil::FakeClock;
 use bazaar_store::SqliteStore;
@@ -77,6 +78,11 @@ fn input(strategy: &str, text: &str) -> BacktestRunInput {
         data_from: d(2022, 1, 3),
         data_to: d(2026, 12, 4),
         universe: "nifty50".into(),
+        universe_source: UniverseSource::ConfigNamed { name: "nifty50".into() },
+        universe_members: vec![101],
+        universe_sha256: sha("101"),
+        universe_basis: UniverseBasis::CurrentMembers,
+        instrument_rows: vec![InstrumentRow { token: 101, trades: 24, net_after_charges: dec("4800.00"), sum_r: Decimal::ZERO }],
         cost_basis: CostBasis::Dated,
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),
@@ -96,6 +102,10 @@ fn input(strategy: &str, text: &str) -> BacktestRunInput {
             net_after_charges: dec("4800.00"),
             profit_factor: Some(dec("1.45")),
             expectancy_r: Some(dec("0.21")),
+            distinct_entry_dates: 1,
+            skipped: 0,
+            order_cap_skips: 0,
+            worst_drawdown: None,
         },
         verdict: Verdict::Pass {
             basis: CostBasis::Dated,
@@ -710,6 +720,7 @@ async fn latest_assessed_decimals_round_trip_exactly() {
     i.folds[1].net_after_charges = dec("12345678.9012");
     i.pooled.net_before_charges = dec("1234567890.123456789012345678"); // 28 significant digits
     i.pooled.net_after_charges = dec("0.3");
+    i.instrument_rows[0].net_after_charges = dec("0.3");
     i.pooled.profit_factor = Some(dec("1.2999999999999999999"));
     i.pooled.expectancy_r = Some(dec("0"));
     db.store.insert_run(&record(i.clone(), 9)).await.unwrap();
@@ -784,6 +795,8 @@ async fn approximate_basis_never_upgrades_on_read() {
     a.instrument_basis = InstrumentBasis::Approximate;
     a.charges = ChargesRange::NoneLevied;
     a.pooled.trades = 0;
+    a.pooled.distinct_entry_dates = 0;
+    a.instrument_rows[0].trades = 0;
     a.folds = vec![fold(0, d(2024, 1, 1), d(2024, 6, 28))];
     a.folds[0].trades = 0;
     a.verdict = Verdict::Pass {
@@ -1118,7 +1131,7 @@ async fn latest_assessed_refuses_bad_hash() {
         assert!(is_arg(&r, "params_hash"), "{bad:?}: {r:?}");
     }
     // Before any query: even with the table gone, the refusal is still InvalidArgument.
-    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} REnifty50 TO gone"))
         .await
         .ok();
     let r = db.store.latest_assessed("orb", 3, &"A".repeat(64)).await;
@@ -1139,7 +1152,7 @@ async fn latest_assessed_refuses_bad_strategy_id() {
         let r = db.store.latest_assessed(&bad, 3, &good).await;
         assert!(is_arg(&r, "strategy_id"), "{bad:?}: {r:?}");
     }
-    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} REnifty50 TO gone"))
         .await
         .ok();
     let r = db.store.latest_assessed("", 3, &good).await;
