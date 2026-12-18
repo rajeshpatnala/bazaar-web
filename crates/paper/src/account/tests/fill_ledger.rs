@@ -39,6 +39,10 @@ async fn fill_ledger_port_debits_trade_and_charge_cash() {
     assert_eq!(a.booked_qty(3).await, Ok(10));
     let before = repo.lines(0);
     refuses(&a, line(4, false, 11, e), R::NoPosition).await;
+    let (mut bbb, mut mis) = (line(4, false, 10, e), line(4, false, 10, e));
+    (bbb.symbol, mis.product) = ("BBB".into(), Product::Mis);
+    refuses(&a, bbb, R::NoPosition).await;
+    refuses(&a, mis, R::NoPosition).await;
     assert_eq!(
         (repo.lines(0), cash(&a).await),
         (before.clone(), d("98991"))
