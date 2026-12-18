@@ -29,6 +29,8 @@ pub const MAX_LABEL_LEN: usize = 256;
 pub const MAX_REASONS: usize = 32;
 /// Most stocks in one run's universe (the store reuses this bound when it reads a row back).
 pub const MAX_UNIVERSE_MEMBERS: usize = 600;
+/// Most distinct universes `assessed_universes` lists; one more is an error, never a cut list.
+pub const MAX_UNIVERSES_LISTED: usize = 64;
 
 /// Where the stock list came from. An ad-hoc list can never be assessed as a pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,6 +605,15 @@ pub trait BacktestRunRepo {
         strategy_version: u32,
         params_hash: &str,
     ) -> impl Future<Output = Result<Option<BacktestRunRecord>, RepoError>> + Send;
+
+    /// The distinct `universe_sha256` of this strategy version's `Pass` or `Fail` runs, ordered
+    /// by first run id: a changed stock list is visible. Over [`MAX_UNIVERSES_LISTED`] is
+    /// `RepoError::TooLarge`, never a truncated list.
+    fn assessed_universes(
+        &self,
+        strategy_id: &str,
+        strategy_version: u32,
+    ) -> impl Future<Output = Result<Vec<String>, RepoError>> + Send;
 }
 
 #[cfg(test)]
