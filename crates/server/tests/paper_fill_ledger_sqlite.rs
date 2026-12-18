@@ -81,6 +81,20 @@ async fn fill_ledger_sqlite_round_trip_ac74a() {
         (d("999245.70"), d("40")),
         "refusal moves nothing"
     );
+    // RISK-404-1: a sell of a symbol not held, same product, is refused too.
+    let bbb = FillLine {
+        symbol: "BBB".into(),
+        ..line(4, false, 1, "130.05", Product::Cnc)
+    };
+    assert_eq!(
+        a.book(bbb).await,
+        Err(LedgerFault::Refused(LedgerRefusal::NoPosition))
+    );
+    assert_eq!(
+        money().await,
+        (d("999245.70"), d("40")),
+        "BBB moves nothing"
+    );
     let after = PaperLedgerRepo::current_epoch(&store).await.unwrap();
     assert_eq!(after, before, "the refused sell added no row");
 
