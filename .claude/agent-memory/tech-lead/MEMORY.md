@@ -7,4 +7,4 @@
 - [Split arithmetic](feedback_split_arithmetic.md) — pre-pr count = prod full + tests/fixtures half; inline cfg(test) full; Cargo.toml/cli = 300 cap
 - [Split keeps reviews](feedback_split_keeps_reviews.md) — land identical hunks in new PRs first; approved PR only clean-merges develop, reviews stay fresh
 - [Helper branches](feedback_helper_branches.md) — fix/pre-pr helper branches break merge-check; a record line after review voids all reviews
-- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta
+- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta; safety defers need owner Q

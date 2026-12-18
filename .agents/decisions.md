@@ -430,3 +430,4 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-18 owner answered Q322: With the size check left on, this oversized change can't merge as it is. Split it into smaller changes, or park it? -> Split it (option 1)
 - 2026-12-18 owner answered Q323: The change can't be split without rebuilding it. Raise the size limits for this one change only, or rebuild it as six small pieces? -> Raise limits once (option 1)
 - 2026-12-18 owner answered Q324: A spent helper branch blocks the merge check. May I keep it as a tag and remove the branch name? -> Yes, tag then remove (option 1)
+- 2026-12-18 owner answered Q328: Two old draft branches block the trade verdict change from merging. May I rename them into the archive, as with the helper branch earlier? -> Yes, rename them into the archive

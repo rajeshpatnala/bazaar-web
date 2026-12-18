@@ -27,3 +27,10 @@ reviewer to re-save the file. Related: [[review-file-edits]], [[verdict-gate]].
 ever clears a safety row ("set aside only on an answered owner question that names it"). Before relying on a Q, check
 its line in .agents/owner-questions.md carries `findings <id>, accept <n>`. `just decide` with "accepted: owner Q<n>"
 works without a reviewer re-save (kit-written), but merge-check still checks the Q meta.
+
+2026-12-18 (PR 393): `just decide` refuses even my own `defer: slice N (test)` on a risk/security finding
+("only fix now, or the owner's answered question by number"), even when the reviewer wrote "acceptable as defer".
+So a safety deferral always needs an owner Q with `--findings <id>`; plan for it before the owner goes offline.
+Test-only minors (TS-*) do defer fine; a fix round over the cap can move a tester's test commit to a tests-only
+follow-up slice (tests count half).
+2026-12-18 (PR 401, SEC-401-3 nit confirm-only): `just decide` also refuses `reject: already enforced` on a security row; triage then says "fix-now not confirmed" and writes no approval. Route: security reviewer re-checks and closes the row, or owner Q with --findings.
