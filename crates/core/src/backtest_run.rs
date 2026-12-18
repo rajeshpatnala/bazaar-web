@@ -16,6 +16,7 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::clock::Clock;
+use crate::evidence::UniverseBasis;
 use crate::ports::RepoError;
 
 /// Longest canonical params text accepted (bytes).
@@ -26,6 +27,44 @@ pub const MAX_FOLDS: usize = 64;
 pub const MAX_LABEL_LEN: usize = 256;
 /// Most reasons on a `Fail` verdict.
 pub const MAX_REASONS: usize = 32;
+/// Most stocks in one run's universe (the store reuses this bound when it reads a row back).
+pub const MAX_UNIVERSE_MEMBERS: usize = 600;
+
+/// Where the stock list came from. An ad-hoc list can never be assessed as a pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UniverseSource {
+    /// A named list from config; the record's `universe` label equals the name.
+    ConfigNamed {
+        /// The list's name (checked text).
+        name: String,
+    },
+    /// A list typed on the command line.
+    AdHoc,
+}
+
+/// One member's out-of-sample row; a member with no trades has a zero row, never a missing one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrumentRow {
+    /// Instrument token.
+    pub token: u64,
+    /// Trades of this stock.
+    pub trades: u32,
+    /// Net P&L after charges, rupees.
+    pub net_after_charges: Decimal,
+    /// Sum of R over this stock's trades that have an R figure.
+    pub sum_r: Decimal,
+}
+
+/// The worst single-stock drawdown of a plain run (never a sum across stocks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorstDrawdown {
+    /// The stock it belongs to (a member).
+    pub token: u64,
+    /// Largest peak-to-trough fall, rupees.
+    pub max_drawdown: Decimal,
+    /// The same fall as a fraction of the peak.
+    pub max_drawdown_pct: Decimal,
+}
 
 /// Plain run or walk-forward run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +161,14 @@ pub struct Pooled {
     pub profit_factor: Option<Decimal>,
     /// Expectancy in R after charges, if defined.
     pub expectancy_r: Option<Decimal>,
+    /// Distinct dates on which a pooled trade was entered (at most `trades`; 0 only with no trades).
+    pub distinct_entry_dates: u32,
+    /// Signals not traded, summed over the run's legs.
+    pub skipped: u32,
+    /// Of `skipped`: refused because one lot is worth more than the G16 per-order cap.
+    pub order_cap_skips: u32,
+    /// Plain run only: the worst single-stock drawdown; none when no trades or walk-forward.
+    pub worst_drawdown: Option<WorstDrawdown>,
 }
 
 /// Everything `BacktestRunRecord::new` checks. No `Default`: every field is stated.
@@ -146,6 +193,16 @@ pub struct BacktestRunInput {
     pub data_to: NaiveDate,
     /// Universe label.
     pub universe: String,
+    /// Where the stock list came from.
+    pub universe_source: UniverseSource,
+    /// Member instrument tokens: ascending, distinct, `1..=MAX_UNIVERSE_MEMBERS`.
+    pub universe_members: Vec<u64>,
+    /// SHA-256 of the canonical member text (64 lowercase hex).
+    pub universe_sha256: String,
+    /// Today's members or the members on each date.
+    pub universe_basis: UniverseBasis,
+    /// One out-of-sample row per member, in member order.
+    pub instrument_rows: Vec<InstrumentRow>,
     /// Charge-rate basis.
     pub cost_basis: CostBasis,
     /// Lot/tick basis. An `Approximate` basis is paper-only in G01 (rule enforced in 17a/17b).
@@ -240,6 +297,57 @@ fn hash(s: &str, field: &'static str) -> Result<(), RunRecordError> {
     Ok(())
 }
 
+/// The universe, per-stock rows, skip counts and drawdown rules (AC-60, AC-61, AC-88).
+fn check_universe(i: &BacktestRunInput) -> Result<(), RunRecordError> {
+    let err = RunRecordError::new;
+    if let UniverseSource::ConfigNamed { name } = &i.universe_source {
+        label(name, "universe")?;
+        if *name != i.universe {
+            return Err(err("universe", "label differs from the list name"));
+        }
+    } else if matches!(i.verdict, Verdict::Pass { .. }) {
+        return Err(err("universe_source", "an ad-hoc list cannot pass"));
+    }
+    let m = &i.universe_members;
+    if m.is_empty() || m.len() > MAX_UNIVERSE_MEMBERS {
+        return Err(err("universe_members", "empty or over the cap"));
+    }
+    if m.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(err("universe_members", "not ascending and distinct"));
+    }
+    hash(&i.universe_sha256, "universe_sha256")?;
+    // Rows are exactly the members, in member order: none missing, extra or repeated.
+    if i.instrument_rows.iter().map(|r| r.token).ne(m.iter().copied()) {
+        return Err(err("instrument_rows", "not one row per member"));
+    }
+    let p = &i.pooled;
+    let trades: u64 = i.instrument_rows.iter().map(|r| u64::from(r.trades)).sum();
+    let net = i
+        .instrument_rows
+        .iter()
+        .try_fold(Decimal::ZERO, |a, r| a.checked_add(r.net_after_charges));
+    if trades != u64::from(p.trades) || net != Some(p.net_after_charges) {
+        return Err(err("instrument_rows", "do not sum to the pooled figures"));
+    }
+    if p.distinct_entry_dates > p.trades || (p.trades > 0 && p.distinct_entry_dates == 0) {
+        return Err(err("distinct_entry_dates", "inconsistent with trades"));
+    }
+    if p.order_cap_skips > p.skipped {
+        return Err(err("order_cap_skips", "above skipped"));
+    }
+    if let Some(w) = &p.worst_drawdown {
+        let ok = i.kind == RunKind::Plain
+            && p.trades > 0
+            && m.contains(&w.token)
+            && w.max_drawdown >= Decimal::ZERO
+            && w.max_drawdown_pct >= Decimal::ZERO;
+        if !ok {
+            return Err(err("worst_drawdown", "not a member's drawdown of a plain run"));
+        }
+    }
+    Ok(())
+}
+
 impl BacktestRunRecord {
     /// Validate `input` and stamp `created_at` from `clock` (IST).
     ///
@@ -271,6 +379,7 @@ impl BacktestRunRecord {
         }
         hash(&input.params_sha256, "params_sha256")?;
         label(&input.universe, "universe")?;
+        check_universe(&input)?;
         hash(&input.charges_config_sha256, "charges_config_sha256")?;
         hash(&input.backtest_config_sha256, "backtest_config_sha256")?;
         if input.data_from > input.data_to {
@@ -396,6 +505,31 @@ impl BacktestRunRecord {
     #[must_use]
     pub fn universe(&self) -> &str {
         &self.input.universe
+    }
+    /// Where the stock list came from.
+    #[must_use]
+    pub const fn universe_source(&self) -> &UniverseSource {
+        &self.input.universe_source
+    }
+    /// Member tokens, ascending and distinct.
+    #[must_use]
+    pub fn universe_members(&self) -> &[u64] {
+        &self.input.universe_members
+    }
+    /// SHA-256 of the canonical member text.
+    #[must_use]
+    pub fn universe_sha256(&self) -> &str {
+        &self.input.universe_sha256
+    }
+    /// Today's members or point-in-time.
+    #[must_use]
+    pub const fn universe_basis(&self) -> UniverseBasis {
+        self.input.universe_basis
+    }
+    /// One out-of-sample row per member.
+    #[must_use]
+    pub fn instrument_rows(&self) -> &[InstrumentRow] {
+        &self.input.instrument_rows
     }
     /// Charge-rate basis.
     #[must_use]
