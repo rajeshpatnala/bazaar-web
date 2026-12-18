@@ -97,6 +97,8 @@ async fn fill_ledger_refusal_is_distinguished_from_unavailable() {
     let (no_rates, _) = acct(None, "1000");
     let e = open(&no_rates).await;
     refuses(&no_rates, line(1, true, 1, e), R::Charges).await;
+    let f = |e| fault(AccountError::Ledger(e)) == LedgerFault::Refused(R::Corrupt); // RISK-393-10
+    assert_eq!([RepoError::Schema, RepoError::TooLarge].map(f), [true; 2]);
 }
 
 /// RISK-393-4: a line held across a paper reset is refused and nothing lands in the new session.

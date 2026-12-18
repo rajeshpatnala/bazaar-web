@@ -478,8 +478,8 @@ fn net_qty(lines: &[LedgerEntry], keep: impl Fn(&LedgerEntry, &LedgerFill) -> bo
 fn fault(err: AccountError) -> LedgerFault {
     use {AccountError as E, LedgerRefusal as R};
     LedgerFault::Refused(match err {
-        E::Ledger(RepoError::Corrupt) => R::Corrupt,
-        E::Ledger(_) => return LedgerFault::Unavailable,
+        E::Ledger(RepoError::Unavailable | RepoError::Conflict) => return LedgerFault::Unavailable,
+        E::Ledger(_) => R::Corrupt, // corrupt, schema, size cap, other: no retry fixes these
         E::InsufficientFunds => R::InsufficientFunds,
         E::NoPosition => R::NoPosition,
         E::InvalidFill | E::ResetRefused(_) | E::BadActor => R::InvalidFill, // reset ones: unreachable
