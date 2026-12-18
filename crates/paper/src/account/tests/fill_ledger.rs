@@ -67,17 +67,27 @@ async fn fill_ledger_port_debits_trade_and_charge_cash() {
 async fn fill_ledger_port_books_lines_and_backs_sells_with_the_held_book() {
     let (a, repo) = acct_with(Some(d("2")), d("0.5"), "100000");
     let e = open(&a).await;
+    let money = || async { (cash(&a).await, a.balances().await.unwrap().charges_paid) };
     a.book(line(1, true, 10, e)).await.unwrap();
+    assert_eq!(money().await, (d("98993"), d("7")), "buy 10: -1000 - 7");
     let sell = |symbol: &str, product| FillLine {
         symbol: symbol.into(),
         product,
         ..line(2, false, 1, e)
     };
+    let (lines_before, money_before) = (repo.lines(0), money().await);
     refuses(&a, sell("BBB", Product::Cnc), R::NoPosition).await;
     refuses(&a, sell("AAA", Product::Mis), R::NoPosition).await;
     refuses(&a, line(2, false, 11, e), R::NoPosition).await;
+    assert_eq!(
+        (repo.lines(0), money().await),
+        (lines_before, money_before),
+        "a refused sell moves no cash, no charge and writes no line"
+    );
     a.book(line(3, true, 1, e)).await.unwrap();
+    assert_eq!(money().await, (d("98890.5"), d("9.5")), "buy 1: -100 - 2.5");
     a.book(line(2, false, 11, e)).await.unwrap();
+    assert_eq!(money().await, (d("99983"), d("17")), "sell 11: +1100 - 7.5");
     let f = |q| Some(("AAA".to_owned(), q, "cnc".to_owned()));
     let lines = repo.lines(0);
     let got: Vec<_> = lines[1..]
@@ -98,7 +108,6 @@ async fn fill_ledger_port_books_lines_and_backs_sells_with_the_held_book() {
             ("sell", Some(2), d("1100"), f(11)),
         ]
     );
-    assert_eq!(cash(&a).await, d("99983"), "- 1007 - 102.5 + 1092.5");
 }
 
 /// RISK-393-1: two sells of the full held quantity race; the held check and the write share

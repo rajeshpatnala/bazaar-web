@@ -18,7 +18,12 @@ fn pending_outcomes_max_missing_is_refused_naming_the_key() {
     let key = "pending_outcomes_max";
     let text = with(&format!("{key} = 64\n"), "");
     assert!(!text.contains(key), "the key line must be removed");
-    // No default fills the gap: the load is an error, and it names the missing key.
+    // No default fills the gap: the missing-field (Parse) rule refuses, not the 1..=1000 range rule.
     let err = parse_str::<RiskConfig>(&text).expect_err("a missing bound must not load");
-    assert!(err.to_string().contains(key), "{err}");
+    assert!(
+        matches!(&err, ConfigError::Parse { file, .. } if *file == RiskConfig::FILE),
+        "{err:?}"
+    );
+    let shown = err.to_string();
+    assert!(shown.contains(key) && shown.contains("missing"), "{shown}");
 }
