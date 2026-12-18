@@ -12,3 +12,18 @@ fn pending_outcomes_max_is_bounded_one_to_a_thousand() {
         assert!(ok(bad).unwrap_err().to_string().contains(key), "{bad}");
     }
 }
+
+#[test]
+fn pending_outcomes_max_missing_is_refused_naming_the_key() {
+    let key = "pending_outcomes_max";
+    let text = with(&format!("{key} = 64\n"), "");
+    assert!(!text.contains(key), "the key line must be removed");
+    // No default fills the gap: the missing-field (Parse) rule refuses, not the 1..=1000 range rule.
+    let err = parse_str::<RiskConfig>(&text).expect_err("a missing bound must not load");
+    assert!(
+        matches!(&err, ConfigError::Parse { file, .. } if *file == RiskConfig::FILE),
+        "{err:?}"
+    );
+    let shown = err.to_string();
+    assert!(shown.contains(key) && shown.contains("missing"), "{shown}");
+}
