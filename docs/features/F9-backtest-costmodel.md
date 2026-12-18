@@ -78,3 +78,4 @@ The engine prices every fill with `charges_with_dp` (one `DpLedger` per run, nev
 - 2026-11-24: T2 SIGN-OFF with notes (PR 158, merged 00:40 IST): gate pass; AC 1-4, 6, 7 no gaps; AC 5 fills covered, its as-of lookup clause not (TS-F9-2). Chase and margin refusal tests now assert G10 and X03 (TS-F9-1).
 - F11 slice 8a (PR 168): per-order cap in sizing (QUAN-168-1); one new field in a `gate_policy` test.
 - 2026-12-18: F9E slice 14c (PR 396): stock list and per-stock rows on a backtest record (see the slice 14c line in the F9E record).
+- 2026-12-18: F9E slice 16b1: pass or fail verdict for a pooled walk-forward run, thresholds from `backtest.toml` only (see the slice 16b1 line in the F9E record).
