@@ -22,3 +22,4 @@
 - [Status needs dates](feedback_status_dates.md) — every status table: planned date, ETA, finished date (owner, repeated, 2026-12-16)
 - [Status in tables](feedback_status_in_tables.md) — owner: always answer status questions as a table (2026-12-15)
 - [Settings change goes in next PR](project_settings_pr_pending.md) — owner_answer_proof off + checklists sit uncommitted on develop; include in next PR (2026-12-15)
+- [Tester branch shared](feedback_tester_branch_shared.md) — testers push test branch; developer builds on the same branch (owner, 2026-12-18)
