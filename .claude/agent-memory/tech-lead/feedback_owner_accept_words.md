@@ -17,13 +17,13 @@ the reviewer re-saves. I restored the exact bytes (cmp with `.saved/`).
 
 2026-12-16 (PR 373, Q307/Q308): with team.md `owner_answer_proof | off`, `just answered` closes without a `said` meta,
 so no answer clears a safety finding; check the Q line for `said <sha>` first. Fixed by proof back on + new Q310.
-Recurred 2026-12-16 PR 370 Q319 (proof off again in team.md; Q319 line has no `said`): `just decide` wrote the cells
-fine but merge-check still lists both RISK rows open. Check `said` on the Q line BEFORE deciding.
 
 **Why:** the kit deliberately ignores agent-written answers (AUD-A-7); I must not work around it.
 **How to apply:** before editing a decision to `accepted: owner Q<n>`, check the Q file's owner words are a bare
 option or "accept the risk"; if not, tell the manager to re-ask. After a valid answer, the edit still needs the
 reviewer to re-save the file. Related: [[review-file-edits]], [[verdict-gate]].
-2026-12-17: PR 370 Q319/Q320/Q304 words "i accept thr risk of 370" (typo + suffix) and no `said` meta: still open. PR 378 Q321 words "Q321: 1", no `said`.
-`just decide` now refuses `defer:`/`reject:` on security/safety rows ("only fix now, or the owner's answered question by number"); write `accepted: owner Q<n>` only.
-2026-12-17 PR 370 Q322 "go with 1" (words OK, findings named) still fails merge-check: no `said` meta while owner_answer_proof is off. Proof setting is the blocker.
+
+2026-12-18 (PR 396, Q319): a question asked without `--findings <id>` stores no `findings`/`accept` meta, so no answer
+ever clears a safety row ("set aside only on an answered owner question that names it"). Before relying on a Q, check
+its line in .agents/owner-questions.md carries `findings <id>, accept <n>`. `just decide` with "accepted: owner Q<n>"
+works without a reviewer re-save (kit-written), but merge-check still checks the Q meta.
