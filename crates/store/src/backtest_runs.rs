@@ -392,12 +392,22 @@ fn token_u64(row: &SqliteRow) -> Result<u64, RepoError> {
     u64::try_from(get::<i64>(row, "token")?).map_err(|_| corrupt("token"))
 }
 
-fn decode(
+/// The stock list of a stored run: source, basis, members, their hash, the per-stock rows and the
+/// worst drawdown, each checked against what the run row says.
+struct Listed {
+    source: UniverseSource,
+    basis: UniverseBasis,
+    members: Vec<u64>,
+    sha256: String,
+    rows: Vec<InstrumentRow>,
+    worst_drawdown: Option<WorstDrawdown>,
+}
+
+fn decode_universe(
     row: &SqliteRow,
-    fold_rows: &[SqliteRow],
     member_rows: &[SqliteRow],
     instrument_rows: &[SqliteRow],
-) -> Result<BacktestRunRecord, RepoError> {
+) -> Result<Listed, RepoError> {
     let universe: String = get(row, "universe")?;
     let universe_source = match get::<String>(row, "universe_source")?.as_str() {
         "config_named" => UniverseSource::ConfigNamed {
@@ -446,6 +456,39 @@ fn decode(
         }),
         _ => return Err(corrupt("worst_drawdown")),
     };
+    Ok(Listed {
+        source: universe_source,
+        basis: universe_basis,
+        members: universe_members,
+        sha256: universe_sha256,
+        rows: instrument_list,
+        worst_drawdown,
+    })
+}
+
+fn decode_folds(fold_rows: &[SqliteRow]) -> Result<Vec<FoldRow>, RepoError> {
+    let mut folds = Vec::with_capacity(fold_rows.len());
+    for f in fold_rows {
+        folds.push(FoldRow {
+            index: to_u32(get(f, "fold_index")?)?,
+            oos_from: date_from(&get::<String>(f, "oos_from")?)?,
+            oos_to: date_from(&get::<String>(f, "oos_to")?)?,
+            trades: to_u32(get(f, "trades")?)?,
+            net_before_charges: dec_from(&get::<String>(f, "net_before_charges")?)?,
+            net_after_charges: dec_from(&get::<String>(f, "net_after_charges")?)?,
+        });
+    }
+    Ok(folds)
+}
+
+fn decode(
+    row: &SqliteRow,
+    fold_rows: &[SqliteRow],
+    member_rows: &[SqliteRow],
+    instrument_rows: &[SqliteRow],
+) -> Result<BacktestRunRecord, RepoError> {
+    let universe: String = get(row, "universe")?;
+    let listed = decode_universe(row, member_rows, instrument_rows)?;
     let params_text: String = get(row, "params_text")?;
     let params_sha256: String = get(row, "params_sha256")?;
     if sha256_hex(&params_text) != params_sha256 {
@@ -491,17 +534,7 @@ fn decode(
         },
         _ => return Err(corrupt("verdict")),
     };
-    let mut folds = Vec::with_capacity(fold_rows.len());
-    for f in fold_rows {
-        folds.push(FoldRow {
-            index: to_u32(get(f, "fold_index")?)?,
-            oos_from: date_from(&get::<String>(f, "oos_from")?)?,
-            oos_to: date_from(&get::<String>(f, "oos_to")?)?,
-            trades: to_u32(get(f, "trades")?)?,
-            net_before_charges: dec_from(&get::<String>(f, "net_before_charges")?)?,
-            net_after_charges: dec_from(&get::<String>(f, "net_after_charges")?)?,
-        });
-    }
+    let folds = decode_folds(fold_rows)?;
     let created_at =
         DateTime::<FixedOffset>::parse_from_rfc3339(&get::<String>(row, "created_at")?)
             .map_err(|_| corrupt("created_at"))?;
@@ -518,11 +551,11 @@ fn decode(
         data_from: date_from(&get::<String>(row, "data_from")?)?,
         data_to: date_from(&get::<String>(row, "data_to")?)?,
         universe,
-        universe_source,
-        universe_members,
-        universe_sha256,
-        universe_basis,
-        instrument_rows: instrument_list,
+        universe_source: listed.source,
+        universe_members: listed.members,
+        universe_sha256: listed.sha256,
+        universe_basis: listed.basis,
+        instrument_rows: listed.rows,
         cost_basis: cost_from(&get::<String>(row, "cost_basis")?)?,
         instrument_basis,
         charges_config_sha256: get(row, "charges_config_sha256")?,
@@ -543,7 +576,7 @@ fn decode(
             distinct_entry_dates: required_u32(row, "pooled_distinct_entry_dates")?,
             skipped: required_u32(row, "pooled_skipped")?,
             order_cap_skips: required_u32(row, "pooled_order_cap_skips")?,
-            worst_drawdown,
+            worst_drawdown: listed.worst_drawdown,
         },
         verdict,
     };

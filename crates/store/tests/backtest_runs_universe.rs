@@ -7,7 +7,10 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::too_many_lines,
-    clippy::panic
+    clippy::panic,
+    clippy::format_collect,
+    clippy::doc_markdown,
+    clippy::assert_is_empty
 )]
 
 use std::borrow::Cow;

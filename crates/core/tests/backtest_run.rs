@@ -104,7 +104,7 @@ fn base() -> BacktestRunInput {
 }
 
 /// Keep the single per-stock row equal to the pooled figures a test edited (the universe rules
-/// are covered in backtest_run_universe.rs), then build.
+/// are covered in `backtest_run_universe.rs`), then build.
 fn build(mut i: BacktestRunInput) -> Result<BacktestRunRecord, RunRecordError> {
     i.instrument_rows[0].trades = i.pooled.trades;
     i.instrument_rows[0].net_after_charges = i.pooled.net_after_charges;

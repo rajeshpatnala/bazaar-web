@@ -203,7 +203,8 @@ impl Assembly {
     /// did not judge (`window run not gated`, RISK-370-2). No draft on any error.
     #[expect(
         clippy::too_many_arguments,
-        reason = "agreed 15a signature; clock is used by the seal slice"
+        clippy::too_many_lines,
+        reason = "agreed 15a signature; clock is used by the seal slice; one run, one flow"
     )]
     pub fn walk_forward(
         &self,
