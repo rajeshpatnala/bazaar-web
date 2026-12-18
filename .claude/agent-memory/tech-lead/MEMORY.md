@@ -6,7 +6,5 @@
 - [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines make pending slice checklists fail slice-ready; fixing them voids plan OK
 - [Split arithmetic](feedback_split_arithmetic.md) — pre-pr count = prod full + tests/fixtures half; inline cfg(test) full; Cargo.toml/cli = 300 cap
 - [Split keeps reviews](feedback_split_keeps_reviews.md) — land identical hunks in new PRs first; approved PR only clean-merges develop, reviews stay fresh
-- [Standing rule limit](project_standing_rule_limit.md) — Q317=2: risk/security findings still need owner words; never draft a bypass
-- [Worktree cleanup](feedback_worktree_cleanup.md) — guard blocks worktree remove/rm; use worktree-clean --old N; survey with --no-optional-locks
-- [Tester files local ref](feedback_tester_files_local_ref.md) — pre-pr excludes tester files via LOCAL test/ ref only; diverged local ref hides new ones
-- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails
+- [Helper branches](feedback_helper_branches.md) — fix/pre-pr helper branches break merge-check; a record line after review voids all reviews
+- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta
