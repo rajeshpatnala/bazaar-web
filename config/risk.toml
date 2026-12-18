@@ -84,6 +84,7 @@ paper_max_participation = "0.1"         # F10; owner confirmed 2026-11-22
 paper_stale_after_secs = 5              # F10; owner confirmed 2026-11-22
 paper_mis_square_off_ist = "15:15"      # F10; owner confirmed 2026-11-22
 io_timeout_secs = 5                     # BZ-205; seconds per quote read, gate run or send; loader accepts 1..=30; owner confirmed 2026-11-22
+pending_outcomes_max = 64               # F10 AC-32; loader accepts 1..=1000; source = "owner Q324", verified_on = "2026-12-17"
 
 [execution.paper_slippage_bps]          # F10; owner confirmed 2026-11-22; per segment
 equity = 5

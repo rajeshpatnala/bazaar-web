@@ -1,14 +1,146 @@
-//! `FillHandler` (executor reports -> order state) and the `RecordingExecutor` test double.
+//! `FillHandler` (executor reports -> order state), the order-outcome types and ledger port the
+//! pipeline's outcome command uses (F10 AC-32), and the `RecordingExecutor` test double.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use bazaar_core::ports::OrderRepo;
 use chrono::DateTime;
 use chrono_tz::Tz;
+use rust_decimal::Decimal;
 
 use crate::approval::Track;
 use crate::executor::ExecError;
-use crate::state::ExecEvent;
+use crate::state::{ExecEvent, OrderState};
+use crate::types::{IntentId, Product};
+
+/// Alarm: outcomes are held because their row write failed or timed out.
+pub const ALARM_ORDER_ROW_PENDING: &str = "order_row_pending";
+/// Alarm: an unflagged outcome names an id with no order row.
+pub const ALARM_OUTCOME_NO_ORDER_ROW: &str = "outcome_no_order_row";
+/// Alarm: an outcome reached a row in `unknown` (or an unreadable row); left for reconciliation.
+pub const ALARM_OUTCOME_ON_UNKNOWN_ROW: &str = "outcome_on_unknown_row";
+/// Alarm: an outcome reached an order not yet sent.
+pub const ALARM_OUTCOME_ON_UNSENT_ROW: &str = "outcome_on_unsent_row";
+/// Alarm: a cumulative fill above the order quantity was refused.
+pub const ALARM_OVERFILL_REFUSED: &str = "overfill_refused";
+/// Alarm: an outcome flagged as a paper square-off names an id that has an order row.
+pub const ALARM_SYNTHETIC_ID_HAS_ROW: &str = "synthetic_id_has_row";
+
+/// What happened to a sent order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeKind {
+    /// `cumulative_qty` is the order's running filled total, never an increment.
+    Fill {
+        cumulative_qty: u32,
+    },
+    Reject,
+    SquareOffCancel,
+    Expiry,
+}
+
+/// One outcome report for an order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderOutcome {
+    pub intent_id: IntentId,
+    pub kind: OutcomeKind,
+    pub symbol: String,
+    pub is_buy: bool,
+    pub product: Product,
+    /// Fill price of this report (used for the increment's ledger line).
+    pub price: Decimal,
+    /// Typed marker set by paper's square-off; never inferred from the id.
+    pub synthetic_square_off: bool,
+}
+
+/// How an outcome was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeResult {
+    Applied,
+    /// Nothing to change (duplicate, late, terminal, unknown row or a square-off with no row).
+    NoOp,
+    /// Held for retry after a failed or timed-out write.
+    Pending,
+}
+
+/// Why an outcome was refused; the text carries ids and counts only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OutcomeError {
+    #[error("cumulative fill above the order quantity; refused")]
+    Overfill,
+    #[error("held outcome set is full ({max}); outcome refused")]
+    PendingFull { max: usize },
+    #[error("order not sent yet ({state:?}); outcome refused")]
+    NotSent { state: OrderState },
+    #[error("square-off outcome id {id} has an order row; refused")]
+    SyntheticIdHasRow { id: u128 },
+}
+
+/// One trade line to book: this fill's own quantity, never the running total.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FillLine {
+    pub ref_id: u128,
+    pub symbol: String,
+    pub is_buy: bool,
+    pub qty: u32,
+    pub price: Decimal,
+    pub product: Product,
+    /// Paper session (epoch) the order was sent under; a line for an older session is refused.
+    pub epoch: u32,
+}
+
+/// Why the ledger did not book: retry later, or a refusal that no retry can fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LedgerFault {
+    /// The store could not be read or written; the line is held and retried.
+    #[error("paper ledger unavailable")]
+    Unavailable,
+    /// The ledger refused the line; never retried (alarm, new entries blocked).
+    #[error("paper ledger refused the line: {0:?}")]
+    Refused(LedgerRefusal),
+}
+
+/// The rule that refused a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerRefusal {
+    InsufficientFunds,
+    /// A sell above the held quantity (paper books no shorts).
+    NoPosition,
+    InvalidFill,
+    /// The charge source failed or gave a bad charge.
+    Charges,
+    NotOpened,
+    Corrupt,
+    ReplayBound,
+    /// The line was sent under an earlier session than the current one.
+    StaleEpoch,
+    MixedSides,
+}
+
+/// Boxed future returned by [`FillLedger`].
+pub type LedgerFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, LedgerFault>> + Send + 'a>>;
+
+/// Where a fill's trade and charge lines are booked (paper's account implements it).
+pub trait FillLedger: Send + Sync {
+    /// Quantity already booked for `ref_id` in the active session (one side; both is `MixedSides`).
+    fn booked_qty(&self, ref_id: u128) -> LedgerFut<'_, u32>;
+    /// Book one line with its charge in one write; the held check and the write share one lock.
+    fn book(&self, line: FillLine) -> LedgerFut<'_, ()>;
+}
+
+/// Default ledger until one is wired: every call fails, so fills are held, never lost.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoLedger;
+
+impl FillLedger for NoLedger {
+    fn booked_qty(&self, _: u128) -> LedgerFut<'_, u32> {
+        Box::pin(async { Err(LedgerFault::Unavailable) })
+    }
+    fn book(&self, _: FillLine) -> LedgerFut<'_, ()> {
+        Box::pin(async { Err(LedgerFault::Unavailable) })
+    }
+}
 
 /// Moves an order to `PartiallyFilled` or `Filled` from a cumulative filled quantity.
 #[derive(Debug)]
@@ -99,6 +231,8 @@ mod recording {
 
 #[cfg(test)]
 mod tests {
+    mod no_ledger;
+
     use super::*;
     use crate::pipeline::fakes::MemOrders;
     use crate::state::OrderState;
