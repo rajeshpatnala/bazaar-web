@@ -9,7 +9,8 @@ import { useTooOld } from "./useTooOld";
 const KS = "/api/v1/killswitch";
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
 const engageBtn = (p: HTMLElement) => within(p).getByRole("button", { name: "Engage kill switch" });
-const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+const shows = (p: HTMLElement, tag: string) =>
+  waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
 /** The pinned bar alone: what stays on screen when the rest has scrolled away. */
 const bar = (p: HTMLElement) => within(p.querySelector<HTMLElement>(".safety-bar")!);
 const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
@@ -128,7 +129,8 @@ describe("the unreachable alert", () => {
   const ALERT = /Cannot reach the Bazaar server/;
   const AUTH = "/api/v1/auth/me";
   const fault = () => HttpResponse.error();
-  const refused = () => HttpResponse.json({ status: 401, code: "unauthenticated" }, { status: 401 });
+  const refused = () =>
+    HttpResponse.json({ status: 401, code: "unauthenticated" }, { status: 401 });
 
   it("clears by itself when a repeat of a first probe that failed gets through", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

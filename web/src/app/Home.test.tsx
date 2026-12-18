@@ -23,13 +23,19 @@ describe("Home overview", () => {
   });
 
   it("shows the data-delayed badge", async () => {
-    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, data_delayed: true })));
+    server.use(
+      http.get("/api/v1/overview", () =>
+        HttpResponse.json({ ...overviewFixture, data_delayed: true }),
+      ),
+    );
     renderApp({ route: "/" });
     expect(await screen.findByText("Data delayed")).toBeInTheDocument();
   });
 
   it("shows the first-class empty state when there are no ideas", async () => {
-    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ideas_today: 0 })));
+    server.use(
+      http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ideas_today: 0 })),
+    );
     renderApp({ route: "/" });
     expect(await screen.findByText("No high-quality setups today")).toBeInTheDocument();
   });
@@ -44,7 +50,11 @@ describe("Home overview", () => {
   });
 
   it("does not call a non-paper mode a practice account", async () => {
-    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, execution_mode: "semi_auto" })));
+    server.use(
+      http.get("/api/v1/overview", () =>
+        HttpResponse.json({ ...overviewFixture, execution_mode: "semi_auto" }),
+      ),
+    );
     renderApp({ route: "/" });
     const card = await screen.findByRole("region", { name: /Mode: semi_auto/ });
     expect(within(card).queryByText("PAPER")).toBeNull();
@@ -57,13 +67,19 @@ describe("Home overview", () => {
     ["an empty regime", { regime: "" }],
     ["a missing mode", { execution_mode: undefined }],
   ])("rejects %s", async (_name, patch) => {
-    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })));
+    server.use(
+      http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })),
+    );
     renderApp({ route: "/" });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the overview.");
   });
 
   it("overview_unknown_figure_shows_reason: Unknown, never zero, other figures stay", async () => {
-    const body = { ...overviewFixture, day_pnl: null, unknown_reasons: { day_pnl: "Needs today's <i>login</i>" } };
+    const body = {
+      ...overviewFixture,
+      day_pnl: null,
+      unknown_reasons: { day_pnl: "Needs today's <i>login</i>" },
+    };
     server.use(http.get("/api/v1/overview", () => HttpResponse.json(body)));
     renderApp({ route: "/" });
     const card = await screen.findByRole("region", { name: /Practice account/ });
@@ -83,17 +99,40 @@ describe("Home overview", () => {
     ["reasons that are a string", { unknown_reasons: "why" }],
     ["reasons that are an array", { unknown_reasons: ["why"] }],
     ["reasons that are a number", { unknown_reasons: 1 }],
-    ["capital reason with a line break", { capital: null, unknown_reasons: { capital: "one\ntwo" } }],
-    ["day_pnl reason with a control character", { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } }],
-    ["day_pnl reason with a line separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2028)) } }],
-    ["day_pnl reason with a paragraph separator", { day_pnl: null, unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2029)) } }],
+    [
+      "capital reason with a line break",
+      { capital: null, unknown_reasons: { capital: "one\ntwo" } },
+    ],
+    [
+      "day_pnl reason with a control character",
+      { day_pnl: null, unknown_reasons: { day_pnl: "one\u0007" } },
+    ],
+    [
+      "day_pnl reason with a line separator",
+      {
+        day_pnl: null,
+        unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2028)) },
+      },
+    ],
+    [
+      "day_pnl reason with a paragraph separator",
+      {
+        day_pnl: null,
+        unknown_reasons: { day_pnl: ["one", "two"].join(String.fromCharCode(0x2029)) },
+      },
+    ],
     ["capital reason of only U+200B", { capital: null, unknown_reasons: { capital: "\u200B" } }],
     ["capital reason of only U+2060", { capital: null, unknown_reasons: { capital: "\u2060" } }],
     ["capital reason of only U+00AD", { capital: null, unknown_reasons: { capital: "\u00AD" } }],
     ["capital reason of only U+3164", { capital: null, unknown_reasons: { capital: "\u3164" } }],
-    ["day_pnl reason with a bidi control", { day_pnl: null, unknown_reasons: { day_pnl: "one \u202Etwo" } }],
+    [
+      "day_pnl reason with a bidi control",
+      { day_pnl: null, unknown_reasons: { day_pnl: "one \u202Etwo" } },
+    ],
   ])("overview_unknown_without_reason_rejected: %s", async (_n, patch) => {
-    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })));
+    server.use(
+      http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...patch })),
+    );
     renderApp({ route: "/" });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the overview.");
   });
@@ -102,14 +141,20 @@ describe("Home overview", () => {
     const { client } = renderApp({ route: "/" });
     const refetch = () => act(() => client.invalidateQueries({ queryKey: overviewQuery.queryKey }));
     expect(await screen.findByText("-₹350.00")).toBeInTheDocument();
-    server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, day_pnl: null })));
+    server.use(
+      http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, day_pnl: null })),
+    );
     await refetch();
     await waitFor(() => expect(screen.queryByText("-₹350.00")).toBeNull(), { timeout: 10_000 });
     server.use(http.get("/api/v1/overview", () => new HttpResponse(null, { status: 503 })));
     await refetch();
-    await waitFor(() => expect(client.getQueryState(overviewQuery.queryKey)?.error).toMatchObject({ status: 503 }), {
-      timeout: 10_000,
-    });
+    await waitFor(
+      () =>
+        expect(client.getQueryState(overviewQuery.queryKey)?.error).toMatchObject({ status: 503 }),
+      {
+        timeout: 10_000,
+      },
+    );
     expect(screen.getByRole("alert")).toHaveTextContent("Could not load the overview.");
     expect(screen.queryByText("-₹350.00")).toBeNull();
   }, 30_000);
@@ -127,7 +172,10 @@ describe("Navigation", () => {
     expect(within(nav).getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
     await userEvent.click(within(nav).getByRole("link", { name: "Ideas" }));
     expect(await screen.findByText("Ideas to consider today")).toBeInTheDocument();
-    expect(within(nav).getByRole("link", { name: "Ideas" })).toHaveAttribute("aria-current", "page");
+    expect(within(nav).getByRole("link", { name: "Ideas" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     const card = await screen.findByRole("region", { name: /RELIANCE/ });
     await userEvent.click(within(card).getByRole("button", { name: "Review paper order" }));
     expect(await screen.findByRole("dialog", { name: "Review paper order" })).toBeInTheDocument();

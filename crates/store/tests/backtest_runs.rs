@@ -21,6 +21,7 @@ use std::str::FromStr;
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
     InstrumentBasis, InstrumentRow, Pooled, RunInterval, RunKind, UniverseSource, Verdict,
+    WorstDrawdown,
 };
 use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::{AuditDraft, RepoError};
@@ -136,6 +137,12 @@ fn plain_input(strategy: &str, text: &str) -> BacktestRunInput {
     i.kind = RunKind::Plain;
     i.folds = vec![];
     i.verdict = Verdict::NotAssessed;
+    // A plain run with trades names its worst stock.
+    i.pooled.worst_drawdown = Some(WorstDrawdown {
+        token: 101,
+        max_drawdown: Decimal::ONE,
+        max_drawdown_pct: Decimal::ONE,
+    });
     i
 }
 
@@ -1138,9 +1145,9 @@ async fn latest_assessed_refuses_bad_hash() {
         assert!(is_arg(&r, "params_hash"), "{bad:?}: {r:?}");
     }
     // Before any query: even with the table gone, the refusal is still InvalidArgument.
-    run_text(&db.raw, &format!("ALTER TABLE {RUNS} REnifty50 TO gone"))
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
         .await
-        .ok();
+        .unwrap();
     let r = db.store.latest_assessed("orb", 3, &"A".repeat(64)).await;
     assert!(is_arg(&r, "params_hash"), "{r:?}");
 }
@@ -1159,9 +1166,9 @@ async fn latest_assessed_refuses_bad_strategy_id() {
         let r = db.store.latest_assessed(&bad, 3, &good).await;
         assert!(is_arg(&r, "strategy_id"), "{bad:?}: {r:?}");
     }
-    run_text(&db.raw, &format!("ALTER TABLE {RUNS} REnifty50 TO gone"))
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
         .await
-        .ok();
+        .unwrap();
     let r = db.store.latest_assessed("", 3, &good).await;
     assert!(is_arg(&r, "strategy_id"), "{r:?}");
 }

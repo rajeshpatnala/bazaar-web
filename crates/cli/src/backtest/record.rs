@@ -15,6 +15,7 @@ use bazaar_backtest::engine::{LotSkip, RunOutput};
 use bazaar_backtest::gate_policy::{EventsFor, GateEnv};
 use bazaar_backtest::ledger::max_drawdown;
 use bazaar_backtest::metrics::Metrics;
+use bazaar_backtest::provenance::hash_hex;
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, walk_forward_gated};
 use bazaar_backtest::{BacktestError, CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
@@ -23,6 +24,7 @@ use bazaar_core::backtest_run::{
 };
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
+use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::segment::Segment;
 use bazaar_risk::rules::inputs::EventFlags;
 use bazaar_strategies::canonical_params_text;
@@ -91,7 +93,10 @@ impl Assembly {
     /// # Errors
     /// `InvalidRequest { field: "params" }` for a table with nothing but `enabled`;
     /// `UnknownRun`, `DuplicateRun` or `MissingRun` naming the symbol when the runs do not match
-    /// the universe; `InvalidRequest { field: "trades" }` when a leg is another symbol's, off
+    /// the universe; `InvalidRequest { field: "capital" }` for a capital of zero or less (the
+    /// drawdown is measured from it, as the ledger does); `InvalidRequest { field: "universe" }`
+    /// for a named list whose members are not exactly the assembled stocks;
+    /// `InvalidRequest { field: "trades" }` when a leg is another symbol's, off
     /// the range or a trading day, or not charged by this assembly's cost model (RISK-338-1), when
     /// a trade's net is not its gross less its legs' charges, or a sum overflows; `Backtest` when a leg has no rate row;
     /// `Record` naming the field `BacktestRunRecord::new` refused. No record on any error.
@@ -100,9 +105,14 @@ impl Assembly {
         strategy_id: &str,
         strategy_version: u32,
         strategy_table: &toml::Table,
+        capital: Decimal,
         runs: &[(String, RunOutput)],
         clock: &dyn Clock,
     ) -> Result<BacktestRunRecord, AssembleError> {
+        if capital <= Decimal::ZERO {
+            return Err(AssembleError::InvalidRequest { field: "capital" });
+        }
+        self.check_spec()?;
         // Nothing to key the evidence by: `{}` would otherwise hash like any other table.
         if !strategy_table.keys().any(|k| k != "enabled") {
             return Err(AssembleError::InvalidRequest { field: "params" });
@@ -121,7 +131,7 @@ impl Assembly {
         };
         let per_symbol: Vec<(&str, &RunOutput)> =
             runs.iter().map(|(s, o)| (s.as_str(), o)).collect();
-        let (rows, worst) = self.rows_and_worst(&per_symbol)?;
+        let (rows, worst) = self.rows_and_worst(capital, &per_symbol)?;
         let sum = |f: fn(&RunOutput) -> u32| {
             runs.iter()
                 .try_fold(0_u32, |a, (_, o)| a.checked_add(f(o)))
@@ -158,10 +168,10 @@ impl Assembly {
             .collect::<Vec<_>>()
             .join(",");
         BacktestRunInput {
-            universe_source: self.universe_source.clone(),
+            universe_source: self.universe_source(),
             universe_members,
-            universe_sha256: params_sha256(&canonical),
-            universe_basis: self.universe_basis,
+            universe_sha256: hash_hex(canonical.as_bytes()),
+            universe_basis: UniverseBasis::CurrentMembers,
             instrument_rows: o.rows,
             strategy_id: strategy_id.to_owned(),
             strategy_version,
@@ -222,6 +232,7 @@ impl Assembly {
         let invalid = |field| AssembleError::InvalidRequest { field };
         // The record's universe is the assembly's: it may not claim more than ran (SEC-T12).
         let one = self.symbols.len() == 1 && self.symbols.contains_key(symbol);
+        self.check_spec()?;
         let tried = tried_sets(strategy_id, one, capital, strategy_table, sets)?;
         let inputs = self.symbols.get(symbol).ok_or(invalid("universe"))?;
         let params_text =
@@ -287,8 +298,14 @@ impl Assembly {
                 }
                 // In-sample windows overlap, so only out-of-sample skips are listed (AC-58).
                 w.lot_skips.extend_from_slice(&out.lot_skips);
-                w.skipped = w.skipped.saturating_add(out.skipped);
-                w.order_cap_skips = w.order_cap_skips.saturating_add(out.order_cap_skips);
+                w.skipped = w
+                    .skipped
+                    .checked_add(out.skipped)
+                    .ok_or(BacktestError::Overflow("skipped"))?;
+                w.order_cap_skips = w
+                    .order_cap_skips
+                    .checked_add(out.order_cap_skips)
+                    .ok_or(BacktestError::Overflow("order_cap_skips"))?;
                 // Every fold runs each candidate in-sample before its out-of-sample run.
                 let index = w
                     .in_sample_runs
@@ -346,17 +363,43 @@ impl Assembly {
 
     /// The record's universe label: the list's name when it is a config list, else `adhoc`.
     fn universe_label(&self, adhoc: String) -> String {
-        match &self.universe_source {
-            UniverseSource::ConfigNamed { name } => name.clone(),
-            UniverseSource::AdHoc => adhoc,
+        self.universe_spec
+            .as_ref()
+            .map_or(adhoc, |u| u.name.clone())
+    }
+
+    /// Where the stock list came from: the resolved config list, else ad hoc. Every record's
+    /// basis is `CurrentMembers`: no point-in-time list exists yet (AC-64).
+    fn universe_source(&self) -> UniverseSource {
+        self.universe_spec
+            .as_ref()
+            .map_or(UniverseSource::AdHoc, |u| UniverseSource::ConfigNamed {
+                name: u.name.clone(),
+            })
+    }
+
+    /// A named list is the record's list only when its members are exactly the assembled
+    /// stocks (QUAN-396-1): the record's members come from the assembly, never the name.
+    fn check_spec(&self) -> Result<(), AssembleError> {
+        let Some(spec) = &self.universe_spec else {
+            return Ok(());
+        };
+        let listed: BTreeSet<&str> = spec.symbols.iter().map(String::as_str).collect();
+        let assembled: BTreeSet<&str> = self.symbols.keys().map(String::as_str).collect();
+        if listed == assembled {
+            Ok(())
+        } else {
+            Err(AssembleError::InvalidRequest { field: "universe" })
         }
     }
 
-    /// One row per assembled stock, ascending by instrument token (a stock with no run has an
-    /// empty row), and for a plain run the stock with the worst drawdown. Two symbols sharing a
-    /// token are refused: the list would not be distinct.
+    /// One row per assembled stock, ascending by instrument token (every member has exactly one
+    /// run, `MissingRun` refused earlier, so an empty row is a run with no trades), and for a
+    /// plain run the stock with the worst drawdown, measured from `capital` as the ledger does.
+    /// Two symbols sharing a token are refused: the list would not be distinct.
     fn rows_and_worst(
         &self,
+        capital: Decimal,
         runs: &[(&str, &RunOutput)],
     ) -> Result<(Vec<InstrumentRow>, Option<WorstDrawdown>), AssembleError> {
         let bad = |field| AssembleError::InvalidRequest { field };
@@ -370,11 +413,10 @@ impl Assembly {
             if rows.insert(token, row).is_some() {
                 return Err(bad("universe"));
             }
-            let start = out.and_then(|o| o.equity.first().map(|p| (o, p.equity)));
-            let Some((o, start)) = start.filter(|_| !trades.is_empty()) else {
+            let Some(o) = out.filter(|_| !trades.is_empty()) else {
                 continue;
             };
-            let d = max_drawdown(start, &o.equity).map_err(|_| bad("trades"))?;
+            let d = max_drawdown(capital, &o.equity).map_err(|_| bad("trades"))?;
             if worst
                 .as_ref()
                 .is_none_or(|w| d.max_pct > w.max_drawdown_pct)

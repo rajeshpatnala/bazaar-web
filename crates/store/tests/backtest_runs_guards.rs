@@ -4,6 +4,7 @@
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
     InstrumentBasis, InstrumentRow, Pooled, RunInterval, RunKind, UniverseSource, Verdict,
+    WorstDrawdown,
 };
 use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::RepoError;
@@ -180,6 +181,11 @@ async fn plain_not_assessed_with_basis_or_reasons_is_corrupt_not_skipped() {
         let mut plain = input(Verdict::NotAssessed);
         plain.kind = RunKind::Plain;
         plain.folds = vec![];
+        plain.pooled.worst_drawdown = Some(WorstDrawdown {
+            token: 101,
+            max_drawdown: rust_decimal::Decimal::ONE,
+            max_drawdown_pct: rust_decimal::Decimal::ONE,
+        });
         store.insert_run(&build(plain)).await.unwrap();
         exec(&raw, "DROP TRIGGER backtest_verdicts_no_update")
             .await

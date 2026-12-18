@@ -25,16 +25,21 @@ export function parsePreview(raw: unknown): PaperPreview {
   const o = raw.order;
   const money = [o.entry, o.stop, o.max_loss, o.charges, o.total];
   if (
-    typeof raw.approval_id !== "string" || raw.approval_id === "" ||
+    typeof raw.approval_id !== "string" ||
+    raw.approval_id === "" ||
     typeof raw.execution_mode !== "string" ||
-    !validTime(raw.as_of) || !validTime(raw.expires_at) ||
+    !validTime(raw.as_of) ||
+    !validTime(raw.expires_at) ||
     !Number.isInteger(raw.version) ||
     typeof raw.gate.verdict !== "string" ||
-    !Array.isArray(raw.gate.reasons) || !raw.gate.reasons.every((r) => typeof r === "string") ||
+    !Array.isArray(raw.gate.reasons) ||
+    !raw.gate.reasons.every((r) => typeof r === "string") ||
     typeof raw.low_evidence !== "boolean" ||
-    typeof o.symbol !== "string" || o.symbol === "" ||
+    typeof o.symbol !== "string" ||
+    o.symbol === "" ||
     (o.side !== "buy" && o.side !== "sell") ||
-    !Number.isInteger(o.quantity) || (o.quantity as number) < 1 ||
+    !Number.isInteger(o.quantity) ||
+    (o.quantity as number) < 1 ||
     !money.every((m) => typeof m === "string" && MONEY.test(m))
   ) {
     throw bad();
@@ -47,7 +52,12 @@ export const previewQuery = (ideaId: string) =>
   queryOptions({
     queryKey: ["paper-preview", ideaId],
     queryFn: async (): Promise<PaperPreview> =>
-      parsePreview(await apiJson(`/api/v1/ideas/${encodeURIComponent(ideaId)}/paper-preview`, { method: "POST", body: {} })),
+      parsePreview(
+        await apiJson(`/api/v1/ideas/${encodeURIComponent(ideaId)}/paper-preview`, {
+          method: "POST",
+          body: {},
+        }),
+      ),
     staleTime: Infinity,
     gcTime: 0,
     networkMode: "always", // never pause a re-preview: the old draft would look current
@@ -56,7 +66,10 @@ export const previewQuery = (ideaId: string) =>
   });
 
 /** Only ever called from a user click in the review dialog. Same key on retry: a repeat returns the first outcome. */
-export function approvePaperOrder(p: PaperPreview, idempotencyKey: string): Promise<ApprovalResult> {
+export function approvePaperOrder(
+  p: PaperPreview,
+  idempotencyKey: string,
+): Promise<ApprovalResult> {
   return apiJson<ApprovalResult>(`/api/v1/approvals/${encodeURIComponent(p.approval_id)}/approve`, {
     method: "POST",
     body: { version: p.version },

@@ -20,7 +20,8 @@ async function openDialog() {
   await userEvent.click(within(card).getByRole("button", { name: "Review paper order" }));
   return screen.findByRole("dialog", { name: "Review paper order" });
 }
-const approveBtn = (d: HTMLElement) => within(d).findByRole("button", { name: "Approve paper order" });
+const approveBtn = (d: HTMLElement) =>
+  within(d).findByRole("button", { name: "Approve paper order" });
 
 describe("Review paper order dialog", () => {
   afterEach(() => {
@@ -29,7 +30,12 @@ describe("Review paper order dialog", () => {
   });
   const countApprovals = () => {
     const sent = { n: 0 };
-    server.use(http.post(APPROVE, () => ((sent.n += 1), HttpResponse.json({ status: "paper_filled", message: "x" }))));
+    server.use(
+      http.post(
+        APPROVE,
+        () => ((sent.n += 1), HttpResponse.json({ status: "paper_filled", message: "x" })),
+      ),
+    );
     return sent;
   };
   /** Dialog on a preview that is valid for 60 s, with fake timers and a movable wall clock. */
@@ -79,14 +85,21 @@ describe("Review paper order dialog", () => {
           url: new URL(request.url).pathname,
           body: await request.json(),
         };
-        return HttpResponse.json({ status: "paper_filled", message: "Recorded as a practice order." });
+        return HttpResponse.json({
+          status: "paper_filled",
+          message: "Recorded as a practice order.",
+        });
       }),
     );
     previewWith({ approval_id: "appr-77", version: 4 });
     const d = await openDialog();
     await userEvent.click(await approveBtn(d));
     expect(await within(d).findByRole("status")).toHaveTextContent("Paper order recorded.");
-    expect(seen).toMatchObject({ csrf: "test-csrf", url: "/api/v1/approvals/appr-77/approve", body: { version: 4 } });
+    expect(seen).toMatchObject({
+      csrf: "test-csrf",
+      url: "/api/v1/approvals/appr-77/approve",
+      body: { version: 4 },
+    });
     expect((seen as unknown as { key: string }).key).toMatch(/^[0-9a-f-]{36}$/);
     expect(within(d).queryByRole("button", { name: "Approve paper order" })).toBeNull();
   });
@@ -109,7 +122,12 @@ describe("Review paper order dialog", () => {
 
   it("nothing is approved until the user clicks", async () => {
     let calls = 0;
-    server.use(http.post(APPROVE, () => ((calls += 1), HttpResponse.json({ status: "paper_filled", message: "x" }))));
+    server.use(
+      http.post(
+        APPROVE,
+        () => ((calls += 1), HttpResponse.json({ status: "paper_filled", message: "x" })),
+      ),
+    );
     const d = await openDialog();
     await within(d).findByText("₹57,000.00");
     expect(calls).toBe(0);
@@ -122,7 +140,9 @@ describe("Review paper order dialog", () => {
       http.post(APPROVE, ({ request }) => {
         keys.push(request.headers.get("Idempotency-Key"));
         n += 1;
-        return n === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ status: "paper_filled", message: "ok" });
+        return n === 1
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json({ status: "paper_filled", message: "ok" });
       }),
     );
     const d = await openDialog();
@@ -145,27 +165,50 @@ describe("Review paper order dialog", () => {
   it("shows a problem response body, disables Approve and offers a re-preview", async () => {
     server.use(
       http.post(APPROVE, () =>
-        HttpResponse.json({ code: "gate_blocked", detail: "Position size is over your limit.", status: 422, errors: [] }, { status: 422 }),
+        HttpResponse.json(
+          {
+            code: "gate_blocked",
+            detail: "Position size is over your limit.",
+            status: 422,
+            errors: [],
+          },
+          { status: 422 },
+        ),
       ),
     );
     const d = await openDialog();
     await userEvent.click(await approveBtn(d));
-    expect(await within(d).findByRole("alert")).toHaveTextContent("Position size is over your limit.");
+    expect(await within(d).findByRole("alert")).toHaveTextContent(
+      "Position size is over your limit.",
+    );
     expect(within(d).getByRole("button", { name: "Approve paper order" })).toBeDisabled();
     await userEvent.click(within(d).getByRole("button", { name: "Review again" }));
-    await waitFor(() => expect(within(d).getByRole("button", { name: "Approve paper order" })).toBeEnabled());
+    await waitFor(() =>
+      expect(within(d).getByRole("button", { name: "Approve paper order" })).toBeEnabled(),
+    );
   });
 
   it("shows a rejected result from the server", async () => {
-    server.use(http.post(APPROVE, () => HttpResponse.json({ status: "rejected", message: "Rule G14 blocked it." })));
+    server.use(
+      http.post(APPROVE, () =>
+        HttpResponse.json({ status: "rejected", message: "Rule G14 blocked it." }),
+      ),
+    );
     const d = await openDialog();
     await userEvent.click(await approveBtn(d));
-    expect(await within(d).findByRole("status")).toHaveTextContent("Not approved. Rule G14 blocked it.");
+    expect(await within(d).findByRole("status")).toHaveTextContent(
+      "Not approved. Rule G14 blocked it.",
+    );
   });
 
   it("missing CSRF token: error shown, nothing sent", async () => {
     let calls = 0;
-    server.use(http.post(APPROVE, () => ((calls += 1), HttpResponse.json({ status: "paper_filled", message: "x" }))));
+    server.use(
+      http.post(
+        APPROVE,
+        () => ((calls += 1), HttpResponse.json({ status: "paper_filled", message: "x" })),
+      ),
+    );
     const d = await openDialog();
     const b = await approveBtn(d);
     setCsrfToken(null);
@@ -177,7 +220,14 @@ describe("Review paper order dialog", () => {
   it("a 401 on approve ends the session", async () => {
     let ended = 0;
     onSessionEnded(() => (ended += 1));
-    server.use(http.post(APPROVE, () => HttpResponse.json({ code: "unauthorized", detail: "Session ended.", status: 401, errors: [] }, { status: 401 })));
+    server.use(
+      http.post(APPROVE, () =>
+        HttpResponse.json(
+          { code: "unauthorized", detail: "Session ended.", status: 401, errors: [] },
+          { status: 401 },
+        ),
+      ),
+    );
     const d = await openDialog();
     await userEvent.click(await approveBtn(d));
     await within(d).findByRole("alert");
@@ -214,14 +264,18 @@ describe("Review paper order dialog", () => {
   it("a malformed preview is an error with no Approve button", async () => {
     previewWith({ order: { ...makePreview().order, quantity: 0 } });
     const d = await openDialog();
-    expect(await within(d).findByRole("alert")).toHaveTextContent("Could not load the order details.");
+    expect(await within(d).findByRole("alert")).toHaveTextContent(
+      "Could not load the order details.",
+    );
     expect(within(d).queryByRole("button", { name: "Approve paper order" })).toBeNull();
   });
 
   it("a failed preview shows an error with retry", async () => {
     server.use(http.post(PREVIEW, () => new HttpResponse(null, { status: 500 })));
     const d = await openDialog();
-    expect(await within(d).findByRole("alert")).toHaveTextContent("Could not load the order details.");
+    expect(await within(d).findByRole("alert")).toHaveTextContent(
+      "Could not load the order details.",
+    );
   });
 
   it("Not now and Esc close the dialog", async () => {
@@ -243,19 +297,26 @@ describe("Review paper order dialog", () => {
         previews += 1;
         return HttpResponse.json(
           previews === 1
-            ? makePreview({ approval_id: "appr-1", expires_at: new Date(Date.now() + 700).toISOString() })
+            ? makePreview({
+                approval_id: "appr-1",
+                expires_at: new Date(Date.now() + 700).toISOString(),
+              })
             : makePreview({ approval_id: "appr-2" }),
         );
       }),
       http.post(APPROVE, ({ request, params }) => {
         seen.push({ id: String(params.id), idem: request.headers.get("Idempotency-Key") });
-        return seen.length === 1 ? new HttpResponse(null, { status: 500 }) : HttpResponse.json({ status: "paper_filled", message: "ok" });
+        return seen.length === 1
+          ? new HttpResponse(null, { status: 500 })
+          : HttpResponse.json({ status: "paper_filled", message: "ok" });
       }),
     );
     const d = await openDialog();
     await userEvent.click(await approveBtn(d));
     await within(d).findByText(/Could not confirm the result/);
-    await userEvent.click(await within(d).findByRole("button", { name: "Review again" }, { timeout: 3000 }));
+    await userEvent.click(
+      await within(d).findByRole("button", { name: "Review again" }, { timeout: 3000 }),
+    );
     await waitFor(() => expect(previews).toBe(2));
     expect(within(d).getByText(/Could not confirm the result/)).toBeInTheDocument();
     const again = await waitFor(() => {
@@ -318,7 +379,12 @@ describe("Review paper order dialog", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const same = makePreview({ expires_at: new Date(Date.now() + 60_000).toISOString() });
     let previews = 0;
-    server.use(http.post(PREVIEW, () => ((previews += 1), HttpResponse.json({ ...same, version: previews }))));
+    server.use(
+      http.post(
+        PREVIEW,
+        () => ((previews += 1), HttpResponse.json({ ...same, version: previews })),
+      ),
+    );
     const d = await openDialog();
     const button = await approveBtn(d);
     await vi.advanceTimersByTimeAsync(61_000);
@@ -335,7 +401,10 @@ describe("Review paper order dialog", () => {
     server.use(
       http.post(APPROVE, () => {
         approvals += 1;
-        return HttpResponse.json({ code: "gate_blocked", detail: "Over your limit.", status: 422, errors: [] }, { status: 422 });
+        return HttpResponse.json(
+          { code: "gate_blocked", detail: "Over your limit.", status: 422, errors: [] },
+          { status: 422 },
+        );
       }),
     );
     const d = await openDialog();
@@ -344,7 +413,9 @@ describe("Review paper order dialog", () => {
     await within(d).findByText("Over your limit.");
     let fail = () => {};
     const held = new Promise<void>((r) => (fail = r));
-    server.use(http.post(PREVIEW, async () => (await held, new HttpResponse(null, { status: 500 }))));
+    server.use(
+      http.post(PREVIEW, async () => (await held, new HttpResponse(null, { status: 500 }))),
+    );
     await userEvent.click(within(d).getByRole("button", { name: "Review again" }));
     await waitFor(() => expect(button).toBeDisabled()); // while fetching
     await userEvent.click(button);
@@ -360,7 +431,10 @@ describe("Review paper order dialog", () => {
     server.use(
       http.post(APPROVE, () => {
         approvals += 1;
-        return HttpResponse.json({ code: "gate_blocked", detail: "Over your limit.", status: 422, errors: [] }, { status: 422 });
+        return HttpResponse.json(
+          { code: "gate_blocked", detail: "Over your limit.", status: 422, errors: [] },
+          { status: 422 },
+        );
       }),
     );
     const d = await openDialog();

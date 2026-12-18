@@ -341,20 +341,23 @@ fn check_universe(i: &BacktestRunInput) -> Result<(), RunRecordError> {
     if p.order_cap_skips > p.skipped {
         return Err(err("order_cap_skips", "above skipped"));
     }
-    if let Some(w) = &p.worst_drawdown {
-        let ok = i.kind == RunKind::Plain
-            && p.trades > 0
-            && m.contains(&w.token)
-            && w.max_drawdown >= Decimal::ZERO
-            && w.max_drawdown_pct >= Decimal::ZERO;
-        if !ok {
-            return Err(err(
+    // A plain run with trades names its worst stock; any other run carries none (AC-88).
+    let needs = i.kind == RunKind::Plain && p.trades > 0;
+    match &p.worst_drawdown {
+        None if needs => Err(err("worst_drawdown", "a plain run with trades needs one")),
+        Some(w)
+            if !(needs
+                && m.contains(&w.token)
+                && w.max_drawdown >= Decimal::ZERO
+                && w.max_drawdown_pct >= Decimal::ZERO) =>
+        {
+            Err(err(
                 "worst_drawdown",
                 "not a member's drawdown of a plain run",
-            ));
+            ))
         }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 impl BacktestRunRecord {

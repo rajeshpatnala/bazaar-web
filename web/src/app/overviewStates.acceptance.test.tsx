@@ -14,15 +14,20 @@ vi.setConfig({ testTimeout: 20_000 });
 
 type J = Record<string, unknown>;
 const serve = (over: J) =>
-  server.use(http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...over } as J)));
-const figure = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling as HTMLElement;
+  server.use(
+    http.get("/api/v1/overview", () => HttpResponse.json({ ...overviewFixture, ...over } as J)),
+  );
+const figure = (label: string) =>
+  screen.getByText(label, { selector: "dt" }).nextElementSibling as HTMLElement;
 const read = () => (overviewQuery.queryFn as () => Promise<unknown>)();
 /** The refusing rule is the shape check, and the screen shows its error state with nothing of the answer. */
 async function refused(over: J) {
   serve(over);
   await expect(read()).rejects.toMatchObject({ code: "bad_shape" });
   renderApp({ route: "/" });
-  const error = await screen.findByText("Could not load the overview.", undefined, { timeout: 10_000 });
+  const error = await screen.findByText("Could not load the overview.", undefined, {
+    timeout: 10_000,
+  });
   expect(error).toBeVisible();
   expect(screen.queryByRole("heading", { name: /Practice account/ })).toBeNull();
   expect(screen.queryByText("Capital", { selector: "dt" })).toBeNull();
@@ -53,10 +58,15 @@ describe("slice 35a overview unknown figure (AC-355)", () => {
   });
 
   it("ac355 overview_unknown_figure_shows_reason: an unknown capital shows Unknown and why, day P&L still shows", async () => {
-    serve({ capital: null, unknown_reasons: { capital: "The account balance could not be read." } });
+    serve({
+      capital: null,
+      unknown_reasons: { capital: "The account balance could not be read." },
+    });
     renderApp({ route: "/" });
     expect(await screen.findByText("Unknown")).toBeInTheDocument();
-    expect(within(figure("Capital")).getByText(/The account balance could not be read\./)).toBeInTheDocument();
+    expect(
+      within(figure("Capital")).getByText(/The account balance could not be read\./),
+    ).toBeInTheDocument();
     expect(figure("Capital").textContent).not.toMatch(/₹|\b0\b/);
     expect(figure("Today's profit or loss").textContent).toBe("-₹350.00");
   });
@@ -79,17 +89,23 @@ describe("slice 35a overview unknown figure (AC-355)", () => {
   it.each([
     ["capital", "Capital"],
     ["day_pnl", "Today's profit or loss"],
-  ])("ac355 overview_unknown_reason_is_plain_text: markup in the %s reason stays text", async (field, label) => {
-    const reason = '<img src=x onerror="alert(1)"> <a href="https://x.example">fix</a> https://x.example/login';
-    serve({ [field]: null, unknown_reasons: { [field]: reason } });
-    renderApp({ route: "/" });
-    expect(await screen.findByText("Unknown")).toBeInTheDocument();
-    expect(figure(label).textContent).toContain(reason);
-    const card = screen.getByRole("region", { name: /Practice account/ });
-    expect(card.querySelector("img")).toBeNull();
-    // The card's one link is its own, to the ideas screen.
-    expect([...card.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["/ideas"]);
-  });
+  ])(
+    "ac355 overview_unknown_reason_is_plain_text: markup in the %s reason stays text",
+    async (field, label) => {
+      const reason =
+        '<img src=x onerror="alert(1)"> <a href="https://x.example">fix</a> https://x.example/login';
+      serve({ [field]: null, unknown_reasons: { [field]: reason } });
+      renderApp({ route: "/" });
+      expect(await screen.findByText("Unknown")).toBeInTheDocument();
+      expect(figure(label).textContent).toContain(reason);
+      const card = screen.getByRole("region", { name: /Practice account/ });
+      expect(card.querySelector("img")).toBeNull();
+      // The card's one link is its own, to the ideas screen.
+      expect([...card.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+        "/ideas",
+      ]);
+    },
+  );
 
   it.each([
     ["no unknown_reasons key (the shared mock fixture)", {}],
@@ -131,11 +147,17 @@ describe("slice 35a2 overview shape check refuses (AC-355)", () => {
     ["a blank reason", { day_pnl: null, unknown_reasons: { day_pnl: "  " } }],
     ["a numeric reason", { day_pnl: null, unknown_reasons: { day_pnl: 1 } }],
     ["an object reason", { day_pnl: null, unknown_reasons: { day_pnl: { text: "Reason." } } }],
-    ["only the other figure's reason", { day_pnl: null, unknown_reasons: { capital: "Wrong field." } }],
+    [
+      "only the other figure's reason",
+      { day_pnl: null, unknown_reasons: { capital: "Wrong field." } },
+    ],
     ["capital null, only day_pnl explained", { capital: null, unknown_reasons: why }],
     ["a reason for a present capital", { unknown_reasons: { capital: "Reason." } }],
     ["a reason for a present day_pnl", { unknown_reasons: why }],
-    ["an extra reason beside a real one", { capital: null, unknown_reasons: { capital: "Reason.", ...why } }],
+    [
+      "an extra reason beside a real one",
+      { capital: null, unknown_reasons: { capital: "Reason.", ...why } },
+    ],
   ])("ac355 overview_unknown_without_reason_rejected: %s", async (_n, over) => {
     await refused(over);
   });
@@ -187,9 +209,12 @@ describe("slice 35a2 overview shape check refuses (AC-355)", () => {
     ["day_pnl", "1.5"],
     ["day_pnl", "1.234"],
     ["day_pnl", ""],
-  ])("ac355 overview_shape_rejects_missing_field: %s %j is not a known money figure", async (field, value) => {
-    await refused({ [field]: value });
-  });
+  ])(
+    "ac355 overview_shape_rejects_missing_field: %s %j is not a known money figure",
+    async (field, value) => {
+      await refused({ [field]: value });
+    },
+  );
 });
 
 describe("slice 35a2 overview refetch (AC-355)", () => {
@@ -212,9 +237,12 @@ describe("slice 35a2 overview refetch (AC-355)", () => {
   it("ac355 overview_bad_refetch_drops_earlier_card: a contradictory answer leaves only the error", async () => {
     await refetch({ capital: "5.00", day_pnl: null });
     // The query client may retry first, so the error state can take a few seconds.
-    expect(await screen.findByText("Could not load the overview.", undefined, { timeout: 10_000 })).toBeVisible();
+    expect(
+      await screen.findByText("Could not load the overview.", undefined, { timeout: 10_000 }),
+    ).toBeVisible();
     await waitFor(() => expect(screen.queryByText("Capital", { selector: "dt" })).toBeNull());
-    for (const old of ["-₹350.00", "₹1,00,000.00", "₹5.00"]) expect(screen.queryByText(old)).toBeNull();
+    for (const old of ["-₹350.00", "₹1,00,000.00", "₹5.00"])
+      expect(screen.queryByText(old)).toBeNull();
     expect(screen.getByText(DISCLAIMER)).toBeVisible();
   });
 });

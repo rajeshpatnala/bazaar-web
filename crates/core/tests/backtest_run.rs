@@ -112,6 +112,14 @@ fn build(mut i: BacktestRunInput) -> Result<BacktestRunRecord, RunRecordError> {
     if i.pooled.trades > 0 {
         i.pooled.distinct_entry_dates = i.pooled.distinct_entry_dates.max(1);
     }
+    // A plain run with trades carries its worst drawdown (rule covered in the universe tests).
+    if i.kind == RunKind::Plain && i.pooled.trades > 0 && i.pooled.worst_drawdown.is_none() {
+        i.pooled.worst_drawdown = Some(bazaar_core::backtest_run::WorstDrawdown {
+            token: 101,
+            max_drawdown: Decimal::ONE,
+            max_drawdown_pct: Decimal::ONE,
+        });
+    }
     BacktestRunRecord::new(i, &clock())
 }
 

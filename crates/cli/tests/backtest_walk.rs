@@ -204,6 +204,8 @@ struct Extra {
     dates: Vec<NaiveDate>,
     /// Lot skip between window bars 3 and 4.
     skip: bool,
+    /// Signals the per-order cap refused: counted in `order_cap_skips` and in `skipped`.
+    capped: u32,
 }
 
 struct Walk {
@@ -291,8 +293,8 @@ fn walk(
             Ok(RunOutput {
                 trades,
                 equity: Vec::new(),
-                skipped: u32::from(e.skip),
-                order_cap_skips: 0,
+                skipped: u32::from(e.skip) + e.capped,
+                order_cap_skips: e.capped,
                 lot_skips,
                 snapshot_dates: e.dates,
                 close_method_changes: Vec::new(),
@@ -375,6 +377,43 @@ async fn ac45_walk_forward_record_matches_the_out_of_sample_legs() {
 }
 
 #[tokio::test]
+async fn walk_forward_record_counts_only_oos_skips() {
+    let (w, a, folds) = long_world(&[]).await;
+    // In-sample windows skip 7 signals each (all refused by the order cap); out-of-sample fold k
+    // skips k+1 by the cap, and fold 0 one more for a lot change.
+    let run = walk(
+        &w,
+        &a,
+        &folds,
+        &tbl(),
+        TWO_SETS,
+        None,
+        |window, k, _| match window {
+            Window::InSample => Extra {
+                skip: true,
+                capped: 7,
+                ..Extra::default()
+            },
+            Window::OutOfSample => Extra {
+                skip: k == 0,
+                capped: u32::try_from(k).unwrap() + 1,
+                ..Extra::default()
+            },
+        },
+    );
+    let r = run.got.draft();
+    // Caps 1+2+3+4 = 10; plus the one lot skip of fold 0 = 11. No in-sample run is in either.
+    assert_eq!(r.pooled().order_cap_skips, 10);
+    assert_eq!(r.pooled().skipped, 11);
+    assert!(r.pooled().order_cap_skips <= r.pooled().skipped);
+    // A walk-forward holds no worst drawdown, and one row for its one stock.
+    assert!(r.pooled().worst_drawdown.is_none());
+    assert_eq!(r.instrument_rows().len(), 1);
+    assert_eq!(r.instrument_rows()[0].trades, 4);
+    assert_eq!(r.universe(), "ABC");
+}
+
+#[tokio::test]
 async fn walk_forward_skipped_fold_has_no_row_and_keeps_index() {
     let (w, a, folds) = long_world(&[]).await;
     // Fold 2 of 4 (index 1 here) has no set clearing the in-sample bar.
@@ -402,18 +441,22 @@ async fn walk_forward_provenance_pools_snapshot_dates_and_lot_skips() {
             (Window::InSample, 0, 1) => Extra {
                 dates: vec![s1],
                 skip: true,
+                capped: 0,
             },
             (Window::InSample, _, _) => Extra {
                 dates: vec![s0],
                 skip: true,
+                capped: 0,
             },
             (Window::OutOfSample, 0, _) => Extra {
                 dates: vec![s0, s2],
                 skip: true,
+                capped: 0,
             },
             (Window::OutOfSample, 2, _) => Extra {
                 dates: vec![s3, s2],
                 skip: true,
+                capped: 0,
             },
             _ => Extra::default(),
         }
@@ -471,6 +514,7 @@ async fn walk_forward_provenance_reports_real_widened_snapshot_date() {
     let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| Extra {
         dates: vec![A],
         skip: false,
+        capped: 0,
     });
     assert_eq!(run.got.snapshot_dates(), vec![late]);
 }

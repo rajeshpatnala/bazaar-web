@@ -23,14 +23,13 @@ use bazaar_backtest::{
     BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
 };
 use bazaar_core::backtest_run::{
-    BacktestRunInput, ChargesRange, CostBasis, FoldRow, InstrumentBasis, Pooled, RunKind,
-    UniverseSource,
+    BacktestRunInput, ChargesRange, CostBasis, FoldRow, InstrumentBasis, InstrumentRow, Pooled,
+    RunKind,
 };
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::clock::Clock;
-use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig};
-use bazaar_core::evidence::UniverseBasis;
+use bazaar_core::config::{self, CalendarConfig, ChargeExchange, ChargesConfig, WatchlistsConfig};
 use bazaar_core::instrument::{Exchange, InstrumentType};
 use bazaar_core::ports::{
     CandleRange, CandleSource, InstrumentHistoryRepo, InstrumentSnapshot, RepoError,
@@ -83,9 +82,32 @@ pub struct Assembly {
     /// load: the record never re-reads a path.
     charges_sha256: String,
     backtest_sha256: String,
-    /// Where the stock list came from; ad hoc until [`Assembly::set_universe`].
-    universe_source: UniverseSource,
-    universe_basis: UniverseBasis,
+    /// The configured list these stocks are, until [`Assembly::set_universe`]: none means ad hoc.
+    universe_spec: Option<UniverseSpec>,
+}
+
+/// A configured watchlist, resolved: its name and its symbols. Only [`UniverseSpec::resolve`]
+/// builds one, from the loaded `watchlists.toml`, so a record cannot name a list that is not
+/// configured (QUAN-396-1, RISK-396-2). Its basis is always current members (AC-64).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniverseSpec {
+    name: String,
+    symbols: Vec<String>,
+}
+
+impl UniverseSpec {
+    /// The list called `name` in `lists`, or `None` when none is configured by that name.
+    #[must_use]
+    pub fn resolve(lists: &WatchlistsConfig, name: &str) -> Option<Self> {
+        lists
+            .watchlist
+            .iter()
+            .find(|w| w.name == name)
+            .map(|w| Self {
+                name: w.name.clone(),
+                symbols: w.symbols.clone(),
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -99,11 +121,11 @@ struct Inputs {
 }
 
 impl Assembly {
-    /// Say that these stocks are the named config list (or an ad-hoc one) and which membership
-    /// the list reflects. An assembly starts ad hoc, which can never pass evidence.
-    pub fn set_universe(&mut self, source: UniverseSource, basis: UniverseBasis) {
-        self.universe_source = source;
-        self.universe_basis = basis;
+    /// Say that these stocks are the resolved config list. A record refuses (`universe`) unless
+    /// the assembled stocks are exactly the list's. An assembly starts ad hoc, which can never
+    /// pass evidence.
+    pub fn set_universe(&mut self, spec: UniverseSpec) {
+        self.universe_spec = Some(spec);
     }
 
     /// Record the master's current kind of `symbol` (AC-123); false if it was not assembled.
@@ -560,8 +582,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
         to: req.to,
         charges_sha256,
         backtest_sha256,
-        universe_source: UniverseSource::AdHoc,
-        universe_basis: UniverseBasis::CurrentMembers,
+        universe_spec: None,
     })
 }
 
@@ -643,5 +664,10 @@ impl WalkForwardDraft {
     #[must_use]
     pub const fn pooled(&self) -> &Pooled {
         &self.input.pooled
+    }
+    /// One row for the walked stock, from its out-of-sample trades.
+    #[must_use]
+    pub fn instrument_rows(&self) -> &[InstrumentRow] {
+        &self.input.instrument_rows
     }
 }

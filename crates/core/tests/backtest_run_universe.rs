@@ -436,3 +436,23 @@ fn drawdown_must_not_be_negative() {
     i.pooled.worst_drawdown.as_mut().unwrap().max_drawdown = dec("-1");
     refused_naming(i, "worst_drawdown");
 }
+
+#[test]
+fn plain_run_with_trades_needs_a_worst_drawdown() {
+    let mut i = plain();
+    assert!(i.pooled.trades > 0, "fixture");
+    i.pooled.worst_drawdown = None;
+    refused_naming(i, "worst_drawdown");
+}
+
+#[test]
+fn plain_record_with_trades_requires_worst_drawdown() {
+    // The read side holds the same rule: a stored row with trades and no drawdown is corrupt.
+    let at = BacktestRunRecord::new(plain(), &clock())
+        .unwrap()
+        .created_at();
+    let mut i = plain();
+    i.pooled.worst_drawdown = None;
+    let err = BacktestRunRecord::from_stored(i, at).expect_err("must be refused");
+    assert_eq!(err.field(), "worst_drawdown");
+}

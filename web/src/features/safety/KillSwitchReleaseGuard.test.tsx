@@ -17,7 +17,8 @@ const REFUSED = "The switch was engaged again after you looked at it.";
 const engagedAt = (engage_count: string) => ({ ...killSwitchOn, engage_count });
 
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
-const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+const shows = (p: HTMLElement, tag: string) =>
+  waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 /** Opens the release dialog and types the phrase, without confirming. */
@@ -35,7 +36,9 @@ function fakeSwitch(answer: (sw: Sw) => Response | Promise<Response>) {
   server.use(
     http.get(KS, () => {
       sw.reads += 1;
-      return HttpResponse.json(sw.engaged ? engagedAt(sw.count) : { ...killSwitchOff, engage_count: sw.count });
+      return HttpResponse.json(
+        sw.engaged ? engagedAt(sw.count) : { ...killSwitchOff, engage_count: sw.count },
+      );
     }),
     http.post(`${KS}/release`, async ({ request }) => {
       sw.sent.push(await request.json());
@@ -182,15 +185,18 @@ describe("AC-432: a read or a release that goes wrong never shows OFF", () => {
     ["empty", { ...noCount, engage_count: "" }],
   ];
 
-  it.each(badReads)("ac432 a read with engage_count %s is not trusted: UNKNOWN, no Release", async (_n, body) => {
-    server.use(http.get(KS, () => HttpResponse.json(body)));
-    renderApp();
-    const p = await panel();
-    await shows(p, "UNKNOWN");
-    expect(within(p).queryByText("OFF")).toBeNull();
-    expect(within(p).queryByRole("button", { name: "Release..." })).toBeNull();
-    expect(within(p).getByRole("button", { name: "Engage kill switch" })).toBeEnabled();
-  });
+  it.each(badReads)(
+    "ac432 a read with engage_count %s is not trusted: UNKNOWN, no Release",
+    async (_n, body) => {
+      server.use(http.get(KS, () => HttpResponse.json(body)));
+      renderApp();
+      const p = await panel();
+      await shows(p, "UNKNOWN");
+      expect(within(p).queryByText("OFF")).toBeNull();
+      expect(within(p).queryByRole("button", { name: "Release..." })).toBeNull();
+      expect(within(p).getByRole("button", { name: "Engage kill switch" })).toBeEnabled();
+    },
+  );
 
   it("ac432 a lost release answer ends ENGAGED with one request and an empty phrase box next time", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -205,7 +211,9 @@ describe("AC-432: a read or a release that goes wrong never shows OFF", () => {
     expect(within(p).queryByText("OFF")).toBeNull();
     expect(sw.sent).toHaveLength(1);
     await userEvent.click(within(p).getByRole("button", { name: "Release..." }));
-    expect(within(await screen.findByRole("dialog")).getByLabelText("Release phrase")).toHaveValue("");
+    expect(within(await screen.findByRole("dialog")).getByLabelText("Release phrase")).toHaveValue(
+      "",
+    );
     expect(sw.sent).toHaveLength(1);
   });
 

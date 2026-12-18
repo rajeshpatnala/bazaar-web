@@ -797,6 +797,38 @@ async fn assessed_universes_distinct_and_bounded() {
 }
 
 #[tokio::test]
+async fn assessed_universes_legacy_null_hash_row_is_corrupt() {
+    // A 0014-era Pass row and Fail row have no universe hash (NULL, or empty): never listed as
+    // "no universe", never skipped; the whole answer is Corrupt.
+    let mut fail = universe_input("orb", &[101, 205]);
+    fail.verdict = Verdict::Fail {
+        reasons: vec!["folds 2 below 4".into()],
+    };
+    for input in [universe_input("orb", &[101, 205]), fail] {
+        for empty in ["NULL", "''"] {
+            let db = db().await;
+            db.store
+                .insert_run(&record(input.clone(), 9))
+                .await
+                .unwrap();
+            assert_eq!(
+                db.store.assessed_universes("orb", 3).await.unwrap().len(),
+                1
+            );
+            drop_triggers(&db.raw, RUNS).await;
+            run_text(
+                &db.raw,
+                &format!("UPDATE {RUNS} SET universe_sha256 = {empty}"),
+            )
+            .await
+            .unwrap();
+            let r = db.store.assessed_universes("orb", 3).await;
+            assert!(matches!(r, Err(RepoError::Corrupt)), "{empty}: got {r:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn assessed_universes_over_the_cap_is_a_typed_error_never_truncated() {
     let db = db().await;
     let cap = u64::try_from(MAX_UNIVERSES_LISTED).unwrap();
@@ -829,8 +861,8 @@ async fn assessed_universes_over_the_cap_is_a_typed_error_never_truncated() {
         .unwrap();
     let r = db.store.assessed_universes("orb", 3).await;
     assert!(
-        matches!(r, Err(ref e) if !matches!(e, RepoError::Corrupt)),
-        "over the cap must be a typed (non-Corrupt) error, got {r:?}"
+        matches!(r, Err(RepoError::TooLarge)),
+        "over the cap must be TooLarge, got {r:?}"
     );
     // Another strategy is unaffected.
     assert!(

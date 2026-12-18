@@ -17,8 +17,13 @@ afterEach(() => {
 });
 
 describe("alarms banner", () => {
-  const alarm = { code: "square_off_blocked", message: "<b>Square-off</b> is blocked", since: "2026-11-19T04:30:00Z" };
-  const alarms = (body: object) => server.use(http.get("/api/v1/alarms", () => HttpResponse.json(body)));
+  const alarm = {
+    code: "square_off_blocked",
+    message: "<b>Square-off</b> is blocked",
+    since: "2026-11-19T04:30:00Z",
+  };
+  const alarms = (body: object) =>
+    server.use(http.get("/api/v1/alarms", () => HttpResponse.json(body)));
 
   it("says it is checking until the first answer, then shows nothing for an empty list", async () => {
     let answer!: () => void;
@@ -91,7 +96,10 @@ describe("alarms banner", () => {
   it.each([
     ["no answer", () => HttpResponse.error()],
     ["a server fault", () => HttpResponse.json({}, { status: 500 })],
-    ["a body that is not JSON", () => new HttpResponse("<html>", { headers: { "Content-Type": "application/json" } })],
+    [
+      "a body that is not JSON",
+      () => new HttpResponse("<html>", { headers: { "Content-Type": "application/json" } }),
+    ],
     ["an empty body", () => new HttpResponse(null, { headers: { "Content-Length": "0" } })],
     ["a null item", () => HttpResponse.json([null])],
   ])("says unknown after %s, and reads again until it works", async (_n, reply) => {
@@ -122,7 +130,9 @@ describe("alarms banner", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
       let reads = 0;
-      server.use(http.get(URL, () => (++reads === 1 ? HttpResponse.json(list) : delay("infinite"))));
+      server.use(
+        http.get(URL, () => (++reads === 1 ? HttpResponse.json(list) : delay("infinite"))),
+      );
       const { client } = renderApp({ route: "/nope" });
       await waitFor(() => expect(client.getQueryData(keys.alarms)).toEqual(list));
       return () => reads;
@@ -191,7 +201,9 @@ describe("alarms banner", () => {
     await waitFor(() => expect(hung).toBe(1));
     await screen.findByText("Checking alarms...");
     expect(new Set(spy.mock.calls.map(([ms]) => ms))).toEqual(new Set([10_000]));
-    await act(async () => started.forEach((c) => c.abort(new DOMException("limit", "TimeoutError"))));
+    await act(async () =>
+      started.forEach((c) => c.abort(new DOMException("limit", "TimeoutError"))),
+    );
     await screen.findByText("Alarms unknown.");
   });
 
@@ -216,7 +228,13 @@ describe("alarms banner", () => {
   });
 
   it.each([
-    ["many long alarms", () => HttpResponse.json(Array.from({ length: 50 }, () => ({ ...alarm, message: "x".repeat(500) })))],
+    [
+      "many long alarms",
+      () =>
+        HttpResponse.json(
+          Array.from({ length: 50 }, () => ({ ...alarm, message: "x".repeat(500) })),
+        ),
+    ],
     ["an unreadable list", () => HttpResponse.error()],
     ["a hung list", () => delay("infinite")],
   ])("leaves Engage above the banner and usable with %s", async (_n, reply) => {
@@ -234,7 +252,9 @@ describe("alarms banner", () => {
     const button = within(panel).getByRole("button", { name: "Engage kill switch" });
     expect(button.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.click(button);
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Engage now" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Engage now" }),
+    );
     await waitFor(() => expect(posts).toBe(1));
   });
 });
