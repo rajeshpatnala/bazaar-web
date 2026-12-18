@@ -44,6 +44,7 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 `[regime] history_bars = 300` is the owner-confirmed value, not a convergence bound: the starting value of the 200-bar average still weighs about 36% on the first run bar, so regime labels early in a run only approximate the scanner's (about 740 bars) (QUAN-379-1).
 
 ## Deferred
+- Slice 16b1 tests split (tech lead 2026-12-18, 764 > 400): defer: slice 16b1t (verdict_threshold_boundaries) and the other 20 agreed verdict tests listed in the plan row; restored byte-identical from 036a7094.
 - 15-minute candidate view (defer: F17).
 - RISK-379-3: check `[scanner] min_history_bars` (250) against the regime warm-up (266) at load, or record why 250 is enough (defer: backlog; the tech lead names the slice).
 - QUAN-380-2 and QUAN-380-5: defer: slice 16b2 (walk_forward_instrument_basis_comes_from_assembly)
