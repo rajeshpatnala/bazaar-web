@@ -97,8 +97,15 @@ async fn fill_ledger_refusal_is_distinguished_from_unavailable() {
     let (no_rates, _) = acct(None, "1000");
     let e = open(&no_rates).await;
     refuses(&no_rates, line(1, true, 1, e), R::Charges).await;
-    let f = |e| fault(AccountError::Ledger(e)) == LedgerFault::Refused(R::Corrupt); // RISK-393-10
-    assert_eq!([RepoError::Schema, RepoError::TooLarge].map(f), [true; 2]);
+}
+
+/// RISK-393-10/11, CR-393-6: only faults a retry cannot fix refuse; busy, locked or unknown retry.
+#[test]
+fn fill_ledger_store_other_fault_is_retried_not_refused() {
+    use {LedgerFault::Unavailable as U, RepoError as E};
+    let (c, f) = (LedgerFault::Refused(R::Corrupt), |e: E| fault(e.into()));
+    assert_eq!([E::Other, E::Conflict, E::Unavailable].map(f), [U; 3]);
+    assert_eq!([E::Schema, E::TooLarge, E::Corrupt].map(f), [c; 3]);
 }
 
 /// RISK-393-4: a line held across a paper reset is refused and nothing lands in the new session.
