@@ -586,6 +586,7 @@ mod tests {
         assert_eq!(c.trials.tier1_pf_add, floor::TIER1_ADD);
         assert_eq!(c.trials.tier2_max_trials, floor::TIER2_MAX);
     }
+
     #[test]
     fn evidence_floors_match_risk_toml() {
         // Parsed, not substring-matched: the gate's [gate.evidence] values must equal the floors.
