@@ -15,6 +15,11 @@ On PR 396 (2026-12-18) these went wrong:
   docs/features line after the review makes every review stale. `just envelope <pr>` re-checks code and quant in one call;
   security (on an over-size PR), risk and the tester re-check with their own agents.
 
+- PR 401 (2026-12-18): same failure from earlier drafts named without the `-s<slice>` mark (`feat/F9E-evidence-16b1-verdict`,
+  `fix/16b1-round`). early_checks (kit.py ~9800) skips only same-slice drafts named `<type>/<work>-s<slice>...` with no
+  open PR, and refs whose prefix isn't a commit type (`keep/`, `archive/`). Rebase voids every review (own_changes_since).
+  Only route: owner OK to rename into `archive/` (precedent Q324), question in `.agents/q401.txt`.
+
 **Why:** each of these cost a merge-check round.
 **How to apply:** fix rounds commit straight onto the PR branch. Put the record line in before the last review round.
 Related: [[split-keeps-reviews]], [[verdict-gate]].
