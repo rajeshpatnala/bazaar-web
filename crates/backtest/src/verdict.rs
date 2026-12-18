@@ -44,7 +44,9 @@ pub fn build_verdict(
             pooled.r_trades, wf.min_pooled_oos_trades
         ));
     }
-    let folds = u32::try_from(result.folds.len()).unwrap_or(u32::MAX);
+    // Only folds that ran out of sample count, the rule `assess` is fed (QUAN-401-1).
+    let ran = result.folds.iter().filter(|f| f.oos.is_some()).count();
+    let folds = u32::try_from(ran).unwrap_or(u32::MAX);
     if folds < wf.min_folds {
         why.push(format!("folds {folds} < {}", wf.min_folds));
     }
@@ -54,10 +56,8 @@ pub fn build_verdict(
             result.distinct_entry_dates, wf.min_distinct_entry_dates
         ));
     }
-    // The trial penalty is recomputed from the config, so the bar is the one in force.
-    let need_pf = ev
-        .min_profit_factor
-        .saturating_add(cfg.trials.profit_factor_penalty(result.trials.max(1)));
+    // The assessment counted prior trials once; `result.trials` is already a total (QUAN-401-2).
+    let need_pf = result.assessment.required_profit_factor;
     if pooled.profit_factor.is_none_or(|pf| pf < need_pf) {
         why.push(format!(
             "profit factor {} < {}",
@@ -85,11 +85,30 @@ pub fn build_verdict(
     if basis == CostBasis::Approximate && !ev.approximate_costs_count_for_paper {
         why.push("approximate costs do not count as evidence".to_owned());
     }
+    if basis == CostBasis::Dated && !result.assessment.meets_pooled_bar {
+        why.push("pooled assessment does not meet the bar".to_owned());
+    }
     if why.is_empty() {
         Verdict::Pass { basis }
     } else {
         Verdict::Fail { reasons: why }
     }
+}
+
+/// A symbol for a reason text: control, bidi and other format characters dropped (SEC-401-1).
+fn clean_symbol(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect()
 }
 
 fn vote_reasons(cfg: &BacktestConfig, result: &PooledWalkForwardResult, why: &mut Vec<String>) {
@@ -154,18 +173,134 @@ fn leave_best_out(result: &PooledWalkForwardResult) -> Option<String> {
         .find(|t| t.entry.leg.instrument_token == token)
         .map_or_else(
             || format!("token {token}"),
-            |t| {
-                t.entry
-                    .leg
-                    .symbol
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect()
-            },
+            |t| clean_symbol(&t.entry.leg.symbol),
         );
     Some(format!(
         "{name} carries the profit: without it {} R, PF {} (need > 0, > 1)",
         opt(exp),
         opt(pf)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::str::FromStr;
+
+    use super::*;
+    use crate::foldvote::FoldVote;
+    use crate::metrics::{RunFacts, assess};
+    use crate::walkforward::{FoldResult, PooledMetrics};
+
+    fn d(s: &str) -> Decimal {
+        Decimal::from_str(s).unwrap()
+    }
+
+    fn cfg() -> BacktestConfig {
+        BacktestConfig::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config")).unwrap()
+    }
+
+    /// An empty-trade result with `ran` folds that had an OOS run and `skipped` that had none.
+    fn result(
+        c: &BacktestConfig,
+        ran: usize,
+        skipped: usize,
+        pf: &str,
+        in_run: u32,
+    ) -> PooledWalkForwardResult {
+        let m = Metrics::from_trades(&[], d("100000"), &[]).unwrap();
+        let fold = |oos: bool| FoldResult {
+            chosen: 0,
+            is: m.clone(),
+            oos: oos.then(|| m.clone()),
+            skipped_in_is: !oos,
+            thin: false,
+        };
+        let folds = (0..ran)
+            .map(|_| fold(true))
+            .chain((0..skipped).map(|_| fold(false)));
+        let facts = RunFacts {
+            folds: u32::try_from(ran).unwrap(),
+            regimes: 0,
+            costs_approximate: false,
+            trials_in_run: in_run,
+        };
+        PooledWalkForwardResult {
+            folds: folds.collect(),
+            oos_trades: Vec::new(),
+            pooled: PooledMetrics {
+                trades: 0,
+                r_trades: 0,
+                net_pnl: Decimal::ZERO,
+                profit_factor: Some(d(pf)),
+                expectancy_r: Some(d("0.2")),
+            },
+            assessment: assess(c, &m, &facts).unwrap(),
+            vote: FoldVote {
+                voting_folds: 0,
+                profitable_folds: 0,
+                skipped_folds: 0,
+                profitable_pct: None,
+                vote_ok: true,
+                oos_is_ratio: None,
+                ratio_ok: true,
+                single_fold_ok: true,
+            },
+            trials: c.trials.total_trials(in_run),
+            param_sets: Vec::new(),
+            gate_evidence: "test",
+            missing: Vec::new(),
+            per_instrument: Vec::new(),
+            distinct_entry_dates: 0,
+        }
+    }
+
+    fn reasons(c: &BacktestConfig, r: &PooledWalkForwardResult) -> Vec<String> {
+        match build_verdict(c, r, Some(Decimal::ONE), CostBasis::Dated) {
+            Verdict::Fail { reasons } => reasons,
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn verdict_folds_count_only_folds_with_an_oos_run() {
+        let c = cfg();
+        let r = result(&c, 3, 1, "2", 1);
+        let why = reasons(&c, &r);
+        assert!(why.contains(&"folds 3 < 4".to_owned()), "{why:?}");
+    }
+
+    #[test]
+    fn verdict_prior_trials_counted_once() {
+        let mut c = cfg();
+        // Total 41 is tier 2 (+0.2): bar 1.5. Counted twice (81) it would be tier 3: 1.6.
+        c.trials.prior_trials = 40;
+        let r = result(&c, 4, 0, "1.55", 1);
+        assert_eq!(r.assessment.required_profit_factor, d("1.5"));
+        let why = reasons(&c, &r);
+        assert!(
+            !why.iter().any(|w| w.starts_with("profit factor")),
+            "{why:?}"
+        );
+    }
+
+    #[test]
+    fn verdict_refuses_a_dated_pass_the_assessment_does_not_back() {
+        let c = cfg();
+        let mut r = result(&c, 4, 0, "2", 1);
+        r.assessment.meets_pooled_bar = false;
+        let why = reasons(&c, &r);
+        assert!(
+            why.iter().any(|w| w.starts_with("pooled assessment")),
+            "{why:?}"
+        );
+    }
+
+    #[test]
+    fn symbol_bidi_and_format_characters_are_stripped() {
+        assert_eq!(
+            clean_symbol("AB\u{202E}C\u{2066}D\u{2069}\u{200B}&-_1\n"),
+            "ABCD&-_1"
+        );
+    }
 }

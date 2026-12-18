@@ -225,6 +225,7 @@ mod floor {
     pub(super) const IN_SAMPLE_MONTHS: u32 = 24;
     pub(super) const OOS_MONTHS: u32 = 6;
     pub(super) const MIN_FOLDS: u32 = 4;
+    pub(super) const MIN_DISTINCT_ENTRY_DATES: u32 = 30;
     pub(super) const WARMUP_BARS: u32 = 250;
     pub(super) const THIN_FOLD_TRADES: u32 = 5;
     pub(super) const TRUSTED_TRADES: u32 = 100;
@@ -367,7 +368,7 @@ impl BacktestConfig {
         at_least(
             "walk_forward.min_distinct_entry_dates",
             w.min_distinct_entry_dates,
-            1,
+            floor::MIN_DISTINCT_ENTRY_DATES,
         )?;
         if w.thin_fold_trades > w.min_pooled_oos_trades {
             return Err(invalid(
@@ -576,8 +577,30 @@ mod tests {
         assert_eq!(c.evidence.min_oos_is_ratio, floor::OOS_IS_RATIO);
         assert_eq!(c.evidence.max_drawdown_pct, floor::MAX_DRAWDOWN_PCT);
         assert_eq!(c.walk_forward.warmup_bars, floor::WARMUP_BARS);
+        assert_eq!(
+            c.walk_forward.min_distinct_entry_dates,
+            floor::MIN_DISTINCT_ENTRY_DATES
+        );
         assert_eq!(c.trials.tier1_pf_add, floor::TIER1_ADD);
         assert_eq!(c.trials.tier2_max_trials, floor::TIER2_MAX);
+    }
+
+    #[test]
+    fn min_distinct_entry_dates_below_floor_is_refused() {
+        let r = with(
+            "walk_forward",
+            "min_distinct_entry_dates",
+            Value::Integer(29),
+        );
+        assert_eq!(key_of(r), "walk_forward.min_distinct_entry_dates");
+        assert!(
+            with(
+                "walk_forward",
+                "min_distinct_entry_dates",
+                Value::Integer(30)
+            )
+            .is_ok()
+        );
     }
 
     #[test]
