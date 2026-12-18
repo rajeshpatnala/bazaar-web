@@ -1174,6 +1174,24 @@ async fn latest_assessed_refuses_bad_strategy_id() {
 }
 
 #[tokio::test]
+async fn latest_assessed_refuses_when_runs_table_gone() {
+    let db = db().await;
+    let good = "a".repeat(64);
+    run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
+        .await
+        .unwrap();
+    // Rule: a valid lookup against a missing runs table is a store error, never Ok(None).
+    let r = db.store.latest_assessed("orb", 3, &good).await;
+    assert!(
+        matches!(&r, Err(e) if !matches!(e, RepoError::InvalidArgument(_))),
+        "{r:?}"
+    );
+    // Rule: argument validation (strategy_id) refuses first, before the table is touched.
+    let r = db.store.latest_assessed("", 3, &good).await;
+    assert!(is_arg(&r, "strategy_id"), "{r:?}");
+}
+
+#[tokio::test]
 async fn latest_assessed_binds_every_value() {
     let db = db().await;
     db.store
