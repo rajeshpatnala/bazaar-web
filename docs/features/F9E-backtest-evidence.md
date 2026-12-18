@@ -46,6 +46,7 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 
 ## Deferred
 - Slice 16b1 split (tech lead 2026-12-18, AC-113): verdict tests land in slice 16b1t, byte-identical from 036a7094: defer: slice 16b1t (verdict_threshold_boundaries); defer: slice 16b1t (verdict_trial_penalty_worked_example); defer: slice 16b1t (verdict_zero_folds_and_zero_trades_fail_named); defer: slice 16b1t (missing_min_distinct_entry_dates_or_zero_is_load_error); defer: slice 16b1t (missing_approximate_key_is_load_error); defer: slice 16b1t (pooled_verdict_fails_when_one_instrument_carries_profit); defer: slice 16b1t (verdict_uses_after_charges_not_before); and the other 14 agreed tests in the plan's 16b1t row.
+- Slice 16b1k (tech lead 2026-12-18, fix round 533 > 400): defer: slice 16b1k (verdict_baseline_is_the_plain_pass); defer: slice 16b1k (verdict_fails_when_trades_cluster_on_few_dates); defer: slice 16b1k (approximate_pass_needs_key_true); defer: slice 16b1k (shipped_config_loads_with_every_new_key)
 - 15-minute candidate view (defer: F17).
 - RISK-379-3: check `[scanner] min_history_bars` (250) against the regime warm-up (266) at load, or record why 250 is enough (defer: backlog; the tech lead names the slice).
 - QUAN-380-2 and QUAN-380-5: defer: slice 16b2 (walk_forward_instrument_basis_comes_from_assembly)

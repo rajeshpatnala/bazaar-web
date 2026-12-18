@@ -492,6 +492,8 @@ fn at_least<T: PartialOrd>(key: &str, value: T, floor: T) -> Result<(), Backtest
 
 #[cfg(test)]
 mod tests {
+    mod entry_dates_floor;
+
     use super::*;
     use toml::Value;
 
@@ -584,25 +586,6 @@ mod tests {
         assert_eq!(c.trials.tier1_pf_add, floor::TIER1_ADD);
         assert_eq!(c.trials.tier2_max_trials, floor::TIER2_MAX);
     }
-
-    #[test]
-    fn min_distinct_entry_dates_below_floor_is_refused() {
-        let r = with(
-            "walk_forward",
-            "min_distinct_entry_dates",
-            Value::Integer(29),
-        );
-        assert_eq!(key_of(r), "walk_forward.min_distinct_entry_dates");
-        assert!(
-            with(
-                "walk_forward",
-                "min_distinct_entry_dates",
-                Value::Integer(30)
-            )
-            .is_ok()
-        );
-    }
-
     #[test]
     fn evidence_floors_match_risk_toml() {
         // Parsed, not substring-matched: the gate's [gate.evidence] values must equal the floors.
