@@ -298,6 +298,7 @@ fn walk(
                 lot_skips,
                 snapshot_dates: e.dates,
                 close_method_changes: Vec::new(),
+                capital: rust_decimal::Decimal::ZERO,
             })
         },
         &w.clock,
@@ -315,6 +316,29 @@ const TWO_SETS: &[&[(&str, &str)]] = &[&[("n", "1.50")], &[("n", "1.5")], &[("n"
 
 fn tbl() -> toml::Table {
     table_with_n("1.5")
+}
+
+/// QUAN-396-11: a named list is the walk-forward's universe only when it is exactly the walked
+/// stock; one that names more is refused before any engine run, an exact one is recorded.
+#[tokio::test]
+async fn walk_forward_named_universe_must_match_the_walked_stock() {
+    let (w, mut a, folds) = long_world(&[]).await;
+    let dir = w.config.path();
+    a.set_universe(named_spec(dir, "nifty50", &["ABC", "XYZ"], "nifty50").unwrap());
+    assert_eq!(refused_walk(&w, &a, "ABC", &tbl(), TWO_SETS), "universe");
+
+    a.set_universe(named_spec(dir, "nifty50", &["ABC"], "nifty50").unwrap());
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| {
+        Extra::default()
+    });
+    let r = run.got.draft();
+    assert_eq!(r.universe(), "nifty50");
+    assert_eq!(
+        r.universe_source(),
+        &bazaar_core::backtest_run::UniverseSource::ConfigNamed {
+            name: "nifty50".into()
+        }
+    );
 }
 
 #[tokio::test]
@@ -554,6 +578,7 @@ fn refused_walk(
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
                 close_method_changes: Vec::new(),
+                capital: rust_decimal::Decimal::ZERO,
             })
         },
         &w.clock,
@@ -682,6 +707,7 @@ fn refused_with(
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
                 close_method_changes: Vec::new(),
+                capital: rust_decimal::Decimal::ZERO,
             })
         },
         &w.clock,
@@ -942,6 +968,7 @@ fn scripted_gated(
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
                 close_method_changes: Vec::new(),
+                capital: rust_decimal::Decimal::ZERO,
             })
         },
         &w.clock,

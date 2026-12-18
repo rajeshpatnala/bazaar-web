@@ -72,6 +72,26 @@ pub fn edit(dir: &Path, file: &str, from: &str, to: &str) {
     std::fs::write(&p, text.replace(from, to)).unwrap();
 }
 
+/// The list `name` of `symbols`, loaded from a `watchlists.toml` written into the temp config
+/// (the only way to build a spec: it reads the file, RISK-396-9). `None` when `name` is absent.
+pub fn named_spec(
+    dir: &Path,
+    file_name: &str,
+    symbols: &[&str],
+    ask: &str,
+) -> Option<bazaar_cli::backtest::UniverseSpec> {
+    let list = symbols
+        .iter()
+        .map(|s| format!("\"{s}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = format!(
+        "schema_version = 1\nverified_on = \"2026-11-18\"\nsource = \"test\"\n\n[[watchlist]]\nname = \"{file_name}\"\nsymbols = [{list}]\n"
+    );
+    std::fs::write(dir.join("watchlists.toml"), text).unwrap();
+    bazaar_cli::backtest::UniverseSpec::load(dir, ask)
+}
+
 pub fn calendar(dir: &Path) -> MarketCalendar {
     MarketCalendar::from_config(&config::load::<CalendarConfig>(dir).unwrap())
 }

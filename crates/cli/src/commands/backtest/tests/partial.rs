@@ -1225,6 +1225,7 @@ fn quiet_run(changes: Vec<bazaar_backtest::engine::CloseMethodChange>) -> RunOut
         lot_skips: Vec::new(),
         snapshot_dates: Vec::new(),
         close_method_changes: changes,
+        capital: rust_decimal::Decimal::ZERO,
     }
 }
 

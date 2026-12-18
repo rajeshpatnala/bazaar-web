@@ -93,8 +93,8 @@ impl Assembly {
     /// # Errors
     /// `InvalidRequest { field: "params" }` for a table with nothing but `enabled`;
     /// `UnknownRun`, `DuplicateRun` or `MissingRun` naming the symbol when the runs do not match
-    /// the universe; `InvalidRequest { field: "capital" }` for a capital of zero or less (the
-    /// drawdown is measured from it, as the ledger does); `InvalidRequest { field: "universe" }`
+    /// the universe; `InvalidRequest { field: "capital" }` for a capital of zero or less or not the
+    /// one a run used (the drawdown is measured from it, as the ledger does); `InvalidRequest { field: "universe" }`
     /// for a named list whose members are not exactly the assembled stocks;
     /// `InvalidRequest { field: "trades" }` when a leg is another symbol's, off
     /// the range or a trading day, or not charged by this assembly's cost model (RISK-338-1), when
@@ -110,6 +110,10 @@ impl Assembly {
         clock: &dyn Clock,
     ) -> Result<BacktestRunRecord, AssembleError> {
         if capital <= Decimal::ZERO {
+            return Err(AssembleError::InvalidRequest { field: "capital" });
+        }
+        // The drawdown is measured from the capital the runs started with (QUAN-396-10).
+        if runs.iter().any(|(_, o)| o.capital != capital) {
             return Err(AssembleError::InvalidRequest { field: "capital" });
         }
         self.check_spec()?;

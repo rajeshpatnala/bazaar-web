@@ -25,16 +25,14 @@ const TOO_LONG_PHRASE = /That is too long to be the phrase\./;
 const STALE = /The kill switch state changed or is no longer confirmed\./;
 
 const panel = () => screen.findByRole("region", { name: "Kill switch" });
-const shows = (p: HTMLElement, tag: string) =>
-  waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
+const shows = (p: HTMLElement, tag: string) => waitFor(() => expect(within(p).getByText(tag)).toBeVisible());
 const engageBtn = (p: HTMLElement) => within(p).getByRole("button", { name: "Engage kill switch" });
 const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const hotkey = (target: Element = document.body) =>
   fireEvent.keyDown(target, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
 const engageDialog = () => screen.queryByRole("dialog", { name: "Engage the kill switch" });
-const follows = (a: Node, b: Node) =>
-  Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 /** Puts text in a box in one step, without moving focus. */
 const fill = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } });
 
@@ -107,11 +105,7 @@ function cssRules(): CssRule[] {
     const max = [...query.matchAll(/(?:max-width\s*:|width\s*<=?)\s*([\d.]+)(px|rem|em)/g)];
     const min = [...query.matchAll(/(?:min-width\s*:|width\s*>=?)\s*([\d.]+)(px|rem|em)/g)];
     const px = (m: RegExpMatchArray) => Number(m[1]) * (m[2] === "px" ? 1 : 16);
-    return (
-      max.length + min.length > 0 &&
-      max.every((m) => WIDTH <= px(m)) &&
-      min.every((m) => WIDTH >= px(m))
-    );
+    return max.length + min.length > 0 && max.every((m) => WIDTH <= px(m)) && min.every((m) => WIDTH >= px(m));
   };
   const walk = (css: string) => {
     let i = 0;
@@ -121,8 +115,7 @@ function cssRules(): CssRule[] {
       const head = css.slice(i, open).split(";").pop()!.trim(); // drops @import lines
       let depth = 1;
       let end = open + 1;
-      for (; end < css.length && depth > 0; end++)
-        depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+      for (; end < css.length && depth > 0; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
       const body = css.slice(open + 1, end - 1);
       if (head.startsWith("@")) {
         if (applies(head)) walk(body);
@@ -130,18 +123,13 @@ function cssRules(): CssRule[] {
         const decls = body
           .split(";")
           .filter((d) => d.includes(":"))
-          .map((d): [string, string] => [
-            d.slice(0, d.indexOf(":")).trim(),
-            d.slice(d.indexOf(":") + 1).trim(),
-          ]);
-        for (const selector of head.split(/,(?![^(]*\))/))
-          out.push({ selector: selector.trim(), decls });
+          .map((d): [string, string] => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]);
+        for (const selector of head.split(/,(?![^(]*\))/)) out.push({ selector: selector.trim(), decls });
       }
       i = end;
     }
   };
-  for (const f of files)
-    walk(readFileSync(resolve(SRC, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""));
+  for (const f of files) walk(readFileSync(resolve(SRC, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""));
   return (parsed = out);
 }
 
@@ -185,12 +173,7 @@ const elementsIn = (d: HTMLElement) => new Set<Element>(d.querySelectorAll("*"))
  * The space a warning was drawn into: its nearest element that was already in the dialog when it opened. It must follow
  * the input, hold no control, reserve at least two lines of height and not cut its text off.
  */
-function reservedSlot(
-  d: HTMLElement,
-  atOpen: Set<Element>,
-  text: RegExp,
-  input: HTMLElement,
-): Element {
+function reservedSlot(d: HTMLElement, atOpen: Set<Element>, text: RegExp, input: HTMLElement): Element {
   const warning = within(d).getByText(text);
   expect(warning.closest('[role="alert"]'), "the warning is still announced").not.toBeNull();
   expect(follows(input, warning), "the warning renders after the input").toBe(true);
@@ -201,10 +184,7 @@ function reservedSlot(
   expect(slot!.contains(input)).toBe(false);
   expect(slot!.getAttribute("role"), "the space is not itself an alert").not.toBe("alert");
   expect(follows(input, slot!), "the space is after the input").toBe(true);
-  expect(
-    minHeightPx(slot!),
-    "the space has a min-height of at least two lines",
-  ).toBeGreaterThanOrEqual(48);
+  expect(minHeightPx(slot!), "the space has a min-height of at least two lines").toBeGreaterThanOrEqual(48);
   for (let n: Element | null = warning; n && n !== d; n = n.parentElement) {
     expect(styleOf(n, "max-height"), "the warning is not cut off").toBeUndefined();
     expect(styleOf(n, "overflow") ?? "visible").toBe("visible");
@@ -213,9 +193,7 @@ function reservedSlot(
 }
 /** Every element that appeared since the dialog opened is inside reserved space, so nothing else can have moved. */
 function onlyAddedInside(d: HTMLElement, atOpen: Set<Element>, slots: Element[]) {
-  const stray = [...elementsIn(d)].filter(
-    (e) => !atOpen.has(e) && !slots.some((s) => s.contains(e)),
-  );
+  const stray = [...elementsIn(d)].filter((e) => !atOpen.has(e) && !slots.some((s) => s.contains(e)));
   expect(stray).toEqual([]);
 }
 
@@ -234,10 +212,7 @@ describe("AC-127 engage warning (TS-s50-1)", () => {
 
     fill(box, "a".repeat(500));
     expect(within(d).queryByRole("alert")).toBeNull();
-    expect(
-      within(d).queryByText(TOO_LONG_REASON),
-      "no hidden copy of the warning under the cap",
-    ).toBeNull();
+    expect(within(d).queryByText(TOO_LONG_REASON), "no hidden copy of the warning under the cap").toBeNull();
     onlyAddedInside(d, atOpen, []);
 
     fill(box, "a".repeat(501));
@@ -250,10 +225,7 @@ describe("AC-127 engage warning (TS-s50-1)", () => {
     expect(within(d).queryByRole("alert")).toBeNull();
     expect(now).not.toHaveAttribute("aria-describedby");
     for (const id of box.getAttribute("aria-describedby")!.split(" ")) {
-      expect(
-        document.getElementById(id),
-        "no description points at a missing element",
-      ).not.toBeNull();
+      expect(document.getElementById(id), "no description points at a missing element").not.toBeNull();
     }
     expect(slot.isConnected, "the space stays when the warning goes").toBe(true);
     expect(minHeightPx(slot)).toBeGreaterThanOrEqual(48);
@@ -269,22 +241,19 @@ describe("AC-127 the engage explanation may move but is never removed (tech lead
     "To save a reason, type it before you press Engage now; Enter in this box does the same.",
     'Blank is saved as "unspecified". If the switch is already saved as on, the first reason is kept.',
     "The reason is recorded in logs and history, so do not type passwords, keys or tokens.",
-  ])(
-    "ac127 modal_opens_scrolled_to_top: making room for Engage now keeps the text %s",
-    async (sentence) => {
-      renderApp();
-      const { d } = await openEngage();
-      const text = (e: Element) => (e.textContent ?? "").replace(/\s+/g, " ");
-      const holder = [...elementsIn(d)].filter((e) => text(e).includes(sentence)).at(-1);
-      expect(holder, "the sentence is still in the dialog").toBeDefined();
-      for (let e: Element | null = holder!; e && e !== d; e = e.parentElement) {
-        expect(styleOf(e, "display")).not.toBe("none");
-        expect(styleOf(e, "visibility")).not.toBe("hidden");
-        expect(e.tagName, "not folded away").not.toBe("DETAILS");
-        expect(e).not.toHaveAttribute("hidden");
-      }
-    },
-  );
+  ])("ac127 modal_opens_scrolled_to_top: making room for Engage now keeps the text %s", async (sentence) => {
+    renderApp();
+    const { d } = await openEngage();
+    const text = (e: Element) => (e.textContent ?? "").replace(/\s+/g, " ");
+    const holder = [...elementsIn(d)].filter((e) => text(e).includes(sentence)).at(-1);
+    expect(holder, "the sentence is still in the dialog").toBeDefined();
+    for (let e: Element | null = holder!; e && e !== d; e = e.parentElement) {
+      expect(styleOf(e, "display")).not.toBe("none");
+      expect(styleOf(e, "visibility")).not.toBe("hidden");
+      expect(e.tagName, "not folded away").not.toBe("DETAILS");
+      expect(e).not.toHaveAttribute("hidden");
+    }
+  });
 });
 
 describe("AC-127 release warnings (TS-s50-2)", () => {
@@ -337,8 +306,7 @@ describe("AC-127 confirm and reason checks are as before", () => {
       renderApp();
       const p = await panel();
       await shows(p, "OFF");
-      const open = () =>
-        how === "the bar button" ? userEvent.click(engageBtn(p)) : Promise.resolve(void hotkey());
+      const open = () => (how === "the bar button" ? userEvent.click(engageBtn(p)) : Promise.resolve(void hotkey()));
       await open();
       expect(within(engageDialog()!).getByRole("button", { name: "Cancel" })).toHaveFocus();
       await userEvent.tab();
@@ -363,29 +331,26 @@ describe("AC-127 confirm and reason checks are as before", () => {
     ["501 bytes is sent blank", "a".repeat(501), "", true],
     ["501 bytes in 251 characters is sent blank", "é".repeat(250) + "a", "", true],
     ["501 bytes in 167 rupee signs is sent blank", "₹".repeat(167), "", true],
-  ])(
-    "ac127 engage_still_requires_confirm_after_layout_change: %s",
-    async (_n, typed, reason, warns) => {
-      const sent = recordWrites();
-      renderApp();
-      const { d, now, box } = await openEngage();
-      fill(box, typed);
-      expect(within(d).queryByText(TOO_LONG_REASON) !== null).toBe(warns);
-      expect(now).toBeEnabled();
-      if (warns) {
-        expect(now).toHaveAccessibleDescription(TOO_LONG_REASON);
-        expect(box).toHaveAccessibleDescription(TOO_LONG_REASON);
-      } else {
-        expect(box).not.toHaveAccessibleDescription(TOO_LONG_REASON);
-      }
-      await settle();
-      expect(sent.engage).toEqual([]);
-      await userEvent.click(now);
-      await waitFor(() => expect(sent.engage).toHaveLength(1));
-      await settle();
-      expect(sent.engage.map((s) => s.body)).toEqual([{ reason }]);
-    },
-  );
+  ])("ac127 engage_still_requires_confirm_after_layout_change: %s", async (_n, typed, reason, warns) => {
+    const sent = recordWrites();
+    renderApp();
+    const { d, now, box } = await openEngage();
+    fill(box, typed);
+    expect(within(d).queryByText(TOO_LONG_REASON) !== null).toBe(warns);
+    expect(now).toBeEnabled();
+    if (warns) {
+      expect(now).toHaveAccessibleDescription(TOO_LONG_REASON);
+      expect(box).toHaveAccessibleDescription(TOO_LONG_REASON);
+    } else {
+      expect(box).not.toHaveAccessibleDescription(TOO_LONG_REASON);
+    }
+    await settle();
+    expect(sent.engage).toEqual([]);
+    await userEvent.click(now);
+    await waitFor(() => expect(sent.engage).toHaveLength(1));
+    await settle();
+    expect(sent.engage.map((s) => s.body)).toEqual([{ reason }]);
+  });
 
   it("ac127 engage_still_requires_confirm_after_layout_change: only a plain Enter in the box engages, once", async () => {
     const sent = recordWrites();
@@ -458,10 +423,7 @@ describe("AC-127 confirm and reason checks are as before", () => {
     await userEvent.click(confirm);
     await waitFor(() => expect(sent.release).toHaveLength(1));
     await settle();
-    expect(sent).toEqual({
-      engage: [],
-      release: [{ phrase: " Some Phrase ", engage_count: "boot.1" }],
-    });
+    expect(sent).toEqual({ engage: [], release: [{ phrase: " Some Phrase ", engage_count: "boot.1" }] });
   });
 });
 
@@ -498,8 +460,7 @@ function smallScreen() {
     configurable: true,
     value(this: Element) {
       const box = this.closest('[role="dialog"]');
-      if (box && box !== this)
-        tops.set(box, this.matches("h2") || this === box.firstElementChild ? 0 : SCROLLED);
+      if (box && box !== this) tops.set(box, this.matches("h2") || this === box.firstElementChild ? 0 : SCROLLED);
     },
   });
   const focus = proto.focus;
@@ -612,16 +573,8 @@ describe("AC-127 the dialog opens at its top (TS-s50-3)", () => {
   const closings: [string, (d: HTMLElement) => Promise<unknown>, number][] = [
     ["Cancel", (d) => userEvent.click(within(d).getByRole("button", { name: "Cancel" })), 0],
     ["Escape", () => userEvent.keyboard("{Escape}"), 0],
-    [
-      "Engage now",
-      (d) => userEvent.click(within(d).getByRole("button", { name: "Engage now" })),
-      1,
-    ],
-    [
-      "Enter in the box",
-      (d) => userEvent.type(within(d).getByLabelText("Reason (optional)"), "{Enter}"),
-      1,
-    ],
+    ["Engage now", (d) => userEvent.click(within(d).getByRole("button", { name: "Engage now" })), 1],
+    ["Enter in the box", (d) => userEvent.type(within(d).getByLabelText("Reason (optional)"), "{Enter}"), 1],
   ];
 
   it.each(closings)(
@@ -636,9 +589,7 @@ describe("AC-127 the dialog opens at its top (TS-s50-3)", () => {
         }),
       );
       renderApp({ route: "/ideas" });
-      await userEvent.click(
-        (await screen.findAllByRole("button", { name: "Review paper order" }))[0]!,
-      );
+      await userEvent.click((await screen.findAllByRole("button", { name: "Review paper order" }))[0]!);
       const review = await screen.findByRole("dialog", { name: "Review paper order" });
       const approve = await within(review).findByRole("button", { name: "Approve paper order" });
       approve.focus();
@@ -650,9 +601,7 @@ describe("AC-127 the dialog opens at its top (TS-s50-3)", () => {
       await close(top);
       expect(engageDialog()).toBeNull();
       expect(review, "focus is on the review box, never on Approve").toHaveFocus();
-      expect(review.scrollTop, "the dialog underneath is not opening, so it keeps its place").toBe(
-        120,
-      );
+      expect(review.scrollTop, "the dialog underneath is not opening, so it keeps its place").toBe(120);
       await userEvent.keyboard("{Enter}");
       await settle();
       expect(approvals).toBe(0);
@@ -692,12 +641,7 @@ describe("AC-127 the dialog opens at its top (TS-s50-3)", () => {
 // ---- Home at 320 px (TS-s50-4) --------------------------------------------------------------------------------------
 
 describe("AC-127 Home overview on a 320 px screen (TS-s50-4)", () => {
-  const long = {
-    ...overviewFixture,
-    capital: "123456789.00",
-    day_pnl: "-12345678.50",
-    data_delayed: true,
-  };
+  const long = { ...overviewFixture, capital: "123456789.00", day_pnl: "-12345678.50", data_delayed: true };
 
   async function home() {
     server.use(http.get("/api/v1/overview", () => HttpResponse.json(long)));
@@ -711,8 +655,7 @@ describe("AC-127 Home overview on a 320 px screen (TS-s50-4)", () => {
     const list = await home();
     const display = styleOf(list, "display") ?? "block";
     if (/grid/.test(display)) {
-      const columns =
-        styleOf(list, "grid-template-columns") ?? styleOf(list, "grid-template") ?? "";
+      const columns = styleOf(list, "grid-template-columns") ?? styleOf(list, "grid-template") ?? "";
       // A bare max-content track is as wide as its longest label, whatever the screen.
       const unshrinkable = columns.replace(/(minmax\(\s*0[^,]*,|fit-content\()[^)]*\)/g, "");
       expect(unshrinkable).not.toMatch(/max-content/);
@@ -732,10 +675,7 @@ describe("AC-127 Home overview on a 320 px screen (TS-s50-4)", () => {
     const list = await home();
     for (let n: Element | null = list; n; n = n.parentElement) {
       for (const property of ["overflow", "overflow-x"]) {
-        expect(
-          styleOf(n, property) ?? "visible",
-          `${n.tagName}.${n.className} ${property}`,
-        ).not.toMatch(/hidden|clip/);
+        expect(styleOf(n, property) ?? "visible", `${n.tagName}.${n.className} ${property}`).not.toMatch(/hidden|clip/);
       }
     }
     const kept = [
@@ -760,11 +700,8 @@ describe("AC-127 Home overview on a 320 px screen (TS-s50-4)", () => {
       "Ideas to review",
       "As of",
     ]);
-    expect(within(list).getByText("As of").nextElementSibling).toHaveTextContent(
-      "19 Nov, 10:00 IST",
-    );
+    expect(within(list).getByText("As of").nextElementSibling).toHaveTextContent("19 Nov, 10:00 IST");
     expect(screen.getByText("PAPER", { selector: "h3 *" })).toBeInTheDocument();
-    for (const money of list.querySelectorAll(".ui-money"))
-      expect(styleOf(money, "white-space")).toBe("nowrap");
+    for (const money of list.querySelectorAll(".ui-money")) expect(styleOf(money, "white-space")).toBe("nowrap");
   });
 });

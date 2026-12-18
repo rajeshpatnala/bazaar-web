@@ -15,7 +15,7 @@ use bazaar_backtest::ledger::max_drawdown;
 use bazaar_backtest::provenance::hash_hex;
 use bazaar_cli::backtest::{AssembleError, Assembly, UniverseSpec};
 use bazaar_core::backtest_run::{BacktestRunRecord, UniverseSource};
-use bazaar_core::config::{self, StrategiesConfig, Watchlist, WatchlistsConfig};
+use bazaar_core::config::{self, StrategiesConfig};
 use bazaar_core::evidence::UniverseBasis;
 use run_support::*;
 use rust_decimal::Decimal;
@@ -90,7 +90,7 @@ async fn an_assembly_is_ad_hoc_until_it_is_told_otherwise() {
     assert_eq!(r.universe_basis(), UniverseBasis::CurrentMembers);
     assert_eq!(r.universe(), "ABC,XYZ");
 
-    let spec = UniverseSpec::resolve(&lists("nifty50", &["XYZ", "ABC"]), "nifty50").unwrap();
+    let spec = spec(&w, &["XYZ", "ABC"]).unwrap();
     a.set_universe(spec);
     let r = record(&w, &a, &runs);
     assert_eq!(
@@ -104,33 +104,47 @@ async fn an_assembly_is_ad_hoc_until_it_is_told_otherwise() {
     assert_eq!(r.universe(), "nifty50");
 }
 
-fn lists(name: &str, symbols: &[&str]) -> WatchlistsConfig {
-    WatchlistsConfig {
-        schema_version: 1,
-        placeholder: false,
-        verified_on: None,
-        source: "test".into(),
-        watchlist: vec![Watchlist {
-            name: name.into(),
-            symbols: symbols.iter().map(|s| (*s).to_owned()).collect(),
-        }],
-    }
+/// The configured list `nifty50` of `symbols`, read back from the temp config's file.
+fn spec(w: &World, symbols: &[&str]) -> Option<UniverseSpec> {
+    named_spec(w.config.path(), "nifty50", symbols, "nifty50")
+}
+
+/// QUAN-396-10: the drawdown is measured from the capital the runs used, so a record asked for
+/// another capital is refused (naming `capital`), not measured from the wrong figure.
+#[tokio::test]
+async fn plain_record_refuses_capital_other_than_the_runs() {
+    let (w, a, runs) = two().await;
+    assert_eq!(runs[0].1.capital, d("500000"), "the run carries its capital");
+    let r = a.plain_record(ID, 1, &table(&w), d("400000"), &runs, &w.clock);
+    assert!(
+        matches!(r, Err(AssembleError::InvalidRequest { field: "capital" })),
+        "wrong rule refused: {r:?}"
+    );
+    record(&w, &a, &runs);
+}
+
+/// RISK-396-9: a spec is built from the config directory's own file; a name that file does not
+/// hold, or a directory with no readable file, yields none.
+#[tokio::test]
+async fn a_spec_exists_only_for_a_list_in_the_loaded_file() {
+    let w = World::one();
+    assert!(named_spec(w.config.path(), "nifty50", &["ABC"], "not a list").is_none());
+    assert!(UniverseSpec::load(std::path::Path::new("/nonexistent-config-dir"), "x").is_none());
 }
 
 #[tokio::test]
 async fn config_named_universe_must_match_assembled_members() {
     let (w, mut a, runs) = two().await;
-    assert!(UniverseSpec::resolve(&lists("nifty50", &["ABC"]), "not a list").is_none());
     // More than ran, fewer than ran, or other stocks: refused, naming `universe`.
     for symbols in [&["ABC", "XYZ", "QQQ"][..], &["ABC"], &["ABC", "QQQ"]] {
-        a.set_universe(UniverseSpec::resolve(&lists("nifty50", symbols), "nifty50").unwrap());
+        a.set_universe(spec(&w, symbols).unwrap());
         let r = a.plain_record(ID, 1, &table(&w), d("500000"), &runs, &w.clock);
         assert!(
             matches!(r, Err(AssembleError::InvalidRequest { field: "universe" })),
             "{symbols:?}: wrong rule refused: {r:?}"
         );
     }
-    a.set_universe(UniverseSpec::resolve(&lists("nifty50", &["ABC", "XYZ"]), "nifty50").unwrap());
+    a.set_universe(spec(&w, &["ABC", "XYZ"]).unwrap());
     record(&w, &a, &runs);
 }
 

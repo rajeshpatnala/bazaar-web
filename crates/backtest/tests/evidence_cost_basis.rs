@@ -128,6 +128,7 @@ fn backtest_evidence_carries_run_cost_basis() {
                 lot_skips: Vec::new(),
                 snapshot_dates: Vec::new(),
                 close_method_changes: Vec::new(),
+                capital: rust_decimal::Decimal::ZERO,
             })
         })
         .unwrap();

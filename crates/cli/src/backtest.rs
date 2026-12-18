@@ -24,7 +24,7 @@ use bazaar_backtest::{
 };
 use bazaar_core::backtest_run::{
     BacktestRunInput, ChargesRange, CostBasis, FoldRow, InstrumentBasis, InstrumentRow, Pooled,
-    RunKind,
+    RunKind, UniverseSource,
 };
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
@@ -86,9 +86,10 @@ pub struct Assembly {
     universe_spec: Option<UniverseSpec>,
 }
 
-/// A configured watchlist, resolved: its name and its symbols. Only [`UniverseSpec::resolve`]
-/// builds one, from the loaded `watchlists.toml`, so a record cannot name a list that is not
-/// configured (QUAN-396-1, RISK-396-2). Its basis is always current members (AC-64).
+/// A configured watchlist, resolved: its name and its symbols. Only [`UniverseSpec::load`]
+/// builds one, and it reads `watchlists.toml` itself from the config directory (never a caller's
+/// struct), so a record cannot name a list that is not configured (QUAN-396-1, RISK-396-2,
+/// RISK-396-9). Its basis is always current members (AC-64).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UniverseSpec {
     name: String,
@@ -96,9 +97,11 @@ pub struct UniverseSpec {
 }
 
 impl UniverseSpec {
-    /// The list called `name` in `lists`, or `None` when none is configured by that name.
+    /// The list called `name` in the `watchlists.toml` of `config_dir`, or `None` when that file
+    /// cannot be loaded or holds no list by that name.
     #[must_use]
-    pub fn resolve(lists: &WatchlistsConfig, name: &str) -> Option<Self> {
+    pub fn load(config_dir: &Path, name: &str) -> Option<Self> {
+        let lists = config::load::<WatchlistsConfig>(config_dir).ok()?;
         lists
             .watchlist
             .iter()
@@ -624,6 +627,11 @@ impl WalkForwardDraft {
     #[must_use]
     pub fn universe(&self) -> &str {
         &self.input.universe
+    }
+    /// Where the stock list came from: a configured list or ad hoc.
+    #[must_use]
+    pub const fn universe_source(&self) -> &UniverseSource {
+        &self.input.universe_source
     }
     /// Charge-rate basis.
     #[must_use]

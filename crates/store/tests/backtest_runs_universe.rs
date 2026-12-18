@@ -891,7 +891,7 @@ async fn assessed_universes_refuses_bad_strategy_id_before_any_query() {
     // Before any query: with the table gone the refusal is still InvalidArgument.
     run_text(&db.raw, &format!("ALTER TABLE {RUNS} RENAME TO gone"))
         .await
-        .ok();
+        .unwrap();
     let r = db.store.assessed_universes("", 3).await;
     assert!(is_arg(&r, "strategy_id"), "{r:?}");
 }

@@ -77,11 +77,7 @@ export async function apiJson<T>(
   }
   if (!response.ok) {
     const p = (await response.json().catch(() => null)) as Partial<Problem> | null;
-    throw new ApiError(
-      response.status,
-      p?.code ?? "unknown",
-      p?.detail ?? `Request failed (${response.status})`,
-    );
+    throw new ApiError(response.status, p?.code ?? "unknown", p?.detail ?? `Request failed (${response.status})`);
   }
   try {
     return (await response.json()) as T;
