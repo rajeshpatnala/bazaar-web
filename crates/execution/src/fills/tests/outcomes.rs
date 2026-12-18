@@ -31,10 +31,20 @@ fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Default)]
 struct LedState {
     lines: Vec<FillLine>,
+    /// Every line `book` was asked to book, refused or not, in call order.
+    attempts: Vec<FillLine>,
     book_calls: u32,
     all_down: bool,
     down: HashSet<u128>,
     refuse: Option<LedgerRefusal>,
+    /// `booked_qty` answers this fault.
+    qty_fault: Option<LedgerFault>,
+    /// `booked_qty` never returns.
+    hang_qty: bool,
+    /// `book` never returns and books nothing.
+    hang_book: bool,
+    /// `book` commits the line, then never returns (the reply is lost; the line lands late).
+    book_lands_then_hangs: bool,
     epoch: u32,
     held: HashMap<(String, Product), i64>,
 }
@@ -51,42 +61,66 @@ impl FillLedger for Led {
     fn booked_qty(&self, ref_id: u128) -> LedgerFut<'_, u32> {
         Box::pin(async move {
             lk(&self.log).push("ledger.booked_qty".into());
-            let s = lk(&self.st);
-            if s.all_down || s.down.contains(&ref_id) {
-                return Err(LedgerFault::Unavailable);
+            let (hang, r) = {
+                let s = lk(&self.st);
+                let r = if s.all_down || s.down.contains(&ref_id) {
+                    Err(LedgerFault::Unavailable)
+                } else if let Some(f) = s.qty_fault {
+                    Err(f)
+                } else {
+                    Ok(s.lines
+                        .iter()
+                        .filter(|l| l.ref_id == ref_id)
+                        .map(|l| l.qty)
+                        .sum())
+                };
+                (s.hang_qty, r)
+            };
+            if hang {
+                std::future::pending::<()>().await;
             }
-            Ok(s.lines
-                .iter()
-                .filter(|l| l.ref_id == ref_id)
-                .map(|l| l.qty)
-                .sum())
+            r
         })
     }
     fn book(&self, line: FillLine) -> LedgerFut<'_, ()> {
         Box::pin(async move {
             lk(&self.log).push("ledger.book".into());
-            let mut s = lk(&self.st);
-            s.book_calls += 1;
-            if s.all_down || s.down.contains(&line.ref_id) {
-                return Err(LedgerFault::Unavailable);
+            let hang = {
+                let mut s = lk(&self.st);
+                s.book_calls += 1;
+                s.attempts.push(line.clone());
+                s.hang_book
+            };
+            if hang {
+                std::future::pending::<()>().await;
             }
-            if let Some(r) = s.refuse {
-                return Err(LedgerFault::Refused(r));
+            let lands_then_hangs = {
+                let mut s = lk(&self.st);
+                if s.all_down || s.down.contains(&line.ref_id) {
+                    return Err(LedgerFault::Unavailable);
+                }
+                if let Some(r) = s.refuse {
+                    return Err(LedgerFault::Refused(r));
+                }
+                if line.epoch != s.epoch {
+                    return Err(LedgerFault::Refused(LedgerRefusal::StaleEpoch));
+                }
+                let key = (line.symbol.clone(), line.product);
+                let held = s.held.get(&key).copied().unwrap_or(0);
+                let q = i64::from(line.qty);
+                if line.is_buy {
+                    s.held.insert(key, held + q);
+                } else if held < q {
+                    return Err(LedgerFault::Refused(LedgerRefusal::NoPosition));
+                } else {
+                    s.held.insert(key, held - q);
+                }
+                s.lines.push(line);
+                s.book_lands_then_hangs
+            };
+            if lands_then_hangs {
+                std::future::pending::<()>().await;
             }
-            if line.epoch != s.epoch {
-                return Err(LedgerFault::Refused(LedgerRefusal::StaleEpoch));
-            }
-            let key = (line.symbol.clone(), line.product);
-            let held = s.held.get(&key).copied().unwrap_or(0);
-            let q = i64::from(line.qty);
-            if line.is_buy {
-                s.held.insert(key, held + q);
-            } else if held < q {
-                return Err(LedgerFault::Refused(LedgerRefusal::NoPosition));
-            } else {
-                s.held.insert(key, held - q);
-            }
-            s.lines.push(line);
             Ok(())
         })
     }
@@ -103,6 +137,8 @@ struct Repo {
     payloads: Mutex<HashMap<u128, String>>,
     fail_advance: AtomicBool,
     hang_advance: AtomicBool,
+    /// `advance` commits, then never returns (the commit lands but the reply is lost).
+    hang_after_commit: AtomicBool,
     log: Log,
 }
 
@@ -139,14 +175,19 @@ impl OrderRepo for Repo {
         if self.fail_advance.load(SeqCst) {
             return Err(RepoError::Unavailable);
         }
-        let mut m = lk(&self.rows);
-        let e = m.get_mut(&id).ok_or(RepoError::Other)?;
-        if e.0 != ver {
-            return Err(RepoError::Conflict);
+        {
+            let mut m = lk(&self.rows);
+            let e = m.get_mut(&id).ok_or(RepoError::Other)?;
+            if e.0 != ver {
+                return Err(RepoError::Conflict);
+            }
+            *e = (ver + 1, st);
+            lk(&self.events).push((id, kind));
+            *lk(&self.audits) += 1;
         }
-        *e = (ver + 1, st);
-        lk(&self.events).push((id, kind));
-        *lk(&self.audits) += 1;
+        if self.hang_after_commit.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(ver + 1)
     }
     async fn list_in_state(&self, _: &str, _: u32) -> Result<Vec<OrderRecord>, RepoError> {
@@ -177,6 +218,7 @@ fn world() -> World {
             payloads: Mutex::default(),
             fail_advance: AtomicBool::new(false),
             hang_advance: AtomicBool::new(false),
+            hang_after_commit: AtomicBool::new(false),
             log: log.clone(),
         }),
         log,
@@ -684,7 +726,10 @@ async fn held_outcome_retry_keeps_send_epoch() {
     assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
     assert!(w.lines().is_empty(), "nothing booked in the new epoch");
     assert_eq!(w.row(1), Some((0, "sent".into())));
-    assert_eq!(w.book_calls(), 2, "one failed attempt, one stale retry");
+    // booked_qty failed first, so the increment was unknown: the only book call is the retry's,
+    // and it carries the epoch the order was sent under, not the account's.
+    assert_eq!(w.book_calls(), 1);
+    assert_eq!(lk(&w.ledger.st).attempts, vec![line(1, 4, 10000, true, EPOCH)]);
 
     // The same through apply: sent under E, the account already at E+1.
     let w = world();
@@ -757,6 +802,371 @@ async fn sell_first_fill_is_refused_naming_no_position() {
     assert_eq!(w.row(2), Some((1, "partially_filled".into())));
 }
 
+/// AC-75: `ALARM_LEDGER_REFUSED` is sticky: a later success, a retry that empties the held set
+/// and the next outcome leave it up (the 5a3 buy block rests on it; only the owner clears it).
+#[tokio::test]
+async fn ledger_refused_alarm_is_not_cleared_by_later_success() {
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_order(&w, 2, OrderState::Sent, 10);
+    seed_order(&w, 3, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    let sell = out(1, OutcomeKind::Fill { cumulative_qty: 4 }, false, price(10000));
+    assert_eq!(
+        o.apply(&*w.repo, sell, now()).await,
+        Err(OutcomeError::LedgerRefused {
+            rule: LedgerRefusal::NoPosition
+        })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    // A later good fill of another order.
+    assert_eq!(
+        o.apply(&*w.repo, fill(2, 10, 10000), now()).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    // A held entry that retries to empty.
+    w.set_ref_down(3, true);
+    o.apply(&*w.repo, fill(3, 4, 10000), now()).await.unwrap();
+    w.set_ref_down(3, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(o.held_len(), 0);
+    assert!(!o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    // Another outcome, a no-op one, still leaves it.
+    let _ = o.apply(&*w.repo, fill(2, 10, 10000), now()).await;
+    o.retry(&*w.repo, now()).await;
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+}
+
+/// AC-75 (Q2): `booked_qty` and `book` are each bounded by `io`. A hang is `Ok(Pending)` with the
+/// outcome held; a `book` that landed late is seen by the retry, which books zero more lines and
+/// still moves the row.
+#[tokio::test]
+async fn hung_ledger_call_is_pending_and_late_book_is_never_doubled() {
+    // booked_qty hangs: Pending, no book call, no line; recovered, one booking.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    lk(&w.ledger.st).hang_qty = true;
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!((w.book_calls(), w.lines().len(), w.events()), (0, 0, 0));
+    assert!(o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
+    lk(&w.ledger.st).hang_qty = false;
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(w.lines(), vec![line(1, 4, 10000, true, EPOCH)]);
+    assert_eq!(w.row(1), Some((1, "partially_filled".into())));
+    assert_eq!(o.held_len(), 0);
+
+    // book hangs and books nothing: Pending, no line; recovered, one booking.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    lk(&w.ledger.st).hang_book = true;
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!((w.lines().len(), w.events()), (0, 0));
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+    lk(&w.ledger.st).hang_book = false;
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(w.lines(), vec![line(1, 4, 10000, true, EPOCH)]);
+    assert_eq!(w.row(1), Some((1, "partially_filled".into())));
+
+    // book lands but its reply is lost: Pending with the one line; the retry books zero more
+    // and moves the row.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    lk(&w.ledger.st).book_lands_then_hangs = true;
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!(w.lines().len(), 1);
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+    lk(&w.ledger.st).book_lands_then_hangs = false;
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(w.lines(), vec![line(1, 4, 10000, true, EPOCH)]);
+    assert_eq!(w.book_calls(), 1, "no second book call for the landed line");
+    assert_eq!(w.row(1), Some((1, "partially_filled".into())));
+    assert_eq!(o.held_len(), 0);
+}
+
+/// AC-75, AC-73: a fault of `booked_qty` is held (`Unavailable`, no book call) or named (a
+/// refusal gives `LedgerRefused { rule }`, never held, no book call, row unchanged).
+#[tokio::test]
+async fn booked_qty_fault_is_held_or_named() {
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    lk(&w.ledger.st).qty_fault = Some(LedgerFault::Unavailable);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!((o.held_len(), w.book_calls()), (1, 0));
+    assert!(o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+
+    for rule in [LedgerRefusal::MixedSides, LedgerRefusal::Corrupt] {
+        let w = world();
+        seed_order(&w, 1, OrderState::Sent, 10);
+        let mut o = eng!(w, 4);
+        lk(&w.ledger.st).qty_fault = Some(LedgerFault::Refused(rule));
+        assert_eq!(
+            o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+            Err(OutcomeError::LedgerRefused { rule }),
+            "{rule:?}"
+        );
+        assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+        assert!(!o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
+        assert_eq!((o.held_len(), w.book_calls()), (0, 0), "{rule:?}");
+        assert_eq!(w.row(1), Some((0, "sent".into())));
+        assert_eq!((w.events(), w.audits()), (0, 0));
+    }
+}
+
+/// AC-75, AC-32: retry re-reads the row and re-runs every check before it books.
+#[tokio::test]
+async fn retry_rechecks_the_row_before_booking() {
+    // (1) The row write passed io but its commit landed: the retry makes no second advance
+    // (no stale-version loop), books nothing, the entry leaves and the alarm clears.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    w.repo.hang_after_commit.store(true, SeqCst);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!(w.row(1), Some((1, "partially_filled".into())));
+    w.repo.hang_after_commit.store(false, SeqCst);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!((w.events(), w.lines().len(), w.row(1).unwrap().0), (1, 1, 1));
+    assert_eq!(o.held_len(), 0);
+    assert!(!o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
+
+    // (2) The row moved to Unknown while held: no book, row unchanged, alarm, entry leaves.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    w.set_down(true);
+    o.apply(&*w.repo, fill(1, 4, 10000), now()).await.unwrap();
+    w.set_down(false);
+    lk(&w.repo.rows).insert(1, (0, "unknown".into()));
+    o.retry(&*w.repo, now()).await;
+    assert_eq!((w.book_calls(), w.lines().len(), w.events()), (0, 0, 0));
+    assert_eq!(w.row(1), Some((0, "unknown".into())));
+    assert!(o.alarm_codes().contains(&ALARM_OUTCOME_ON_UNKNOWN_ROW));
+    assert_eq!(o.held_len(), 0);
+
+    // (3) The row went terminal while held: NoOp on retry, nothing booked, the entry leaves.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    w.set_down(true);
+    o.apply(&*w.repo, fill(1, 4, 10000), now()).await.unwrap();
+    w.set_down(false);
+    lk(&w.repo.rows).insert(1, (2, "cancelled".into()));
+    o.retry(&*w.repo, now()).await;
+    assert_eq!((w.book_calls(), w.lines().len(), w.events()), (0, 0, 0));
+    assert_eq!(w.row(1), Some((2, "cancelled".into())));
+    assert_eq!(o.held_len(), 0);
+}
+
+/// AC-75 (arrival order per order): an expiry behind a held fill waits; the fill lands first, so
+/// the row ends Filled with the ledger's 10 shares, never Cancelled at a lower count.
+#[tokio::test]
+async fn outcome_behind_a_held_entry_waits() {
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    w.repo.fail_advance.store(true, SeqCst);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 10, 50000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    w.repo.fail_advance.store(false, SeqCst);
+    // The row write would now succeed, yet the expiry must queue behind the held fill.
+    assert_eq!(
+        o.apply(&*w.repo, out(1, OutcomeKind::Expiry, true, price(50000)), now())
+            .await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!(w.events(), 0, "no row write ahead of the held fill");
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(w.row(1), Some((1, "filled".into())));
+    assert_eq!(w.lines(), vec![line(1, 10, 50000, true, EPOCH)]);
+    assert_eq!(o.held_len(), 0);
+}
+
+/// AC-73 (a), AC-75: the epoch is stored with each held entry. A sent under 3, B under 4, the
+/// ledger at 4: A's retry line carries 3 (refused `StaleEpoch`), B's carries 4 (booked).
+#[tokio::test]
+async fn send_epoch_is_per_entry() {
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_order(&w, 2, OrderState::Sent, 10);
+    lk(&w.ledger.st).epoch = 4;
+    let mut o = eng!(w, 4);
+    w.set_down(true);
+    let mut a = fill(1, 4, 10000);
+    a.send_epoch = 3;
+    let mut b = fill(2, 6, 10100);
+    b.send_epoch = 4;
+    assert_eq!(o.apply(&*w.repo, a, now()).await, Ok(OutcomeResult::Pending));
+    assert_eq!(o.apply(&*w.repo, b, now()).await, Ok(OutcomeResult::Pending));
+    w.set_down(false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(
+        lk(&w.ledger.st).attempts,
+        vec![
+            line(1, 4, 10000, true, 3),
+            line(2, 6, 10100, true, 4)
+        ]
+    );
+    assert_eq!(w.lines(), vec![line(2, 6, 10100, true, 4)]);
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert_eq!(o.held_len(), 0);
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+    assert_eq!(w.row(2), Some((1, "partially_filled".into())));
+}
+
+/// AC-75: an outcome that trips two checks answers the earlier one in plan order.
+#[tokio::test]
+async fn check_order_when_two_apply() {
+    // Flagged with a row AND overfill: SyntheticIdHasRow.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    let mut f = fill(1, 11, 10000);
+    f.synthetic_square_off = true;
+    assert_eq!(
+        o.apply(&*w.repo, f, now()).await,
+        Err(OutcomeError::SyntheticIdHasRow { id: 1 })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_SYNTHETIC_ID_HAS_ROW));
+    assert!(!o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
+    // Unknown row AND overfill: NoOp with the Unknown alarm.
+    let w = world();
+    seed_order(&w, 1, OrderState::Unknown, 10);
+    let mut o = eng!(w, 4);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 11, 10000), now()).await,
+        Ok(OutcomeResult::NoOp)
+    );
+    assert!(o.alarm_codes().contains(&ALARM_OUTCOME_ON_UNKNOWN_ROW));
+    assert!(!o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
+    // Not sent AND overfill: NotSent.
+    let w = world();
+    seed_order(&w, 1, OrderState::Approved, 10);
+    let mut o = eng!(w, 4);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 11, 10000), now()).await,
+        Err(OutcomeError::NotSent {
+            state: OrderState::Approved
+        })
+    );
+    assert!(!o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
+    // Terminal AND overfill: NoOp, no overfill alarm.
+    let w = world();
+    seed_order(&w, 1, OrderState::Filled, 10);
+    let mut o = eng!(w, 4);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 11, 10000), now()).await,
+        Ok(OutcomeResult::NoOp)
+    );
+    assert!(o.alarm_codes().is_empty());
+}
+
+/// AC-75: increments follow the cumulative, never the total (10 then 25 of 40 books 10, 15).
+#[tokio::test]
+async fn increments_follow_cumulative_not_total() {
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 40);
+    let mut o = eng!(w, 4);
+    o.apply(&*w.repo, fill(1, 10, 10000), now()).await.unwrap();
+    o.apply(&*w.repo, fill(1, 25, 10050), now()).await.unwrap();
+    assert_eq!(
+        w.lines(),
+        vec![
+            line(1, 10, 10000, true, EPOCH),
+            line(1, 15, 10050, true, EPOCH)
+        ]
+    );
+    assert_eq!(w.row(1), Some((2, "partially_filled".into())));
+}
+
+/// AC-75: a bounded set of 2 holds 2 and refuses the third before its ledger call, and the two
+/// held entries are never dropped.
+#[tokio::test]
+async fn pending_set_bounded_never_drops() {
+    let w = world();
+    for id in 1..=3 {
+        seed_order(&w, id, OrderState::Sent, 10);
+    }
+    let mut o = eng!(w, 2);
+    w.set_ref_down(1, true);
+    w.set_ref_down(2, true);
+    for id in [1, 2] {
+        assert_eq!(
+            o.apply(&*w.repo, fill(id, 4, 10000), now()).await,
+            Ok(OutcomeResult::Pending)
+        );
+    }
+    let calls = w.book_calls();
+    assert_eq!(
+        o.apply(&*w.repo, fill(3, 4, 10000), now()).await,
+        Err(OutcomeError::PendingFull { max: 2 })
+    );
+    assert_eq!((w.book_calls(), o.held_len()), (calls, 2));
+    w.set_ref_down(1, false);
+    w.set_ref_down(2, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(w.row(1), Some((1, "partially_filled".into())));
+    assert_eq!(w.row(2), Some((1, "partially_filled".into())));
+    assert_eq!(o.held_len(), 0);
+}
+
+/// Security: the refusal text carries ids and state only, never the symbol or the price.
+#[tokio::test]
+async fn refusal_text_carries_ids_and_state_only() {
+    let secret = |mut x: OrderOutcome| {
+        x.symbol = "ZQXSYM".into();
+        x
+    };
+    let w = world();
+    seed_order(&w, 7, OrderState::Sent, 10);
+    seed_order(&w, 8, OrderState::Approved, 10);
+    let mut o = eng!(w, 4);
+    let mut f = secret(fill(7, 4, 123457));
+    f.synthetic_square_off = true;
+    let e1 = o.apply(&*w.repo, f, now()).await.unwrap_err();
+    let e2 = o
+        .apply(&*w.repo, secret(fill(8, 4, 123457)), now())
+        .await
+        .unwrap_err();
+    let e3 = o
+        .apply(&*w.repo, secret(fill(7, 11, 123457)), now())
+        .await
+        .unwrap_err();
+    assert_eq!(e1, OutcomeError::SyntheticIdHasRow { id: 7 });
+    assert_eq!(e2, OutcomeError::NotSent { state: OrderState::Approved });
+    assert_eq!(e3, OutcomeError::Overfill);
+    assert!(e1.to_string().contains('7'), "{e1}");
+    assert!(e2.to_string().contains("Approved"), "{e2}");
+    for e in [e1, e2, e3] {
+        let t = e.to_string();
+        assert!(!t.contains("ZQXSYM") && !t.contains("1234.57") && !t.contains("123457"), "{t}");
+    }
+}
+
 /// AC-75 (e): with the held set full, an outcome that would write is refused `PendingFull { max }`
 /// before its ledger write (no orphan line); the set never grows past `max` and never drops.
 #[tokio::test]
@@ -805,12 +1215,28 @@ async fn full_set_does_not_block_noop_paths() {
     w.seed(4, OrderState::Approved);
     w.seed(5, OrderState::Sent);
     seed_order(&w, 6, OrderState::Sent, 10);
+    seed_order(&w, 8, OrderState::Sent, 10);
     let mut o = eng!(w, 1);
+    o.apply(&*w.repo, fill(8, 4, 10000), now()).await.unwrap();
     w.set_ref_down(1, true);
     assert_eq!(
         o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
         Ok(OutcomeResult::Pending)
     );
+    // A duplicate (increment 0) of order 8's booked 4 is a no-op, not PendingFull, takes no slot.
+    assert_eq!(
+        o.apply(&*w.repo, fill(8, 4, 10000), now()).await,
+        Ok(OutcomeResult::NoOp)
+    );
+    assert_eq!(o.held_len(), 1);
+    // A reject of a Sent row (row write only) is refused with the full set, no write.
+    seed_order(&w, 9, OrderState::Sent, 10);
+    assert_eq!(
+        o.apply(&*w.repo, out(9, OutcomeKind::Reject, true, price(10000)), now())
+            .await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    assert_eq!(w.row(9), Some((0, "sent".into())));
     let k = OutcomeKind::Fill { cumulative_qty: 4 };
     let r = |id| out(id, k, true, price(10000));
     assert_eq!(o.apply(&*w.repo, r(2), now()).await, Ok(OutcomeResult::NoOp));
