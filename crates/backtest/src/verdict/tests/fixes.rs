@@ -117,3 +117,16 @@ fn symbol_bidi_and_format_characters_are_stripped() {
         "ABCD&-_1"
     );
 }
+
+#[test]
+fn symbol_allowlist_drops_line_separators_and_letter_marks() {
+    assert_eq!(
+        clean_symbol("M\u{2028}&M\u{2029}\u{061C}\u{00AD}\u{E0041}-X.1_"),
+        "M&M-X.1_"
+    );
+}
+
+#[test]
+fn symbol_is_capped_at_32_characters() {
+    assert_eq!(clean_symbol(&"A".repeat(100)).len(), 32);
+}

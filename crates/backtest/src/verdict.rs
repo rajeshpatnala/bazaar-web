@@ -95,19 +95,11 @@ pub fn build_verdict(
     }
 }
 
-/// A symbol for a reason text: control, bidi and other format characters dropped (SEC-401-1).
+/// A symbol for a reason text: an allowlist of what NSE symbols use, at most 32 characters (SEC-401-1, SEC-401-4).
 fn clean_symbol(s: &str) -> String {
     s.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}'..='\u{2069}'
-                        | '\u{FEFF}'
-                )
-        })
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '&' | '-' | '_' | '.'))
+        .take(32)
         .collect()
 }
 
