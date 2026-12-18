@@ -15,6 +15,14 @@ use crate::executor::ExecError;
 use crate::state::{ExecEvent, OrderState};
 use crate::types::{IntentId, Product};
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no production caller until slice 5a3")
+)]
+mod outcomes;
+
+/// Alarm: the paper ledger refused a fill; sticky, the engine never clears it.
+pub const ALARM_LEDGER_REFUSED: &str = "ledger_refused";
 /// Alarm: outcomes are held because their row write failed or timed out.
 pub const ALARM_ORDER_ROW_PENDING: &str = "order_row_pending";
 /// Alarm: an unflagged outcome names an id with no order row.
@@ -52,6 +60,8 @@ pub struct OrderOutcome {
     pub price: Decimal,
     /// Typed marker set by paper's square-off; never inferred from the id.
     pub synthetic_square_off: bool,
+    /// Paper session the order was sent under; its fill lines carry it, never the account's.
+    pub send_epoch: u32,
 }
 
 /// How an outcome was taken.
@@ -75,6 +85,8 @@ pub enum OutcomeError {
     NotSent { state: OrderState },
     #[error("square-off outcome id {id} has an order row; refused")]
     SyntheticIdHasRow { id: u128 },
+    #[error("paper ledger refused the fill ({rule:?}); never retried")]
+    LedgerRefused { rule: LedgerRefusal },
 }
 
 /// One trade line to book: this fill's own quantity, never the running total.
@@ -232,6 +244,15 @@ mod recording {
 #[cfg(test)]
 mod tests {
     mod no_ledger;
+    // The signed acceptance file is kept byte-identical (not reformatted or re-linted here).
+    #[allow(
+        clippy::unreadable_literal,
+        clippy::assert_is_empty,
+        clippy::unused_async_trait_impl,
+        clippy::struct_excessive_bools
+    )]
+    #[rustfmt::skip]
+    mod outcomes;
 
     use super::*;
     use crate::pipeline::fakes::MemOrders;

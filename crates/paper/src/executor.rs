@@ -2053,6 +2053,8 @@ mod tests {
     mod line_cap;
     /// AC-65: restored carry without a spec; a carried symbol's working MIS orders.
     mod seed;
+    /// AC-76 (a): an MIS sell with nothing held is refused naming the rule.
+    mod sell_first;
     /// AC-97: a stale spec serves only a `reduce_only` sell.
     mod stale;
 }
