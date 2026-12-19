@@ -34,12 +34,14 @@ impl SpecSource for Master {
 struct Rig {
     ex: PaperExecutor<Ledger, Flat, Audit, Master>,
     ledger: Ledger,
+    audit: Audit,
     clock: Arc<FakeClock>,
 }
 
 /// Rs 1,00,000 paper cash, reference price Rs 100.
 async fn rig() -> Rig {
     let ledger = Ledger::default();
+    let audit = Audit::default();
     let clock = Arc::new(FakeClock::at(at(10, 0, 0)));
     let acct = Arc::new(PaperAccount::new(
         ledger.clone(),
@@ -58,7 +60,7 @@ async fn rig() -> Rig {
     .unwrap();
     let ex = PaperExecutor::new(
         acct,
-        Audit::default(),
+        audit.clone(),
         Master,
         clock.clone(),
         Arc::new(cal()),
@@ -71,7 +73,12 @@ async fn rig() -> Rig {
         )
         .unwrap(),
     );
-    let r = Rig { ex, ledger, clock };
+    let r = Rig {
+        ex,
+        ledger,
+        audit,
+        clock,
+    };
     r.tick("100", 0).await;
     r
 }
@@ -93,7 +100,8 @@ impl Rig {
         assert_eq!(self.ex.working_count(), 0, "setup");
     }
 
-    async fn snapshot(&self) -> (usize, i64, i64, Decimal, Vec<(String, Decimal)>) {
+    /// Working book, positions, cash, the last epoch's lines and the recorded audits.
+    async fn snapshot(&self) -> (usize, i64, i64, Decimal, Vec<(String, Decimal)>, usize) {
         let lines = lock(&self.ledger.epochs)
             .last()
             .unwrap()
@@ -106,6 +114,7 @@ impl Rig {
             self.ex.position("ABC", Product::Cnc),
             self.ex.account.balances().await.unwrap().cash,
             lines,
+            lock(&self.audit.rows).len(),
         )
     }
 

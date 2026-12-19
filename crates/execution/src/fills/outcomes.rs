@@ -80,12 +80,10 @@ impl Outcomes {
         let behind = self.held.iter().any(|h| h.intent_id == id);
         let answer = self.step(orders, &outcome, now, room, behind).await;
         let full = answer == Err(OutcomeError::PendingFull { max: self.max });
-        match mark {
-            Some(m) if !full => {
-                self.marks.remove(m);
-            }
-            None if full && self.marks.len() < self.max => self.marks.push_back((id, outcome.kind)),
-            _ => {}
+        if let Some(m) = mark.filter(|_| !full) {
+            self.marks.remove(m);
+        } else if mark.is_none() && full && self.marks.len() < self.max {
+            self.marks.push_back((id, outcome.kind));
         }
         if answer == Ok(OutcomeResult::Pending) {
             self.held.push_back(outcome);
@@ -153,15 +151,13 @@ impl Outcomes {
         let qty = intent.qty;
         match state {
             OrderState::Unknown => return Ok(self.unknown()),
-            OrderState::Proposed
-            | OrderState::PendingApproval
-            | OrderState::Approved
-            | OrderState::Blocked
-            | OrderState::Declined
-            | OrderState::Expired => {
-                return self.refuse(ALARM_OUTCOME_ON_UNSENT_ROW, OutcomeError::NotSent { state });
-            }
-            _ => {}
+            OrderState::Sent
+            | OrderState::PartiallyFilled
+            | OrderState::Filled
+            | OrderState::Rejected
+            | OrderState::Cancelled => {}
+            // Never sent: proposed, pending_approval, approved, blocked, declined, expired.
+            _ => return self.refuse(ALARM_OUTCOME_ON_UNSENT_ROW, OutcomeError::NotSent { state }),
         }
         if o.symbol != intent.symbol
             || o.is_buy != (intent.side == Side::Buy)

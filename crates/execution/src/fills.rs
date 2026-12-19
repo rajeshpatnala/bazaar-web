@@ -254,29 +254,14 @@ mod recording {
 mod tests {
     mod ledger_over;
     mod no_ledger;
-    // The signed acceptance file is kept byte-identical: its fixes go through the test list
-    // (TS-405-2), so each lint it trips is named here and fails once the file is clean.
-    #[expect(
-        clippy::unreadable_literal,
-        reason = "signed file: paise prices such as 123457"
-    )]
-    #[expect(
-        clippy::assert_is_empty,
-        reason = "signed file: alarm snapshots asserted empty by length"
-    )]
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "signed file: in-memory fakes of async ports"
-    )]
-    #[expect(
-        clippy::struct_excessive_bools,
-        reason = "signed file: fault switches of the fake repo"
-    )]
-    #[expect(
-        clippy::many_single_char_names,
-        reason = "signed file: w, o, a..d in the PR 405 tests"
-    )]
-    #[expect(clippy::doc_markdown, reason = "signed file: NoOp in PR 405 test docs")]
+    // The signed file is kept as signed (its clean-up is TS-405-2, deferred); each lint it
+    // trips is named, and an expect fails once the file no longer trips it.
+    #[expect(clippy::unreadable_literal, reason = "signed file: paise prices")]
+    #[expect(clippy::assert_is_empty, reason = "signed file: empty snapshots")]
+    #[expect(clippy::unused_async_trait_impl, reason = "signed file: async fakes")]
+    #[expect(clippy::struct_excessive_bools, reason = "signed file: fault switches")]
+    #[expect(clippy::many_single_char_names, reason = "signed file: short names")]
+    #[expect(clippy::doc_markdown, reason = "signed file: NoOp in docs")]
     #[rustfmt::skip]
     mod outcomes;
 

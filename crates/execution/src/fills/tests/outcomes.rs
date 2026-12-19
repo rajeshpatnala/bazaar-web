@@ -1191,7 +1191,7 @@ async fn refusal_text_carries_ids_and_state_only() {
         .unwrap_err();
     assert_eq!(e1, OutcomeError::SyntheticIdHasRow { id: 7 });
     assert_eq!(e2, OutcomeError::NotSent { state: OrderState::Approved });
-    assert_eq!(e3, OutcomeError::Overfill);
+    assert_eq!(e3, OutcomeError::OutcomeUnlikeRow { id: 7 });
     assert!(e1.to_string().contains('7'), "{e1}");
     assert!(e2.to_string().contains("Approved"), "{e2}");
     for e in [e1, e2, e3] {
