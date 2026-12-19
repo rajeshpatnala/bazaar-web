@@ -243,6 +243,7 @@ mod recording {
 
 #[cfg(test)]
 mod tests {
+    mod ledger_over;
     mod no_ledger;
     // The signed acceptance file is kept byte-identical (not reformatted or re-linted here).
     #[allow(
