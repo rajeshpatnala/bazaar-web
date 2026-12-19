@@ -1240,6 +1240,7 @@ async fn pending_full_moves_no_money() {
 /// AC-75 (e): with the set full, every no-op or refusal path still answers as without it and
 /// takes no slot.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn full_set_does_not_block_noop_paths() {
     let w = world();
     seed_order(&w, 1, OrderState::Sent, 10);
@@ -1308,6 +1309,85 @@ async fn full_set_does_not_block_noop_paths() {
     ] {
         assert!(o.alarm_codes().contains(&code), "{code}");
     }
+
+    // RISK-405-8: the PR 405 refusals also answer first with the set full: own variant and
+    // alarm, never PendingFull, no slot taken, no mark, nothing booked.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_order(&w, 10, OrderState::Sent, 10); // unlike row (outcome says BBB)
+    w.seed(11, OrderState::Blocked); // never sent
+    seed_order(&w, 12, OrderState::Cancelled, 10); // sent, then cancelled, 4 booked
+    lk(&w.ledger.st).lines.push(line(12, 4, 10000, true, EPOCH));
+    let mut o = eng!(w, 1);
+    w.set_ref_down(1, true);
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!(o.held_len(), 1);
+    let (lines, books) = (w.lines().len(), w.book_calls());
+    let mut unlike = fill(10, 4, 10000);
+    unlike.symbol = "BBB".into();
+    assert!(!o.alarm_codes().contains(&ALARM_OUTCOME_UNLIKE_ROW));
+    assert_eq!(
+        o.apply(&*w.repo, unlike, now()).await,
+        Err(OutcomeError::OutcomeUnlikeRow { id: 10 })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_OUTCOME_UNLIKE_ROW));
+    assert!(!o.alarm_codes().contains(&ALARM_OUTCOME_ON_UNSENT_ROW));
+    assert_eq!(
+        o.apply(&*w.repo, fill(11, 4, 10000), now()).await,
+        Err(OutcomeError::NotSent {
+            state: OrderState::Blocked
+        })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_OUTCOME_ON_UNSENT_ROW));
+    assert!(!o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
+    assert_eq!(
+        o.apply(&*w.repo, fill(12, 10, 10000), now()).await,
+        Err(OutcomeError::FillOnTerminalRow {
+            state: OrderState::Cancelled
+        })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
+    assert_eq!(o.held_len(), 1);
+    assert_eq!((w.lines().len(), w.book_calls()), (lines, books), "nothing booked");
+    assert_eq!(w.row(10), Some((0, "sent".into())));
+    assert_eq!(w.row(11), Some((0, "blocked".into())));
+    assert_eq!(w.row(12), Some((0, "cancelled".into())));
+    // No mark: with room freed, the held entry leaves and the pending alarm goes down.
+    w.set_ref_down(1, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(o.held_len(), 0);
+    assert!(!o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING), "{:?}", o.alarm_codes());
+    // ... and order 10's matching outcome is not "behind" anything.
+    assert_eq!(
+        o.apply(&*w.repo, fill(10, 4, 10000), now()).await,
+        Ok(OutcomeResult::Applied)
+    );
+}
+
+/// AC-75 check order, RISK-405-8: an outcome unlike its row answers `OutcomeUnlikeRow` before the
+/// terminal-row rule, even when it would also be a fill above booked on a cancelled row; no
+/// `booked_qty` call, no `book`, nothing booked, row and version unchanged.
+#[tokio::test]
+async fn check_order_unlike_row_before_fill_on_terminal_row() {
+    let w = world();
+    seed_order(&w, 7, OrderState::Cancelled, 10);
+    lk(&w.ledger.st).lines.push(line(7, 4, 10000, true, EPOCH));
+    let mut o = eng!(w, 4);
+    let mut bad = fill(7, 10, 10000);
+    bad.symbol = "BBB".into();
+    assert_eq!(
+        o.apply(&*w.repo, bad, now()).await,
+        Err(OutcomeError::OutcomeUnlikeRow { id: 7 })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_OUTCOME_UNLIKE_ROW));
+    assert!(!o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
+    assert_eq!((w.qty_calls(), w.book_calls()), (0, 0));
+    assert_eq!(w.lines().len(), 1, "booked unchanged");
+    assert_eq!(w.row(7), Some((0, "cancelled".into())));
+    assert_eq!((w.events(), w.audits(), o.held_len()), (0, 0, 0));
 }
 
 // ---- added after the PR 405 risk review (owner Q337) -------------------------------------------
