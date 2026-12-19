@@ -6,12 +6,17 @@
 //! Names assumed (not written in the AC): `Outcomes::alarm_codes(&self) -> Vec<&'static str>`
 //! (the alarm snapshot, asserted by code, never by count), `Outcomes::held_len(&self) -> usize`,
 //! `Outcomes::apply(&mut self, &O, OrderOutcome, now)`, `Outcomes::retry(&mut self, &O, now)`
-//! (result ignored here), `Outcomes::new(Arc<ledger>, usize, Duration)`.
+//! (result ignored here, except `retry_reports_each_refusal_with_its_id`), `Outcomes::new(Arc<ledger>, usize, Duration)`.
+//! Added with the PR 405 review: `OutcomeError::OutcomeUnlikeRow { id }`,
+//! `OutcomeError::FillOnTerminalRow { state }`, `ALARM_OUTCOME_UNLIKE_ROW`,
+//! `ALARM_FILL_ON_TERMINAL_ROW`; `retry` returns `Vec<(IntentId, Result<OutcomeResult,
+//! OutcomeError>)>`. The tests assume the engine's `Answer` is that `Result`.
 #![allow(unused_mut)]
 
 use super::*;
 use crate::fills::outcomes::Outcomes;
 use bazaar_core::ports::{AuditDraft, ChainFn, OrderRecord, RepoError};
+use bazaar_risk::types::Side;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -316,13 +321,30 @@ fn line(id: u128, qty: u32, p: i64, is_buy: bool, epoch: u32) -> FillLine {
 /// An order of `qty` in `state` at version 0. Its quantity is in the stored intent payload, as
 /// the pipeline stores it (`OrderIntent::to_payload`); assumed: the engine reads it from there.
 fn seed_order(w: &World, id: u128, state: OrderState, qty: u32) {
+    seed_intent(w, id, state, qty, Side::Buy, "AAA", Product::Cnc);
+}
+
+/// A sell-intent order (the row's side is what a sell outcome must match).
+fn seed_sell(w: &World, id: u128, state: OrderState, qty: u32) {
+    seed_intent(w, id, state, qty, Side::Sell, "AAA", Product::Cnc);
+}
+
+fn seed_intent(
+    w: &World,
+    id: u128,
+    state: OrderState,
+    qty: u32,
+    side: Side,
+    symbol: &str,
+    product: Product,
+) {
     let intent = crate::types::OrderIntent {
         id: IntentId(id),
-        symbol: "AAA".into(),
-        side: bazaar_risk::types::Side::Buy,
+        symbol: symbol.into(),
+        side,
         qty,
         kind: crate::types::OrderKind::Market,
-        product: Product::Cnc,
+        product,
         reduce_only: false,
         created_at: now(),
     };
@@ -405,17 +427,12 @@ async fn engine_checks_answer_before_the_ledger() {
         }
     }
 
-    // Terminal: NoOp for every kind (never-sent terminals too), no alarm, no ledger call.
-    for state in [
-        OrderState::Blocked,
-        OrderState::Declined,
-        OrderState::Expired,
-        OrderState::Filled,
-        OrderState::Rejected,
-        OrderState::Cancelled,
-    ] {
+    // Sent terminal rows: every non-fill kind is a silent NoOp (a true duplicate), no alarm, no
+    // ledger call. The never-sent terminals (blocked, declined, expired) are
+    // `outcome_on_never_sent_terminal_row_alarms`; a fill there is
+    // `fill_beyond_booked_on_cancelled_row_alarms`.
+    for state in [OrderState::Filled, OrderState::Rejected, OrderState::Cancelled] {
         for kind in [
-            OutcomeKind::Fill { cumulative_qty: 4 },
             OutcomeKind::Reject,
             OutcomeKind::SquareOffCancel,
             OutcomeKind::Expiry,
@@ -754,7 +771,7 @@ async fn held_outcome_retry_keeps_send_epoch() {
 #[tokio::test]
 async fn sell_first_fill_is_refused_naming_no_position() {
     let w = world();
-    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_sell(&w, 1, OrderState::Sent, 10);
     let mut o = eng!(w, 4);
     let sell = out(
         1,
@@ -776,7 +793,7 @@ async fn sell_first_fill_is_refused_naming_no_position() {
     // Half-right guard: after a buy of 10, a sell of 4 books and a further sell of 7 is refused.
     let w = world();
     seed_order(&w, 1, OrderState::Sent, 10);
-    seed_order(&w, 2, OrderState::Sent, 11);
+    seed_sell(&w, 2, OrderState::Sent, 11);
     let mut o = eng!(w, 4);
     o.apply(&*w.repo, fill(1, 10, 10000), now()).await.unwrap();
     let s = |id: u128, cum: u32| {
@@ -807,7 +824,7 @@ async fn sell_first_fill_is_refused_naming_no_position() {
 #[tokio::test]
 async fn ledger_refused_alarm_is_not_cleared_by_later_success() {
     let w = world();
-    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_sell(&w, 1, OrderState::Sent, 10);
     seed_order(&w, 2, OrderState::Sent, 10);
     seed_order(&w, 3, OrderState::Sent, 10);
     let mut o = eng!(w, 4);
@@ -965,7 +982,9 @@ async fn retry_rechecks_the_row_before_booking() {
     assert!(o.alarm_codes().contains(&ALARM_OUTCOME_ON_UNKNOWN_ROW));
     assert_eq!(o.held_len(), 0);
 
-    // (3) The row went terminal while held: NoOp on retry, nothing booked, the entry leaves.
+    // (3) The row went terminal (cancelled) while a fill above what is booked was held: the
+    // retry books nothing, leaves row and version alone, the entry leaves with FillOnTerminalRow
+    // and the sticky alarm is up (RISK-405-3: replaces the signed silent NoOp).
     let w = world();
     seed_order(&w, 1, OrderState::Sent, 10);
     let mut o = eng!(w, 4);
@@ -973,10 +992,20 @@ async fn retry_rechecks_the_row_before_booking() {
     o.apply(&*w.repo, fill(1, 4, 10000), now()).await.unwrap();
     w.set_down(false);
     lk(&w.repo.rows).insert(1, (2, "cancelled".into()));
-    o.retry(&*w.repo, now()).await;
+    let left = o.retry(&*w.repo, now()).await;
     assert_eq!((w.book_calls(), w.lines().len(), w.events()), (0, 0, 0));
     assert_eq!(w.row(1), Some((2, "cancelled".into())));
     assert_eq!(o.held_len(), 0);
+    assert_eq!(
+        left,
+        vec![(
+            IntentId(1),
+            Err(OutcomeError::FillOnTerminalRow {
+                state: OrderState::Cancelled
+            })
+        )]
+    );
+    assert!(o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
 }
 
 /// AC-75 (arrival order per order): an expiry behind a held fill waits; the fill lands first, so
@@ -1074,15 +1103,19 @@ async fn check_order_when_two_apply() {
         })
     );
     assert!(!o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
-    // Terminal AND overfill: NoOp, no overfill alarm.
+    // Sent terminal AND overfill: FillOnTerminalRow (the terminal check is first), no overfill alarm.
     let w = world();
     seed_order(&w, 1, OrderState::Filled, 10);
     let mut o = eng!(w, 4);
     assert_eq!(
         o.apply(&*w.repo, fill(1, 11, 10000), now()).await,
-        Ok(OutcomeResult::NoOp)
+        Err(OutcomeError::FillOnTerminalRow {
+            state: OrderState::Filled
+        })
     );
-    assert!(o.alarm_codes().is_empty());
+    assert!(o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
+    assert!(!o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
+    assert_eq!(w.book_calls(), 0);
 }
 
 /// AC-75: increments follow the cumulative, never the total (10 then 25 of 40 books 10, 15).
@@ -1239,7 +1272,9 @@ async fn full_set_does_not_block_noop_paths() {
     assert_eq!(w.row(9), Some((0, "sent".into())));
     let k = OutcomeKind::Fill { cumulative_qty: 4 };
     let r = |id| out(id, k, true, price(10000));
-    assert_eq!(o.apply(&*w.repo, r(2), now()).await, Ok(OutcomeResult::NoOp));
+    // Row 2 is Filled: a duplicate reject of it is a NoOp with the set full.
+    let dup = out(2, OutcomeKind::Reject, true, price(10000));
+    assert_eq!(o.apply(&*w.repo, dup, now()).await, Ok(OutcomeResult::NoOp));
     assert_eq!(o.apply(&*w.repo, r(3), now()).await, Ok(OutcomeResult::NoOp));
     assert_eq!(
         o.apply(&*w.repo, r(4), now()).await,
@@ -1273,4 +1308,330 @@ async fn full_set_does_not_block_noop_paths() {
     ] {
         assert!(o.alarm_codes().contains(&code), "{code}");
     }
+}
+
+// ---- added after the PR 405 risk review (owner Q337) -------------------------------------------
+
+impl World {
+    fn qty_calls(&self) -> usize {
+        lk(&self.log)
+            .iter()
+            .filter(|c| *c == "ledger.booked_qty")
+            .count()
+    }
+}
+
+/// AC-75, RISK-405-1: an outcome whose symbol, side or product differs from the row's intent is
+/// refused before the ledger, for every kind; a matching one books a line taken from the intent.
+#[tokio::test]
+async fn outcome_unlike_its_order_row_is_refused_before_the_ledger() {
+    let id = 5;
+    let kinds = |p: i64| {
+        [
+            OutcomeKind::Fill { cumulative_qty: 4 },
+            OutcomeKind::Reject,
+            OutcomeKind::SquareOffCancel,
+            OutcomeKind::Expiry,
+        ]
+        .map(|k| out(id, k, true, price(p)))
+    };
+    // The row is a buy of AAA in CNC; each outcome differs in exactly one field.
+    for field in ["symbol", "side", "product"] {
+        for mut o_in in kinds(10000) {
+            match field {
+                "symbol" => o_in.symbol = "BBB".into(),
+                "side" => o_in.is_buy = false,
+                _ => o_in.product = Product::Mis,
+            }
+            let w = world();
+            w.seed(id, OrderState::Sent);
+            let mut o = eng!(w, 4);
+            let r = o.apply(&*w.repo, o_in.clone(), now()).await;
+            assert_eq!(r, Err(OutcomeError::OutcomeUnlikeRow { id }), "{field} {:?}", o_in.kind);
+            assert!(o.alarm_codes().contains(&ALARM_OUTCOME_UNLIKE_ROW), "{field}");
+            assert_eq!(o.held_len(), 0, "{field}: never parked");
+            w.untouched(id, (0, "sent".into()));
+            let text = r.unwrap_err().to_string();
+            assert!(text.contains('5') && !text.contains("BBB"), "{text}");
+        }
+    }
+
+    // A matching outcome: the line's symbol, side and product are the row intent's; the outcome's
+    // price (a field the intent ignores) and its send_epoch (not the ledger's current) are kept.
+    let w = world();
+    seed_intent(&w, 1, OrderState::Sent, 10, Side::Buy, "XYZ", Product::Mis);
+    lk(&w.ledger.st).epoch = 7;
+    let mut o = eng!(w, 4);
+    let mut f = fill(1, 4, 12345);
+    f.symbol = "XYZ".into();
+    f.product = Product::Mis;
+    f.send_epoch = 7;
+    assert_eq!(o.apply(&*w.repo, f, now()).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        w.lines(),
+        vec![FillLine {
+            ref_id: 1,
+            symbol: "XYZ".into(),
+            is_buy: true,
+            qty: 4,
+            price: price(12345),
+            product: Product::Mis,
+            epoch: 7,
+        }]
+    );
+
+    // The alarm is sticky: a later Applied and a retry that empties the set leave it up.
+    let w = world();
+    w.seed(id, OrderState::Sent);
+    seed_order(&w, 2, OrderState::Sent, 10);
+    seed_order(&w, 3, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    let mut bad = fill(id, 4, 10000);
+    bad.symbol = "BBB".into();
+    assert_eq!(
+        o.apply(&*w.repo, bad, now()).await,
+        Err(OutcomeError::OutcomeUnlikeRow { id })
+    );
+    assert_eq!(
+        o.apply(&*w.repo, fill(2, 10, 10000), now()).await,
+        Ok(OutcomeResult::Applied)
+    );
+    w.set_ref_down(3, true);
+    o.apply(&*w.repo, fill(3, 4, 10000), now()).await.unwrap();
+    w.set_ref_down(3, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(o.held_len(), 0);
+    assert!(o.alarm_codes().contains(&ALARM_OUTCOME_UNLIKE_ROW));
+}
+
+/// AC-75, RISK-405-2 (owner Q337): an outcome on a blocked, declined or expired row names that
+/// state in `NotSent` and raises the alarm, before any ledger call. Replaces the signed silent
+/// NoOp case for these states.
+#[tokio::test]
+async fn outcome_on_never_sent_terminal_row_alarms() {
+    for state in [OrderState::Blocked, OrderState::Declined, OrderState::Expired] {
+        for kind in [
+            OutcomeKind::Fill { cumulative_qty: 4 },
+            OutcomeKind::Reject,
+            OutcomeKind::SquareOffCancel,
+            OutcomeKind::Expiry,
+        ] {
+            let w = world();
+            w.seed(3, state);
+            let mut o = eng!(w, 4);
+            let r = o.apply(&*w.repo, out(3, kind, true, price(100)), now()).await;
+            assert_eq!(r, Err(OutcomeError::NotSent { state }), "{state:?} {kind:?}");
+            assert!(o.alarm_codes().contains(&ALARM_OUTCOME_ON_UNSENT_ROW));
+            assert_eq!(o.held_len(), 0);
+            w.untouched(3, (0, state.as_str().into()));
+        }
+    }
+}
+
+/// AC-75, RISK-405-3 (owner Q337): on a cancelled or rejected row a fill above what is booked is
+/// refused (one `booked_qty`, zero `book`), sticky; a fill at or below booked is a silent NoOp.
+/// Replaces the signed NoOp case for a fill there.
+#[tokio::test]
+async fn fill_beyond_booked_on_cancelled_row_alarms() {
+    for state in [OrderState::Cancelled, OrderState::Rejected] {
+        let setup = || {
+            let w = world();
+            seed_order(&w, 1, state, 10);
+            lk(&w.ledger.st).lines.push(line(1, 4, 10000, true, EPOCH));
+            w
+        };
+        // Above booked: refused, nothing booked, row and version unchanged, sticky.
+        let w = setup();
+        let mut o = eng!(w, 4);
+        assert_eq!(
+            o.apply(&*w.repo, fill(1, 10, 10000), now()).await,
+            Err(OutcomeError::FillOnTerminalRow { state }),
+            "{state:?}"
+        );
+        assert!(o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
+        assert_eq!((w.qty_calls(), w.book_calls()), (1, 0));
+        assert_eq!(w.row(1), Some((0, state.as_str().into())));
+        assert_eq!((w.events(), w.audits(), w.lines().len(), o.held_len()), (0, 0, 1, 0));
+        // A later Applied and an emptying retry leave the alarm up.
+        seed_order(&w, 2, OrderState::Sent, 10);
+        assert_eq!(
+            o.apply(&*w.repo, fill(2, 10, 10000), now()).await,
+            Ok(OutcomeResult::Applied)
+        );
+        o.retry(&*w.repo, now()).await;
+        assert!(o.alarm_codes().contains(&ALARM_FILL_ON_TERMINAL_ROW));
+        // At booked (4) and below (3, 0): a duplicate, silent NoOp, no alarm, nothing booked.
+        for cum in [4, 3, 0] {
+            let w = setup();
+            let mut o = eng!(w, 4);
+            assert_eq!(
+                o.apply(&*w.repo, fill(1, cum, 10000), now()).await,
+                Ok(OutcomeResult::NoOp),
+                "{state:?} cum {cum}"
+            );
+            assert!(o.alarm_codes().is_empty(), "{:?}", o.alarm_codes());
+            assert_eq!((w.book_calls(), w.events(), w.lines().len()), (0, 0, 1));
+        }
+    }
+    // A PartiallyFilled row that was then cancelled keeps its 4; a fill above that is refused too.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    let mut o = eng!(w, 4);
+    o.apply(&*w.repo, fill(1, 4, 10000), now()).await.unwrap();
+    o.apply(&*w.repo, out(1, OutcomeKind::SquareOffCancel, true, price(10000)), now())
+        .await
+        .unwrap();
+    let cancelled = w.row(1).unwrap();
+    assert_eq!(cancelled.1, "cancelled");
+    let calls = w.book_calls();
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 10, 10000), now()).await,
+        Err(OutcomeError::FillOnTerminalRow {
+            state: OrderState::Cancelled
+        })
+    );
+    assert_eq!((w.book_calls(), w.lines().len()), (calls, 1));
+    assert_eq!(w.row(1), Some(cancelled));
+}
+
+/// AC-75, RISK-405-4 (owner Q337): an order whose outcome was refused `PendingFull` is marked;
+/// while marked, its other outcomes answer `PendingFull` (the cancel never overtakes the fill);
+/// the re-delivered fill (same kind and cumulative) books once and clears the mark. Marks are
+/// bounded by `max`; a mark of one order never refuses another while the marks have room.
+#[tokio::test]
+async fn pending_full_outcome_is_never_overtaken() {
+    // max 1: order 2 fills the held set, order 1 is refused and marked.
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_order(&w, 2, OrderState::Sent, 10);
+    seed_order(&w, 3, OrderState::Sent, 10);
+    let mut o = eng!(w, 1);
+    w.set_ref_down(2, true);
+    assert_eq!(
+        o.apply(&*w.repo, fill(2, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 10, 10100), now()).await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    assert_eq!((w.book_calls(), w.lines().len()), (0, 0), "booked_qty was down: no book call");
+    // Room frees up: order 2 lands. Order 1 is still marked: the cancel waits behind its fill.
+    w.set_ref_down(2, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(o.held_len(), 0);
+    assert!(o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING), "a mark keeps it up");
+    let cancel = out(1, OutcomeKind::SquareOffCancel, true, price(10100));
+    assert_eq!(
+        o.apply(&*w.repo, cancel.clone(), now()).await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+    // A re-delivery with another cumulative is not the refused outcome: it does not clear it.
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 6, 10100), now()).await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    // Marks full (1 of 1): an outcome of any other order answers PendingFull, before the ledger.
+    let calls = w.book_calls();
+    assert_eq!(
+        o.apply(&*w.repo, fill(3, 4, 10000), now()).await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    assert_eq!(w.book_calls(), calls);
+    assert_eq!(w.row(3), Some((0, "sent".into())));
+    // The refused fill, re-delivered as it was: checked as usual, books its one line of 10.
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 10, 10100), now()).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(w.lines().iter().filter(|l| l.ref_id == 1).count(), 1);
+    assert!(w.lines().contains(&line(1, 10, 10100, true, EPOCH)));
+    assert_eq!(w.row(1), Some((1, "filled".into())));
+    assert!(!o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING), "mark cleared");
+    // The mark is gone: order 3 applies; the re-delivered cancel is the NoOp the fill leaves.
+    assert_eq!(
+        o.apply(&*w.repo, fill(3, 4, 10000), now()).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(o.apply(&*w.repo, cancel, now()).await, Ok(OutcomeResult::NoOp));
+    assert_eq!(w.row(1), Some((1, "filled".into())));
+
+    // max 2: a mark of order 1 does not refuse order 4 while the marks and the set have room.
+    let w = world();
+    for id in 1..=4 {
+        seed_order(&w, id, OrderState::Sent, 10);
+    }
+    let mut o = eng!(w, 2);
+    w.set_ref_down(2, true);
+    w.set_ref_down(3, true);
+    o.apply(&*w.repo, fill(2, 4, 10000), now()).await.unwrap();
+    o.apply(&*w.repo, fill(3, 4, 10000), now()).await.unwrap();
+    assert_eq!(
+        o.apply(&*w.repo, fill(1, 10, 10100), now()).await,
+        Err(OutcomeError::PendingFull { max: 2 })
+    );
+    w.set_ref_down(2, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(o.held_len(), 1);
+    assert_eq!(
+        o.apply(&*w.repo, fill(4, 4, 10000), now()).await,
+        Ok(OutcomeResult::Applied),
+        "a mark of order 1 never refuses order 4"
+    );
+    assert_eq!(
+        o.apply(&*w.repo, out(1, OutcomeKind::Expiry, true, price(100)), now())
+            .await,
+        Err(OutcomeError::PendingFull { max: 2 })
+    );
+    assert_eq!(w.row(1), Some((0, "sent".into())));
+}
+
+/// AC-75, RISK-405-5 (owner Q337): `retry` returns `(id, answer)` for every entry that left the
+/// set, each refusal with its exact variant, in arrival order; an entry still held is absent.
+#[tokio::test]
+async fn retry_reports_each_refusal_with_its_id() {
+    let w = world();
+    for id in 1..=4 {
+        seed_order(&w, id, OrderState::Sent, 10);
+    }
+    lk(&w.ledger.st).epoch = 4;
+    let mut o = eng!(w, 4);
+    w.set_down(true);
+    let mut a = fill(1, 4, 10000);
+    a.send_epoch = 3;
+    let mut b = fill(2, 4, 10000);
+    b.send_epoch = 4;
+    let mut c = fill(3, 4, 10000);
+    c.send_epoch = 4;
+    let mut d = fill(4, 4, 10000);
+    d.send_epoch = 4;
+    for x in [a, b, c, d] {
+        assert_eq!(o.apply(&*w.repo, x, now()).await, Ok(OutcomeResult::Pending));
+    }
+    assert_eq!(o.held_len(), 4);
+    // Order 2 shrinks to 3 while its fill of 4 is held: the retry's checks refuse the overfill.
+    seed_order(&w, 2, OrderState::Sent, 3);
+    w.set_down(false);
+    w.set_ref_down(4, true);
+    let left: Vec<(IntentId, Result<OutcomeResult, OutcomeError>)> =
+        o.retry(&*w.repo, now()).await;
+    assert_eq!(
+        left,
+        vec![
+            (
+                IntentId(1),
+                Err(OutcomeError::LedgerRefused {
+                    rule: LedgerRefusal::StaleEpoch
+                })
+            ),
+            (IntentId(2), Err(OutcomeError::Overfill)),
+            (IntentId(3), Ok(OutcomeResult::Applied)),
+        ]
+    );
+    assert_eq!(o.held_len(), 1, "order 4 is still held and not reported");
+    assert_eq!(w.lines(), vec![line(3, 4, 10000, true, 4)]);
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert!(o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
+    assert!(o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
 }
