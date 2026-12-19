@@ -15,6 +15,16 @@ use crate::executor::ExecError;
 use crate::state::{ExecEvent, OrderState};
 use crate::types::{IntentId, Product};
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no production caller until slice 5a3")
+)]
+mod outcomes;
+
+/// Alarm: a fill beyond the booked quantity reached a sent order already terminal; never booked.
+pub const ALARM_FILL_ON_TERMINAL_ROW: &str = "fill_on_terminal_row";
+/// Alarm: the paper ledger refused a fill; sticky, the engine never clears it.
+pub const ALARM_LEDGER_REFUSED: &str = "ledger_refused";
 /// Alarm: outcomes are held because their row write failed or timed out.
 pub const ALARM_ORDER_ROW_PENDING: &str = "order_row_pending";
 /// Alarm: an unflagged outcome names an id with no order row.
@@ -23,6 +33,8 @@ pub const ALARM_OUTCOME_NO_ORDER_ROW: &str = "outcome_no_order_row";
 pub const ALARM_OUTCOME_ON_UNKNOWN_ROW: &str = "outcome_on_unknown_row";
 /// Alarm: an outcome reached an order not yet sent.
 pub const ALARM_OUTCOME_ON_UNSENT_ROW: &str = "outcome_on_unsent_row";
+/// Alarm: an outcome's symbol, side or product differs from its order row; refused.
+pub const ALARM_OUTCOME_UNLIKE_ROW: &str = "outcome_unlike_row";
 /// Alarm: a cumulative fill above the order quantity was refused.
 pub const ALARM_OVERFILL_REFUSED: &str = "overfill_refused";
 /// Alarm: an outcome flagged as a paper square-off names an id that has an order row.
@@ -48,10 +60,13 @@ pub struct OrderOutcome {
     pub symbol: String,
     pub is_buy: bool,
     pub product: Product,
-    /// Fill price of this report (used for the increment's ledger line).
+    /// Price of the increment this report books (the quantity above what is already booked);
+    /// never an average over the order's earlier fills.
     pub price: Decimal,
     /// Typed marker set by paper's square-off; never inferred from the id.
     pub synthetic_square_off: bool,
+    /// Paper session the order was sent under; its fill lines carry it, never the account's.
+    pub send_epoch: u32,
 }
 
 /// How an outcome was taken.
@@ -73,8 +88,14 @@ pub enum OutcomeError {
     PendingFull { max: usize },
     #[error("order not sent yet ({state:?}); outcome refused")]
     NotSent { state: OrderState },
+    #[error("outcome for order {id} differs from its row (symbol, side or product); refused")]
+    OutcomeUnlikeRow { id: u128 },
+    #[error("fill beyond the booked quantity on a {state:?} order; refused")]
+    FillOnTerminalRow { state: OrderState },
     #[error("square-off outcome id {id} has an order row; refused")]
     SyntheticIdHasRow { id: u128 },
+    #[error("paper ledger refused the fill ({rule:?}); never retried")]
+    LedgerRefused { rule: LedgerRefusal },
 }
 
 /// One trade line to book: this fill's own quantity, never the running total.
@@ -231,7 +252,18 @@ mod recording {
 
 #[cfg(test)]
 mod tests {
+    mod ledger_over;
     mod no_ledger;
+    // The signed file is kept as signed (its clean-up is TS-405-2, deferred); each lint it
+    // trips is named, and an expect fails once the file no longer trips it.
+    #[expect(clippy::unreadable_literal, reason = "signed file: paise prices")]
+    #[expect(clippy::assert_is_empty, reason = "signed file: empty snapshots")]
+    #[expect(clippy::unused_async_trait_impl, reason = "signed file: async fakes")]
+    #[expect(clippy::struct_excessive_bools, reason = "signed file: fault switches")]
+    #[expect(clippy::many_single_char_names, reason = "signed file: short names")]
+    #[expect(clippy::doc_markdown, reason = "signed file: NoOp in docs")]
+    #[rustfmt::skip]
+    mod outcomes;
 
     use super::*;
     use crate::pipeline::fakes::MemOrders;
