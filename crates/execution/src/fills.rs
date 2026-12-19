@@ -21,6 +21,8 @@ use crate::types::{IntentId, Product};
 )]
 mod outcomes;
 
+/// Alarm: a fill beyond the booked quantity reached a sent order already terminal; never booked.
+pub const ALARM_FILL_ON_TERMINAL_ROW: &str = "fill_on_terminal_row";
 /// Alarm: the paper ledger refused a fill; sticky, the engine never clears it.
 pub const ALARM_LEDGER_REFUSED: &str = "ledger_refused";
 /// Alarm: outcomes are held because their row write failed or timed out.
@@ -31,6 +33,8 @@ pub const ALARM_OUTCOME_NO_ORDER_ROW: &str = "outcome_no_order_row";
 pub const ALARM_OUTCOME_ON_UNKNOWN_ROW: &str = "outcome_on_unknown_row";
 /// Alarm: an outcome reached an order not yet sent.
 pub const ALARM_OUTCOME_ON_UNSENT_ROW: &str = "outcome_on_unsent_row";
+/// Alarm: an outcome's symbol, side or product differs from its order row; refused.
+pub const ALARM_OUTCOME_UNLIKE_ROW: &str = "outcome_unlike_row";
 /// Alarm: a cumulative fill above the order quantity was refused.
 pub const ALARM_OVERFILL_REFUSED: &str = "overfill_refused";
 /// Alarm: an outcome flagged as a paper square-off names an id that has an order row.
@@ -56,7 +60,8 @@ pub struct OrderOutcome {
     pub symbol: String,
     pub is_buy: bool,
     pub product: Product,
-    /// Fill price of this report (used for the increment's ledger line).
+    /// Price of the increment this report books (the quantity above what is already booked);
+    /// never an average over the order's earlier fills.
     pub price: Decimal,
     /// Typed marker set by paper's square-off; never inferred from the id.
     pub synthetic_square_off: bool,
@@ -83,6 +88,10 @@ pub enum OutcomeError {
     PendingFull { max: usize },
     #[error("order not sent yet ({state:?}); outcome refused")]
     NotSent { state: OrderState },
+    #[error("outcome for order {id} differs from its row (symbol, side or product); refused")]
+    OutcomeUnlikeRow { id: u128 },
+    #[error("fill beyond the booked quantity on a {state:?} order; refused")]
+    FillOnTerminalRow { state: OrderState },
     #[error("square-off outcome id {id} has an order row; refused")]
     SyntheticIdHasRow { id: u128 },
     #[error("paper ledger refused the fill ({rule:?}); never retried")]
@@ -245,13 +254,29 @@ mod recording {
 mod tests {
     mod ledger_over;
     mod no_ledger;
-    // The signed acceptance file is kept byte-identical (not reformatted or re-linted here).
-    #[allow(
+    // The signed acceptance file is kept byte-identical: its fixes go through the test list
+    // (TS-405-2), so each lint it trips is named here and fails once the file is clean.
+    #[expect(
         clippy::unreadable_literal,
-        clippy::assert_is_empty,
-        clippy::unused_async_trait_impl,
-        clippy::struct_excessive_bools
+        reason = "signed file: paise prices such as 123457"
     )]
+    #[expect(
+        clippy::assert_is_empty,
+        reason = "signed file: alarm snapshots asserted empty by length"
+    )]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "signed file: in-memory fakes of async ports"
+    )]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "signed file: fault switches of the fake repo"
+    )]
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "signed file: w, o, a..d in the PR 405 tests"
+    )]
+    #[expect(clippy::doc_markdown, reason = "signed file: NoOp in PR 405 test docs")]
     #[rustfmt::skip]
     mod outcomes;
 

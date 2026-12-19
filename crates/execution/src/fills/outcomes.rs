@@ -12,14 +12,14 @@ use chrono_tz::Tz;
 use tokio::time::timeout;
 
 use super::{
-    ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW,
-    ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OVERFILL_REFUSED,
-    ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger, FillLine, LedgerFault, OrderOutcome, OutcomeError,
-    OutcomeKind, OutcomeResult,
+    ALARM_FILL_ON_TERMINAL_ROW, ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING,
+    ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW,
+    ALARM_OUTCOME_UNLIKE_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger,
+    FillLine, LedgerFault, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
 };
 use crate::approval::Track;
 use crate::state::{ExecEvent, OrderState};
-use crate::types::OrderIntent;
+use crate::types::{IntentId, OrderIntent, Side};
 
 type Answer = Result<OutcomeResult, OutcomeError>;
 
@@ -33,6 +33,9 @@ pub(crate) struct Outcomes {
     io: Duration,
     /// Held outcomes in arrival order, each with its own `send_epoch`.
     held: VecDeque<OrderOutcome>,
+    /// Orders with an outcome refused `PendingFull`, each with that outcome's kind: their other
+    /// outcomes answer `PendingFull` until it is re-delivered and answered (bounded by `max`).
+    marks: VecDeque<(IntentId, OutcomeKind)>,
     alarms: BTreeSet<&'static str>,
 }
 
@@ -43,13 +46,15 @@ impl Outcomes {
             max,
             io,
             held: VecDeque::new(),
+            marks: VecDeque::new(),
             alarms: BTreeSet::new(),
         }
     }
 
     /// Alarm codes now up.
     pub(crate) fn alarm_codes(&self) -> Vec<&'static str> {
-        let pending = (!self.held.is_empty()).then_some(ALARM_ORDER_ROW_PENDING);
+        let pending =
+            (!self.held.is_empty() || !self.marks.is_empty()).then_some(ALARM_ORDER_ROW_PENDING);
         self.alarms.iter().copied().chain(pending).collect()
     }
 
@@ -57,16 +62,31 @@ impl Outcomes {
         self.held.len()
     }
 
-    /// Take one outcome. An outcome of an order with held entries queues behind them.
+    /// Take one outcome. An outcome of an order with held entries queues behind them; one of a
+    /// marked order answers `PendingFull` unless it is the refused outcome re-delivered.
     pub(crate) async fn apply<O: OrderRepo>(
         &mut self,
         orders: &O,
         outcome: OrderOutcome,
         now: DateTime<Tz>,
     ) -> Answer {
-        let room = self.held.len() < self.max;
-        let behind = self.held.iter().any(|h| h.intent_id == outcome.intent_id);
+        let id = outcome.intent_id;
+        let mark = self.marks.iter().position(|m| m.0 == id);
+        if mark.is_some_and(|m| self.marks[m].1 != outcome.kind) {
+            return Err(OutcomeError::PendingFull { max: self.max });
+        }
+        let room = self.held.len() < self.max
+            && self.marks.iter().filter(|m| m.0 != id).count() < self.max;
+        let behind = self.held.iter().any(|h| h.intent_id == id);
         let answer = self.step(orders, &outcome, now, room, behind).await;
+        let full = answer == Err(OutcomeError::PendingFull { max: self.max });
+        match mark {
+            Some(m) if !full => {
+                self.marks.remove(m);
+            }
+            None if full && self.marks.len() < self.max => self.marks.push_back((id, outcome.kind)),
+            _ => {}
+        }
         if answer == Ok(OutcomeResult::Pending) {
             self.held.push_back(outcome);
         }
@@ -75,7 +95,12 @@ impl Outcomes {
 
     /// Replay held entries in arrival order; an entry leaves only once it is answered, and a
     /// stuck entry holds back only later entries of its own order.
-    pub(crate) async fn retry<O: OrderRepo>(&mut self, orders: &O, now: DateTime<Tz>) {
+    pub(crate) async fn retry<O: OrderRepo>(
+        &mut self,
+        orders: &O,
+        now: DateTime<Tz>,
+    ) -> Vec<(IntentId, Answer)> {
+        let mut answered = Vec::new();
         let mut i = 0;
         while let Some(outcome) = self.held.get(i).cloned() {
             let behind = self
@@ -88,8 +113,10 @@ impl Outcomes {
                 i += 1;
             } else {
                 self.held.remove(i);
+                answered.push((outcome.intent_id, answer));
             }
         }
+        answered
     }
 
     /// Checks (all before the ledger), then `book`, then the row. `room`: a hold is possible;
@@ -119,17 +146,34 @@ impl Outcomes {
             );
         }
         let state = OrderState::from_label(&row.state);
-        let qty = OrderIntent::from_payload(id, &row.payload, now).map(|i| i.qty);
-        let (Some(state), Some(qty)) = (state, qty) else {
+        let intent = OrderIntent::from_payload(id, &row.payload, now);
+        let (Some(state), Some(intent)) = (state, intent) else {
             return Ok(self.unknown());
         };
+        let qty = intent.qty;
         match state {
             OrderState::Unknown => return Ok(self.unknown()),
-            OrderState::Proposed | OrderState::PendingApproval | OrderState::Approved => {
+            OrderState::Proposed
+            | OrderState::PendingApproval
+            | OrderState::Approved
+            | OrderState::Blocked
+            | OrderState::Declined
+            | OrderState::Expired => {
                 return self.refuse(ALARM_OUTCOME_ON_UNSENT_ROW, OutcomeError::NotSent { state });
             }
-            s if s.is_terminal() => return Ok(OutcomeResult::NoOp),
             _ => {}
+        }
+        if o.symbol != intent.symbol
+            || o.is_buy != (intent.side == Side::Buy)
+            || o.product != intent.product
+        {
+            return self.refuse(
+                ALARM_OUTCOME_UNLIKE_ROW,
+                OutcomeError::OutcomeUnlikeRow { id: id.0 },
+            );
+        }
+        if state.is_terminal() {
+            return self.on_terminal(o, state, room).await;
         }
         if matches!(o.kind, OutcomeKind::Fill { cumulative_qty } if cumulative_qty > qty) {
             return self.refuse(ALARM_OVERFILL_REFUSED, OutcomeError::Overfill);
@@ -139,40 +183,9 @@ impl Outcomes {
         }
         let event = match o.kind {
             OutcomeKind::Fill { cumulative_qty } => {
-                let ledger = Arc::clone(&self.ledger);
-                let booked = match self.bounded(ledger.booked_qty(id.0)).await {
-                    Ok(q) if q > qty => {
-                        return self.refuse(ALARM_OVERFILL_REFUSED, OutcomeError::Overfill);
-                    }
-                    Ok(q) => q,
-                    Err(f) => return self.fault(f, room),
-                };
-                let books = cumulative_qty > booked;
-                if books {
-                    if !room {
-                        return self.hold(false);
-                    }
-                    let line = FillLine {
-                        ref_id: id.0,
-                        symbol: o.symbol.clone(),
-                        is_buy: o.is_buy,
-                        qty: cumulative_qty - booked,
-                        price: o.price,
-                        product: o.product,
-                        epoch: o.send_epoch,
-                    };
-                    if let Err(f) = self.bounded(ledger.book(line)).await {
-                        return self.fault(f, true);
-                    }
-                }
-                // The row follows everything booked: a zero increment still moves a row left behind.
-                let filled = cumulative_qty.max(booked);
-                if filled >= qty {
-                    ExecEvent::Fill
-                } else if books || (filled > 0 && state == OrderState::Sent) {
-                    ExecEvent::PartialFill
-                } else {
-                    return Ok(OutcomeResult::NoOp);
+                match self.book_fill(o, intent, state, cumulative_qty, room).await {
+                    Ok(event) => event,
+                    Err(answer) => return answer,
                 }
             }
             OutcomeKind::Reject if state == OrderState::Sent => ExecEvent::Reject,
@@ -189,6 +202,70 @@ impl Outcomes {
         match timeout(self.io, track.advance(orders, event, now)).await {
             Ok(Ok(())) => Ok(OutcomeResult::Applied),
             _ => self.hold(true),
+        }
+    }
+
+    /// Books a fill's increment above what the ledger holds, in a line taken from the row's
+    /// intent; the row's next event, or the answer when there is nothing to move.
+    async fn book_fill(
+        &mut self,
+        o: &OrderOutcome,
+        intent: OrderIntent,
+        state: OrderState,
+        cumulative_qty: u32,
+        room: bool,
+    ) -> Result<ExecEvent, Answer> {
+        let ledger = Arc::clone(&self.ledger);
+        let booked = match self.bounded(ledger.booked_qty(o.intent_id.0)).await {
+            Ok(q) if q > intent.qty => {
+                return Err(self.refuse(ALARM_OVERFILL_REFUSED, OutcomeError::Overfill));
+            }
+            Ok(q) => q,
+            Err(f) => return Err(self.fault(f, room)),
+        };
+        let books = cumulative_qty > booked;
+        if books {
+            if !room {
+                return Err(self.hold(false));
+            }
+            let line = FillLine {
+                ref_id: o.intent_id.0,
+                is_buy: intent.side == Side::Buy,
+                symbol: intent.symbol,
+                qty: cumulative_qty - booked,
+                price: o.price,
+                product: intent.product,
+                epoch: o.send_epoch,
+            };
+            if let Err(f) = self.bounded(ledger.book(line)).await {
+                return Err(self.fault(f, true));
+            }
+        }
+        // The row follows everything booked: a zero increment still moves a row left behind.
+        let filled = cumulative_qty.max(booked);
+        if filled >= intent.qty {
+            Ok(ExecEvent::Fill)
+        } else if books || (filled > 0 && state == OrderState::Sent) {
+            Ok(ExecEvent::PartialFill)
+        } else {
+            Err(Ok(OutcomeResult::NoOp))
+        }
+    }
+
+    /// A sent order already terminal: a fill beyond what is booked is refused and never booked;
+    /// anything else (a duplicate or a late cancel) is a no-op.
+    async fn on_terminal(&mut self, o: &OrderOutcome, state: OrderState, room: bool) -> Answer {
+        let OutcomeKind::Fill { cumulative_qty } = o.kind else {
+            return Ok(OutcomeResult::NoOp);
+        };
+        let ledger = Arc::clone(&self.ledger);
+        match self.bounded(ledger.booked_qty(o.intent_id.0)).await {
+            Ok(booked) if cumulative_qty > booked => self.refuse(
+                ALARM_FILL_ON_TERMINAL_ROW,
+                OutcomeError::FillOnTerminalRow { state },
+            ),
+            Ok(_) => Ok(OutcomeResult::NoOp),
+            Err(f) => self.fault(f, room),
         }
     }
 
