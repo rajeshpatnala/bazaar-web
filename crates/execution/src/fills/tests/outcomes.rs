@@ -1635,3 +1635,93 @@ async fn retry_reports_each_refusal_with_its_id() {
     assert!(o.alarm_codes().contains(&ALARM_OVERFILL_REFUSED));
     assert!(o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING));
 }
+
+/// AC-75, RISK-405-4 (risk-guardian): when the re-delivered refused fill is itself refused by the
+/// ledger (`NoPosition`), the mark is gone, the sticky alarm is up, and the next square-off cancel
+/// of that order closes the row instead of answering `PendingFull` forever.
+#[tokio::test]
+async fn pending_full_mark_clears_when_redelivered_fill_is_refused() {
+    let w = world();
+    seed_sell(&w, 1, OrderState::Sent, 10);
+    seed_order(&w, 2, OrderState::Sent, 10);
+    let mut o = eng!(w, 1);
+    w.set_ref_down(2, true);
+    assert_eq!(
+        o.apply(&*w.repo, fill(2, 4, 10000), now()).await,
+        Ok(OutcomeResult::Pending)
+    );
+    let sell = out(1, OutcomeKind::Fill { cumulative_qty: 10 }, false, price(10100));
+    assert_eq!(
+        o.apply(&*w.repo, sell.clone(), now()).await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    w.set_ref_down(2, false);
+    o.retry(&*w.repo, now()).await;
+    assert_eq!(o.held_len(), 0);
+    let cancel = out(1, OutcomeKind::SquareOffCancel, false, price(10100));
+    assert_eq!(
+        o.apply(&*w.repo, cancel.clone(), now()).await,
+        Err(OutcomeError::PendingFull { max: 1 })
+    );
+    // The re-delivered sell fill with nothing held of the symbol: named refusal, no line.
+    let before = w.lines().len();
+    assert_eq!(
+        o.apply(&*w.repo, sell, now()).await,
+        Err(OutcomeError::LedgerRefused {
+            rule: LedgerRefusal::NoPosition
+        })
+    );
+    assert!(o.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert_eq!(w.lines().len(), before, "no line for the refused sell");
+    assert!(w.lines().iter().all(|l| l.ref_id != 1));
+    assert!(!o.alarm_codes().contains(&ALARM_ORDER_ROW_PENDING), "mark gone");
+    // The cancel now moves the row.
+    assert_eq!(o.apply(&*w.repo, cancel, now()).await, Ok(OutcomeResult::Applied));
+    assert_eq!(w.row(1), Some((1, "cancelled".into())));
+}
+
+/// AC-75, RISK-405-5 (risk-guardian): two held entries of one order are both reported in arrival
+/// order (results are not keyed by id), with the exact length, and an entry that leaves as a true
+/// duplicate is reported as `Ok(NoOp)`.
+#[tokio::test]
+async fn retry_reports_every_entry_of_one_order_in_arrival_order() {
+    let w = world();
+    seed_order(&w, 1, OrderState::Sent, 10);
+    seed_order(&w, 2, OrderState::Sent, 10);
+    lk(&w.ledger.st).epoch = 4;
+    let mut o = eng!(w, 4);
+    w.set_down(true);
+    let mut a = fill(1, 4, 10000);
+    a.send_epoch = 3;
+    let mut b = fill(1, 6, 10100);
+    b.send_epoch = 4;
+    let mut c = fill(2, 4, 10000);
+    c.send_epoch = 4;
+    for x in [a, b, c] {
+        assert_eq!(o.apply(&*w.repo, x, now()).await, Ok(OutcomeResult::Pending));
+    }
+    assert_eq!(o.held_len(), 3);
+    // Order 1 shrinks to 5: its second entry (cum 6) is now an overfill; its first (cum 4) is not.
+    seed_order(&w, 1, OrderState::Sent, 5);
+    // Order 2 closed with its 4 already booked: its held fill is a true duplicate.
+    lk(&w.repo.rows).insert(2, (1, "filled".into()));
+    lk(&w.ledger.st).lines.push(line(2, 4, 10000, true, 4));
+    w.set_down(false);
+    let left: Vec<(IntentId, Result<OutcomeResult, OutcomeError>)> =
+        o.retry(&*w.repo, now()).await;
+    assert_eq!(
+        left,
+        vec![
+            (
+                IntentId(1),
+                Err(OutcomeError::LedgerRefused {
+                    rule: LedgerRefusal::StaleEpoch
+                })
+            ),
+            (IntentId(1), Err(OutcomeError::Overfill)),
+            (IntentId(2), Ok(OutcomeResult::NoOp)),
+        ]
+    );
+    assert_eq!(o.held_len(), 0);
+    assert_eq!(w.lines(), vec![line(2, 4, 10000, true, 4)]);
+}
