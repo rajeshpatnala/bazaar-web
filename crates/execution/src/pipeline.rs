@@ -442,7 +442,11 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
 
     fn outcome_alarms(&self) -> Result<Vec<String>, PipelineError> {
         let outcomes = self.outcomes.as_ref().ok_or(PipelineError::NoOutcomes)?;
-        Ok(outcomes.alarm_codes().into_iter().map(str::to_owned).collect())
+        Ok(outcomes
+            .alarm_codes()
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Move the pipeline into its task; the handle is the only way to reach it.

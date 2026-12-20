@@ -2,6 +2,7 @@
 //! commands, against in-memory fakes only.
 
 use super::EmptyBlock;
+use crate::approval::Outcome;
 use crate::fills::outcomes::Outcomes;
 use crate::fills::{
     ALARM_OUTCOME_AUDIT_UNSAVED, ALARM_OUTCOME_NO_ORDER_ROW, LedgerRefusal, NoLedger, OrderOutcome,
@@ -11,7 +12,6 @@ use crate::killswitch::fakes::MemRepo;
 use crate::pipeline::PipelineError;
 use crate::pipeline::fakes::{intent, rig, start};
 use crate::state::OrderState;
-use crate::approval::Outcome;
 use crate::types::{IntentId, Product};
 use rust_decimal::Decimal;
 use std::sync::Arc;
@@ -59,12 +59,30 @@ async fn refusal_row_carries_a_fixed_rule_code() {
     let cases = [
         (OutcomeError::Overfill, "overfill_refused"),
         (OutcomeError::PendingFull { max: 3 }, "pending_full"),
-        (OutcomeError::NotSent { state: OrderState::Approved }, "not_sent"),
-        (OutcomeError::OutcomeUnlikeRow { id: 4 }, "outcome_unlike_row"),
-        (OutcomeError::FillOnTerminalRow { state: OrderState::Filled }, "fill_on_terminal_row"),
-        (OutcomeError::SyntheticIdHasRow { id: 6 }, "synthetic_id_has_row"),
         (
-            OutcomeError::LedgerRefused { rule: LedgerRefusal::StaleEpoch },
+            OutcomeError::NotSent {
+                state: OrderState::Approved,
+            },
+            "not_sent",
+        ),
+        (
+            OutcomeError::OutcomeUnlikeRow { id: 4 },
+            "outcome_unlike_row",
+        ),
+        (
+            OutcomeError::FillOnTerminalRow {
+                state: OrderState::Filled,
+            },
+            "fill_on_terminal_row",
+        ),
+        (
+            OutcomeError::SyntheticIdHasRow { id: 6 },
+            "synthetic_id_has_row",
+        ),
+        (
+            OutcomeError::LedgerRefused {
+                rule: LedgerRefusal::StaleEpoch,
+            },
             "ledger_refused:stale_epoch",
         ),
     ];
@@ -73,7 +91,8 @@ async fn refusal_row_carries_a_fixed_rule_code() {
         e.audit_refusal(IntentId(id), &Err(err), start()).await;
         want.push(row(id, code));
     }
-    e.audit_refusal(IntentId(99), &Ok(OutcomeResult::Applied), start()).await;
+    e.audit_refusal(IntentId(99), &Ok(OutcomeResult::Applied), start())
+        .await;
     assert_eq!(refused(&repo), want);
     assert!(!e.alarm_codes().contains(&ALARM_OUTCOME_AUDIT_UNSAVED));
 }
@@ -95,7 +114,10 @@ async fn unsaved_refusal_row_raises_a_sticky_alarm() {
     repo.fail_write.store(false, SeqCst);
     e.audit_refusal(IntentId(2), &err, start()).await;
     assert_eq!(refused(&repo), vec![row(2, "overfill_refused")]);
-    assert!(e.alarm_codes().contains(&ALARM_OUTCOME_AUDIT_UNSAVED), "sticky");
+    assert!(
+        e.alarm_codes().contains(&ALARM_OUTCOME_AUDIT_UNSAVED),
+        "sticky"
+    );
 
     let slow = Arc::new(MemRepo::default());
     let mut late = engine().await.with_audit(slow.clone());
@@ -120,9 +142,13 @@ async fn outcome_command_answers_and_audits_through_the_actor() {
     let mut r = rig(100, 0).await;
     assert_eq!(r.pipe.submit(intent(1, false)).await, Outcome::Queued);
     let (repo, rec) = (r.repo.clone(), r.rec.clone());
-    let pipe = r.pipe.with_outcomes(Arc::new(NoLedger), 3, Arc::new(EmptyBlock), repo.clone());
+    let pipe = r
+        .pipe
+        .with_outcomes(Arc::new(NoLedger), 3, Arc::new(EmptyBlock), repo.clone());
     let h = pipe.await.spawn();
-    let want = OutcomeError::NotSent { state: OrderState::PendingApproval };
+    let want = OutcomeError::NotSent {
+        state: OrderState::PendingApproval,
+    };
     assert_eq!(h.outcome(outcome(1)).await, Ok(Err(want)));
     assert_eq!(h.outcome(outcome(7)).await, Ok(Ok(OutcomeResult::NoOp)));
     assert_eq!(refused(&repo), vec![row(1, "not_sent")]);
@@ -130,5 +156,8 @@ async fn outcome_command_answers_and_audits_through_the_actor() {
     assert!(alarms.contains(&ALARM_OUTCOME_NO_ORDER_ROW.to_owned()));
     assert!(!alarms.contains(&ALARM_OUTCOME_AUDIT_UNSAVED.to_owned()));
     assert_eq!(h.retry_outcomes().await, Ok(Vec::new()));
-    assert!(rec.placed().is_empty(), "an outcome never reaches the executor");
+    assert!(
+        rec.placed().is_empty(),
+        "an outcome never reaches the executor"
+    );
 }

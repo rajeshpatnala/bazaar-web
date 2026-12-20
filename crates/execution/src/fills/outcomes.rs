@@ -17,10 +17,9 @@ use tokio::time::timeout;
 use super::{
     ALARM_FILL_ON_TERMINAL_ROW, ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_BLOCK_UNSAVED,
     ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_AUDIT_UNSAVED,
-    ALARM_OUTCOME_NO_ORDER_ROW,
-    ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OUTCOME_UNLIKE_ROW,
-    ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger, FillLine, LedgerFault,
-    LedgerRefusal, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
+    ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW,
+    ALARM_OUTCOME_UNLIKE_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger,
+    FillLine, LedgerFault, LedgerRefusal, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
 };
 use crate::approval::Track;
 use crate::audit::chain_hash;
@@ -38,9 +37,7 @@ type RaiseFn = Box<
 
 /// Appends one audit row: `AuditRepo::append` (with `chain_hash`) behind a box.
 type AuditFn = Box<
-    dyn Fn(AuditDraft) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(AuditDraft) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>> + Send + Sync,
 >;
 
 /// Outcome engine. Alarms other than `ALARM_ORDER_ROW_PENDING` stay up once raised: the engine
