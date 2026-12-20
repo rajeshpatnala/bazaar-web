@@ -1,21 +1,23 @@
-//! Developer tests for AC-79 with a stalling block store: a raise write that passes `io` keeps
-//! the block up and is re-attempted with its own time, one store call per pass, and a pending
-//! re-attempt never starves another order's outcome. Real time: the workspace tokio has no
-//! `test-util`, so the "one io, not N" bound is proven by the store call count.
+//! AC-79 with a stalling block store. Real time (the workspace tokio has no `test-util`), so the
+//! "one io per pass, not N" bound is proven by the store call count.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use chrono::{DateTime, Duration as Span};
 use chrono_tz::Tz;
 
 use super::*;
 use crate::fills::outcomes::Outcomes;
-use crate::types::{OrderIntent, OrderKind};
+use crate::pipeline::fakes::{intent, start as t0};
 
 const IO: Duration = Duration::from_millis(100);
-const EPOCH: u32 = 2;
+const BOTH: [&str; 2] = [ALARM_LEDGER_BLOCK_UNSAVED, ALARM_LEDGER_REFUSED];
+const REFUSED: Result<OutcomeResult, OutcomeError> = Err(OutcomeError::LedgerRefused {
+    rule: LedgerRefusal::NoPosition,
+});
+type Raise = (u128, String, i64);
 
 /// Books lines; refuses `booked_qty` of ids below 9 as `NoPosition`; `down` = `Unavailable`.
 #[derive(Default)]
@@ -44,8 +46,8 @@ impl FillLedger for Led {
 #[derive(Default)]
 struct Stall {
     hang: AtomicBool,
-    calls: Mutex<Vec<(u128, String, i64)>>,
-    saved: Mutex<Vec<(u128, String, i64)>>,
+    calls: Mutex<Vec<Raise>>,
+    saved: Mutex<Vec<Raise>>,
 }
 
 #[allow(clippy::unused_async_trait_impl)] // `get` has nothing to await
@@ -64,28 +66,22 @@ impl LedgerBlockRepo for Stall {
     }
 }
 
+/// Order `id` (a 2-share ABC MIS buy) stored as sent.
 async fn sent(orders: &MemOrders, id: u128) {
-    let intent = OrderIntent {
-        id: IntentId(id),
-        symbol: "AAA".into(),
-        side: bazaar_risk::types::Side::Buy,
-        qty: 10,
-        kind: OrderKind::Market,
-        product: Product::Cnc,
-        reduce_only: false,
-        created_at: crate::pipeline::fakes::start(),
-    };
+    let payload = intent(id, false).to_payload();
+    let (version, state) = (0, "sent".into());
     let rec = OrderRecord {
         intent_id: id,
-        version: 0,
-        state: "sent".into(),
-        payload: intent.to_payload(),
+        version,
+        state,
+        payload,
     };
+    let (ts_ist_rfc3339, actor, kind, payload) = Default::default();
     let d = AuditDraft {
-        ts_ist_rfc3339: String::new(),
-        actor: String::new(),
-        kind: String::new(),
-        payload: String::new(),
+        ts_ist_rfc3339,
+        actor,
+        kind,
+        payload,
     };
     orders
         .insert(rec, d, crate::audit::chain_hash)
@@ -93,155 +89,115 @@ async fn sent(orders: &MemOrders, id: u128) {
         .unwrap();
 }
 
-fn fill(id: u128, cum: u32) -> OrderOutcome {
+fn fill(id: u128, cumulative_qty: u32) -> OrderOutcome {
+    let (kind, price) = (OutcomeKind::Fill { cumulative_qty }, PRICE);
+    let (intent_id, symbol, product) = (IntentId(id), "ABC".into(), Product::Mis);
+    let (is_buy, synthetic_square_off, send_epoch) = (true, false, 2);
     OrderOutcome {
-        intent_id: IntentId(id),
-        kind: OutcomeKind::Fill {
-            cumulative_qty: cum,
-        },
-        symbol: "AAA".into(),
-        is_buy: true,
-        product: Product::Cnc,
-        price: Decimal::new(5025, 2),
-        synthetic_square_off: false,
-        send_epoch: EPOCH,
+        intent_id,
+        kind,
+        symbol,
+        is_buy,
+        product,
+        price,
+        synthetic_square_off,
+        send_epoch,
     }
 }
 
-/// Orders 1..=`refused` refused while the block store stalls, plus order 9 sent; the engine.
-async fn rig(refused: u128) -> (MemOrders, Arc<Led>, Arc<Stall>, Outcomes, DateTime<Tz>) {
-    let (orders, led) = (MemOrders::default(), Arc::new(Led::default()));
-    let block = Arc::new(Stall::default());
+const PRICE: Decimal = Decimal::from_parts(5025, 0, 0, false, 2);
+
+/// Order 9 sent, then orders 1..=`refused` refused while the block store stalls.
+async fn rig(refused: u128) -> (MemOrders, Arc<Led>, Arc<Stall>, Outcomes) {
+    let (orders, led) = (MemOrders::default(), Arc::<Led>::default());
+    let block = Arc::<Stall>::default();
     block.hang.store(true, SeqCst);
     let mut o = Outcomes::open(led.clone(), 4, IO, block.clone()).await;
-    let t0 = crate::pipeline::fakes::start();
     sent(&orders, 9).await;
     for id in 1..=refused {
         sent(&orders, id).await;
-        let at = t0 + chrono::Duration::seconds(i64::try_from(id).unwrap());
-        let a = o.apply(&orders, fill(id, 10), at).await;
-        assert_eq!(
-            a,
-            Err(OutcomeError::LedgerRefused {
-                rule: LedgerRefusal::NoPosition
-            })
-        );
+        assert_eq!(o.apply(&orders, fill(id, 2), at(id)).await, REFUSED);
     }
-    (orders, led, block, o, t0)
+    (orders, led, block, o)
 }
 
-const BOTH: [&str; 2] = [ALARM_LEDGER_BLOCK_UNSAVED, ALARM_LEDGER_REFUSED];
+fn at(secs: u128) -> DateTime<Tz> {
+    t0() + Span::seconds(i64::try_from(secs).unwrap())
+}
 
 #[tokio::test]
 async fn unsaved_block_write_timeout_keeps_block_up() {
-    let (orders, _led, block, mut o, t0) = rig(1).await;
-    let first = (
-        1,
-        "no_position".to_owned(),
-        ns(t0 + chrono::Duration::seconds(1)),
-    );
-    assert_eq!(o.alarm_codes(), BOTH);
-    assert!(o.buys_blocked());
+    let (orders, _led, block, mut o) = rig(1).await;
+    let at_ns = at(1).timestamp_nanos_opt().unwrap();
+    let first: Raise = (1, "no_position".into(), at_ns);
+    let up = |o: &Outcomes| (o.alarm_codes(), o.buys_blocked());
+    assert_eq!(up(&o), (BOTH.to_vec(), true));
     for k in 1..=3 {
-        let later = t0 + chrono::Duration::hours(k);
-        assert_eq!(o.retry(&orders, later).await, []);
-        assert_eq!(
-            *block.calls.lock().unwrap(),
-            vec![first.clone(); usize::try_from(k + 1).unwrap()],
-            "one store call per pass, same raise, original time"
-        );
-        assert_eq!(
-            o.alarm_codes(),
-            BOTH,
-            "a timed-out re-attempt lowers nothing"
-        );
-        assert!(o.buys_blocked());
+        assert_eq!(o.retry(&orders, t0() + Span::hours(k)).await, []);
+        // One call per pass: the same raise with its original time; nothing lowered.
+        let calls = vec![first.clone(); usize::try_from(k + 1).unwrap()];
+        assert_eq!(*block.calls.lock().unwrap(), calls);
+        assert_eq!(up(&o), (BOTH.to_vec(), true));
     }
     block.hang.store(false, SeqCst);
-    assert_eq!(o.retry(&orders, t0 + chrono::Duration::hours(9)).await, []);
+    assert_eq!(o.retry(&orders, t0() + Span::hours(9)).await, []);
     assert_eq!(*block.saved.lock().unwrap(), vec![first]);
-    assert_eq!(
-        o.alarm_codes(),
-        [ALARM_LEDGER_REFUSED],
-        "a save lowers only UNSAVED"
-    );
-    assert!(o.buys_blocked());
+    // A save lowers only UNSAVED.
+    assert_eq!(up(&o), (vec![ALARM_LEDGER_REFUSED], true));
 }
 
 #[tokio::test]
 async fn unsaved_reattempt_never_starves_other_outcomes() {
-    let (orders, led, block, mut o, t0) = rig(3).await;
-    let line = |qty| FillLine {
+    let (orders, led, block, mut o) = rig(3).await;
+    let (symbol, product) = ("ABC".to_owned(), Product::Mis);
+    let line = FillLine {
         ref_id: 9,
-        symbol: "AAA".into(),
+        symbol,
         is_buy: true,
-        qty,
-        price: Decimal::new(5025, 2),
-        product: Product::Cnc,
-        epoch: EPOCH,
+        qty: 1,
+        price: PRICE,
+        product,
+        epoch: 2,
     };
     let calls = || block.calls.lock().unwrap().len();
-    // An apply of another order's fill: answered, booked, one store call (not three).
+    // Another order's fill: answered, booked, one store call (not three), within one io.
     let (before, start) = (calls(), Instant::now());
-    assert_eq!(
-        o.apply(&orders, fill(9, 4), t0).await,
-        Ok(OutcomeResult::Applied)
-    );
-    assert!(
-        start.elapsed() < 3 * IO,
-        "one io budget, not one per unsaved raise"
-    );
+    let applied = Ok(OutcomeResult::Applied);
+    assert_eq!(o.apply(&orders, fill(9, 1), t0()).await, applied.clone());
+    assert!(start.elapsed() < 3 * IO, "one io, not one per raise");
     assert_eq!(calls() - before, 1);
-    assert_eq!(*led.lines.lock().unwrap(), vec![line(4)]);
+    assert_eq!(*led.lines.lock().unwrap(), vec![line.clone()]);
     // A held fill of that order answered by a retry, still one store call.
     led.down.store(true, SeqCst);
-    assert_eq!(
-        o.apply(&orders, fill(9, 10), t0).await,
-        Ok(OutcomeResult::Pending)
-    );
+    let pending = Ok(OutcomeResult::Pending);
+    assert_eq!(o.apply(&orders, fill(9, 2), t0()).await, pending);
     led.down.store(false, SeqCst);
     let (before, start) = (calls(), Instant::now());
-    let got = o.retry(&orders, t0).await;
+    let got = o.retry(&orders, t0()).await;
     assert!(start.elapsed() < 3 * IO);
-    assert_eq!(got, vec![(IntentId(9), Ok(OutcomeResult::Applied))]);
+    assert_eq!(got, vec![(IntentId(9), applied)]);
     assert_eq!(calls() - before, 1);
-    assert_eq!(*led.lines.lock().unwrap(), vec![line(4), line(6)]);
+    assert_eq!(*led.lines.lock().unwrap(), vec![line.clone(), line]);
     assert_eq!(o.alarm_codes(), BOTH);
 }
 
-/// The unsaved list is shortened in one place only, right after an `Ok` raise (tech lead
+const SRC: &str = include_str!("../outcomes.rs");
+
+/// The unsaved list shrinks in one place only, right after an `Ok` raise (tech lead
 /// 2026-12-20, AC-79 ruling Q1).
 #[test]
 fn unsaved_shrinks_only_after_an_ok_raise() {
-    let src: String = include_str!("../outcomes.rs")
-        .split("#[cfg(test)]")
-        .next()
-        .unwrap()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let shrinks = [
-        "pop_front",
-        "pop_back",
-        "remove",
-        "truncate",
-        "drain",
-        "retain",
-        "clear",
-    ]
-    .iter()
-    .map(|m| src.matches(&format!("self.unsaved.{m}(")).count())
-    .sum::<usize>();
-    assert_eq!(shrinks, 1);
-    let ok_then_pop = concat!(
-        "matches!(timeout(self.io,write).await,",
-        "Ok(Ok(()))", // the pattern
-        ")",          // closes matches!
-        "{return;}self.unsaved.pop_front();"
+    let (prod, _) = SRC.split_once("#[cfg(test)]").unwrap();
+    let mut src: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+    let ok_then_pop = "matches!(timeout(self.io,write).await,Ok(Ok(()))){return;}";
+    let pop = format!("{ok_then_pop}self.unsaved.pop_front();");
+    assert_eq!(src.matches(&pop).count(), 1);
+    src = src.replace(&pop, "");
+    for safe in ["front()", "is_empty()", "len()", "back_mut()", "push_back("] {
+        src = src.replace(&format!("self.unsaved.{safe}"), "");
+    }
+    assert!(
+        !src.contains("self.unsaved."),
+        "no other call on the unsaved list"
     );
-    assert!(src.contains(ok_then_pop));
-}
-
-fn ns(t: DateTime<Tz>) -> i64 {
-    t.timestamp_nanos_opt().unwrap()
 }
