@@ -142,6 +142,7 @@ fn bytes(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 
 /// The strongest accept-current form (replaces an existing checkpoint) is refused too, and the
 /// anchor file and the database are byte-for-byte unchanged.
+#[cfg(unix)]
 #[tokio::test]
 async fn accept_current_with_accept_missing_entries_beside_a_held_lock_changes_no_byte() {
     use bazaar_core::ports::{AuditDraft, AuditRepo};
@@ -155,15 +156,25 @@ async fn accept_current_with_accept_missing_entries_beside_a_held_lock_changes_n
             kind: "k".to_owned(),
             payload: "{}".to_owned(),
         };
-        AuditRepo::append(&s, d, bazaar_execution::audit::chain_hash)
+        AuditRepo::append(&s, d.clone(), bazaar_execution::audit::chain_hash)
             .await
             .unwrap();
         s.anchor_flush().await.unwrap();
+        // The checkpoint now lags the tail: an early adopt would rewrite it to the new tail.
+        AuditRepo::append(&s, d, bazaar_execution::audit::chain_hash)
+            .await
+            .unwrap();
     }
     let anchor = dir.path().join(format!("{}.anchor", bazaar_cli::commands::DB_FILE));
     assert!(anchor.exists(), "fixture: a settled anchor");
     let _server = DataDirLock::acquire(dir.path()).unwrap();
     let before = bytes(dir.path());
+    let stamp = |p: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(p).unwrap();
+        (m.ino(), m.mtime(), m.mtime_nsec(), m.len())
+    };
+    let anchor_before = stamp(&anchor);
     let o = cli(
         dir.path(),
         &["history-checkpoint", "accept-current", "--accept-missing-entries"],
@@ -172,6 +183,7 @@ async fn accept_current_with_accept_missing_entries_beside_a_held_lock_changes_n
     let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
     assert!(err.contains("stop"), "refusal says to stop the server: {err}");
     assert!(bytes(dir.path()) == before, "a byte changed on refusal");
+    assert_eq!(stamp(&anchor), anchor_before, "checkpoint file was rewritten");
 }
 
 #[tokio::test]
@@ -290,7 +302,12 @@ fn every_store_open_takes_the_data_dir_lock() {
         let prod = src.split("#[cfg(test)]").next().unwrap();
         let squeezed: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
         // The checkpoint command is the one other file that may adopt; it must hold the lock.
-        let adopt_ok = name == "audit_anchor.rs" && squeezed.contains("DataDirLock");
+        // The lock call must come before the adopt call, not merely appear in the file.
+        let adopt_ok = name == "audit_anchor.rs"
+            && match (squeezed.find("DataDirLock::acquire("), squeezed.find("::anchor_adopt(")) {
+                (Some(l), Some(a)) => l < a,
+                _ => false,
+            };
         let opener_ok = name == "compose.rs" || name == "data_lock.rs";
         if !opener_ok && squeezed.contains("open_store(") {
             bad.push(format!("{} open_store", f.display()));
