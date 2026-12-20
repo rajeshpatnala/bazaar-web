@@ -418,6 +418,58 @@ async fn ac78_outcomes_open_reads_block_first() {
         !src.contains("derive(Default"),
         "no derived Default skips the read"
     );
+
+    // Tighter (risk-guardian): no renamed constructor either. Code lines only, no comments.
+    let code: String = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    // (1) `open` is the only fn whose return type names Self or Outcomes.
+    let mut builders = Vec::new();
+    for (at, _) in code.match_indices("fn ") {
+        let before = code[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let rest = &code[at + 3..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let end = rest.find(['{', ';']).unwrap_or(rest.len());
+        let sig = &rest[..end];
+        let Some(arrow) = sig.rfind("->") else {
+            continue;
+        };
+        let ret = &sig[arrow + 2..];
+        let names = |w: &str| {
+            ret.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|t| t == w)
+        };
+        if names("Self") || names("Outcomes") {
+            builders.push(name);
+        }
+    }
+    assert_eq!(
+        builders,
+        vec!["open".to_owned()],
+        "exactly one fn returns Self or Outcomes, and it is open"
+    );
+    // (2) The struct is not plain pub; (3) no field is pub, so no literal can be built elsewhere.
+    let at = code.find("struct Outcomes").expect("struct Outcomes");
+    let line_start = code[..at].rfind('\n').map_or(0, |i| i + 1);
+    let decl = code[line_start..at].trim_start();
+    assert!(
+        decl.is_empty() || decl.starts_with("pub(crate)") || decl.starts_with("pub(super)"),
+        "Outcomes must be pub(crate) or private, not plain pub: `{decl}`"
+    );
+    let body_start = code[at..].find('{').expect("struct body") + at;
+    let body_end = code[body_start..].find("\n}").expect("struct end") + body_start;
+    assert!(
+        !code[body_start..body_end].contains("pub"),
+        "Outcomes has no pub fields"
+    );
 }
 
 /// AC-78 (c): a read that errors or passes `io` fails closed: both alarms are up at open, and a
