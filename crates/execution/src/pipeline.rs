@@ -1623,8 +1623,9 @@ mod tests {
     #[tokio::test]
     async fn resume_while_ledger_blocked_names_the_block_unless_expired() {
         struct Up;
+        #[allow(clippy::unused_async_trait_impl)] // nothing to await
         impl bazaar_core::ports::LedgerBlockRepo for Up {
-            async fn get(&self) -> Result<bool, bazaar_core::ports::RepoError> {
+            async fn get(&self) -> Result<bool, RepoError> {
                 Ok(true)
             }
             async fn raise(&self, _: u128, _: &str, _: i64) -> Result<(), RepoError> {
