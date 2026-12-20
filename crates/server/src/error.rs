@@ -817,9 +817,15 @@ mod tests {
     fn ledger_blocked_maps_to_fixed_status_and_code() {
         let a = ApiError::from(PipelineError::Exec(ExecError::LedgerBlocked));
         assert_eq!(a, ApiError::LedgerRefused);
-        assert_eq!((a.status(), a.code()), (StatusCode::CONFLICT, "ledger_refused"));
+        assert_eq!(
+            (a.status(), a.code()),
+            (StatusCode::CONFLICT, "ledger_refused")
+        );
         assert_eq!(a.title(), "New buys paused");
-        assert!(a.detail().ends_with("exits still go through. Nothing was sent."));
+        assert!(
+            a.detail()
+                .ends_with("exits still go through. Nothing was sent.")
+        );
     }
 
     #[test]

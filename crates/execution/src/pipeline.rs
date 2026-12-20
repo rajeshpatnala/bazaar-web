@@ -580,7 +580,13 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         };
         if self.ledger_blocks(&intent) {
             track
-                .advance_why(&*self.orders, ExecEvent::GateBlocked, now, "pipeline", LEDGER)
+                .advance_why(
+                    &*self.orders,
+                    ExecEvent::GateBlocked,
+                    now,
+                    "pipeline",
+                    LEDGER,
+                )
                 .await?;
             let out = Outcome::GuardBlocked(ExecError::LedgerBlocked);
             self.queue.finish(id, out.clone());
@@ -686,6 +692,23 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         self.send_approved(p, now, "pipeline", None).await
     }
 
+    /// AC-77: an approved buy is refused at the send while the ledger block is up; its row ends
+    /// `blocked` with the audit reason `ledger_refused`.
+    async fn ledger_refusal(
+        &self,
+        p: &mut Pending,
+        now: DateTime<Tz>,
+        actor: &str,
+    ) -> Result<Option<Outcome>, ExecError> {
+        if !self.ledger_blocks(&p.intent) {
+            return Ok(None);
+        }
+        p.track
+            .advance_why(&*self.orders, ExecEvent::GuardBlocked, now, actor, LEDGER)
+            .await?;
+        Ok(Some(Outcome::GuardBlocked(ExecError::LedgerBlocked)))
+    }
+
     /// Pre-send guards, then `Send` and the executor call, for an order already `Approved`.
     async fn send_approved(
         &self,
@@ -695,11 +718,8 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         reason: Option<&str>,
     ) -> Result<Outcome, ExecError> {
         let o = &*self.orders;
-        if self.ledger_blocks(&p.intent) {
-            let t = &mut p.track;
-            t.advance_why(o, ExecEvent::GuardBlocked, now, actor, LEDGER)
-                .await?;
-            return Ok(Outcome::GuardBlocked(ExecError::LedgerBlocked));
+        if let Some(out) = self.ledger_refusal(p, now, actor).await? {
+            return Ok(out);
         }
         if let Err(e) = self.exec.peek(&p.intent, now).await {
             p.track
@@ -932,6 +952,10 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         let o = &*self.orders;
         let expired = "approval expired before restart resume";
         let now = self.clock.now_ist();
+        // The ledger block is read first, so the gate re-run never names another rule (AC-77).
+        if let Some(out) = self.ledger_refusal(p, now, BY).await? {
+            return Ok(out);
+        }
         if self.queue.is_expired(p, now) {
             let why = format!("restart_reload: {expired}");
             p.track

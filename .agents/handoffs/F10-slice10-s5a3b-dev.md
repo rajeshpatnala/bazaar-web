@@ -1,20 +1,21 @@
-# F10-slice10 s5a3b dev progress (stopped by owner, 2026-12-20)
+# F10-slice10 s5a3b dev progress (resumed 2026-12-20)
 
-Branch: feat/F10-slice10-s5a3b-ledger-block-buys (local checkpoint commit, not pushed, no PR).
+Branch: feat/F10-slice10-s5a3b-ledger-block-buys.
 
 ## Done
-- `ExecError::LedgerBlocked` (Display exactly `ledger_refused`); `error_category` now has explicit arms (no `_ =>`), `LedgerBlocked => "ledger_refused"`.
-- Pipeline: `ledger_blocks()` (Side::Buy and `Outcomes::buys_blocked()`, reads only ALARM_LEDGER_REFUSED); checked in `try_submit` after the proposed-row insert (GateBlocked, audit reason `ledger_refused`, `GuardBlocked(LedgerBlocked)`) and at the top of `send_approved` (covers decide and resume_approved; GuardBlocked, reason `ledger_refused`).
-- Outcomes: `unsaved` VecDeque (id, rule, original at_ns), first `max` + one overflow slot holding the latest; `flush()` at the end of every `apply` and `retry`, one store call under `io`, stops on first failure, pops only after an Ok raise; UNSAVED derived in `alarm_codes()` (no-ns time stays a sticky insert).
-- Server: `ApiError::LedgerRefused` (409, `ledger_refused`) + `From<PipelineError>` arm; tests `ledger_blocked_maps_to_fixed_status_and_code` (error.rs) and `ledger_blocked_send_reads_ledger_refused` (approvals.rs); executor Display assert.
-- Agreed-test edits (compile/schema only): added `use bazaar_core::clock::Clock;`; `audit_naming` also accepts the hex `IntentId` form (transition audit rows carry `{:032x}`).
+- `ExecError::LedgerBlocked` (Display exactly `ledger_refused`); `error_category` explicit arms, no `_ =>`.
+- Pipeline: `ledger_blocks()` (Side::Buy and `Outcomes::buys_blocked()`, reads only ALARM_LEDGER_REFUSED), checked in
+  `try_submit` before the quote/gate and in `ledger_refusal()` at the top of `send_approved` (decide) and at the top of
+  `resume_approved` (before the TTL and gate re-run, so a restart resume names `ledger_refused`, not G02).
+- Outcomes: `unsaved` (first `max` + one overflow slot), `flush()` after every `apply` and `retry`, one store call
+  under `io` per pass, pops only after an Ok raise; UNSAVED derived in `alarm_codes()`.
+- Server: `ApiError::LedgerRefused` (409, `ledger_refused`); approvals outcome_dto reads `ledger_refused`.
+- Tester fix b27a3bc4 cherry-picked. d3a74117 skipped: it edits `crates/cli/tests/data_lock.rs` (slice s7), which is
+  not on this branch.
+- Dev tests: `fills/tests/ledger_block_unsaved.rs` (block-write timeout keeps the block up; re-attempt never starves
+  another order's apply or retry; scan: unsaved shrinks only right after an Ok raise).
+- `cargo fmt` reformatted the signed `ledger_block_buys.rs` (line breaks only, no assertion changed).
 
-## Not done
-- Agreed tests: 3/13 pass; 10 fail in setup, not in the code under test (see question). No build of execution unit tests, dev-gate, guard proofs, pre-pr or PR yet.
-- Owed dev tests not written: `unsaved_block_write_timeout_keeps_block_up`, `unsaved_reattempt_never_starves_other_outcomes` (stalling fake, paused time, new module in execution/src/fills/tests/), no-wildcard-arm scan, kill-switch square-off sell sent while blocked (place count 1), scan "unsaved shrinks only after an Ok raise".
-
-## Open question (test bug, for tester/tech lead)
-`boot_with` pushes `long(ORDER_QTY)` (stop 40, risk Rs 2,000) before the buys, so the real gate blocks every later buy with G02 (risk Rs 2,120 > Rs 1,250 cap); and on the second boot (unreadable test) it pushes a second long, so the reduce-only sell is gate-blocked (G11/X03). Proposed helper fix: push the long only after the setup buys (or give it a stop near the price) and push it once per Env. Not proven yet.
-
-## Next step
-Post the question with `just test-list add F10-slice10 --slice 5a3b --section question`, prove the helper fix locally (uncommitted), then the owed tests, dev-gate, guard proofs, pre-pr.
+## Open
+- Test bug (test-list question posted): `unsaved_ledger_block_is_retried_until_saved` submits intent id 9 on each of
+  three ticks; the second insert hits the orders primary key (`Ok(Error(Storage))`). With ids 9+i it passes unchanged.
