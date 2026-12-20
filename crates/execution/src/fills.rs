@@ -285,6 +285,7 @@ mod tests {
     mod ledger_block_dev;
     mod ledger_over;
     mod no_ledger;
+    mod outcome_audit;
     // The signed file is kept as signed (its clean-up is TS-405-2, deferred); each lint it
     // trips is named, and an expect fails once the file no longer trips it.
     #[expect(clippy::unreadable_literal, reason = "signed file: paise prices")]
