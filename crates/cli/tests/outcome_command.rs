@@ -8,6 +8,8 @@
 //!   retry_outcomes() -> Result<Vec<(IntentId, Answer)>, PipelineError>,
 //!   outcome_alarms() -> Result<Vec<String>, PipelineError>}`, `Answer = Result<OutcomeResult,
 //!   OutcomeError>`; `fills::ALARM_OUTCOME_AUDIT_UNSAVED`.
+//! - Audit rule codes (tech lead): error name in snake_case (`not_sent`, `pending_full`,
+//!   `synthetic_id_has_row`), `overfill_refused`, ledger refusals `ledger_refused:no_position`.
 //! - A refusal audit row: kind `outcome_refused`, payload JSON with exactly `order_id` (decimal
 //!   string) and `rule` (the alarm code; `pending_full` for `PendingFull`, which has no alarm of
 //!   its own; `overfill_refused` for `Overfill`).
@@ -499,30 +501,35 @@ async fn outcome_refusal_is_audited_with_its_rule() {
             fill(1, 137, "73.31"),
             unsent("pending_approval"),
             ALARM_OUTCOME_ON_UNSENT_ROW,
+            "not_sent",
         ),
         (
             fill(2, 137, "73.31"),
             unsent("approved"),
             ALARM_OUTCOME_ON_UNSENT_ROW,
+            "not_sent",
         ),
         (
             plain(3, OutcomeKind::Reject),
             unsent("declined"),
             ALARM_OUTCOME_ON_UNSENT_ROW,
+            "not_sent",
         ),
         (
             synth,
             OutcomeError::SyntheticIdHasRow { id: 4 },
             ALARM_SYNTHETIC_ID_HAS_ROW,
+            "synthetic_id_has_row",
         ),
         (
             fill(4, ORDER_QTY + 137, "73.31"),
             OutcomeError::Overfill,
             ALARM_OVERFILL_REFUSED,
+            "overfill_refused",
         ),
     ];
     let mut audits = 0;
-    for (o, err, code) in cases {
+    for (o, err, code, rule) in cases {
         let id = o.intent_id.0;
         let (l, v, c) = (
             ledger(&store4).await,
@@ -544,7 +551,7 @@ async fn outcome_refusal_is_audited_with_its_rule() {
         audits += 1;
         let rows = refusal_audits(&store4).await;
         assert_eq!(rows.len(), audits);
-        assert_eq!(rows.last().unwrap(), &(id.to_string(), code.to_string()));
+        assert_eq!(rows.last().unwrap(), &(id.to_string(), rule.to_string()));
         assert!(!err.to_string().contains("73.31") && !err.to_string().contains("137"));
     }
     assert_eq!(state(&store4, 1).await, "pending_approval");
@@ -557,6 +564,38 @@ async fn outcome_refusal_is_audited_with_its_rule() {
         );
     }
     verify_chain(&AuditRepo::read_all(&store).await.unwrap()).unwrap();
+}
+
+/// `outcome_alarms()` is the snapshot by code: empty on a fresh pipeline, exactly the raised
+/// codes afterwards (no counts, no text), and it keeps a sticky code after the cause is gone.
+#[tokio::test]
+async fn outcome_alarms_snapshot_lists_codes_exactly() {
+    let env = Env::new();
+    let (_store, h, _) = boot(&env).await;
+    assert_eq!(h.outcome_alarms().await.unwrap(), Vec::<String>::new());
+    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&h, fill(1, 5, "50")).await,
+        Err(OutcomeError::NotSent {
+            state: OrderState::PendingApproval
+        })
+    );
+    assert_eq!(
+        h.outcome_alarms().await.unwrap(),
+        vec![ALARM_OUTCOME_ON_UNSENT_ROW.to_string()]
+    );
+    assert_eq!(send(&h, fill(9, 5, "50")).await, Ok(OutcomeResult::NoOp));
+    let mut codes = h.outcome_alarms().await.unwrap();
+    codes.sort();
+    assert_eq!(
+        codes,
+        vec![
+            ALARM_OUTCOME_NO_ORDER_ROW.to_string(),
+            ALARM_OUTCOME_ON_UNSENT_ROW.to_string()
+        ]
+    );
 }
 
 /// A flagged outcome whose id has a row is refused (not applied as a fill, not skipped): no
@@ -731,6 +770,10 @@ fn lowering_hits(src: &str) -> Vec<&'static str> {
         "alarms.retain",
         "alarms.pop_",
         "alarms.take",
+        "alarms.drain",
+        "alarms.truncate",
+        "alarms.split_off",
+        "alarms.extract_if",
         "self.alarms=",
         "*self=",
         "mem::take(&mutself",
@@ -760,6 +803,10 @@ fn ac78_alarms_have_no_lowering_path_in_outcomes() {
         "self.alarms.remove(X);",
         "self.alarms.pop_first();",
         "self.alarms.take(X);",
+        "self.alarms.drain(..);",
+        "self.alarms.truncate(0);",
+        "let x = self.alarms.split_off(&Y);",
+        "self.alarms.extract_if(|_| true);",
     ] {
         assert!(
             !lowering_hits(&format!("fn f(){{\n{planted}\n}}")).is_empty(),
