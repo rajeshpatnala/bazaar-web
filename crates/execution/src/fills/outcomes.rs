@@ -398,6 +398,16 @@ impl Outcomes {
 }
 
 /// A refusal's audit `code`: a fixed code per error, never its `Display` or `Debug`.
+///
+/// | `OutcomeError` | `code` |
+/// |---|---|
+/// | `NotSent` | `not_sent` (its alarm is `outcome_on_unsent_row`) |
+/// | `PendingFull` | `pending_full` (no alarm of its own) |
+/// | `Overfill` | `overfill_refused` |
+/// | `SyntheticIdHasRow` | `synthetic_id_has_row` |
+/// | `OutcomeUnlikeRow` | `outcome_unlike_row` |
+/// | `FillOnTerminalRow` | `fill_on_terminal_row` |
+/// | `LedgerRefused { rule }` | `ledger_refused:<LedgerRefusal::code()>`, e.g. `ledger_refused:no_position` |
 fn rule_code(e: &OutcomeError) -> String {
     let code = match e {
         OutcomeError::NotSent { .. } => "not_sent",
