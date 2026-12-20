@@ -430,9 +430,8 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::InsufficientFunds) => Self::InsufficientFunds,
             PipelineError::Exec(ExecError::MarginUnavailable) => Self::MarginUnavailable,
             // The send outcome is unknown: reconciliation owns it; never described as a user error.
-            PipelineError::Exec(ExecError::Unknown) => Self::Internal,
             // No route sends outcomes; a pipeline without the engine is a wiring fault.
-            PipelineError::NoOutcomes => Self::Internal,
+            PipelineError::Exec(ExecError::Unknown) | PipelineError::NoOutcomes => Self::Internal,
         }
     }
 }
