@@ -211,7 +211,7 @@ impl World {
             kind: crate::types::OrderKind::Market,
             product: Product::Cnc,
             reduce_only: false,
-            created_at: now(),
+            created_at: now() - chrono::Duration::days(2),
         };
         lk(&self.repo.rows).insert(
             id,
