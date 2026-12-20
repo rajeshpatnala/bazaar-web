@@ -130,11 +130,6 @@ impl Outcomes {
         self.alarms.iter().copied().chain(pending).collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn held_len(&self) -> usize {
-        self.held.len()
-    }
-
     /// Take one outcome. An outcome of an order with held entries queues behind them; one of a
     /// marked order answers `PendingFull` unless it is the refused outcome re-delivered.
     pub(crate) async fn apply<O: OrderRepo>(
@@ -420,4 +415,11 @@ fn rule_code(e: &OutcomeError) -> String {
         }
     };
     code.to_owned()
+}
+
+#[cfg(test)]
+impl Outcomes {
+    pub(crate) fn held_len(&self) -> usize {
+        self.held.len()
+    }
 }
