@@ -124,7 +124,7 @@ impl Outcomes {
         }
     }
 
-    /// Alarm codes now up, sorted.
+    /// Alarm codes now up: sticky ones and UNSAVED sorted, then `ALARM_ORDER_ROW_PENDING`.
     pub(crate) fn alarm_codes(&self) -> Vec<&'static str> {
         let pending =
             (!self.held.is_empty() || !self.marks.is_empty()).then_some(ALARM_ORDER_ROW_PENDING);

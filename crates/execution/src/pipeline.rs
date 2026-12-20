@@ -952,16 +952,17 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         let o = &*self.orders;
         let expired = "approval expired before restart resume";
         let now = self.clock.now_ist();
-        // The ledger block is read first, so the gate re-run never names another rule (AC-77).
-        if let Some(out) = self.ledger_refusal(p, now, BY).await? {
-            return Ok(out);
-        }
         if self.queue.is_expired(p, now) {
             let why = format!("restart_reload: {expired}");
             p.track
                 .advance_why(o, ExecEvent::GuardBlocked, now, BY, Some(&why))
                 .await?;
             return Ok(Outcome::GateBlocked(expired.into()));
+        }
+        // An expired order keeps its reason; the ledger block is read before the gate re-run, so
+        // that never names another rule (AC-77).
+        if let Some(out) = self.ledger_refusal(p, now, BY).await? {
+            return Ok(out);
         }
         let gate = self.regate(&p.intent).await;
         let now = self.clock.now_ist();
@@ -1614,6 +1615,37 @@ mod tests {
             assert_eq!(a.len(), 1, "{why}");
             assert_eq!(a[0].0, "system");
             assert!(a[0].1.contains(why), "{why}: {}", a[0].1);
+        }
+    }
+
+    /// AC-77: a resumed buy is refused while the ledger block is up (before the gate re-run);
+    /// one past its TTL keeps its expiry reason.
+    #[tokio::test]
+    async fn resume_while_ledger_blocked_names_the_block_unless_expired() {
+        struct Up;
+        impl bazaar_core::ports::LedgerBlockRepo for Up {
+            async fn get(&self) -> Result<bool, bazaar_core::ports::RepoError> {
+                Ok(true)
+            }
+            async fn raise(&self, _: u128, _: &str, _: i64) -> Result<(), RepoError> {
+                Ok(())
+            }
+        }
+        for (late, why) in [(0, "ledger_refused"), (300, "approval expired")] {
+            let mut r = rig(10, 0).await;
+            let led = Arc::new(crate::fills::NoLedger);
+            r.pipe = r
+                .pipe
+                .with_outcomes(led, 4, Arc::new(Up), r.repo.clone())
+                .await
+                .unwrap();
+            seed(&r, 1, "approved", intent(1, false).to_payload()).await;
+            *r.clock.0.lock().unwrap() += chrono::Duration::seconds(late);
+            assert_eq!(r.pipe.reload().await.unwrap().blocked, 1);
+            assert_eq!((state_of(&r, 1), ids(&r)), ("blocked".into(), vec![]));
+            assert!(r.gate.thread.lock().unwrap().is_none(), "no gate re-run");
+            let a = audits(&r, 1);
+            assert!(a.len() == 1 && a[0].1.contains(why), "{why}: {a:?}");
         }
     }
 
