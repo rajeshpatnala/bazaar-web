@@ -16,16 +16,18 @@
 //! - "Refusal" = an `Err` answer. An `Ok(NoOp)` with an alarm (unknown row, no row) writes no audit
 //!   row and no order_event (AC-32 a, literal); queried in the list.
 //! - Fail-closed open (AC-78 c): an unreadable block read raises `ALARM_LEDGER_REFUSED` and
-//!   `ALARM_LEDGER_BLOCK_UNREADABLE` and no outcome is applied (neither `Applied` nor `Pending`).
+//!   `ALARM_LEDGER_BLOCK_UNREADABLE`; new buys are refused (5a3b) but outcomes are never gated,
+//!   so a sent fill still answers `Applied` (tech lead ruling, 2026-12-20).
+//! - `NoPosition` is produced by a reduce-only sell behind a held long the ledger never bought.
 mod outcome_support;
 
-use bazaar_core::config::{RiskConfig, parse_str};
 use bazaar_core::ports::{ApprovalDecision, AuditRepo, OrderRepo};
 use bazaar_execution::audit::verify_chain;
 use bazaar_execution::fills::{
-    ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING,
-    ALARM_OUTCOME_AUDIT_UNSAVED, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
-    ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW,
+    ALARM_FILL_ON_TERMINAL_ROW, ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_REFUSED,
+    ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_AUDIT_UNSAVED, ALARM_OUTCOME_NO_ORDER_ROW,
+    ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OUTCOME_UNLIKE_ROW,
+    ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, LedgerRefusal,
 };
 use bazaar_execution::state::OrderState;
 use bazaar_execution::types::IntentId;
@@ -42,21 +44,13 @@ async fn send(h: &bazaar_execution::pipeline::PipelineHandle, o: OrderOutcome) -
     h.outcome(o).await.unwrap()
 }
 
-fn max_from_config() -> usize {
-    usize::try_from(
-        parse_str::<RiskConfig>(RISK)
-            .unwrap()
-            .execution
-            .pending_outcomes_max,
-    )
-    .unwrap()
-}
-
 /// Each outcome kind moves the row to its state; a PartiallyFilled order's reject, square-off
 /// cancel and expiry end Cancelled with its fills kept (never Rejected, never parked).
 #[tokio::test]
 async fn outcome_command_moves_order_row() {
-    let (store, h) = sent_order(&Env::new(), 1).await;
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    let sends = env.placed().len();
     assert_eq!(
         send(&h, fill(1, 50, "50")).await,
         Ok(OutcomeResult::Applied)
@@ -67,6 +61,7 @@ async fn outcome_command_moves_order_row() {
         Ok(OutcomeResult::Applied)
     );
     assert_eq!(state(&store, 1).await, "filled");
+    assert_eq!(env.placed().len(), sends, "an outcome sends nothing");
     for (kind, partial, want) in [
         (OutcomeKind::Reject, false, "rejected"),
         (OutcomeKind::SquareOffCancel, false, "cancelled"),
@@ -75,11 +70,14 @@ async fn outcome_command_moves_order_row() {
         (OutcomeKind::SquareOffCancel, true, "cancelled"),
         (OutcomeKind::Expiry, true, "cancelled"),
     ] {
-        let (store, h) = sent_order(&Env::new(), 2).await;
+        let env = Env::new();
+        let (store, h) = sent_order(&env, 2).await;
+        let sends = env.placed().len();
         if partial {
             send(&h, fill(2, 50, "50")).await.unwrap();
         }
         assert_eq!(send(&h, plain(2, kind)).await, Ok(OutcomeResult::Applied));
+        assert_eq!(env.placed().len(), sends, "{kind:?}: no order sent");
         assert_eq!(state(&store, 2).await, want, "{kind:?} partial={partial}");
         assert_eq!(
             traded_qty(&ledger(&store).await, 2),
@@ -300,10 +298,14 @@ async fn terminal_state_never_changes() {
 #[tokio::test]
 async fn pending_set_bounded_alarms_never_drops() {
     let env = Env::new();
-    let (store, h, _) = boot(&env).await;
-    let max = max_from_config();
+    // Built with a max of 3, not the committed value (the loader bound is a 5a1 test).
+    let risk = RISK.replace("pending_outcomes_max = 64", "pending_outcomes_max = 3");
+    assert_ne!(risk, RISK);
+    let (store, mut pipe) = build_with(&env, std::sync::Arc::new(KnownCost), &risk).await;
+    pipe.reload().await.unwrap();
+    let h = pipe.spawn();
+    let max = 3_usize;
     let n = max as u128;
-    assert!((1..=1000).contains(&max));
     for id in 1..=n + 2 {
         h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
             .await
@@ -491,6 +493,30 @@ async fn outcome_refusal_is_audited_with_its_rule() {
     h4.decide(IntentId(4), ApprovalDecision::Approve, OWNER)
         .await
         .unwrap();
+    // 5: a sent buy; 6: a buy cancelled by square-off; 7: a reduce-only sell behind a held long
+    // that the paper ledger never bought (the fake's way to a NoPosition refusal).
+    for id in [5, 6] {
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
+    }
+    send(&h, plain(6, OutcomeKind::SquareOffCancel))
+        .await
+        .unwrap();
+    env.held.0.lock().unwrap().push(long(ORDER_QTY));
+    h.submit(env.intent(7, Side::Sell, ORDER_QTY, true))
+        .await
+        .unwrap();
+    h.decide(IntentId(7), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
+    let mut unlike = fill(5, 10, "73.31");
+    unlike.is_buy = false;
+    let mut sell = fill(7, 10, "73.31");
+    sell.is_buy = false;
     let mut synth = fill(4, 10, "73.31");
     synth.synthetic_square_off = true;
     let unsent = |s: &str| OutcomeError::NotSent {
@@ -526,6 +552,28 @@ async fn outcome_refusal_is_audited_with_its_rule() {
             OutcomeError::Overfill,
             ALARM_OVERFILL_REFUSED,
             "overfill_refused",
+        ),
+        (
+            unlike,
+            OutcomeError::OutcomeUnlikeRow { id: 5 },
+            ALARM_OUTCOME_UNLIKE_ROW,
+            "outcome_unlike_row",
+        ),
+        (
+            fill(6, 10, "73.31"),
+            OutcomeError::FillOnTerminalRow {
+                state: OrderState::Cancelled,
+            },
+            ALARM_FILL_ON_TERMINAL_ROW,
+            "fill_on_terminal_row",
+        ),
+        (
+            sell,
+            OutcomeError::LedgerRefused {
+                rule: LedgerRefusal::NoPosition,
+            },
+            ALARM_LEDGER_REFUSED,
+            "ledger_refused:no_position",
         ),
     ];
     let mut audits = 0;
@@ -564,6 +612,44 @@ async fn outcome_refusal_is_audited_with_its_rule() {
         );
     }
     verify_chain(&AuditRepo::read_all(&store).await.unwrap()).unwrap();
+}
+
+/// A refusal found by `retry_outcomes` is audited with its own order id and rule: the second
+/// entry (an older-session fill queued behind a held one) is refused `StaleEpoch` when the row
+/// write heals; the first lands; ledger and row hold only the first.
+#[tokio::test]
+async fn retry_refusal_is_audited_with_its_id() {
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
+    fail_row_writes(&env).await;
+    assert_eq!(
+        send(&h, fill(1, 10, "50")).await,
+        Ok(OutcomeResult::Pending)
+    );
+    let mut stale = fill(1, 20, "50");
+    stale.send_epoch = EPOCH - 1;
+    assert_eq!(send(&h, stale).await, Ok(OutcomeResult::Pending));
+    heal_row_writes(&env).await;
+    let landed = h.retry_outcomes().await.unwrap();
+    assert_eq!(
+        landed,
+        vec![
+            (IntentId(1), Ok(OutcomeResult::Applied)),
+            (
+                IntentId(1),
+                Err(OutcomeError::LedgerRefused {
+                    rule: LedgerRefusal::StaleEpoch
+                })
+            ),
+        ]
+    );
+    assert_eq!(
+        refusal_audits(&store).await,
+        vec![("1".to_string(), "ledger_refused:stale_epoch".to_string())]
+    );
+    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 10);
+    assert_eq!(state(&store, 1).await, "partially_filled");
 }
 
 /// `outcome_alarms()` is the snapshot by code: empty on a fresh pipeline, exactly the raised
@@ -702,12 +788,15 @@ async fn booked_fill_round_trips_into_pool() {
     assert_eq!(pools.pools[&key].qty(), 150);
 }
 
-/// An unreadable block at build fails closed (AC-78 c): the pipeline still builds, both alarms
-/// are up, and no outcome is applied or held (no ledger line, row unmoved).
+/// Fail closed means new buys are refused (AC-77, 5a3b); outcomes are never gated. A fill on an
+/// already-sent order books and answers exactly `Applied` (a) after a failed block read at open,
+/// with both alarms up, and (b) with the kill switch engaged.
 #[tokio::test]
-async fn failed_open_fails_closed_without_a_panic() {
+async fn sent_fill_books_while_buys_are_blocked() {
+    // (a) the block read fails at build; the order was sent before the restart.
     let env = Env::new();
-    let (store, _) = build(&env, std::sync::Arc::new(KnownCost)).await; // creates the schema
+    let (store, h) = sent_order(&env, 1).await;
+    drop(h);
     drop(store);
     sql(
         &env,
@@ -717,23 +806,25 @@ async fn failed_open_fails_closed_without_a_panic() {
     let (store, mut pipe) = build(&env, std::sync::Arc::new(KnownCost)).await;
     pipe.reload().await.unwrap();
     let h = pipe.spawn();
-    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false))
-        .await
-        .unwrap();
-    h.decide(IntentId(1), ApprovalDecision::Approve, OWNER)
-        .await
-        .unwrap();
     let codes = alarms(&h).await;
     assert!(codes.contains(&ALARM_LEDGER_REFUSED.to_string()));
     assert!(codes.contains(&ALARM_LEDGER_BLOCK_UNREADABLE.to_string()));
-    let (l, v) = (ledger(&store).await, version(&store, 1).await);
-    let r = h.outcome(fill(1, 50, "50")).await;
-    assert!(
-        !matches!(r, Ok(Ok(OutcomeResult::Applied | OutcomeResult::Pending))),
-        "{r:?}"
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
     );
-    let _ = h.retry_outcomes().await;
-    assert_eq!((ledger(&store).await, version(&store, 1).await), (l, v));
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
+    assert_eq!(state(&store, 1).await, "partially_filled");
+    // (b) the kill switch is engaged.
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 2).await;
+    h.set_kill_switch(true, OWNER, "test").await.unwrap();
+    assert_eq!(
+        send(&h, fill(2, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(traded_qty(&ledger(&store).await, 2), 50);
+    assert_eq!(state(&store, 2).await, "partially_filled");
 }
 
 // ---- source scans -------------------------------------------------------------------------
@@ -856,6 +947,34 @@ fn outcome_writer_is_actor_only() {
                 && !c.contains("outcomes.retry"),
             "{rel}"
         );
+    }
+    // apply and retry stay crate-private, and nothing in server or cli calls the handle commands
+    // yet (the route and the timer arrive in later slices).
+    let engine = code_lines(&crate_src("execution/src/fills/outcomes.rs"));
+    assert!(
+        engine.contains("pub(crate)asyncfnapply<") && engine.contains("pub(crate)asyncfnretry<")
+    );
+    assert!(!engine.contains("pubasyncfnapply") && !engine.contains("pubasyncfnretry"));
+    for krate in ["server/src", "cli/src"] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(krate);
+        let mut dirs = vec![root];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let c = code_lines(&std::fs::read_to_string(&p).unwrap());
+                    assert!(
+                        !c.contains(".outcome(") && !c.contains("retry_outcomes("),
+                        "{}: no caller yet",
+                        p.display()
+                    );
+                }
+            }
+        }
     }
     // The engine is opened once while the pipeline is built, from config (no literal).
     let built = code_lines(&crate_src("cli/src/compose.rs")) + &prod;
