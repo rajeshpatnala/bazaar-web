@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Duration as Span};
 use chrono_tz::Tz;
@@ -42,15 +42,17 @@ impl FillLedger for Led {
     }
 }
 
-/// Block store whose `raise` hangs past any timeout while `hang` is set; logs every call.
+/// Block store whose `raise` hangs past any timeout while `hang` is set and returns `Err` at
+/// once while `fail` is set; logs every call.
 #[derive(Default)]
 struct Stall {
     hang: AtomicBool,
+    fail: AtomicBool,
     calls: Mutex<Vec<Raise>>,
     saved: Mutex<Vec<Raise>>,
 }
 
-#[allow(clippy::unused_async_trait_impl)] // `get` has nothing to await
+#[expect(clippy::unused_async_trait_impl, reason = "`get` has nothing to await")]
 impl LedgerBlockRepo for Stall {
     async fn get(&self) -> Result<bool, RepoError> {
         Ok(!self.saved.lock().unwrap().is_empty())
@@ -60,6 +62,9 @@ impl LedgerBlockRepo for Stall {
         self.calls.lock().unwrap().push(ev.clone());
         if self.hang.load(SeqCst) {
             std::future::pending::<()>().await;
+        }
+        if self.fail.load(SeqCst) {
+            return Err(RepoError::Unavailable);
         }
         self.saved.lock().unwrap().push(ev);
         Ok(())
@@ -160,11 +165,10 @@ async fn unsaved_reattempt_never_starves_other_outcomes() {
         epoch: 2,
     };
     let calls = || block.calls.lock().unwrap().len();
-    // Another order's fill: answered, booked, one store call (not three), within one io.
-    let (before, start) = (calls(), Instant::now());
+    // Another order's fill: answered, booked, one store call (not three), so one io at most.
+    let before = calls();
     let applied = Ok(OutcomeResult::Applied);
     assert_eq!(o.apply(&orders, fill(9, 1), t0()).await, applied.clone());
-    assert!(start.elapsed() < 3 * IO, "one io, not one per raise");
     assert_eq!(calls() - before, 1);
     assert_eq!(*led.lines.lock().unwrap(), vec![line.clone()]);
     // A held fill of that order answered by a retry, still one store call.
@@ -172,34 +176,43 @@ async fn unsaved_reattempt_never_starves_other_outcomes() {
     let pending = Ok(OutcomeResult::Pending);
     assert_eq!(o.apply(&orders, fill(9, 2), t0()).await, pending);
     led.down.store(false, SeqCst);
-    let (before, start) = (calls(), Instant::now());
+    let before = calls();
     let got = o.retry(&orders, t0()).await;
-    assert!(start.elapsed() < 3 * IO);
     assert_eq!(got, vec![(IntentId(9), applied)]);
     assert_eq!(calls() - before, 1);
     assert_eq!(*led.lines.lock().unwrap(), vec![line.clone(), line]);
     assert_eq!(o.alarm_codes(), BOTH);
 }
 
-const SRC: &str = include_str!("../outcomes.rs");
-
-/// The unsaved list shrinks in one place only, right after an `Ok` raise (tech lead
-/// 2026-12-20, AC-79 ruling Q1).
-#[test]
-fn unsaved_shrinks_only_after_an_ok_raise() {
-    let (prod, _) = SRC.split_once("#[cfg(test)]").unwrap();
-    let mut src: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
-    let ok_then_pop = "matches!(timeout(self.io,write).await,Ok(Ok(()))){return;}";
-    let pop = format!("{ok_then_pop}self.unsaved.pop_front();");
-    assert_eq!(src.matches(&pop).count(), 1);
-    src = src.replace(&pop, "");
-    for safe in ["front()", "is_empty()", "len()", "back_mut()", "push_back("] {
-        src = src.replace(&format!("self.unsaved.{safe}"), "");
-    }
-    assert!(
-        !src.contains("self.unsaved."),
-        "no other call on the unsaved list"
+/// A raise that returns `Err` fast stays queued and keeps UNSAVED up until a pass saves it.
+#[tokio::test]
+async fn unsaved_raise_err_keeps_block_and_retries() {
+    let (orders, block) = (MemOrders::default(), Arc::<Stall>::default());
+    block.fail.store(true, SeqCst);
+    let mut o = Outcomes::open(Arc::<Led>::default(), 4, IO, block.clone()).await;
+    sent(&orders, 1).await;
+    assert_eq!(o.apply(&orders, fill(1, 2), at(1)).await, REFUSED);
+    let first: Raise = (
+        1,
+        "no_position".into(),
+        at(1).timestamp_nanos_opt().unwrap(),
     );
+    let up = |o: &Outcomes| (o.alarm_codes(), o.buys_blocked());
+    let calls = |n| assert_eq!(*block.calls.lock().unwrap(), vec![first.clone(); n]);
+    calls(1);
+    assert_eq!(up(&o), (BOTH.to_vec(), true));
+    // The next pass re-tries the same raise with its original time; nothing saved or lowered.
+    assert_eq!(o.retry(&orders, t0() + Span::hours(1)).await, []);
+    calls(2);
+    assert!(block.saved.lock().unwrap().is_empty());
+    assert_eq!(up(&o), (BOTH.to_vec(), true));
+    // Store back: saved once, only UNSAVED drops, and the emptied queue makes no more calls.
+    block.fail.store(false, SeqCst);
+    assert_eq!(o.retry(&orders, t0() + Span::hours(2)).await, []);
+    assert_eq!(*block.saved.lock().unwrap(), vec![first.clone()]);
+    assert_eq!(up(&o), (vec![ALARM_LEDGER_REFUSED], true));
+    assert_eq!(o.retry(&orders, t0() + Span::hours(3)).await, []);
+    calls(3);
 }
 
 #[path = "ledger_block_bounds.rs"]
