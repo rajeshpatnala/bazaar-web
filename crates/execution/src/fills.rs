@@ -25,6 +25,10 @@ mod outcomes;
 pub const ALARM_FILL_ON_TERMINAL_ROW: &str = "fill_on_terminal_row";
 /// Alarm: the paper ledger refused a fill; sticky, the engine never clears it.
 pub const ALARM_LEDGER_REFUSED: &str = "ledger_refused";
+/// Alarm: the durable block could not be read at open (or passed `io`); the block counts as up.
+pub const ALARM_LEDGER_BLOCK_UNREADABLE: &str = "ledger_block_unreadable";
+/// Alarm: a refusal's block event could not be written (or passed `io`); only this engine knows.
+pub const ALARM_LEDGER_BLOCK_UNSAVED: &str = "ledger_block_unsaved";
 /// Alarm: outcomes are held because their row write failed or timed out.
 pub const ALARM_ORDER_ROW_PENDING: &str = "order_row_pending";
 /// Alarm: an unflagged outcome names an id with no order row.
@@ -137,6 +141,24 @@ pub enum LedgerRefusal {
     /// The line was sent under an earlier session than the current one.
     StaleEpoch,
     MixedSides,
+}
+
+impl LedgerRefusal {
+    /// The fixed code stored in the durable block for this rule (never `Debug` text).
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InsufficientFunds => "insufficient_funds",
+            Self::NoPosition => "no_position",
+            Self::InvalidFill => "invalid_fill",
+            Self::Charges => "charges",
+            Self::NotOpened => "not_opened",
+            Self::Corrupt => "corrupt",
+            Self::ReplayBound => "replay_bound",
+            Self::StaleEpoch => "stale_epoch",
+            Self::MixedSides => "mixed_sides",
+        }
+    }
 }
 
 /// Boxed future returned by [`FillLedger`].
@@ -252,6 +274,14 @@ mod recording {
 
 #[cfg(test)]
 mod tests {
+    // Signed 5a2r file, kept as signed; each lint it trips is named.
+    #[expect(clippy::assert_is_empty, reason = "signed file: empty snapshots")]
+    #[expect(clippy::unused_async_trait_impl, reason = "signed file: async fakes")]
+    #[expect(clippy::format_collect, reason = "signed file: source scan")]
+    #[expect(clippy::similar_names, reason = "signed file: rest and ret")]
+    #[expect(clippy::doc_markdown, reason = "signed file: at_ns in docs")]
+    mod ledger_block;
+    mod ledger_block_dev;
     mod ledger_over;
     mod no_ledger;
     // The signed file is kept as signed (its clean-up is TS-405-2, deferred); each lint it
@@ -269,7 +299,20 @@ mod tests {
     use crate::pipeline::fakes::MemOrders;
     use crate::state::OrderState;
     use crate::types::IntentId;
-    use bazaar_core::ports::{AuditDraft, OrderRecord};
+    use bazaar_core::ports::{AuditDraft, LedgerBlockRepo, OrderRecord, RepoError};
+
+    /// Block store of the signed 5a2 tests: never raised, every write accepted.
+    struct EmptyBlock;
+
+    #[allow(clippy::unused_async_trait_impl)] // nothing to await
+    impl LedgerBlockRepo for EmptyBlock {
+        async fn get(&self) -> Result<bool, RepoError> {
+            Ok(false)
+        }
+        async fn raise(&self, _: u128, _: &str, _: i64) -> Result<(), RepoError> {
+            Ok(())
+        }
+    }
 
     async fn sent(o: &MemOrders) -> Track {
         let rec = OrderRecord {

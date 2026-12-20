@@ -14,6 +14,7 @@ mod decision_replays;
 mod duck;
 mod killswitch;
 mod ledger;
+mod ledger_block;
 mod orders;
 mod parquet;
 mod port_impls;
