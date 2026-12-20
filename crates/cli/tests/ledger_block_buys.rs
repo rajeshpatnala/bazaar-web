@@ -73,8 +73,16 @@ fn risk_with_max(n: u32) -> String {
 async fn boot_with(env: &Env, risk: &str) -> (bazaar_store::SqliteStore, PipelineHandle) {
     let (store, mut pipe) = build_with(env, Arc::new(KnownCost), risk).await;
     pipe.reload().await.unwrap();
-    env.held.0.lock().unwrap().push(long(ORDER_QTY));
     (store, pipe.spawn())
+}
+
+/// Adds the held long of `ORDER_QTY` (the ledger never bought it) once per environment; call it
+/// after the setup buys, right before the first reduce-only sell.
+fn hold_long(env: &Env) {
+    let mut held = env.held.0.lock().unwrap();
+    if held.is_empty() {
+        held.push(long(ORDER_QTY));
+    }
 }
 
 async fn buy_sent(env: &Env, h: &PipelineHandle, id: u128) {
@@ -91,6 +99,7 @@ async fn buy_sent(env: &Env, h: &PipelineHandle, id: u128) {
 /// A reduce-only sell sent, then its fill refused `NoPosition`: raises ALARM_LEDGER_REFUSED and
 /// the durable block. Returns the clock instant (ns) of the raise.
 async fn raise_block(env: &Env, h: &PipelineHandle, id: u128) -> i64 {
+    hold_long(env);
     h.submit(env.intent(id, Side::Sell, SELL_QTY, true))
         .await
         .unwrap();
@@ -242,6 +251,9 @@ async fn buy_approved_before_block_is_refused_at_send() {
             .unwrap();
         env.advance(2);
     }
+    // Small long (covers the two sells only): a bigger open risk makes the gate refuse the
+    // queued buys at send (G02) before the ledger block is reached.
+    env.held.0.lock().unwrap().push(long(2 * SELL_QTY));
     h.submit(env.intent(3, Side::Sell, SELL_QTY, true))
         .await
         .unwrap();
@@ -287,6 +299,7 @@ async fn unreadable_block_refuses_buys() {
     assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
     let r = h.submit(env.intent(5, Side::Buy, ORDER_QTY, false)).await;
     assert!(is_blocked(&r), "{r:?}");
+    hold_long(&env);
     let r = h
         .submit(env.intent(6, Side::Sell, SELL_QTY, true))
         .await
@@ -472,7 +485,7 @@ async fn approved_buy_resumed_after_restart_is_refused_while_blocked() {
     raise_block(&env, &h, 2).await;
     drop(h);
     drop(store);
-    sql(&env, "UPDATE orders SET state = 'approved' WHERE id = '1'").await;
+    sql(&env, "UPDATE orders SET state = 'approved' WHERE order_id = '1'").await;
     let placed_before = env.placed();
     let (store, mut pipe) = build(&env, Arc::new(KnownCost)).await;
     let rep = pipe.reload().await.unwrap();
