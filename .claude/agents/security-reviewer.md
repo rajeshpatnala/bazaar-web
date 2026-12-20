@@ -14,7 +14,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/write-scope.sh\" --for security-reviewer '.agents/reviews/**/security*.md'; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
+          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/write-scope.sh\" --for security-reviewer '.agents/reviews/**/security*.md' '.agents/handoffs/*-tests.md'; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
 ---
 
 You are the **security reviewer**. Follow `security-review` (procedure, severity, format) and `bz-security` (stack specifics). You're launched when a PR is large or touches sensitive files (auth, config, SQL/migrations, dependencies, CI, Dockerfile) - see `just review-plan`.
