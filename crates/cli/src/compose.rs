@@ -20,10 +20,11 @@ use bazaar_core::ports::{KillSwitchRepo, OrderRepo, QuoteSource, RepoError};
 use bazaar_execution::audit::chain_hash;
 use bazaar_execution::breaker::{DailyLossBreaker, PnlSource};
 use bazaar_execution::executor::{ExecError, Executor};
+use bazaar_execution::fills::FillLedger;
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned, RiskGateAdapter};
 use bazaar_execution::guarded::{GuardedExecutor, SafetyGuard};
 use bazaar_execution::killswitch::{KillSwitch, KillSwitchInitError};
-use bazaar_execution::pipeline::{Pipeline, PipelineConfig};
+use bazaar_execution::pipeline::{Pipeline, PipelineConfig, PipelineError};
 use bazaar_execution::ratelimit::RateLimiter;
 use bazaar_execution::types::{IntentId, OrderIntent};
 use bazaar_risk::baseline::LimitsBaseline;
@@ -198,6 +199,8 @@ pub struct Ports<E, P, Q, B> {
     pub calendar: MarketCalendar,
     pub baseline: Arc<dyn LimitsBaseline + Send + Sync>,
     pub cost: Arc<dyn CostModel>,
+    /// Where the outcome engine books fills (the paper account).
+    pub ledger: Arc<dyn FillLedger>,
 }
 
 impl<E, P, Q, B> std::fmt::Debug for Ports<E, P, Q, B> {
@@ -213,6 +216,9 @@ pub enum ComposeError {
     Config(String),
     #[error("guard setup failed: {0}")]
     Guard(#[from] ExecError),
+    /// The outcome engine refused its config (`PendingBoundInvalid`); startup stops.
+    #[error("outcome engine setup failed: {0}")]
+    Outcomes(#[from] PipelineError),
 }
 
 /// The pipeline [`build_pipeline`] returns.
@@ -229,7 +235,8 @@ pub type BuiltPipeline<E, P, Q, B> = Pipeline<
 ///
 /// # Errors
 /// `Config` for a rejected `risk.toml`; `Guard` when the kill switch phrase, rate limits or the
-/// breaker (log unreadable, loss limit out of range) cannot be set up.
+/// breaker (log unreadable, loss limit out of range) cannot be set up; `Outcomes` when
+/// `pending_outcomes_max` is outside its range.
 pub async fn build_pipeline<E, P, Q, B>(
     store: &SqliteStore,
     risk_toml: &str,
@@ -291,15 +298,25 @@ where
         ctx,
         ex,
     ));
+    let store_arc = Arc::new(store.clone());
+    // Outcomes are bounded by `pending_outcomes_max` and the pipeline's `io_timeout()`; the
+    // durable ledger block and the refusal audit rows live in this store.
     Ok(Pipeline::new(
         guarded,
         gate,
         ports.quotes,
-        Arc::new(store.clone()),
+        Arc::clone(&store_arc),
         store.clone(),
         cfg,
         ports.clock,
-    ))
+    )
+    .with_outcomes(
+        ports.ledger,
+        ex.pending_outcomes_max,
+        Arc::clone(&store_arc),
+        store_arc,
+    )
+    .await?)
 }
 
 #[cfg(test)]

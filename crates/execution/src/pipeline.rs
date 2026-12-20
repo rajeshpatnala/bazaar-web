@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::config::ExecutionSection;
+use bazaar_core::config::{ExecutionSection, PENDING_OUTCOMES_MAX_RANGE};
 use bazaar_core::ports::{
-    ApprovalDecision, ApprovalRepo, AuditRepo, KillSwitchRepo, OrderRecord, OrderRepo,
-    QuoteSnapshot, QuoteSource, RepoError,
+    ApprovalDecision, ApprovalRepo, AuditRepo, KillSwitchRepo, LedgerBlockRepo, OrderRecord,
+    OrderRepo, QuoteSnapshot, QuoteSource, RepoError,
 };
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -23,7 +23,7 @@ use crate::approval::{ApprovalQueue, Begin, Outcome, Pending, Track};
 use crate::audit::chain_hash;
 use crate::breaker::PnlSource;
 use crate::executor::{ApprovedOrder, ExecError, Executor};
-use crate::fills::FillHandler;
+use crate::fills::{FillHandler, FillLedger, OrderOutcome, OutcomeError, OutcomeResult, Outcomes};
 use crate::guarded::GuardedExecutor;
 use crate::killswitch::{EngageCounter, ReleaseError};
 use crate::state::{ExecEvent, OrderState};
@@ -133,9 +133,18 @@ pub enum PipelineError {
     /// `release_if`: an engage landed since `engage_count` was read; nothing released.
     #[error("kill switch changed since it was read")]
     CountChanged,
+    /// An outcome command reached a pipeline built without `with_outcomes`; nothing was applied.
+    #[error("outcome engine not opened")]
+    NoOutcomes,
+    /// `with_outcomes` got a held-set bound outside `PENDING_OUTCOMES_MAX_RANGE`; startup fails.
+    #[error("pending_outcomes_max {max} is outside the allowed range")]
+    PendingBoundInvalid { max: u32 },
 }
 
 type Reply<T> = oneshot::Sender<T>;
+/// One outcome's answer from the engine (F10 AC-81 b).
+pub type OutcomeAnswer = Result<OutcomeResult, OutcomeError>;
+type Retried = Vec<(IntentId, OutcomeAnswer)>;
 
 enum Cmd {
     Submit(OrderIntent, Reply<Outcome>),
@@ -154,6 +163,10 @@ enum Cmd {
         reply: Reply<Result<(), PipelineError>>,
     },
     ExpireStale(Reply<usize>),
+    /// Never gated: a sent order's outcome is taken with the kill switch or the ledger block up.
+    Outcome(OrderOutcome, Reply<Result<OutcomeAnswer, PipelineError>>),
+    RetryOutcomes(Reply<Result<Retried, PipelineError>>),
+    OutcomeAlarms(Reply<Result<Vec<String>, PipelineError>>),
 }
 
 /// Cloneable front door; there is no other way in.
@@ -272,6 +285,30 @@ impl PipelineHandle {
     pub async fn expire_stale(&self) -> Result<usize, PipelineError> {
         self.call(Cmd::ExpireStale).await
     }
+
+    /// Apply one order outcome in the actor (ledger line first, row second); a refusal is audited.
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn outcome(&self, o: OrderOutcome) -> Result<OutcomeAnswer, PipelineError> {
+        self.call(|r| Cmd::Outcome(o, r)).await?
+    }
+
+    /// Replay held outcomes in the actor; returns those answered, each refusal audited.
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn retry_outcomes(&self) -> Result<Retried, PipelineError> {
+        self.call(Cmd::RetryOutcomes).await?
+    }
+
+    /// The outcome engine's alarm codes now up.
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn outcome_alarms(&self) -> Result<Vec<String>, PipelineError> {
+        self.call(Cmd::OutcomeAlarms).await?
+    }
 }
 
 /// I/O timeout used when the supplied one is zero (RISK-109-11).
@@ -329,6 +366,8 @@ pub struct Pipeline<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: Ap
     queue: ApprovalQueue<A>,
     clock: Arc<dyn Clock>,
     io_timeout: Duration,
+    /// The outcome engine; only this actor calls it. `None` answers outcome commands `NoOutcomes`.
+    outcomes: Option<Outcomes>,
 }
 
 impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo> std::fmt::Debug
@@ -363,7 +402,63 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             queue: ApprovalQueue::new(approvals, cfg.approval_ttl_secs),
             clock,
             io_timeout: clamp_io(cfg.io_timeout),
+            outcomes: None,
         }
+    }
+
+    /// Open the outcome engine (reads the durable ledger block first; a failed read fails closed
+    /// with alarms up). `max` is `execution.pending_outcomes_max`; every call is bounded by the
+    /// pipeline's io timeout; refusals are audited to `audit`.
+    ///
+    /// # Errors
+    /// `PendingBoundInvalid` when `max` is outside `PENDING_OUTCOMES_MAX_RANGE` (the loader's
+    /// range, checked again here so no builder can open an unbounded or zero held set).
+    pub async fn with_outcomes<B: LedgerBlockRepo + 'static, R: AuditRepo + 'static>(
+        mut self,
+        ledger: Arc<dyn FillLedger>,
+        max: u32,
+        block: Arc<B>,
+        audit: Arc<R>,
+    ) -> Result<Self, PipelineError> {
+        let (lo, hi) = PENDING_OUTCOMES_MAX_RANGE;
+        let bound = usize::try_from(max)
+            .ok()
+            .filter(|_| (lo..=hi).contains(&max));
+        let bound = bound.ok_or(PipelineError::PendingBoundInvalid { max })?;
+        let mut engine = Outcomes::open(ledger, bound, self.io_timeout, block).await;
+        engine.set_audit(audit);
+        self.outcomes = Some(engine);
+        Ok(self)
+    }
+
+    /// The only caller of `Outcomes::apply`; an `Err` answer gets its audit row.
+    async fn outcome(&mut self, o: OrderOutcome) -> Result<OutcomeAnswer, PipelineError> {
+        let now = self.clock.now_ist();
+        let outcomes = self.outcomes.as_mut().ok_or(PipelineError::NoOutcomes)?;
+        let id = o.intent_id;
+        let answer = outcomes.apply(&*self.orders, o, now).await;
+        outcomes.audit_refusal(id, &answer, now).await;
+        Ok(answer)
+    }
+
+    /// The only caller of `Outcomes::retry`; each `Err` answer gets its audit row.
+    async fn retry_outcomes(&mut self) -> Result<Retried, PipelineError> {
+        let now = self.clock.now_ist();
+        let outcomes = self.outcomes.as_mut().ok_or(PipelineError::NoOutcomes)?;
+        let answered = outcomes.retry(&*self.orders, now).await;
+        for (id, answer) in &answered {
+            outcomes.audit_refusal(*id, answer, now).await;
+        }
+        Ok(answered)
+    }
+
+    fn outcome_alarms(&self) -> Result<Vec<String>, PipelineError> {
+        let outcomes = self.outcomes.as_ref().ok_or(PipelineError::NoOutcomes)?;
+        Ok(outcomes
+            .alarm_codes()
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Move the pipeline into its task; the handle is the only way to reach it.
@@ -413,6 +508,9 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                         drop(reply.send(res));
                     }
                     Cmd::ExpireStale(r) => drop(r.send(me.expire_stale().await)),
+                    Cmd::Outcome(o, r) => drop(r.send(me.outcome(o).await)),
+                    Cmd::RetryOutcomes(r) => drop(r.send(me.retry_outcomes().await)),
+                    Cmd::OutcomeAlarms(r) => drop(r.send(me.outcome_alarms())),
                 }
             }
         });

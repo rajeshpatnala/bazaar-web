@@ -566,7 +566,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
     let square_off = ValidatedSquareOffTime::new(&cal, on, ex.paper_mis_square_off_ist, &segs)
         .map_err(|e| StartError::Paper(e.to_string()))?;
     let paper = Arc::new(PaperExecutor::new(
-        account,
+        Arc::clone(&account),
         store.clone(),
         specs,
         clock.clone(),
@@ -604,6 +604,7 @@ async fn build<Q: QuoteSource + 'static, B: GateContext + 'static>(
         calendar,
         baseline: Arc::new(NoBaseline),
         cost,
+        ledger: account,
     };
     Ok((build_pipeline(store, risk_toml, ports).await?, paper, marks))
 }

@@ -111,6 +111,7 @@ async fn boot(dir: Arc<tempfile::TempDir>) -> Rig {
         calendar: calendar(),
         baseline: Arc::new(NoBaseline),
         cost: Arc::new(UnknownCost),
+        ledger: Arc::new(bazaar_execution::fills::NoLedger),
     };
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
