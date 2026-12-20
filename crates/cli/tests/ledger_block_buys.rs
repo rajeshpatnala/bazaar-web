@@ -30,6 +30,7 @@
 
 mod outcome_support;
 
+use bazaar_core::clock::Clock;
 use bazaar_core::ports::{ApprovalDecision, AuditRepo};
 use bazaar_execution::approval::Outcome;
 use bazaar_execution::executor::ExecError;
@@ -155,7 +156,9 @@ async fn audit_naming(s: &bazaar_store::SqliteStore, id: u128, text: &str) -> us
                 .values()
                 .filter_map(|x| x.as_str().map(str::to_owned))
                 .collect();
-            vals.iter().any(|x| x == text) && vals.iter().any(|x| *x == id.to_string())
+            // Schema fix (dev): transition audit rows name the order by `IntentId`'s hex form.
+            let ids = [id.to_string(), IntentId(id).to_string()];
+            vals.iter().any(|x| x == text) && vals.iter().any(|x| ids.contains(x))
         })
         .count()
 }

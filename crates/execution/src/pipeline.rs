@@ -27,7 +27,10 @@ use crate::fills::{FillHandler, FillLedger, OrderOutcome, OutcomeError, OutcomeR
 use crate::guarded::GuardedExecutor;
 use crate::killswitch::{EngageCounter, ReleaseError};
 use crate::state::{ExecEvent, OrderState};
-use crate::types::{IntentId, OrderIntent};
+use crate::types::{IntentId, OrderIntent, Side};
+
+/// Audit reason of a buy refused by the ledger block (AC-77).
+const LEDGER: Option<&str> = Some("ledger_refused");
 
 /// Longest `actor` / `reason` / typed phrase accepted at the handle edge (SEC-100-4).
 pub const MAX_TEXT: usize = 500;
@@ -540,6 +543,12 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         tokio::time::timeout(self.io_timeout, f).await.ok()
     }
 
+    /// AC-77: a buy (even one flagged reduce-only) is refused while `ALARM_LEDGER_REFUSED` is up;
+    /// sells pass. Read at submit and at send. No outcome engine (tests only) is not blocked.
+    fn ledger_blocks(&self, intent: &OrderIntent) -> bool {
+        intent.side == Side::Buy && self.outcomes.as_ref().is_some_and(Outcomes::buys_blocked)
+    }
+
     /// Insert, gate and queue one intent.
     pub(crate) async fn submit(&mut self, intent: OrderIntent) -> Outcome {
         self.try_submit(intent).await.unwrap_or_else(Outcome::Error)
@@ -569,6 +578,14 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             version: 0,
             state: OrderState::Proposed,
         };
+        if self.ledger_blocks(&intent) {
+            track
+                .advance_why(&*self.orders, ExecEvent::GateBlocked, now, "pipeline", LEDGER)
+                .await?;
+            let out = Outcome::GuardBlocked(ExecError::LedgerBlocked);
+            self.queue.finish(id, out.clone());
+            return Ok(out);
+        }
         // No quote, or a late one, blocks explicitly: the gate never sees `None` (SEC-109-3).
         let blocked = match self.bounded(self.quotes.quote(&intent.symbol)).await {
             Some(Ok(q)) => self.run_gate(&intent, Some(q)).await,
@@ -678,6 +695,12 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         reason: Option<&str>,
     ) -> Result<Outcome, ExecError> {
         let o = &*self.orders;
+        if self.ledger_blocks(&p.intent) {
+            let t = &mut p.track;
+            t.advance_why(o, ExecEvent::GuardBlocked, now, actor, LEDGER)
+                .await?;
+            return Ok(Outcome::GuardBlocked(ExecError::LedgerBlocked));
+        }
         if let Err(e) = self.exec.peek(&p.intent, now).await {
             p.track
                 .advance_why(o, ExecEvent::GuardBlocked, now, actor, reason)

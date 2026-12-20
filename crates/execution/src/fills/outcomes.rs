@@ -40,8 +40,9 @@ type AuditFn = Box<
     dyn Fn(AuditDraft) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>> + Send + Sync,
 >;
 
-/// Outcome engine. Alarms other than `ALARM_ORDER_ROW_PENDING` stay up once raised: the engine
-/// has no clear path (`ALARM_LEDGER_REFUSED` is cleared only by the owner's rule, slice 5a3).
+/// Outcome engine. Alarms other than `ALARM_ORDER_ROW_PENDING` and a derived
+/// `ALARM_LEDGER_BLOCK_UNSAVED` stay up once raised: the engine has no clear path
+/// (`ALARM_LEDGER_REFUSED` is cleared only by the owner's rule, slice 5a3).
 pub(crate) struct Outcomes {
     ledger: Arc<dyn FillLedger>,
     /// Held-set bound, from `execution.pending_outcomes_max`.
@@ -57,6 +58,9 @@ pub(crate) struct Outcomes {
     /// Orders with an outcome refused `PendingFull`, each with that outcome's kind: their other
     /// outcomes answer `PendingFull` until it is re-delivered and answered (bounded by `max`).
     marks: VecDeque<(IntentId, OutcomeKind)>,
+    /// Block raises not yet saved (order id, rule code, original ns), oldest first (AC-79): the
+    /// first `max` plus one overflow slot holding the latest. Non-empty = `..._UNSAVED` up.
+    unsaved: VecDeque<(u128, &'static str, i64)>,
     alarms: BTreeSet<&'static str>,
 }
 
@@ -86,6 +90,7 @@ impl Outcomes {
             audit: None,
             held: VecDeque::new(),
             marks: VecDeque::new(),
+            unsaved: VecDeque::new(),
             alarms,
         }
     }
@@ -119,16 +124,35 @@ impl Outcomes {
         }
     }
 
-    /// Alarm codes now up.
+    /// Alarm codes now up, sorted.
     pub(crate) fn alarm_codes(&self) -> Vec<&'static str> {
         let pending =
             (!self.held.is_empty() || !self.marks.is_empty()).then_some(ALARM_ORDER_ROW_PENDING);
-        self.alarms.iter().copied().chain(pending).collect()
+        let unsaved = (!self.unsaved.is_empty()).then_some(ALARM_LEDGER_BLOCK_UNSAVED);
+        let all: BTreeSet<_> = self.alarms.iter().copied().chain(unsaved).collect();
+        all.into_iter().chain(pending).collect()
     }
 
-    /// Take one outcome. An outcome of an order with held entries queues behind them; one of a
-    /// marked order answers `PendingFull` unless it is the refused outcome re-delivered.
+    /// AC-77: new buys are refused while `ALARM_LEDGER_REFUSED` is up (the only alarm read).
+    pub(crate) fn buys_blocked(&self) -> bool {
+        self.alarms.contains(ALARM_LEDGER_REFUSED)
+    }
+
+    /// Take one outcome, then re-attempt the unsaved block raises (AC-79).
     pub(crate) async fn apply<O: OrderRepo>(
+        &mut self,
+        orders: &O,
+        outcome: OrderOutcome,
+        now: DateTime<Tz>,
+    ) -> Answer {
+        let answer = self.take(orders, outcome, now).await;
+        self.flush().await;
+        answer
+    }
+
+    /// An outcome of an order with held entries queues behind them; one of a marked order
+    /// answers `PendingFull` unless it is the refused outcome re-delivered.
+    async fn take<O: OrderRepo>(
         &mut self,
         orders: &O,
         outcome: OrderOutcome,
@@ -156,7 +180,8 @@ impl Outcomes {
     }
 
     /// Replay held entries in arrival order; an entry leaves only once it is answered, and a
-    /// stuck entry holds back only later entries of its own order.
+    /// stuck entry holds back only later entries of its own order. Then re-attempt the unsaved
+    /// block raises (AC-79).
     pub(crate) async fn retry<O: OrderRepo>(
         &mut self,
         orders: &O,
@@ -178,11 +203,12 @@ impl Outcomes {
                 answered.push((outcome.intent_id, answer));
             }
         }
+        self.flush().await;
         answered
     }
 
-    /// One outcome through `check`; a ledger refusal is written to the block before it is
-    /// answered (from `apply` or `retry`), at `now`.
+    /// One outcome through `check`; a ledger refusal is queued for the block at `now` and
+    /// written (`flush`) before `apply` or `retry` answers.
     async fn step<O: OrderRepo>(
         &mut self,
         orders: &O,
@@ -193,23 +219,36 @@ impl Outcomes {
     ) -> Answer {
         let answer = self.check(orders, o, now, room, behind).await;
         if let Err(OutcomeError::LedgerRefused { rule }) = answer {
-            self.save_block(o.intent_id, rule, now).await;
+            self.queue_block(o.intent_id, rule, now);
         }
         answer
     }
 
-    /// Writes a refusal under `io`. A write that fails or passes it (or a time with no ns form)
-    /// raises `ALARM_LEDGER_BLOCK_UNSAVED`; the refusal answer never changes.
-    async fn save_block(&mut self, id: IntentId, rule: LedgerRefusal, now: DateTime<Tz>) {
-        let saved = match now.timestamp_nanos_opt() {
-            Some(at_ns) => {
-                let write = (self.raise)(id.0, rule.code(), at_ns);
-                matches!(timeout(self.io, write).await, Ok(Ok(())))
-            }
-            None => false,
-        };
-        if !saved {
+    /// Queues a raise with its own time. Past `max` the overflow slot keeps the latest raise; a
+    /// time with no ns form can never be written, so `ALARM_LEDGER_BLOCK_UNSAVED` stays up.
+    fn queue_block(&mut self, id: IntentId, rule: LedgerRefusal, now: DateTime<Tz>) {
+        let Some(at_ns) = now.timestamp_nanos_opt() else {
             self.alarms.insert(ALARM_LEDGER_BLOCK_UNSAVED);
+            return;
+        };
+        let raise = (id.0, rule.code(), at_ns);
+        let full = self.unsaved.len() > self.max;
+        if let Some(last) = self.unsaved.back_mut().filter(|_| full) {
+            *last = raise;
+        } else {
+            self.unsaved.push_back(raise);
+        }
+    }
+
+    /// Writes the unsaved raises oldest first, one store call under `io` each; the first that
+    /// fails or passes `io` stops the pass (one stall at most). A raise leaves only once saved.
+    async fn flush(&mut self) {
+        while let Some(&(id, rule, at_ns)) = self.unsaved.front() {
+            let write = (self.raise)(id, rule, at_ns);
+            if !matches!(timeout(self.io, write).await, Ok(Ok(()))) {
+                return;
+            }
+            self.unsaved.pop_front();
         }
     }
 

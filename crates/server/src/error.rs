@@ -142,6 +142,8 @@ pub enum ApiError {
     BreakerTripped,
     /// 409 before the open a holding has no price yet; new entries wait, nothing was sent.
     AwaitingMarks,
+    /// 409 the ledger block is up: new buys are refused, exits still go through; nothing was sent.
+    LedgerRefused,
     /// 409 engaged again since the release dialog read it.
     KillSwitchChanged,
     /// 422 not enough funds; nothing was sent.
@@ -201,6 +203,7 @@ impl ApiError {
             | Self::KillSwitchEngaged
             | Self::BreakerTripped
             | Self::AwaitingMarks
+            | Self::LedgerRefused
             | Self::KillSwitchChanged
             | Self::KiteLoginBusy => StatusCode::CONFLICT,
             Self::KiteNotConfigured
@@ -241,6 +244,7 @@ impl ApiError {
             Self::KillSwitchChanged => "kill_switch_changed",
             Self::BreakerTripped => "breaker_tripped",
             Self::AwaitingMarks => "awaiting_marks",
+            Self::LedgerRefused => "ledger_refused",
             Self::InsufficientFunds => "insufficient_funds",
             Self::MarginUnavailable => "margin_unavailable",
             Self::PipelineClosed => "pipeline_closed",
@@ -278,6 +282,7 @@ impl ApiError {
             Self::KillSwitchChanged => "Kill switch changed",
             Self::BreakerTripped => "Daily-loss breaker tripped",
             Self::AwaitingMarks => "Waiting for today's prices",
+            Self::LedgerRefused => "New buys paused",
             Self::InsufficientFunds => "Insufficient funds",
             Self::MarginUnavailable => "Margin unavailable",
             Self::PipelineClosed => "Trading pipeline unavailable",
@@ -322,6 +327,9 @@ impl ApiError {
             }
             Self::BreakerTripped => "The daily-loss breaker has tripped. Nothing was sent.",
             Self::AwaitingMarks => "Waiting for today's prices. Nothing was sent.",
+            Self::LedgerRefused => {
+                "A fill could not be written to the paper ledger, so new buys are paused; exits still go through. Nothing was sent."
+            }
             Self::InsufficientFunds => "Not enough funds for this order. Nothing was sent.",
             Self::MarginUnavailable => "Margin could not be read. Nothing was sent.",
             Self::PipelineClosed => "The trading pipeline is not running. Nothing was done.",
@@ -426,6 +434,7 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::KillSwitch) => Self::KillSwitchEngaged,
             PipelineError::Exec(ExecError::BreakerTripped) => Self::BreakerTripped,
             PipelineError::Exec(ExecError::AwaitingMarks) => Self::AwaitingMarks,
+            PipelineError::Exec(ExecError::LedgerBlocked) => Self::LedgerRefused,
             PipelineError::Exec(ExecError::RateLimited) => Self::RateLimited,
             PipelineError::Exec(ExecError::InsufficientFunds) => Self::InsufficientFunds,
             PipelineError::Exec(ExecError::MarginUnavailable) => Self::MarginUnavailable,
@@ -801,6 +810,16 @@ mod tests {
             let a = ApiError::from(PipelineError::Exec(e));
             assert_eq!((a.status().as_u16(), a.code()), (status, code));
         }
+    }
+
+    /// AC-77: a ledger-blocked buy is its own 409 `ledger_refused`, never a generic error.
+    #[test]
+    fn ledger_blocked_maps_to_fixed_status_and_code() {
+        let a = ApiError::from(PipelineError::Exec(ExecError::LedgerBlocked));
+        assert_eq!(a, ApiError::LedgerRefused);
+        assert_eq!((a.status(), a.code()), (StatusCode::CONFLICT, "ledger_refused"));
+        assert_eq!(a.title(), "New buys paused");
+        assert!(a.detail().ends_with("exits still go through. Nothing was sent."));
     }
 
     #[test]

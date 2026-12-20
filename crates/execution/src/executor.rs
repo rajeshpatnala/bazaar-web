@@ -85,6 +85,10 @@ pub enum ExecError {
     /// The working book already holds `MAX_WORKING_ORDERS` orders.
     #[error("too many working orders")]
     WorkingOrderLimit,
+    /// The ledger block is up (a refused ledger line, or its block row not yet saved): new buys
+    /// are refused; exits and outcomes of sent orders still go through.
+    #[error("ledger_refused")]
+    LedgerBlocked,
 }
 
 /// The final step of the pipeline; paper and live differ only here.
@@ -151,5 +155,6 @@ mod tests {
             ExecError::InvalidInput("lot size").to_string(),
             "invalid input: lot size"
         );
+        assert_eq!(ExecError::LedgerBlocked.to_string(), "ledger_refused");
     }
 }

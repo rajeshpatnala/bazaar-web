@@ -25,7 +25,8 @@ pub enum Outcome {
     QuoteDrifted {
         new_risk: Decimal,
     },
-    /// Kill switch, breaker or rate limiter refused the send.
+    /// Kill switch, breaker or rate limiter refused the send, or the ledger block refused a buy
+    /// (`LedgerBlocked`, at submit or at send).
     GuardBlocked(ExecError),
     Placed(ExecAck),
     /// Sent, but the fill could not be written; reconciliation (F14) repairs the stored state.
@@ -43,11 +44,25 @@ pub enum Outcome {
 }
 
 /// Fixed log and wire label for an error; never the executor's own text (RISK-144-6).
+/// Explicit arms, no catch-all: a new `ExecError` breaks the build until it is labelled.
 #[must_use]
 pub fn error_category(e: &ExecError) -> &'static str {
     match e {
         ExecError::Storage => "storage",
-        _ => "execution",
+        ExecError::LedgerBlocked => "ledger_refused",
+        ExecError::InvalidInput(_)
+        | ExecError::KillSwitch
+        | ExecError::BreakerTripped
+        | ExecError::AwaitingMarks
+        | ExecError::RateLimited
+        | ExecError::InsufficientFunds
+        | ExecError::MarginUnavailable
+        | ExecError::Unknown
+        | ExecError::SessionLineCap
+        | ExecError::SessionLineCapPartialExit
+        | ExecError::SessionReadBound
+        | ExecError::SessionLineCountUnavailable
+        | ExecError::WorkingOrderLimit => "execution",
     }
 }
 
