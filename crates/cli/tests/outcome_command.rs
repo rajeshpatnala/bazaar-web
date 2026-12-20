@@ -11,7 +11,7 @@
 //! - Audit rule codes (tech lead): error name in snake_case (`not_sent`, `pending_full`,
 //!   `synthetic_id_has_row`), `overfill_refused`, ledger refusals `ledger_refused:no_position`.
 //! - A refusal audit row: kind `outcome_refused`, payload JSON with exactly `order_id` (decimal
-//!   string) and `rule` (the alarm code; `pending_full` for `PendingFull`, which has no alarm of
+//!   string) and `code` (the rule code; `pending_full` for `PendingFull`, which has no alarm of
 //!   its own; `overfill_refused` for `Overfill`).
 //! - "Refusal" = an `Err` answer. An `Ok(NoOp)` with an alarm (unknown row, no row) writes no audit
 //!   row and no order_event (AC-32 a, literal); queried in the list.
@@ -913,6 +913,13 @@ fn code_lines(src: &str) -> String {
         .join("\n")
 }
 
+/// `.outcome(` calls with an argument in `code_lines` text; the `row.outcome()` accessor is none.
+fn outcome_call_hits(code: &str) -> usize {
+    code.match_indices(".outcome(")
+        .filter(|(i, m)| !code[i + m.len()..].trim_start().starts_with(')'))
+        .count()
+}
+
 fn lowering_hits(src: &str) -> Vec<&'static str> {
     let code = code_lines(src);
     [
@@ -974,6 +981,16 @@ fn ac78_alarms_have_no_lowering_path_in_outcomes() {
 /// production file names `Outcomes`, the module is private, and the dead-code allowance is gone.
 #[test]
 fn outcome_writer_is_actor_only() {
+    // RISK-411-2: the call is matched by its argument, not its receiver; planted lines test it.
+    for (line, hits) in [
+        ("handle.outcome(o)", 1),
+        ("state.pipeline.outcome(body)", 1),
+        ("p.outcome(\n    x,\n)", 1),
+        ("row.outcome()", 0),
+        ("let outcome = match row.outcome( ) {", 0),
+    ] {
+        assert_eq!(outcome_call_hits(&code_lines(line)), hits, "{line}");
+    }
     let pipeline = crate_src("execution/src/pipeline.rs");
     let prod = code_lines(&pipeline);
     let handle = prod
@@ -1028,9 +1045,7 @@ fn outcome_writer_is_actor_only() {
                 } else if p.extension().is_some_and(|x| x == "rs") {
                     let c = code_lines(&std::fs::read_to_string(&p).unwrap());
                     assert!(
-                        !c.contains("h.outcome(")
-                            && !c.contains(".outcome(OrderOutcome")
-                            && !c.contains("retry_outcomes("),
+                        outcome_call_hits(&c) == 0 && !c.contains("retry_outcomes("),
                         "{}: no caller yet",
                         p.display()
                     );
