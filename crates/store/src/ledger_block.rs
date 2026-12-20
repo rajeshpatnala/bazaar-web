@@ -45,4 +45,27 @@ mod tests {
         }
         assert_eq!(s.get().await, Ok(false));
     }
+
+    /// A REPLACE with a valid row on a used key is refused by name and the event is kept (the
+    /// signed check's row fails its column checks first, so it does not reach the trigger).
+    #[tokio::test]
+    async fn a_valid_replace_on_a_used_key_is_refused_and_keeps_the_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SqliteStore::open(&dir.path().join("t.db")).await.unwrap();
+        s.raise(7, "stale_epoch", 1_000).await.unwrap();
+        let err = sqlx::query(
+            "INSERT OR REPLACE INTO ledger_block_events (id, order_id, rule, actor, at_ns) \
+             VALUES (1, '9', 'charges', 'engine', 5)",
+        )
+        .execute(&s.pool)
+        .await
+        .expect_err("key reuse");
+        assert!(err.to_string().contains("key reuse refused"), "{err}");
+        let rows: Vec<(i64, String, String, i64)> =
+            sqlx::query_as("SELECT id, order_id, rule, at_ns FROM ledger_block_events")
+                .fetch_all(&s.pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![(1, "7".into(), "stale_epoch".into(), 1_000)]);
+    }
 }
