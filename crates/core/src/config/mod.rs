@@ -27,12 +27,12 @@ pub use data::{DataConfig, HistorySection, KiteSection, NseSection, SpanDays, St
 pub use error::ConfigError;
 pub use files::{
     ComplianceConfig, Event, EventKind, EventsConfig, MAX_EVENTS, MAX_SYMBOLS_PER_WATCHLIST,
-    MAX_TEXT_CHARS, MAX_WATCHLISTS, ScannerConfig, ScannerWeights, StrategiesConfig, Watchlist,
-    WatchlistsConfig,
+    MAX_TEXT_CHARS, MAX_WATCHLISTS, REGIME_HISTORY_BARS_KEY, RegimeWarmUp, ScannerConfig,
+    ScannerWeights, StrategiesConfig, Watchlist, WatchlistsConfig,
 };
 pub use risk::{
     Behaviour, CooloffUntil, ExecutionSection, Exposure, HardLimits, Limits, ModeSection,
-    OnDailyLoss, RiskConfig,
+    OnDailyLoss, PENDING_OUTCOMES_MAX_RANGE, RiskConfig,
 };
 
 /// Money and percentages are TOML strings. `rust_decimal::serde::str` also accepts TOML

@@ -22,3 +22,23 @@ so no answer clears a safety finding; check the Q line for `said <sha>` first. F
 **How to apply:** before editing a decision to `accepted: owner Q<n>`, check the Q file's owner words are a bare
 option or "accept the risk"; if not, tell the manager to re-ask. After a valid answer, the edit still needs the
 reviewer to re-save the file. Related: [[review-file-edits]], [[verdict-gate]].
+
+2026-12-18 (PR 396, Q319): a question asked without `--findings <id>` stores no `findings`/`accept` meta, so no answer
+ever clears a safety row ("set aside only on an answered owner question that names it"). Before relying on a Q, check
+its line in .agents/owner-questions.md carries `findings <id>, accept <n>`. `just decide` with "accepted: owner Q<n>"
+works without a reviewer re-save (kit-written), but merge-check still checks the Q meta.
+
+2026-12-18 (PR 393): `just decide` refuses even my own `defer: slice N (test)` on a risk/security finding
+("only fix now, or the owner's answered question by number"), even when the reviewer wrote "acceptable as defer".
+So a safety deferral always needs an owner Q with `--findings <id>`; plan for it before the owner goes offline.
+Test-only minors (TS-*) do defer fine; a fix round over the cap can move a tester's test commit to a tests-only
+follow-up slice (tests count half).
+2026-12-18 (PR 401, SEC-401-3 nit confirm-only): `just decide` also refuses `reject: already enforced` on a security row; triage then says "fix-now not confirmed" and writes no approval. Route: security reviewer re-checks and closes the row, or owner Q with --findings.
+
+2026-12-20 (PR 406, SEC-406-1, Q340): the owner answered "1" to a chat summary whose numbering differed from the saved Q
+(saved 1 = fix, chat 1 = re-rate); the kit stored said=sha("1") but the answer text "re-rate", and security flagged it.
+Q files are kit-owned (nobody can edit). Route: a new kit question restating the choice (`--findings <id>`), not an agent note.
+**How to apply:** tell the manager to relay options in the saved numbering only.
+Outcome (Q341 "1" = wait, Q342 = fix now in a new change, slice 5a2r): a records-PR security fix-now (SEC-406-1) closes only by
+the fix line landing on the PR branch (manager's `just records-pr`) + security re-check; triage writes no approval before that.
+2026-12-20 (PR 408): still true for risk minor and nit (RISK-408-1/3 "defer: slice 5a3 (...)" refused); triage then writes no approval. Route: owner Q --findings, or the fix round.

@@ -53,6 +53,7 @@ step_months = 6              # never below out_of_sample_months: OOS windows mus
 warmup_bars = 250            # indicator warm-up, excluded from in-sample
 min_folds = 4                # fewer = "low evidence", never "pass"
 min_pooled_oos_trades = 30   # pooled across folds and instruments; equals risk.toml [gate.evidence], hard floor
+min_distinct_entry_dates = 30  # pooled OOS trades must start on this many distinct dates (P7); fewer = fail, never a pass
 thin_fold_trades = 5         # a fold with fewer trades is "thin": shown, excluded from the profitable-folds vote
 
 [evidence]                   # all after costs and slippage
@@ -69,6 +70,7 @@ trusted_min_regimes = 2
 # (one lucky trade is not a regime). source: planner proposal, approved by the owner as 10 on
 # 2026-11-21 (owner approval; no external source, so the section's `unverified = true` stays).
 min_trades_per_regime = 10
+approximate_costs_count_for_paper = false   # true lets an approximate-charges run that meets every bar count as paper-only evidence; loosens no number
 max_drawdown_pct = "10"      # reported, not blocking until a Monte Carlo exists
 
 [trials]

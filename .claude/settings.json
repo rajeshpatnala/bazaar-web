@@ -27,6 +27,7 @@
       "Bash(pnpm -C web install --frozen-lockfile:*)",
       "Bash(node --version:*)",
       "Bash(just:*)",
+      "Bash(just ship:*)",
       "Bash(rg:*)",
       "Bash(git status:*)",
       "Bash(git diff:*)",

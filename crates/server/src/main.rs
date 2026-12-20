@@ -244,6 +244,7 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
             rt.handle.clone(),
             state.alarms.clone(),
             state.clock.clone(),
+            rt.marks.clone(),
         )
         .with_anchor(rt.store.clone()),
     );

@@ -6,4 +6,6 @@
 - [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines make pending slice checklists fail slice-ready; fixing them voids plan OK
 - [Split arithmetic](feedback_split_arithmetic.md) — pre-pr count = prod full + tests/fixtures half; inline cfg(test) full; Cargo.toml/cli = 300 cap
 - [Split keeps reviews](feedback_split_keeps_reviews.md) — land identical hunks in new PRs first; approved PR only clean-merges develop, reviews stay fresh
-- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails
+- [Helper branches](feedback_helper_branches.md) — fix/pre-pr helper branches break merge-check; a record line after review voids all reviews
+- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta; safety defers need owner Q
+- [Tester sign-off gate](feedback_tester_signoff_gate.md) — tests-*.md needs Verdict SIGN-OFF (tester re-save); no kit add for pre-pr remarks to backlog

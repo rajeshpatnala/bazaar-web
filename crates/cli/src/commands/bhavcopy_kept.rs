@@ -1,11 +1,13 @@
 //! Store for the bhavcopy zips kept byte for byte at `<data_dir>/bhavcopy/<yyyy>/<file name>`.
-//! Part of the 11b `fetch-bhavcopy` library; nothing calls it yet and nothing here reads kept
-//! files back for a date. A file at the real name is never replaced or removed.
+//! Part of the 11b `fetch-bhavcopy` library. `newest_kept_bhavcopy_date` reads kept files back
+//! and re-checks them to date the newest good day. A file at the real name is never replaced or
+//! removed.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use bazaar_data::bhavcopy::BhavcopyClient;
 use chrono::NaiveDate;
 
 use super::ensure_data_dir;
@@ -38,6 +40,14 @@ impl FetchError {
     /// Which step failed.
     pub fn step(&self) -> &'static str {
         self.step
+    }
+
+    /// The same error with `note` added to the reason, when it failed `step` on `day`.
+    pub(crate) fn with_note(mut self, step: &str, day: NaiveDate, note: &str) -> Self {
+        if self.step == step && self.date == Some(day) {
+            self.reason = format!("{}; {note}", self.reason);
+        }
+        self
     }
 }
 
@@ -146,6 +156,70 @@ pub fn keep(real: &Path, bytes: &[u8]) -> Result<(), String> {
         (Ok(()), Err(_)) => Err("the temp file could not be removed".to_owned()),
         (Err(e), Err(_)) => Err(format!("{e}; the temp file could not be removed")),
     }
+}
+
+/// The newest day with a good kept file. A day counts only when its file is a regular file in
+/// its own plain year folder, is named exactly as the exchange names that day's zip, is not
+/// after `today`, and still passes the re-check that `bhavcopy_fetch` applies (so a damaged,
+/// future-dated or foreign-named file never makes prices look fresher). Year folders that are
+/// symlinks or not plain 4-digit names are skipped; a folder that cannot be listed is an error.
+///
+/// # Errors
+/// A [`FetchError`] when `bhavcopy` or a year folder cannot be listed, or `bhavcopy` is a symlink.
+pub fn newest_kept_bhavcopy_date(
+    data_dir: &Path,
+    client: &BhavcopyClient,
+    today: NaiveDate,
+) -> Result<Option<NaiveDate>, FetchError> {
+    let unreadable = || {
+        fail(
+            "keep",
+            None,
+            "path rule: the kept folder could not be listed",
+        )
+    };
+    let root = data_dir.join(KEPT_DIR);
+    let plain = |p: &Path| fs::symlink_metadata(p).map(|m| m.is_dir());
+    match plain(&root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(true) => {}
+        _ => return Err(unreadable()),
+    }
+    let mut days = Vec::new();
+    for year in fs::read_dir(&root).map_err(|_| unreadable())? {
+        let year = year.map_err(|_| unreadable())?;
+        let folder = year.file_name().to_string_lossy().into_owned();
+        if folder.len() != 4 || !folder.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if !plain(&year.path()).map_err(|_| unreadable())? {
+            continue;
+        }
+        for file in fs::read_dir(year.path()).map_err(|_| unreadable())? {
+            let file = file.map_err(|_| unreadable())?;
+            let name = file.file_name().to_string_lossy().into_owned();
+            let regular = file.metadata().map_err(|_| unreadable())?.is_file();
+            let day = name_date(&name)
+                .filter(|d| d.format("%Y").to_string() == folder && *d <= today && regular);
+            days.extend(day.filter(|d| client.zip_file_name(*d).is_ok_and(|n| n == name)));
+        }
+    }
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(days.into_iter().find(|d| {
+        client.zip_file_name(*d).is_ok_and(|name| {
+            read_kept(&kept_path(data_dir, *d, &name), client.max_download_bytes())
+                .is_some_and(|bytes| client.check_zip(*d, &bytes).is_ok())
+        })
+    }))
+}
+
+/// The `yyyymmdd` date inside a kept `.zip` name, if the name has one.
+fn name_date(name: &str) -> Option<NaiveDate> {
+    let stem = name.strip_suffix(".zip")?;
+    let digits = stem
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|run| run.len() == 8)?;
+    NaiveDate::parse_from_str(digits, "%Y%m%d").ok()
 }
 
 #[cfg(test)]

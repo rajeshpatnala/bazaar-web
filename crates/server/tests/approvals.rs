@@ -27,7 +27,7 @@ use bazaar_execution::{
 };
 use bazaar_risk::types::Side;
 use bazaar_server::{
-    runtime::{LedgerPnl, NoBaseline, ProdBase, StorePending, UnavailableQuotes},
+    runtime::{LedgerPnl, MarkSource, NoBaseline, ProdBase, StorePending, UnavailableQuotes},
     state::{KillSwitchRead, KillSwitchReading, PendingFuture, PendingRead, ReadFuture},
 };
 use chrono::TimeZone;
@@ -117,9 +117,15 @@ async fn rig(seed: &[u128]) -> Rig {
         .unwrap();
     }
     let rec = RecordingExecutor::default();
+    let risk = bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK).unwrap();
     let ports = Ports {
         executor: rec.clone(),
-        pnl: LedgerPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        pnl: LedgerPnl::new(
+            store.clone(),
+            Arc::new(MarkSource::new(clock.clone(), risk.data.max_quote_age_secs)),
+            clock.clone(),
+            risk.execution.paper_starting_cash_inr,
+        ),
         quotes: UnavailableQuotes,
         base: ProdBase,
         clock: clock.clone(),

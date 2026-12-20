@@ -72,6 +72,28 @@ impl ExecEvent {
 }
 
 impl OrderState {
+    /// Every state, once each (the test build stops when a state is missing: `tests/all_listed.rs`).
+    pub const ALL: [Self; 12] = [
+        Self::Proposed,
+        Self::PendingApproval,
+        Self::Approved,
+        Self::Sent,
+        Self::PartiallyFilled,
+        Self::Unknown,
+        Self::Blocked,
+        Self::Declined,
+        Self::Expired,
+        Self::Filled,
+        Self::Rejected,
+        Self::Cancelled,
+    ];
+
+    /// The state stored under `label` (see [`Self::as_str`]); `None` for an unknown label.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == label)
+    }
+
     /// Terminal states never change.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
@@ -135,6 +157,8 @@ impl OrderState {
 
 #[cfg(test)]
 mod tests {
+    mod all_listed;
+
     use super::*;
 
     const STATES: [OrderState; 12] = [

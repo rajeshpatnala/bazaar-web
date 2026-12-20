@@ -424,3 +424,36 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-16 owner answered Q316: Your local settings file adds a line allowing the ship command; the existing broad "just" permission already covered it. Keep the line? -> Keep it
 - 2026-12-16 owner answered Q317: The security review says your new rule lets me record my own choice as your answer on security findings. Keep it as written? -> Limit it
 - 2026-12-16 owner answered Q318: Merge the rules update (reviewed, clean) even though the merge check wants a plain pass instead of "pass with minors"? -> yes
+- 2026-12-18 owner answered Q319: The reviewers cleared the universe-rows change except five small risk and size points. May we accept them as proposed and merge? -> Accept as proposed (option 1)
+- 2026-12-18 owner answered Q320: One test-setup fix in the universe-rows change is done but the checker can't see it. Accept that one point so the change can merge? -> Accept the risk (option 1)
+- 2026-12-18 owner answered Q321: The size check can't take your accepted exception. Switch it off for this one change only, then back on? -> Yes, go ahead (option 1)
+- 2026-12-18 owner answered Q322: With the size check left on, this oversized change can't merge as it is. Split it into smaller changes, or park it? -> Split it (option 1)
+- 2026-12-18 owner answered Q323: The change can't be split without rebuilding it. Raise the size limits for this one change only, or rebuild it as six small pieces? -> Raise limits once (option 1)
+- 2026-12-18 owner answered Q324: A spent helper branch blocks the merge check. May I keep it as a tag and remove the branch name? -> Yes, tag then remove (option 1)
+- 2026-12-18 owner answered Q328: Two old draft branches block the trade verdict change from merging. May I rename them into the archive, as with the helper branch earlier? -> Yes, rename them into the archive
+- 2026-12-18 owner answered Q326: A held-fill safety check will be built in the next change, not this one. Accept that gap for now? -> Accept the gap for now
+- 2026-12-18 owner answered Q327: Two small paper-trade safety checks would come in the next change, not this one; nothing is booked wrongly meanwhile. Accept that gap for now? -> Accept the gap for now
+- 2026-12-18 owner answered Q329: A held trade's send-time session check can only be built in the next part, not this one. Accept that gap for now? -> Accept the risk
+- 2026-12-18 owner answered Q330: The held-outcome fix is 1 line over your 375-line cap. May it merge at 376? -> Yes, allow 376
+- 2026-12-18 owner answered Q331: The fix for the lost-trade problem needs 380 lines, above your 376 limit. Allow 380? -> Yes, allow 380
+- 2026-12-18 owner answered Q332: Until the next change, a held paper fill is not yet counted by the trade safety checks. Accept that gap? -> Accept the risk
+- 2026-12-19 owner answered Q333: May paper trading open short (sell-first) intraday positions, so the next paper-account step can start? -> No, buy-first only
+- 2026-12-19 owner answered Q334: A test-setup fix in the universe-rows change is done, but the automatic checker can't see it. Accept that one point so the change can merge? -> Yes, accept
+- 2026-12-19 owner answered Q325: One test-setup fix in the universe-rows change is done but the checker can't see it. Accept that one point so the change can merge? -> Yes, accept
+- 2026-12-19 owner answered Q335: If the paper ledger refuses a fill and raises an alarm, who may switch that alarm off so new buys resume? -> Only the owner, by confirming in the app; new buys stay blocked until acknowledged (option 1)
+- 2026-12-19 owner answered Q336: The paper outcome engine is 252 lines of real code plus 1,400 lines of agreed tests, over the 300-line limit. Allow it as one change? -> Allow slice 5a2 as one change (option 1)
+- 2026-12-19 owner answered Q337: The risk review found five safety gaps in the paper outcome engine. Fix all now, with a stricter fills rule and about 160 more lines? -> Fix all five now, stricter fills rule, larger change (option 1)
+- 2026-12-19 F10 5a2 (PR 405, owner Q337): outcomes on never-sent terminal rows alarm NotSent; a fill above booked on a sent terminal row alarms FillOnTerminalRow (sticky), never booked; outcome side/symbol/product must match the row intent; PendingFull marks the order behind; retry returns answers. Whether the two new sticky alarms block buys under AC-77 is an owner question before 5a3.
+- 2026-12-20 owner answered Q338: The paper-fill booking fix is 391 changed lines, 16 over your 375-line limit for money code. Allow it? -> Allow the extra 16 lines (option 1)
+- 2026-12-20 owner answered Q339: May two small safety gaps in the paper-fill booking change wait for the next step so this change can merge? -> Accept the risk (option 1)
+- 2026-12-20 owner answered Q340: The safety check will not let a serious gap in the paper-fill change wait, even with your OK. How should we handle it? -> Re-rate the restart gap as minor via the risk reviewer
+- 2026-12-20 owner answered Q341: For the restart gap in the paper-fill change, your earlier answer 1 matched fix it now on paper. Which did you mean? -> Accept the risk (option 1)
+- 2026-12-20 owner answered Q342: You now want the restart gap fixed now, in a new small change. Is that right? -> Fix it now in a new small change
+- 2026-12-20 tech lead (SEC-406-1): the Q340 line above records "re-rate", but the owner's saved words were "1", and on the saved Q340 question 1 = fix it now. The answer text is wrong; the owner's words are right. Q341 ("1", wait) let PR 405 merge with the gap. Q342 is the decision in force: the restart gap (RISK-405-7) is fixed next, in its own change, slice 5a2r (AC-78, `ledger_refused_block_survives_restart`), before slice 5a3 gives the engine a caller.
+- 2026-12-20 owner answered Q343: A note-keeping line about Q340 still says "re-rate". May that small mismatch stay as it is? -> Accept the risk
+- 2026-12-20 tech lead (5a2r test list, unsaved block then restart): defer: slice 5a3 (unsaved_ledger_block_is_retried_until_saved). 5a3 re-attempts the failed raise on each retry/apply until saved; the crash-before-save residual is decided at 5a3 dispatch. Plan F10-slice10 AC-79.
+- 2026-12-20 owner answered Q344: Two small safety notes on the restart fix: leave them for the next slice, or fix them now before merging? -> Accept the risk
+- 2026-12-20 owner answered Q345: If a refused-trade block fails to save and the app restarts, buys could resume until the next slice fixes it. Accept that for now? -> Accept the risk
+- 2026-12-20 tech lead (RISK-408-1, PR 408): defer: slice 5a3 (ac78_alarms_have_no_lowering_path_in_outcomes), owner Q344. Plan F10-slice10 AC-80 (a).
+- 2026-12-20 tech lead (RISK-408-3, PR 408): defer: slice 5a3 (AC-80 b owner release event, never a row delete), owner Q344. Plan F10-slice10 AC-80 (b).
+- 2026-12-20 tech lead (RISK-408-2, PR 408): defer: slice 5a3 (unsaved_ledger_block_is_retried_until_saved), accepted: owner Q345. Plan F10-slice10 AC-79.

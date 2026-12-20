@@ -1,5 +1,6 @@
 //! F9E slice 15a6: the walk-forward draft type and the params helpers stay inside
-//! `cli::backtest` (AC-90, security review): `pub(super)` or private, never re-exported.
+//! `cli::backtest` (AC-90, security review): the helpers `pub(super)` or private, never
+//! re-exported; the draft (returned since slice 15a) has no pub field and no constructor.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -58,9 +59,13 @@ fn walk_forward_draft_visibility_scan() {
                     let bad = ["Clone", "Copy", "Serialize", "Deserialize"];
                     assert!(!bad.iter().any(|b| a.contains(b)), "{}: {a}", p.display());
                 }
+                // Slice 15a returns the draft, so the type is `pub` (AC-90's read accessors);
+                // it stays unbuildable outside `backtest`: private field, no constructor below.
                 assert!(
-                    line.starts_with("pub(super) struct") || line.starts_with("struct"),
-                    "{}: WalkForwardDraft must be pub(super) or private: {line}",
+                    ["pub struct", "pub(super) struct", "struct"]
+                        .iter()
+                        .any(|s| line.starts_with(s)),
+                    "{}: WalkForwardDraft visibility: {line}",
                     p.display()
                 );
             }
@@ -72,7 +77,9 @@ fn walk_forward_draft_visibility_scan() {
                 );
             }
         }
-        if let Some(i) = text.find("struct WalkForwardDraft") {
+        // SEC-370-1: nor can a caller swap the draft inside `WalkForwardAssembled`.
+        for decl in ["struct WalkForwardDraft", "struct WalkForwardAssembled"] {
+            let Some(i) = text.find(decl) else { continue };
             let body = &text[i..];
             let end = body.find('}').unwrap_or(body.len());
             assert!(
@@ -80,7 +87,7 @@ fn walk_forward_draft_visibility_scan() {
                     .lines()
                     .skip(1)
                     .any(|l| l.trim_start().starts_with("pub")),
-                "{}: draft has a pub or pub(..) field (CR-351-2, RISK-351-2)",
+                "{}: {decl} has a pub or pub(..) field (CR-351-2, RISK-351-2)",
                 p.display()
             );
         }
@@ -89,7 +96,10 @@ fn walk_forward_draft_visibility_scan() {
             let body = &text[i..];
             let body = &body[..body.find("\n}").unwrap_or(body.len())];
             let leaks = body.lines().map(str::trim).find(|l| {
-                l.contains("BacktestRunInput") || ["self.input", "self.input.clone()"].contains(l)
+                l.contains("BacktestRunInput")
+                    || ["self.input", "self.input.clone()"].contains(l)
+                    || l.contains("-> Self")
+                    || l.contains("Self {")
             });
             assert!(
                 leaks.is_none(),
@@ -101,6 +111,56 @@ fn walk_forward_draft_visibility_scan() {
     assert_eq!(
         declared, 1,
         "WalkForwardDraft must be declared exactly once"
+    );
+}
+
+/// RISK-370-1, RISK-370-4: only `Assembly::walk_forward` builds or returns a draft, however a
+/// constructor, an alias or a (multi-line) trait impl is spelled.
+#[test]
+fn walk_forward_draft_built_only_in_walk_forward() {
+    let mut literals = Vec::new();
+    for (p, text) in &src() {
+        for (i, name) in text.match_indices("WalkForwardDraft") {
+            let start = text[..i].rfind('\n').map_or(0, |n| n + 1);
+            let line = text[start..].lines().next().unwrap_or("").trim();
+            assert!(!line.contains("type ") && !line.contains(" as "), "{line}");
+            let borrowed = text[..i].ends_with("-> &");
+            let braced = !borrowed && text[i + name.len()..].trim_start().starts_with('{');
+            if braced && line != "impl WalkForwardDraft {" && !line.contains("struct ") {
+                literals.push((p.clone(), i));
+            }
+        }
+        for (i, _) in text.match_indices("fn ") {
+            if i > 0 && !text[..i].ends_with(char::is_whitespace) {
+                continue;
+            }
+            let sig = &text[i + 3..];
+            let sig = &sig[..sig.find(['{', ';']).unwrap_or(sig.len())];
+            let name = sig.split(['(', '<']).next().unwrap_or("").trim();
+            // A borrow of the draft (`WalkForwardAssembled::draft`) cannot be sealed or moved.
+            let ret = sig.split_once("->").map_or("", |r| r.1);
+            let ret = ret.replace("&WalkForwardDraft", "");
+            assert!(
+                name == "walk_forward"
+                    || !ret.contains("WalkForward") && !ret.contains("Assembled"),
+                "{}: fn {name} returns a draft: {ret}",
+                p.display()
+            );
+        }
+    }
+    assert_eq!(
+        literals.len(),
+        1,
+        "draft built outside walk_forward: {literals:?}"
+    );
+    let (p, i) = &literals[0];
+    let text = fs::read_to_string(p).unwrap();
+    let f = text.find("fn walk_forward(").expect("fn walk_forward");
+    let end = f + text[f..].find("\n    }\n").expect("end of walk_forward");
+    assert!(
+        p.ends_with("backtest/record.rs") && (f..end).contains(i),
+        "{}",
+        p.display()
     );
 }
 

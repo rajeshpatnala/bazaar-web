@@ -265,6 +265,9 @@ pub struct ExecutionSection {
     /// (F10, BZ-205). Default 5, loader accepts 1..=30. Owner confirmed 2026-11-22.
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u32,
+    /// Most outcomes the pipeline holds for retry after a failed or timed-out write (F10 AC-32).
+    /// Required; the loader accepts [`PENDING_OUTCOMES_MAX_RANGE`].
+    pub pending_outcomes_max: u32,
 }
 
 /// Default for `execution.io_timeout_secs`.
@@ -335,6 +338,9 @@ const MIN_OOS_TRADES: (u32, u32) = (1, 100_000);
 const ORDERS_PER_DAY: (u32, u32) = (1, 1000);
 /// `execution.io_timeout_secs`: a zero would disable the bound, a huge value would stall the writer.
 const IO_TIMEOUT_SECS: (u32, u32) = (1, 30);
+/// `execution.pending_outcomes_max` (inclusive): zero would drop every failed write, a huge value
+/// would hide a stuck store. The loader refuses values outside this range; nothing clamps.
+pub const PENDING_OUTCOMES_MAX_RANGE: (u32, u32) = (1, 1000);
 /// Cutoff for new expiry-day entries, seconds after midnight IST: within the 09:15..15:30 session.
 const EXPIRY_CUTOFF_SECS: (u32, u32) = (9 * 3600 + 15 * 60, 15 * 3600 + 30 * 60);
 
@@ -938,6 +944,11 @@ impl RiskConfig {
             e.io_timeout_secs,
             IO_TIMEOUT_SECS,
         )?;
+        check_range(
+            "execution.pending_outcomes_max",
+            e.pending_outcomes_max,
+            PENDING_OUTCOMES_MAX_RANGE,
+        )?;
         let p = e.paper_max_participation;
         if p <= Decimal::ZERO || p > Decimal::ONE {
             return bad("execution.paper_max_participation", "must be in (0, 1]");
@@ -948,6 +959,8 @@ impl RiskConfig {
 
 #[cfg(test)]
 mod tests {
+    mod pending_outcomes;
+
     use super::*;
     use crate::config::parse_str;
 
@@ -982,7 +995,7 @@ mod tests {
         approval_ttl_secs = 300\nmax_quote_drift_bps = 50\nmax_orders_per_second = 1\n\
         kill_switch_release_phrase = \"RELEASE KILL SWITCH\"\nkill_allow_reduce_only = true\nbreaker_engages_kill_switch = false\n\
         paper_max_participation = \"0.1\"\npaper_stale_after_secs = 5\n\
-        paper_mis_square_off_ist = \"15:15\"\n\
+        paper_mis_square_off_ist = \"15:15\"\npending_outcomes_max = 64\n\
         [execution.paper_slippage_bps]\nequity = 5\nequity_derivatives = 5\ncurrency = 2\ncommodity = 5\n\
         [options]\nallow_naked_short = false\n\
         [events]\nblock_ban_list = true\nban_list_max_age_hours = 24\n\
