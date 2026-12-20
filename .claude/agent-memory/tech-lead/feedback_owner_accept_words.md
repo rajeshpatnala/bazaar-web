@@ -34,3 +34,10 @@ So a safety deferral always needs an owner Q with `--findings <id>`; plan for it
 Test-only minors (TS-*) do defer fine; a fix round over the cap can move a tester's test commit to a tests-only
 follow-up slice (tests count half).
 2026-12-18 (PR 401, SEC-401-3 nit confirm-only): `just decide` also refuses `reject: already enforced` on a security row; triage then says "fix-now not confirmed" and writes no approval. Route: security reviewer re-checks and closes the row, or owner Q with --findings.
+
+2026-12-20 (PR 406, SEC-406-1, Q340): the owner answered "1" to a chat summary whose numbering differed from the saved Q
+(saved 1 = fix, chat 1 = re-rate); the kit stored said=sha("1") but the answer text "re-rate", and security flagged it.
+Q files are kit-owned (nobody can edit). Route: a new kit question restating the choice (`--findings <id>`), not an agent note.
+**How to apply:** tell the manager to relay options in the saved numbering only.
+Outcome (Q341 "1" = wait, Q342 = fix now in a new change, slice 5a2r): a records-PR security fix-now (SEC-406-1) closes only by
+the fix line landing on the PR branch (manager's `just records-pr`) + security re-check; triage writes no approval before that.
