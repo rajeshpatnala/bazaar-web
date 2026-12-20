@@ -437,3 +437,13 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-18 owner answered Q330: The held-outcome fix is 1 line over your 375-line cap. May it merge at 376? -> Yes, allow 376
 - 2026-12-18 owner answered Q331: The fix for the lost-trade problem needs 380 lines, above your 376 limit. Allow 380? -> Yes, allow 380
 - 2026-12-18 owner answered Q332: Until the next change, a held paper fill is not yet counted by the trade safety checks. Accept that gap? -> Accept the risk
+- 2026-12-19 owner answered Q333: May paper trading open short (sell-first) intraday positions, so the next paper-account step can start? -> No, buy-first only
+- 2026-12-19 owner answered Q334: A test-setup fix in the universe-rows change is done, but the automatic checker can't see it. Accept that one point so the change can merge? -> Yes, accept
+- 2026-12-19 owner answered Q325: One test-setup fix in the universe-rows change is done but the checker can't see it. Accept that one point so the change can merge? -> Yes, accept
+- 2026-12-19 owner answered Q335: If the paper ledger refuses a fill and raises an alarm, who may switch that alarm off so new buys resume? -> Only the owner, by confirming in the app; new buys stay blocked until acknowledged (option 1)
+- 2026-12-19 owner answered Q336: The paper outcome engine is 252 lines of real code plus 1,400 lines of agreed tests, over the 300-line limit. Allow it as one change? -> Allow slice 5a2 as one change (option 1)
+- 2026-12-19 owner answered Q337: The risk review found five safety gaps in the paper outcome engine. Fix all now, with a stricter fills rule and about 160 more lines? -> Fix all five now, stricter fills rule, larger change (option 1)
+- 2026-12-19 F10 5a2 (PR 405, owner Q337): outcomes on never-sent terminal rows alarm NotSent; a fill above booked on a sent terminal row alarms FillOnTerminalRow (sticky), never booked; outcome side/symbol/product must match the row intent; PendingFull marks the order behind; retry returns answers. Whether the two new sticky alarms block buys under AC-77 is an owner question before 5a3.
+- 2026-12-20 owner answered Q338: The paper-fill booking fix is 391 changed lines, 16 over your 375-line limit for money code. Allow it? -> Allow the extra 16 lines (option 1)
+- 2026-12-20 owner answered Q339: May two small safety gaps in the paper-fill booking change wait for the next step so this change can merge? -> Accept the risk (option 1)
+- 2026-12-20 owner answered Q340: The safety check will not let a serious gap in the paper-fill change wait, even with your OK. How should we handle it? -> Re-rate the restart gap as minor via the risk reviewer

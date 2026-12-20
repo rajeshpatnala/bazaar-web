@@ -8,3 +8,4 @@
 - [pre-pr judges agreed tests](project_pre_pr_judges_agreed_tests.md) — an AC can be "not met" from a signed test's gap; dry-run right after take-tests
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
 - [Stale dispatch](project_stale_dispatch.md) — check branch and PR state first; a slice may already be merged
+- [core alone nextest](project_core_alone_nextest.md) — -p bazaar-core alone fails on testutil; add -p bazaar-paper
