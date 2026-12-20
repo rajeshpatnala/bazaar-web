@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::config::ExecutionSection;
+use bazaar_core::config::{ExecutionSection, PENDING_OUTCOMES_MAX_RANGE};
 use bazaar_core::ports::{
     ApprovalDecision, ApprovalRepo, AuditRepo, KillSwitchRepo, LedgerBlockRepo, OrderRecord,
     OrderRepo, QuoteSnapshot, QuoteSource, RepoError,
@@ -136,6 +136,9 @@ pub enum PipelineError {
     /// An outcome command reached a pipeline built without `with_outcomes`; nothing was applied.
     #[error("outcome engine not opened")]
     NoOutcomes,
+    /// `with_outcomes` got a held-set bound outside `PENDING_OUTCOMES_MAX_RANGE`; startup fails.
+    #[error("pending_outcomes_max {max} is outside the allowed range")]
+    PendingBoundInvalid { max: u32 },
 }
 
 type Reply<T> = oneshot::Sender<T>;
@@ -406,19 +409,26 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
     /// Open the outcome engine (reads the durable ledger block first; a failed read fails closed
     /// with alarms up). `max` is `execution.pending_outcomes_max`; every call is bounded by the
     /// pipeline's io timeout; refusals are audited to `audit`.
+    ///
+    /// # Errors
+    /// `PendingBoundInvalid` when `max` is outside `PENDING_OUTCOMES_MAX_RANGE` (the loader's
+    /// range, checked again here so no builder can open an unbounded or zero held set).
     pub async fn with_outcomes<B: LedgerBlockRepo + 'static, R: AuditRepo + 'static>(
         mut self,
         ledger: Arc<dyn FillLedger>,
         max: u32,
         block: Arc<B>,
         audit: Arc<R>,
-    ) -> Self {
-        // Fail closed: a bound that does not fit holds nothing (every write answers PendingFull).
-        let max = usize::try_from(max).unwrap_or(0);
-        let mut engine = Outcomes::open(ledger, max, self.io_timeout, block).await;
+    ) -> Result<Self, PipelineError> {
+        let (lo, hi) = PENDING_OUTCOMES_MAX_RANGE;
+        let bound = usize::try_from(max)
+            .ok()
+            .filter(|_| (lo..=hi).contains(&max));
+        let bound = bound.ok_or(PipelineError::PendingBoundInvalid { max })?;
+        let mut engine = Outcomes::open(ledger, bound, self.io_timeout, block).await;
         engine.set_audit(audit);
         self.outcomes = Some(engine);
-        self
+        Ok(self)
     }
 
     /// The only caller of `Outcomes::apply`; an `Err` answer gets its audit row.

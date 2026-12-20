@@ -151,7 +151,7 @@ async fn outcome_command_answers_and_audits_through_the_actor() {
     let pipe = r
         .pipe
         .with_outcomes(Arc::new(NoLedger), 3, Arc::new(EmptyBlock), repo.clone());
-    let h = pipe.await.spawn();
+    let h = pipe.await.unwrap().spawn();
     let want = OutcomeError::NotSent {
         state: OrderState::PendingApproval,
     };
@@ -166,4 +166,29 @@ async fn outcome_command_answers_and_audits_through_the_actor() {
         rec.placed().is_empty(),
         "an outcome never reaches the executor"
     );
+}
+
+/// RISK-411-1: the actor takes only a bound the loader would take; any other bound is a startup
+/// error that names it, never a silent 0 or an unbounded held set.
+#[tokio::test]
+async fn with_outcomes_refuses_a_bound_outside_the_loader_range() {
+    for (max, opens) in [(0, false), (1001, false), (1, true), (1000, true)] {
+        let r = rig(100, 0).await;
+        let built = r
+            .pipe
+            .with_outcomes(
+                Arc::new(NoLedger),
+                max,
+                Arc::new(EmptyBlock),
+                r.repo.clone(),
+            )
+            .await;
+        match built {
+            Ok(_) => assert!(opens, "bound {max} must be refused"),
+            Err(e) => {
+                assert!(!opens, "bound {max} must open");
+                assert_eq!(e, PipelineError::PendingBoundInvalid { max });
+            }
+        }
+    }
 }
