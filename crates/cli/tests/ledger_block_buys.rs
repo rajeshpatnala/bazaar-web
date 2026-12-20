@@ -537,3 +537,31 @@ fn ledger_blocked_is_mapped_by_name() {
     assert!(src("server/src/routes/approvals.rs").contains("LedgerBlocked"));
     assert!(src("execution/src/approval.rs").contains("LedgerBlocked"));
 }
+
+/// While blocked, a reject, an expiry and (with the kill switch engaged) a square-off cancel of
+/// sent orders each answer exactly as with the block down, never refused.
+#[tokio::test]
+async fn sent_order_outcomes_pass_while_blocked_each_kind() {
+    let env = Env::new();
+    let (store, h) = boot_with(&env, RISK).await;
+    for id in [1, 2, 3] {
+        buy_sent(&env, &h, id).await;
+    }
+    raise_block(&env, &h, 4).await;
+    assert_eq!(
+        send(&h, plain(1, OutcomeKind::Reject)).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(state(&store, 1).await, "rejected");
+    assert_eq!(
+        send(&h, plain(2, OutcomeKind::Expiry)).await,
+        Ok(OutcomeResult::Applied)
+    );
+    h.set_kill_switch(true, OWNER, "test").await.unwrap();
+    assert_eq!(
+        send(&h, plain(3, OutcomeKind::SquareOffCancel)).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(state(&store, 3).await, "cancelled");
+    assert_eq!(alarm_set(&h).await, set(&[ALARM_LEDGER_REFUSED]));
+}
