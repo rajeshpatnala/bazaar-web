@@ -7,11 +7,6 @@
     clippy::panic,
     clippy::unused_async
 )]
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unused_async
-)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

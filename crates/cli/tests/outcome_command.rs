@@ -41,7 +41,13 @@ async fn send(h: &bazaar_execution::pipeline::PipelineHandle, o: OrderOutcome) -
 }
 
 fn max_from_config() -> usize {
-    usize::try_from(parse_str::<RiskConfig>(RISK).unwrap().execution.pending_outcomes_max).unwrap()
+    usize::try_from(
+        parse_str::<RiskConfig>(RISK)
+            .unwrap()
+            .execution
+            .pending_outcomes_max,
+    )
+    .unwrap()
 }
 
 /// Each outcome kind moves the row to its state; a PartiallyFilled order's reject, square-off
@@ -49,9 +55,15 @@ fn max_from_config() -> usize {
 #[tokio::test]
 async fn outcome_command_moves_order_row() {
     let (store, h) = sent_order(&Env::new(), 1).await;
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert_eq!(state(&store, 1).await, "partially_filled");
-    assert_eq!(send(&h, fill(1, ORDER_QTY, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, ORDER_QTY, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert_eq!(state(&store, 1).await, "filled");
     for (kind, partial, want) in [
         (OutcomeKind::Reject, false, "rejected"),
@@ -67,7 +79,10 @@ async fn outcome_command_moves_order_row() {
         }
         assert_eq!(send(&h, plain(2, kind)).await, Ok(OutcomeResult::Applied));
         assert_eq!(state(&store, 2).await, want, "{kind:?} partial={partial}");
-        assert_eq!(traded_qty(&ledger(&store).await, 2), if partial { 50 } else { 0 });
+        assert_eq!(
+            traded_qty(&ledger(&store).await, 2),
+            if partial { 50 } else { 0 }
+        );
         assert!(h.retry_outcomes().await.unwrap().is_empty(), "never parked");
     }
 }
@@ -78,7 +93,12 @@ async fn outcome_command_moves_order_row() {
 async fn outcome_command_moves_order_row_version_event_audit_counts() {
     for (i, (kind, partial)) in [
         (OutcomeKind::Fill { cumulative_qty: 50 }, false),
-        (OutcomeKind::Fill { cumulative_qty: ORDER_QTY }, false),
+        (
+            OutcomeKind::Fill {
+                cumulative_qty: ORDER_QTY,
+            },
+            false,
+        ),
         (OutcomeKind::Reject, false),
         (OutcomeKind::SquareOffCancel, true),
     ]
@@ -91,10 +111,18 @@ async fn outcome_command_moves_order_row_version_event_audit_counts() {
             send(&h, fill(1, 50, "50")).await.unwrap();
         }
         let (v0, (e0, a0)) = (version(&store, 1).await, counts(&env).await);
-        assert_eq!(send(&h, plain(1, kind)).await, Ok(OutcomeResult::Applied), "case {i}");
+        assert_eq!(
+            send(&h, plain(1, kind)).await,
+            Ok(OutcomeResult::Applied),
+            "case {i}"
+        );
         assert_eq!(version(&store, 1).await, v0 + 1, "case {i}");
         assert_eq!(counts(&env).await, (e0 + 1, a0 + 1), "case {i}");
-        assert_eq!(send(&h, plain(1, kind)).await, Ok(OutcomeResult::NoOp), "case {i} repeat");
+        assert_eq!(
+            send(&h, plain(1, kind)).await,
+            Ok(OutcomeResult::NoOp),
+            "case {i} repeat"
+        );
         assert_eq!(version(&store, 1).await, v0 + 1, "case {i}");
         assert_eq!(counts(&env).await, (e0 + 1, a0 + 1), "case {i}");
     }
@@ -108,12 +136,23 @@ async fn outcome_command_writes_ledger_line_before_the_row() {
     let (store, h) = sent_order(&env, 1).await;
     let (v0, c0) = (version(&store, 1).await, counts(&env).await);
     fail_row_writes(&env).await;
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Pending));
-    assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "ledger line first");
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Pending)
+    );
+    assert_eq!(
+        traded_qty(&ledger(&store).await, 1),
+        50,
+        "ledger line first"
+    );
     assert_eq!(state(&store, 1).await, "sent");
     heal_row_writes(&env).await;
     assert_eq!(counts(&env).await, c0, "no event or audit row while parked");
-    assert!(alarms(&h).await.contains(&ALARM_ORDER_ROW_PENDING.to_string()));
+    assert!(
+        alarms(&h)
+            .await
+            .contains(&ALARM_ORDER_ROW_PENDING.to_string())
+    );
     assert_eq!(
         h.retry_outcomes().await.unwrap(),
         vec![(IntentId(1), Ok(OutcomeResult::Applied))]
@@ -122,7 +161,10 @@ async fn outcome_command_writes_ledger_line_before_the_row() {
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50, "no second line");
     assert_eq!(version(&store, 1).await, v0 + 1);
     assert_eq!(counts(&env).await, (c0.0 + 1, c0.1 + 1));
-    assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await, "empty set, alarm down");
+    assert!(
+        !alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "empty set, alarm down"
+    );
     assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::NoOp));
     assert_eq!(counts(&env).await, (c0.0 + 1, c0.1 + 1));
 }
@@ -134,20 +176,44 @@ async fn cumulative_fill_applied_once_on_retry() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
     let (v0, c0) = (version(&store, 1).await, counts(&env).await);
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Applied));
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::NoOp), "retry");
-    assert_eq!(send(&h, fill(1, 150, "50")).await, Ok(OutcomeResult::Applied));
-    assert_eq!(send(&h, fill(1, 100, "50")).await, Ok(OutcomeResult::NoOp), "late");
-    assert_eq!(send(&h, fill(1, 150, "50")).await, Ok(OutcomeResult::NoOp), "dup");
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::NoOp),
+        "retry"
+    );
+    assert_eq!(
+        send(&h, fill(1, 150, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(
+        send(&h, fill(1, 100, "50")).await,
+        Ok(OutcomeResult::NoOp),
+        "late"
+    );
+    assert_eq!(
+        send(&h, fill(1, 150, "50")).await,
+        Ok(OutcomeResult::NoOp),
+        "dup"
+    );
     let qtys: Vec<u32> = trades(&ledger(&store).await, 1)
         .iter()
         .map(|e| e.fill.as_ref().unwrap().qty)
         .collect();
     assert_eq!(qtys, vec![50, 100], "increments, never cumulative");
-    assert_eq!(send(&h, fill(1, ORDER_QTY + 1, "50")).await, Err(OutcomeError::Overfill));
+    assert_eq!(
+        send(&h, fill(1, ORDER_QTY + 1, "50")).await,
+        Err(OutcomeError::Overfill)
+    );
     assert!(alarm_up(&h, ALARM_OVERFILL_REFUSED).await);
     assert_eq!(traded_qty(&ledger(&store).await, 1), 150, "exactly 150");
-    assert_eq!(send(&h, fill(1, ORDER_QTY, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, ORDER_QTY, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert_eq!(traded_qty(&ledger(&store).await, 1), ORDER_QTY);
     assert_eq!(state(&store, 1).await, "filled");
     assert_eq!(version(&store, 1).await, v0 + 3, "three moves");
@@ -160,30 +226,67 @@ async fn cumulative_fill_applied_once_on_retry() {
 /// and an Unknown row is never moved: unchanged row, no event, never parked, alarm by code.
 #[tokio::test]
 async fn terminal_state_never_changes() {
-    for (first, want) in [(fill(1, ORDER_QTY, "50"), "filled"), (plain(1, OutcomeKind::Reject), "rejected")] {
+    for (first, want) in [
+        (fill(1, ORDER_QTY, "50"), "filled"),
+        (plain(1, OutcomeKind::Reject), "rejected"),
+    ] {
         let env = Env::new();
         let (store, h) = sent_order(&env, 1).await;
         send(&h, first).await.unwrap();
-        let (before, v, c) = (ledger(&store).await, version(&store, 1).await, counts(&env).await);
-        for kind in [OutcomeKind::Reject, OutcomeKind::SquareOffCancel, OutcomeKind::Expiry] {
-            assert_eq!(send(&h, plain(1, kind)).await, Ok(OutcomeResult::NoOp), "{want} {kind:?}");
+        let (before, v, c) = (
+            ledger(&store).await,
+            version(&store, 1).await,
+            counts(&env).await,
+        );
+        for kind in [
+            OutcomeKind::Reject,
+            OutcomeKind::SquareOffCancel,
+            OutcomeKind::Expiry,
+        ] {
+            assert_eq!(
+                send(&h, plain(1, kind)).await,
+                Ok(OutcomeResult::NoOp),
+                "{want} {kind:?}"
+            );
         }
         // a duplicate fill at or below booked is a NoOp; a fill above it on a closed order is not
-        let dup = if want == "filled" { fill(1, ORDER_QTY, "50") } else { fill(1, 0, "50") };
+        let dup = if want == "filled" {
+            fill(1, ORDER_QTY, "50")
+        } else {
+            fill(1, 0, "50")
+        };
         assert_eq!(send(&h, dup).await, Ok(OutcomeResult::NoOp));
         assert_eq!(state(&store, 1).await, want);
-        assert_eq!((ledger(&store).await, version(&store, 1).await), (before, v));
+        assert_eq!(
+            (ledger(&store).await, version(&store, 1).await),
+            (before, v)
+        );
         assert_eq!(counts(&env).await, c);
     }
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
     sql(&env, "UPDATE orders SET state='unknown' WHERE id=1").await;
-    let (v, c, l) = (version(&store, 1).await, counts(&env).await, ledger(&store).await);
-    for o in [fill(1, 50, "50"), plain(1, OutcomeKind::Reject), plain(1, OutcomeKind::Expiry)] {
+    let (v, c, l) = (
+        version(&store, 1).await,
+        counts(&env).await,
+        ledger(&store).await,
+    );
+    for o in [
+        fill(1, 50, "50"),
+        plain(1, OutcomeKind::Reject),
+        plain(1, OutcomeKind::Expiry),
+    ] {
         assert_eq!(send(&h, o).await, Ok(OutcomeResult::NoOp));
     }
     assert_eq!(state(&store, 1).await, "unknown");
-    assert_eq!((version(&store, 1).await, counts(&env).await, ledger(&store).await), (v, c, l));
+    assert_eq!(
+        (
+            version(&store, 1).await,
+            counts(&env).await,
+            ledger(&store).await
+        ),
+        (v, c, l)
+    );
     assert!(alarm_up(&h, ALARM_OUTCOME_ON_UNKNOWN_ROW).await);
     assert!(h.retry_outcomes().await.unwrap().is_empty(), "never parked");
 }
@@ -200,24 +303,48 @@ async fn pending_set_bounded_alarms_never_drops() {
     let n = max as u128;
     assert!((1..=1000).contains(&max));
     for id in 1..=n + 2 {
-        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false)).await.unwrap();
-        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER).await.unwrap();
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
+            .await
+            .unwrap();
     }
     send(&h, fill(n + 2, ORDER_QTY, "50")).await.unwrap(); // a filled order, for the no-op case
     fail_row_writes(&env).await;
     assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     for id in 1..=n {
-        assert_eq!(send(&h, fill(id, 10, "50")).await, Ok(OutcomeResult::Pending));
+        assert_eq!(
+            send(&h, fill(id, 10, "50")).await,
+            Ok(OutcomeResult::Pending)
+        );
     }
     assert!(alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     let l = ledger(&store).await;
-    assert_eq!(send(&h, fill(n + 1, 10, "50")).await, Err(OutcomeError::PendingFull { max }));
-    assert_eq!(ledger(&store).await, l, "pending_full_moves_no_money: no orphan ledger line");
+    assert_eq!(
+        send(&h, fill(n + 1, 10, "50")).await,
+        Err(OutcomeError::PendingFull { max })
+    );
+    assert_eq!(
+        ledger(&store).await,
+        l,
+        "pending_full_moves_no_money: no orphan ledger line"
+    );
     assert_eq!(state(&store, n + 1).await, "sent");
-    assert!(refusal_audits(&store).await.contains(&((n + 1).to_string(), "pending_full".into())));
+    assert!(
+        refusal_audits(&store)
+            .await
+            .contains(&((n + 1).to_string(), "pending_full".into()))
+    );
     // full_set_does_not_block_noop_paths: each answers first and takes no slot
-    assert_eq!(send(&h, fill(n + 2, ORDER_QTY, "50")).await, Ok(OutcomeResult::NoOp));
-    assert_eq!(send(&h, plain(n + 2, OutcomeKind::Reject)).await, Ok(OutcomeResult::NoOp));
+    assert_eq!(
+        send(&h, fill(n + 2, ORDER_QTY, "50")).await,
+        Ok(OutcomeResult::NoOp)
+    );
+    assert_eq!(
+        send(&h, plain(n + 2, OutcomeKind::Reject)).await,
+        Ok(OutcomeResult::NoOp)
+    );
     let mut synth = plain(SYNTH_BASE | 3, OutcomeKind::SquareOffCancel);
     synth.synthetic_square_off = true;
     assert_eq!(send(&h, synth).await, Ok(OutcomeResult::NoOp));
@@ -233,10 +360,21 @@ async fn pending_set_bounded_alarms_never_drops() {
     assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     for id in 1..=n {
         assert_eq!(state(&store, id).await, "partially_filled");
-        assert_eq!(traded_qty(&ledger(&store).await, id), 10, "one line per entry");
+        assert_eq!(
+            traded_qty(&ledger(&store).await, id),
+            10,
+            "one line per entry"
+        );
     }
-    assert_eq!(send(&h, fill(n + 1, 10, "50")).await, Ok(OutcomeResult::Applied));
-    assert_eq!(traded_qty(&ledger(&store).await, n + 1), 10, "its increment, once");
+    assert_eq!(
+        send(&h, fill(n + 1, 10, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(
+        traded_qty(&ledger(&store).await, n + 1),
+        10,
+        "its increment, once"
+    );
 }
 
 /// Row write times out (the DB is write-locked): the fill is held, the retry lands the row once
@@ -249,19 +387,39 @@ async fn timed_out_row_write_lands_once() {
     let (v0, c0) = (version(&store, 1).await, counts(&env).await);
     let mut c = sqlx::sqlite::SqliteConnectOptions::new().filename(&env.path);
     let mut c = sqlx::ConnectOptions::connect(&mut c).await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut c).await.unwrap();
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Pending), "timed out, held");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Pending),
+        "timed out, held"
+    );
     assert!(alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     sqlx::query("COMMIT").execute(&mut c).await.unwrap();
-    assert_eq!((state(&store, 1).await.as_str(), counts(&env).await), ("sent", c0));
+    assert_eq!(
+        (state(&store, 1).await.as_str(), counts(&env).await),
+        ("sent", c0)
+    );
     let landed = h.retry_outcomes().await.unwrap();
     assert_eq!(landed, vec![(IntentId(1), Ok(OutcomeResult::Applied))]);
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
     assert_eq!(version(&store, 1).await, v0 + 1);
     assert_eq!(counts(&env).await, (c0.0 + 1, c0.1 + 1));
-    assert!(h.retry_outcomes().await.unwrap().is_empty(), "second retry: nothing");
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::NoOp), "duplicate");
-    assert_eq!(send(&h, fill(1, ORDER_QTY + 50, "50")).await, Err(OutcomeError::Overfill));
+    assert!(
+        h.retry_outcomes().await.unwrap().is_empty(),
+        "second retry: nothing"
+    );
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::NoOp),
+        "duplicate"
+    );
+    assert_eq!(
+        send(&h, fill(1, ORDER_QTY + 50, "50")).await,
+        Err(OutcomeError::Overfill)
+    );
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
     assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
 }
@@ -274,20 +432,29 @@ async fn synthetic_square_off_id_writes_no_row() {
     let (store, h, _) = boot(&Env::new()).await;
     let before = ledger(&store).await;
     for id in [SYNTH_BASE, SYNTH_BASE | 7, u128::MAX] {
-        for kind in [OutcomeKind::Fill { cumulative_qty: 5 }, OutcomeKind::SquareOffCancel] {
+        for kind in [
+            OutcomeKind::Fill { cumulative_qty: 5 },
+            OutcomeKind::SquareOffCancel,
+        ] {
             let mut o = plain(id, kind);
             o.synthetic_square_off = true;
             assert_eq!(send(&h, o).await, Ok(OutcomeResult::NoOp));
         }
         assert!(OrderRepo::get(&store, id).await.unwrap().is_none());
     }
-    assert!(!alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await, "flagged: expected, no alarm");
+    assert!(
+        !alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await,
+        "flagged: expected, no alarm"
+    );
     for id in [SYNTH_BASE, SYNTH_BASE | 7, SYNTH_BASE - 1, 777] {
         assert_eq!(send(&h, fill(id, 5, "50")).await, Ok(OutcomeResult::NoOp));
         assert!(OrderRepo::get(&store, id).await.unwrap().is_none());
     }
     assert!(alarm_up(&h, ALARM_OUTCOME_NO_ORDER_ROW).await);
-    assert!(h.retry_outcomes().await.unwrap().is_empty(), "skipped, never parked");
+    assert!(
+        h.retry_outcomes().await.unwrap().is_empty(),
+        "skipped, never parked"
+    );
     assert_eq!(ledger(&store).await, before);
 }
 
@@ -299,33 +466,81 @@ async fn synthetic_square_off_id_writes_no_row() {
 async fn outcome_refusal_is_audited_with_its_rule() {
     let env = Env::new();
     let (store, h, _) = boot(&env).await;
-    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false)).await.unwrap(); // pending_approval
-    h.submit(env.intent(2, Side::Buy, ORDER_QTY, false)).await.unwrap();
-    h.decide(IntentId(2), ApprovalDecision::Approve, OWNER).await.unwrap();
+    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap(); // pending_approval
+    h.submit(env.intent(2, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    h.decide(IntentId(2), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
     sql(&env, "UPDATE orders SET state='approved' WHERE id=2").await;
-    h.submit(env.intent(3, Side::Buy, ORDER_QTY, false)).await.unwrap();
-    h.decide(IntentId(3), ApprovalDecision::Decline, OWNER).await.unwrap();
+    h.submit(env.intent(3, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    h.decide(IntentId(3), ApprovalDecision::Decline, OWNER)
+        .await
+        .unwrap();
     let (store4, h4) = (store.clone(), &h);
-    h4.submit(env.intent(4, Side::Buy, ORDER_QTY, false)).await.unwrap();
-    h4.decide(IntentId(4), ApprovalDecision::Approve, OWNER).await.unwrap();
+    h4.submit(env.intent(4, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    h4.decide(IntentId(4), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
     let mut synth = fill(4, 10, "73.31");
     synth.synthetic_square_off = true;
-    let unsent = |s: &str| OutcomeError::NotSent { state: OrderState::from_label(s).unwrap() };
+    let unsent = |s: &str| OutcomeError::NotSent {
+        state: OrderState::from_label(s).unwrap(),
+    };
     let cases = [
-        (fill(1, 137, "73.31"), unsent("pending_approval"), ALARM_OUTCOME_ON_UNSENT_ROW),
-        (fill(2, 137, "73.31"), unsent("approved"), ALARM_OUTCOME_ON_UNSENT_ROW),
-        (plain(3, OutcomeKind::Reject), unsent("declined"), ALARM_OUTCOME_ON_UNSENT_ROW),
-        (synth, OutcomeError::SyntheticIdHasRow { id: 4 }, ALARM_SYNTHETIC_ID_HAS_ROW),
-        (fill(4, ORDER_QTY + 137, "73.31"), OutcomeError::Overfill, ALARM_OVERFILL_REFUSED),
+        (
+            fill(1, 137, "73.31"),
+            unsent("pending_approval"),
+            ALARM_OUTCOME_ON_UNSENT_ROW,
+        ),
+        (
+            fill(2, 137, "73.31"),
+            unsent("approved"),
+            ALARM_OUTCOME_ON_UNSENT_ROW,
+        ),
+        (
+            plain(3, OutcomeKind::Reject),
+            unsent("declined"),
+            ALARM_OUTCOME_ON_UNSENT_ROW,
+        ),
+        (
+            synth,
+            OutcomeError::SyntheticIdHasRow { id: 4 },
+            ALARM_SYNTHETIC_ID_HAS_ROW,
+        ),
+        (
+            fill(4, ORDER_QTY + 137, "73.31"),
+            OutcomeError::Overfill,
+            ALARM_OVERFILL_REFUSED,
+        ),
     ];
     let mut audits = 0;
     for (o, err, code) in cases {
         let id = o.intent_id.0;
-        let (l, v, c) = (ledger(&store4).await, version(&store4, id).await, counts(&env).await);
+        let (l, v, c) = (
+            ledger(&store4).await,
+            version(&store4, id).await,
+            counts(&env).await,
+        );
         assert_eq!(send(&h, o).await, Err(err), "{code}");
         assert!(alarm_up(&h, code).await, "{code} up");
-        assert_eq!((ledger(&store4).await, version(&store4, id).await), (l, v), "{code}");
-        assert_eq!(counts(&env).await, (c.0, c.1 + 1), "{code}: one audit row, no event");
+        assert_eq!(
+            (ledger(&store4).await, version(&store4, id).await),
+            (l, v),
+            "{code}"
+        );
+        assert_eq!(
+            counts(&env).await,
+            (c.0, c.1 + 1),
+            "{code}: one audit row, no event"
+        );
         audits += 1;
         let rows = refusal_audits(&store4).await;
         assert_eq!(rows.len(), audits);
@@ -336,7 +551,10 @@ async fn outcome_refusal_is_audited_with_its_rule() {
     assert_eq!(state(&store4, 4).await, "sent");
     assert!(h.retry_outcomes().await.unwrap().is_empty(), "never parked");
     for a in alarms(&h).await {
-        assert!(a.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "code only: {a}");
+        assert!(
+            a.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "code only: {a}"
+        );
     }
     verify_chain(&AuditRepo::read_all(&store).await.unwrap()).unwrap();
 }
@@ -350,7 +568,10 @@ async fn synthetic_flag_cannot_bypass_a_real_row() {
     let (l, v) = (ledger(&store).await, version(&store, 1).await);
     let mut o = fill(1, 50, "50");
     o.synthetic_square_off = true;
-    assert_eq!(send(&h, o).await, Err(OutcomeError::SyntheticIdHasRow { id: 1 }));
+    assert_eq!(
+        send(&h, o).await,
+        Err(OutcomeError::SyntheticIdHasRow { id: 1 })
+    );
     assert!(alarm_up(&h, ALARM_SYNTHETIC_ID_HAS_ROW).await);
     assert_eq!((ledger(&store).await, version(&store, 1).await), (l, v));
     assert_eq!(state(&store, 1).await, "sent");
@@ -364,9 +585,13 @@ async fn refusal_audit_failure_keeps_the_answer_and_alarms() {
     let env = Env::new();
     let (store, h, _) = boot(&env).await;
     for id in 1..=3 {
-        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false)).await.unwrap();
+        h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
     }
-    let want = Err(OutcomeError::NotSent { state: OrderState::PendingApproval });
+    let want = Err(OutcomeError::NotSent {
+        state: OrderState::PendingApproval,
+    });
     assert!(!alarm_up(&h, ALARM_OUTCOME_AUDIT_UNSAVED).await);
     fail_refusal_audits(&env).await;
     assert_eq!(send(&h, fill(1, 5, "50")).await, want, "write fails");
@@ -375,11 +600,18 @@ async fn refusal_audit_failure_keeps_the_answer_and_alarms() {
     heal_refusal_audits(&env).await;
     let mut c = sqlx::sqlite::SqliteConnectOptions::new().filename(&env.path);
     let mut c = sqlx::ConnectOptions::connect(&mut c).await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut c).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut c)
+        .await
+        .unwrap();
     assert_eq!(send(&h, fill(2, 5, "50")).await, want, "write passes io");
     sqlx::query("COMMIT").execute(&mut c).await.unwrap();
     assert_eq!(send(&h, fill(3, 5, "50")).await, want, "healthy again");
-    assert_eq!(refusal_audits(&store).await.len(), 1, "only the healthy one is stored");
+    assert_eq!(
+        refusal_audits(&store).await.len(),
+        1,
+        "only the healthy one is stored"
+    );
     assert!(alarm_up(&h, ALARM_OUTCOME_AUDIT_UNSAVED).await, "sticky");
     assert!(traded_qty(&ledger(&store).await, 1) == 0);
 }
@@ -397,14 +629,32 @@ async fn booked_fill_round_trips_into_pool() {
     for (e, qty, price) in [(t[0], 50u32, "50.05"), (t[1], 100, "51.10")] {
         let f = e.fill.as_ref().unwrap();
         assert_eq!(e.kind, "buy");
-        assert_eq!((f.symbol.as_str(), f.qty, f.product.as_str()), ("ABC", qty, "mis"));
+        assert_eq!(
+            (f.symbol.as_str(), f.qty, f.product.as_str()),
+            ("ABC", qty, "mis")
+        );
         assert_eq!(e.epoch, EPOCH, "sent under the first session");
-        assert_eq!(e.amount, -(d(price) * Decimal::from(qty)), "qty x price exactly");
+        assert_eq!(
+            e.amount,
+            -(d(price) * Decimal::from(qty)),
+            "qty x price exactly"
+        );
     }
-    let charges: Vec<_> = lines.iter().filter(|e| e.ref_id == Some(1) && e.kind == "charge").collect();
+    let charges: Vec<_> = lines
+        .iter()
+        .filter(|e| e.ref_id == Some(1) && e.kind == "charge")
+        .collect();
     assert_eq!(charges.len(), 2);
-    assert!(charges.iter().all(|c| c.amount == -Decimal::ONE && c.epoch == EPOCH));
-    let pools = replay_pools(lines.iter().map(bazaar_paper::account::replay_line), t0().date_naive()).unwrap();
+    assert!(
+        charges
+            .iter()
+            .all(|c| c.amount == -Decimal::ONE && c.epoch == EPOCH)
+    );
+    let pools = replay_pools(
+        lines.iter().map(bazaar_paper::account::replay_line),
+        t0().date_naive(),
+    )
+    .unwrap();
     let key = PoolKey {
         session: PaperSessionId::new(1).unwrap(),
         symbol: "ABC".into(),
@@ -420,18 +670,29 @@ async fn failed_open_fails_closed_without_a_panic() {
     let env = Env::new();
     let (store, _) = build(&env, std::sync::Arc::new(KnownCost)).await; // creates the schema
     drop(store);
-    sql(&env, "ALTER TABLE ledger_block_events RENAME TO ledger_block_gone").await;
+    sql(
+        &env,
+        "ALTER TABLE ledger_block_events RENAME TO ledger_block_gone",
+    )
+    .await;
     let (store, mut pipe) = build(&env, std::sync::Arc::new(KnownCost)).await;
     pipe.reload().await.unwrap();
     let h = pipe.spawn();
-    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false)).await.unwrap();
-    h.decide(IntentId(1), ApprovalDecision::Approve, OWNER).await.unwrap();
+    h.submit(env.intent(1, Side::Buy, ORDER_QTY, false))
+        .await
+        .unwrap();
+    h.decide(IntentId(1), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
     let codes = alarms(&h).await;
     assert!(codes.contains(&ALARM_LEDGER_REFUSED.to_string()));
     assert!(codes.contains(&ALARM_LEDGER_BLOCK_UNREADABLE.to_string()));
     let (l, v) = (ledger(&store).await, version(&store, 1).await);
     let r = h.outcome(fill(1, 50, "50")).await;
-    assert!(!matches!(r, Ok(Ok(OutcomeResult::Applied | OutcomeResult::Pending))), "{r:?}");
+    assert!(
+        !matches!(r, Ok(Ok(OutcomeResult::Applied | OutcomeResult::Pending))),
+        "{r:?}"
+    );
     let _ = h.retry_outcomes().await;
     assert_eq!((ledger(&store).await, version(&store, 1).await), (l, v));
 }
@@ -439,14 +700,25 @@ async fn failed_open_fails_closed_without_a_panic() {
 // ---- source scans -------------------------------------------------------------------------
 
 fn crate_src(rel: &str) -> String {
-    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)).unwrap()
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(rel),
+    )
+    .unwrap()
 }
 
 /// Production lines of a source (`cfg(test)` tail and comments dropped), spaces removed.
 fn code_lines(src: &str) -> String {
     let prod = src.split("#[cfg(test)]").next().unwrap();
     prod.lines()
-        .map(|l| l.split("//").next().unwrap().split_whitespace().collect::<String>())
+        .map(|l| {
+            l.split("//")
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -454,8 +726,15 @@ fn code_lines(src: &str) -> String {
 fn lowering_hits(src: &str) -> Vec<&'static str> {
     let code = code_lines(src);
     [
-        "alarms.clear", "alarms.remove", "alarms.retain", "alarms.pop_", "alarms.take",
-        "self.alarms=", "*self=", "mem::take(&mutself", "mem::replace(&mutself",
+        "alarms.clear",
+        "alarms.remove",
+        "alarms.retain",
+        "alarms.pop_",
+        "alarms.take",
+        "self.alarms=",
+        "*self=",
+        "mem::take(&mutself",
+        "mem::replace(&mutself",
         "mem::swap(&mutself",
     ]
     .into_iter()
@@ -467,16 +746,30 @@ fn lowering_hits(src: &str) -> Vec<&'static str> {
 #[test]
 fn ac78_alarms_have_no_lowering_path_in_outcomes() {
     let src = crate_src("execution/src/fills/outcomes.rs");
-    assert!(code_lines(&src).contains("self.alarms.insert"), "the scan reads the engine");
+    assert!(
+        code_lines(&src).contains("self.alarms.insert"),
+        "the scan reads the engine"
+    );
     assert_eq!(lowering_hits(&src), Vec::<&str>::new());
     for planted in [
-        "self.alarms.clear();", "self . alarms . retain(|_| false);", "self.alarms = BTreeSet::new();",
-        "*self = Self::fresh();", "let a = std::mem::take(&mut self.alarms);",
-        "self.alarms.remove(X);", "self.alarms.pop_first();", "self.alarms.take(X);",
+        "self.alarms.clear();",
+        "self . alarms . retain(|_| false);",
+        "self.alarms = BTreeSet::new();",
+        "*self = Self::fresh();",
+        "let a = std::mem::take(&mut self.alarms);",
+        "self.alarms.remove(X);",
+        "self.alarms.pop_first();",
+        "self.alarms.take(X);",
     ] {
-        assert!(!lowering_hits(&format!("fn f(){{\n{planted}\n}}")).is_empty(), "{planted}");
+        assert!(
+            !lowering_hits(&format!("fn f(){{\n{planted}\n}}")).is_empty(),
+            "{planted}"
+        );
     }
-    assert!(lowering_hits("// self.alarms.clear();\nfn f(){}").is_empty(), "comments are not code");
+    assert!(
+        lowering_hits("// self.alarms.clear();\nfn f(){}").is_empty(),
+        "comments are not code"
+    );
 }
 
 /// L6: only the pipeline actor calls the engine; the handle methods only send commands, no other
@@ -485,15 +778,37 @@ fn ac78_alarms_have_no_lowering_path_in_outcomes() {
 fn outcome_writer_is_actor_only() {
     let pipeline = crate_src("execution/src/pipeline.rs");
     let prod = code_lines(&pipeline);
-    let handle = prod.split("implPipelineHandle").nth(1).unwrap().split("\n}\n").next().unwrap();
+    let handle = prod
+        .split("implPipelineHandle")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
     assert!(!handle.contains("outcomes.apply") && !handle.contains("outcomes.retry"));
-    assert!(prod.contains("outcomes.apply(") && prod.contains("outcomes.retry("), "actor calls them");
+    assert!(
+        prod.contains("outcomes.apply(") && prod.contains("outcomes.retry("),
+        "actor calls them"
+    );
     let fills = code_lines(&crate_src("execution/src/fills.rs"));
     assert!(fills.contains("modoutcomes;") && !fills.contains("pubmodoutcomes"));
-    assert!(!fills.contains("expect(dead_code)"), "AC-81 e: allowance removed");
-    for rel in ["cli/src/compose.rs", "server/src/runtime.rs", "paper/src/account.rs", "execution/src/executor.rs"] {
+    assert!(
+        !fills.contains("expect(dead_code)"),
+        "AC-81 e: allowance removed"
+    );
+    for rel in [
+        "cli/src/compose.rs",
+        "server/src/runtime.rs",
+        "paper/src/account.rs",
+        "execution/src/executor.rs",
+    ] {
         let c = code_lines(&crate_src(rel));
-        assert!(!c.contains(".apply(outcome") && !c.contains("outcomes.apply") && !c.contains("outcomes.retry"), "{rel}");
+        assert!(
+            !c.contains(".apply(outcome")
+                && !c.contains("outcomes.apply")
+                && !c.contains("outcomes.retry"),
+            "{rel}"
+        );
     }
     // The engine is opened once while the pipeline is built, from config (no literal).
     let built = code_lines(&crate_src("cli/src/compose.rs")) + &prod;
