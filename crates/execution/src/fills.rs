@@ -280,6 +280,7 @@ mod tests {
     #[expect(clippy::format_collect, reason = "signed file: source scan")]
     #[expect(clippy::similar_names, reason = "signed file: rest and ret")]
     #[expect(clippy::doc_markdown, reason = "signed file: at_ns in docs")]
+    #[rustfmt::skip]
     mod ledger_block;
     mod ledger_block_dev;
     mod ledger_over;

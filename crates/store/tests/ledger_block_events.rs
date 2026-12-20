@@ -68,15 +68,8 @@ async fn ac78_ledger_block_raise_survives_reopen_in_the_same_file() {
     let path = dir.path().join("t.db");
     {
         let s = SqliteStore::open(&path).await.unwrap();
-        assert_eq!(
-            LedgerBlockRepo::get(&s).await,
-            Ok(false),
-            "empty = no block"
-        );
-        assert_eq!(
-            LedgerBlockRepo::raise(&s, 7, "stale_epoch", 1_000).await,
-            Ok(())
-        );
+        assert_eq!(LedgerBlockRepo::get(&s).await, Ok(false), "empty = no block");
+        assert_eq!(LedgerBlockRepo::raise(&s, 7, "stale_epoch", 1_000).await, Ok(()));
         assert_eq!(LedgerBlockRepo::get(&s).await, Ok(true));
     }
     let s = SqliteStore::open(&path).await.unwrap();
@@ -89,10 +82,7 @@ async fn ac78_ledger_block_raise_survives_reopen_in_the_same_file() {
     assert!(rows[0].contains("1000"), "{rows:?}");
 
     // A second refusal: a second event, still one answer.
-    assert_eq!(
-        LedgerBlockRepo::raise(&s, 8, "charges", 2_000).await,
-        Ok(())
-    );
+    assert_eq!(LedgerBlockRepo::raise(&s, 8, "charges", 2_000).await, Ok(()));
     assert_eq!(count(&raw).await, 2);
     assert_eq!(LedgerBlockRepo::get(&s).await, Ok(true));
     drop(s);
@@ -109,9 +99,7 @@ async fn ac78_ledger_block_events_append_only() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.db");
     let s = SqliteStore::open(&path).await.unwrap();
-    LedgerBlockRepo::raise(&s, 1, "no_position", 10)
-        .await
-        .unwrap();
+    LedgerBlockRepo::raise(&s, 1, "no_position", 10).await.unwrap();
     LedgerBlockRepo::raise(&s, 2, "corrupt", 20).await.unwrap();
     let raw = raw_pool(&path).await;
     let before = dump(&raw).await;
@@ -125,10 +113,7 @@ async fn ac78_ledger_block_events_append_only() {
         "DELETE FROM ledger_block_events WHERE rowid = 2",
     ] {
         let err = run(&raw, sql).await.expect_err(sql);
-        assert!(
-            err.contains("ledger_block_events is append-only"),
-            "{sql}: {err}"
-        );
+        assert!(err.contains("ledger_block_events is append-only"), "{sql}: {err}");
         assert_eq!(dump(&raw).await, before, "{sql}");
     }
     // REPLACE of an existing row would delete it without the DELETE trigger: it must not remove one.
@@ -137,10 +122,6 @@ async fn ac78_ledger_block_events_append_only() {
         "INSERT OR REPLACE INTO ledger_block_events (rowid, actor) VALUES (1, 'x')",
     )
     .await;
-    assert_eq!(
-        dump(&raw).await,
-        before,
-        "a REPLACE must not rewrite an event"
-    );
+    assert_eq!(dump(&raw).await, before, "a REPLACE must not rewrite an event");
     assert_eq!(LedgerBlockRepo::get(&s).await, Ok(true));
 }
