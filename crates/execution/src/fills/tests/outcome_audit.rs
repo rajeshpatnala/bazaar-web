@@ -40,7 +40,7 @@ fn refused(repo: &MemRepo) -> Vec<(String, String)> {
 }
 
 fn row(id: u128, rule: &str) -> (String, String) {
-    let payload = serde_json::json!({ "order_id": id.to_string(), "rule": rule }).to_string();
+    let payload = serde_json::json!({ "order_id": id.to_string(), "code": rule }).to_string();
     ("pipeline".into(), payload)
 }
 

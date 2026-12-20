@@ -107,7 +107,7 @@ impl Outcomes {
             ts_ist_rfc3339: now.to_rfc3339(),
             actor: "pipeline".into(),
             kind: "outcome_refused".into(),
-            payload: serde_json::json!({ "order_id": id.0.to_string(), "rule": rule_code(e) })
+            payload: serde_json::json!({ "order_id": id.0.to_string(), "code": rule_code(e) })
                 .to_string(),
         };
         let saved = match &self.audit {
@@ -397,7 +397,7 @@ impl Outcomes {
     }
 }
 
-/// A refusal's audit `rule`: a fixed code per error, never its `Display` or `Debug`.
+/// A refusal's audit `code`: a fixed code per error, never its `Display` or `Debug`.
 fn rule_code(e: &OutcomeError) -> String {
     let code = match e {
         OutcomeError::NotSent { .. } => "not_sent",
