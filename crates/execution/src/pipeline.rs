@@ -413,7 +413,8 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         block: Arc<B>,
         audit: Arc<R>,
     ) -> Self {
-        let max = usize::try_from(max).unwrap_or(usize::MAX);
+        // Fail closed: a bound that does not fit holds nothing (every write answers PendingFull).
+        let max = usize::try_from(max).unwrap_or(0);
         let mut engine = Outcomes::open(ledger, max, self.io_timeout, block).await;
         engine.set_audit(audit);
         self.outcomes = Some(engine);
