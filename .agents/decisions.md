@@ -450,3 +450,10 @@ One line per decision, newest first. Full records in `docs/adr/`.
 - 2026-12-20 owner answered Q341: For the restart gap in the paper-fill change, your earlier answer 1 matched fix it now on paper. Which did you mean? -> Accept the risk (option 1)
 - 2026-12-20 owner answered Q342: You now want the restart gap fixed now, in a new small change. Is that right? -> Fix it now in a new small change
 - 2026-12-20 tech lead (SEC-406-1): the Q340 line above records "re-rate", but the owner's saved words were "1", and on the saved Q340 question 1 = fix it now. The answer text is wrong; the owner's words are right. Q341 ("1", wait) let PR 405 merge with the gap. Q342 is the decision in force: the restart gap (RISK-405-7) is fixed next, in its own change, slice 5a2r (AC-78, `ledger_refused_block_survives_restart`), before slice 5a3 gives the engine a caller.
+- 2026-12-20 owner answered Q343: A note-keeping line about Q340 still says "re-rate". May that small mismatch stay as it is? -> Accept the risk
+- 2026-12-20 tech lead (5a2r test list, unsaved block then restart): defer: slice 5a3 (unsaved_ledger_block_is_retried_until_saved). 5a3 re-attempts the failed raise on each retry/apply until saved; the crash-before-save residual is decided at 5a3 dispatch. Plan F10-slice10 AC-79.
+- 2026-12-20 owner answered Q344: Two small safety notes on the restart fix: leave them for the next slice, or fix them now before merging? -> Accept the risk
+- 2026-12-20 owner answered Q345: If a refused-trade block fails to save and the app restarts, buys could resume until the next slice fixes it. Accept that for now? -> Accept the risk
+- 2026-12-20 tech lead (RISK-408-1, PR 408): defer: slice 5a3 (ac78_alarms_have_no_lowering_path_in_outcomes), owner Q344. Plan F10-slice10 AC-80 (a).
+- 2026-12-20 tech lead (RISK-408-3, PR 408): defer: slice 5a3 (AC-80 b owner release event, never a row delete), owner Q344. Plan F10-slice10 AC-80 (b).
+- 2026-12-20 tech lead (RISK-408-2, PR 408): defer: slice 5a3 (unsaved_ledger_block_is_retried_until_saved), accepted: owner Q345. Plan F10-slice10 AC-79.
