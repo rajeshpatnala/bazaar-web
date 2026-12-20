@@ -283,6 +283,7 @@ mod tests {
     #[rustfmt::skip]
     mod ledger_block;
     mod ledger_block_dev;
+    mod ledger_block_unsaved;
     mod ledger_over;
     mod no_ledger;
     mod outcome_audit;

@@ -46,6 +46,23 @@ mod tests {
         assert_eq!(s.get().await, Ok(false));
     }
 
+    /// The engine re-sends a raise whose write timed out after it was stored (F10 AC-86,
+    /// RISK-412-6): the repeat gets a new key and is stored again, never refused.
+    #[tokio::test]
+    async fn a_repeated_raise_is_stored_again_under_a_new_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SqliteStore::open(&dir.path().join("t.db")).await.unwrap();
+        s.raise(7, "no_position", 1_000).await.unwrap();
+        s.raise(7, "no_position", 1_000).await.unwrap();
+        let rows: Vec<(i64, String, String, i64)> =
+            sqlx::query_as("SELECT id, order_id, rule, at_ns FROM ledger_block_events")
+                .fetch_all(&s.pool)
+                .await
+                .unwrap();
+        let row = |id| (id, "7".into(), "no_position".into(), 1_000);
+        assert_eq!(rows, vec![row(1), row(2)]);
+    }
+
     /// A REPLACE with a valid row on a used key is refused by name and the event is kept (the
     /// signed check's row fails its column checks first, so it does not reach the trigger).
     #[tokio::test]
