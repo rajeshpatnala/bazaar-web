@@ -168,6 +168,36 @@ async fn outcome_command_answers_and_audits_through_the_actor() {
     );
 }
 
+/// The body of `impl PipelineHandle`, bounded by brace matching (not by the first `}` line).
+fn handle_impl(src: &str) -> &str {
+    let start = src.find("impl PipelineHandle {").unwrap_or(src.len());
+    let mut depth = 0_i32;
+    for (i, ch) in src[start..].char_indices() {
+        depth += match ch {
+            '{' => 1,
+            '}' => -1,
+            _ => 0,
+        };
+        if ch == '}' && depth == 0 {
+            return &src[start..=start + i];
+        }
+    }
+    ""
+}
+
+/// L6 (pre-pr): every handle method only sends a command; none touches the engine itself.
+#[test]
+fn handle_methods_only_send_commands() {
+    let planted =
+        "impl PipelineHandle {\n    fn a() {\n    }\n    fn b() { x.apply(o) }\n}\nfn c() {}";
+    assert!(handle_impl(planted).contains(".apply(") && !handle_impl(planted).contains("fn c"));
+    let handle = handle_impl(include_str!("../../pipeline.rs"));
+    assert!(handle.contains("Cmd::Outcome(") && handle.contains("Cmd::OutcomeAlarms"));
+    for bad in [".apply(", ".retry(", "outcomes.", "Outcomes::"] {
+        assert!(!handle.contains(bad), "{bad}");
+    }
+}
+
 /// RISK-411-1: the actor takes only a bound the loader would take; any other bound is a startup
 /// error that names it, never a silent 0 or an unbounded held set.
 #[tokio::test]
