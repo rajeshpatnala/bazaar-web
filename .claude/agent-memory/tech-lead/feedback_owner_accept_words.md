@@ -41,3 +41,4 @@ Q files are kit-owned (nobody can edit). Route: a new kit question restating the
 **How to apply:** tell the manager to relay options in the saved numbering only.
 Outcome (Q341 "1" = wait, Q342 = fix now in a new change, slice 5a2r): a records-PR security fix-now (SEC-406-1) closes only by
 the fix line landing on the PR branch (manager's `just records-pr`) + security re-check; triage writes no approval before that.
+2026-12-20 (PR 408): still true for risk minor and nit (RISK-408-1/3 "defer: slice 5a3 (...)" refused); triage then writes no approval. Route: owner Q --findings, or the fix round.
