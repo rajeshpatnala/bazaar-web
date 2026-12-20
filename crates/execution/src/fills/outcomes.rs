@@ -1,6 +1,7 @@
 //! The outcome engine (F10 AC-75): checks an outcome against its order row, books a fill's
 //! increment in the paper ledger first and moves the row second, and holds what failed or timed
-//! out in a bounded set that `retry` replays. Only the pipeline actor may own it (slice 5a3).
+//! out in a bounded set that `retry` replays. Only the pipeline actor owns it; each refusal it
+//! answers is audited through `audit_refusal`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
@@ -8,19 +9,21 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bazaar_core::ports::{LedgerBlockRepo, OrderRepo, RepoError};
+use bazaar_core::ports::{AuditDraft, AuditRepo, LedgerBlockRepo, OrderRepo, RepoError};
 use chrono::DateTime;
 use chrono_tz::Tz;
 use tokio::time::timeout;
 
 use super::{
     ALARM_FILL_ON_TERMINAL_ROW, ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_BLOCK_UNSAVED,
-    ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW,
+    ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_AUDIT_UNSAVED,
+    ALARM_OUTCOME_NO_ORDER_ROW,
     ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OUTCOME_UNLIKE_ROW,
     ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger, FillLine, LedgerFault,
     LedgerRefusal, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
 };
 use crate::approval::Track;
+use crate::audit::chain_hash;
 use crate::state::{ExecEvent, OrderState};
 use crate::types::{IntentId, OrderIntent, Side};
 
@@ -29,6 +32,13 @@ type Answer = Result<OutcomeResult, OutcomeError>;
 /// Writes one block event (order id, rule code, ns): `LedgerBlockRepo::raise` behind a box.
 type RaiseFn = Box<
     dyn Fn(u128, &'static str, i64) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Appends one audit row: `AuditRepo::append` (with `chain_hash`) behind a box.
+type AuditFn = Box<
+    dyn Fn(AuditDraft) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>
         + Send
         + Sync,
 >;
@@ -43,6 +53,8 @@ pub(crate) struct Outcomes {
     io: Duration,
     /// The durable ledger-refused block; every refusal is written here before it is answered.
     raise: RaiseFn,
+    /// Writer of `outcome_refused` rows; `None` (never set) fails closed in `audit_refusal`.
+    audit: Option<AuditFn>,
     /// Held outcomes in arrival order, each with its own `send_epoch`.
     held: VecDeque<OrderOutcome>,
     /// Orders with an outcome refused `PendingFull`, each with that outcome's kind: their other
@@ -74,9 +86,40 @@ impl Outcomes {
             max,
             io,
             raise,
+            audit: None,
             held: VecDeque::new(),
             marks: VecDeque::new(),
             alarms,
+        }
+    }
+
+    /// Sets the store `audit_refusal` writes to.
+    pub(crate) fn with_audit<A: AuditRepo + 'static>(mut self, audit: Arc<A>) -> Self {
+        self.audit = Some(Box::new(move |draft| {
+            let audit = Arc::clone(&audit);
+            Box::pin(async move { audit.append(draft, chain_hash).await.map(drop) })
+        }));
+        self
+    }
+
+    /// Writes one `outcome_refused` row (order id and fixed rule code) for an `Err` answer, under
+    /// `io`. No writer, a failed write or one past `io` raises `ALARM_OUTCOME_AUDIT_UNSAVED`; the
+    /// answer never changes.
+    pub(crate) async fn audit_refusal(&mut self, id: IntentId, answer: &Answer, now: DateTime<Tz>) {
+        let Err(e) = answer else { return };
+        let draft = AuditDraft {
+            ts_ist_rfc3339: now.to_rfc3339(),
+            actor: "pipeline".into(),
+            kind: "outcome_refused".into(),
+            payload: serde_json::json!({ "order_id": id.0.to_string(), "rule": rule_code(e) })
+                .to_string(),
+        };
+        let saved = match &self.audit {
+            Some(write) => matches!(timeout(self.io, write(draft)).await, Ok(Ok(()))),
+            None => false,
+        };
+        if !saved {
+            self.alarms.insert(ALARM_OUTCOME_AUDIT_UNSAVED);
         }
     }
 
@@ -87,6 +130,7 @@ impl Outcomes {
         self.alarms.iter().copied().chain(pending).collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn held_len(&self) -> usize {
         self.held.len()
     }
@@ -360,4 +404,20 @@ impl Outcomes {
         self.alarms.insert(ALARM_OUTCOME_ON_UNKNOWN_ROW);
         OutcomeResult::NoOp
     }
+}
+
+/// A refusal's audit `rule`: a fixed code per error, never its `Display` or `Debug`.
+fn rule_code(e: &OutcomeError) -> String {
+    let code = match e {
+        OutcomeError::NotSent { .. } => "not_sent",
+        OutcomeError::PendingFull { .. } => "pending_full",
+        OutcomeError::Overfill => ALARM_OVERFILL_REFUSED,
+        OutcomeError::SyntheticIdHasRow { .. } => ALARM_SYNTHETIC_ID_HAS_ROW,
+        OutcomeError::OutcomeUnlikeRow { .. } => ALARM_OUTCOME_UNLIKE_ROW,
+        OutcomeError::FillOnTerminalRow { .. } => ALARM_FILL_ON_TERMINAL_ROW,
+        OutcomeError::LedgerRefused { rule } => {
+            return format!("{ALARM_LEDGER_REFUSED}:{}", rule.code());
+        }
+    };
+    code.to_owned()
 }

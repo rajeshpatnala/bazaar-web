@@ -15,16 +15,16 @@ use crate::executor::ExecError;
 use crate::state::{ExecEvent, OrderState};
 use crate::types::{IntentId, Product};
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no production caller until slice 5a3")
-)]
 mod outcomes;
+pub(crate) use outcomes::Outcomes;
 
 /// Alarm: a fill beyond the booked quantity reached a sent order already terminal; never booked.
 pub const ALARM_FILL_ON_TERMINAL_ROW: &str = "fill_on_terminal_row";
 /// Alarm: the paper ledger refused a fill; sticky, the engine never clears it.
 pub const ALARM_LEDGER_REFUSED: &str = "ledger_refused";
+/// Alarm: a refusal's `outcome_refused` audit row was not written (failed or passed `io`); the
+/// answer is unchanged and the engine never clears it.
+pub const ALARM_OUTCOME_AUDIT_UNSAVED: &str = "outcome_audit_unsaved";
 /// Alarm: the durable block could not be read at open (or passed `io`); the block counts as up.
 pub const ALARM_LEDGER_BLOCK_UNREADABLE: &str = "ledger_block_unreadable";
 /// Alarm: a refusal's block event could not be written (or passed `io`); only this engine knows.

@@ -401,6 +401,7 @@ async fn build_with(env: &Env, cost: Arc<dyn CostModel>, risk: &str) -> (SqliteS
         calendar: calendar(),
         baseline: Arc::new(NoBaseline),
         cost,
+        ledger: Arc::new(bazaar_execution::fills::NoLedger),
     };
     let pipe = build_pipeline(&store, risk, ports).await.unwrap();
     (store, pipe)
