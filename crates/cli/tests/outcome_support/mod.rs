@@ -548,7 +548,7 @@ pub async fn refusal_audits(s: &SqliteStore) -> Vec<(String, String)> {
             assert_eq!(o.len(), 2, "ids and a fixed code only: {}", r.draft.payload);
             (
                 o["order_id"].as_str().unwrap().to_string(),
-                o["rule"].as_str().unwrap().to_string(),
+                o["code"].as_str().unwrap().to_string(),
             )
         })
         .collect()

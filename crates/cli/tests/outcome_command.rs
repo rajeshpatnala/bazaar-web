@@ -1041,5 +1041,5 @@ fn outcome_writer_is_actor_only() {
     // The engine is opened once while the pipeline is built, from config (no literal).
     let built = code_lines(&crate_src("cli/src/compose.rs")) + &prod;
     assert_eq!(built.matches("Outcomes::open(").count(), 1);
-    assert!(built.contains("pending_outcomes_max") && built.contains("io_timeout()"));
+    assert!(built.contains(".with_outcomes(\nports.ledger,\nex.pending_outcomes_max,\n"));
 }
