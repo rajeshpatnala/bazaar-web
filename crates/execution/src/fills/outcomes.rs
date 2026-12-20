@@ -134,7 +134,7 @@ impl Outcomes {
     }
 
     /// AC-77: new buys are refused while `ALARM_LEDGER_REFUSED` is up (the only alarm read).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the pipeline's buy refusal reads it next"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the buy refusal"))]
     pub(crate) fn buys_blocked(&self) -> bool {
         self.alarms.contains(ALARM_LEDGER_REFUSED)
     }
