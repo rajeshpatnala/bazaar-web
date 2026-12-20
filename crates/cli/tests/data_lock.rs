@@ -129,6 +129,51 @@ async fn accept_current_beside_a_held_lock_is_refused_and_writes_nothing() {
     assert!(before.len() <= after_lock.len());
 }
 
+fn bytes(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    names(dir)
+        .into_iter()
+        .filter(|n| n.to_string_lossy() != "bazaar.sqlite-shm")
+        .map(|n| {
+            let b = std::fs::read(dir.join(&n)).unwrap();
+            (n, b)
+        })
+        .collect()
+}
+
+/// The strongest accept-current form (replaces an existing checkpoint) is refused too, and the
+/// anchor file and the database are byte-for-byte unchanged.
+#[tokio::test]
+async fn accept_current_with_accept_missing_entries_beside_a_held_lock_changes_no_byte() {
+    use bazaar_core::ports::{AuditDraft, AuditRepo};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(bazaar_cli::commands::DB_FILE);
+    {
+        let s = bazaar_cli::compose::open_store(&db).await.unwrap();
+        let d = AuditDraft {
+            ts_ist_rfc3339: "2026-11-25T09:15:00+05:30".to_owned(),
+            actor: "tester".to_owned(),
+            kind: "k".to_owned(),
+            payload: "{}".to_owned(),
+        };
+        AuditRepo::append(&s, d, bazaar_execution::audit::chain_hash)
+            .await
+            .unwrap();
+        s.anchor_flush().await.unwrap();
+    }
+    let anchor = dir.path().join(format!("{}.anchor", bazaar_cli::commands::DB_FILE));
+    assert!(anchor.exists(), "fixture: a settled anchor");
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let before = bytes(dir.path());
+    let o = cli(
+        dir.path(),
+        &["history-checkpoint", "accept-current", "--accept-missing-entries"],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
+    assert!(err.contains("stop"), "refusal says to stop the server: {err}");
+    assert!(bytes(dir.path()) == before, "a byte changed on refusal");
+}
+
 #[tokio::test]
 async fn accept_current_runs_when_no_server_holds_the_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -241,13 +286,20 @@ fn every_store_open_takes_the_data_dir_lock() {
     let mut bad = Vec::new();
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "compose.rs" || name == "data_lock.rs" {
-            continue;
-        }
         let src = std::fs::read_to_string(&f).unwrap();
         let prod = src.split("#[cfg(test)]").next().unwrap();
-        if prod.contains("open_store(") {
-            bad.push(f.display().to_string());
+        let squeezed: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        // The checkpoint command is the one other file that may adopt; it must hold the lock.
+        let adopt_ok = name == "audit_anchor.rs" && squeezed.contains("DataDirLock");
+        let opener_ok = name == "compose.rs" || name == "data_lock.rs";
+        if !opener_ok && squeezed.contains("open_store(") {
+            bad.push(format!("{} open_store", f.display()));
+        }
+        if !opener_ok && squeezed.contains("SqliteStore::open") {
+            bad.push(format!("{} SqliteStore::open*", f.display()));
+        }
+        if !opener_ok && !adopt_ok && squeezed.contains("::anchor_adopt(") {
+            bad.push(format!("{} anchor_adopt", f.display()));
         }
     }
     assert!(bad.is_empty(), "unlocked open_store callers: {bad:?}");
