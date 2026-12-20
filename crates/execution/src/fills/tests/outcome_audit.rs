@@ -24,7 +24,13 @@ async fn engine() -> Outcomes {
     Outcomes::open(Arc::new(NoLedger), 3, IO, Arc::new(EmptyBlock)).await
 }
 
-/// `(kind, actor, payload)` of every `outcome_refused` row.
+async fn audited(repo: Arc<MemRepo>) -> Outcomes {
+    let mut e = engine().await;
+    e.set_audit(repo);
+    e
+}
+
+/// `(actor, payload)` of every `outcome_refused` row.
 fn refused(repo: &MemRepo) -> Vec<(String, String)> {
     let rows = repo.rows.lock().unwrap();
     rows.iter()
@@ -55,7 +61,7 @@ fn outcome(id: u128) -> OrderOutcome {
 #[tokio::test]
 async fn refusal_row_carries_a_fixed_rule_code() {
     let repo = Arc::new(MemRepo::default());
-    let mut e = engine().await.with_audit(repo.clone());
+    let mut e = audited(repo.clone()).await;
     let cases = [
         (OutcomeError::Overfill, "overfill_refused"),
         (OutcomeError::PendingFull { max: 3 }, "pending_full"),
@@ -107,7 +113,7 @@ async fn unsaved_refusal_row_raises_a_sticky_alarm() {
     assert!(bare.alarm_codes().contains(&ALARM_OUTCOME_AUDIT_UNSAVED));
 
     let repo = Arc::new(MemRepo::default());
-    let mut e = engine().await.with_audit(repo.clone());
+    let mut e = audited(repo.clone()).await;
     repo.fail_write.store(true, SeqCst);
     e.audit_refusal(IntentId(1), &err, start()).await;
     assert!(e.alarm_codes().contains(&ALARM_OUTCOME_AUDIT_UNSAVED));
@@ -120,7 +126,7 @@ async fn unsaved_refusal_row_raises_a_sticky_alarm() {
     );
 
     let slow = Arc::new(MemRepo::default());
-    let mut late = engine().await.with_audit(slow.clone());
+    let mut late = audited(slow.clone()).await;
     slow.delay_ms.store(500, SeqCst);
     late.audit_refusal(IntentId(3), &err, start()).await;
     assert!(late.alarm_codes().contains(&ALARM_OUTCOME_AUDIT_UNSAVED));

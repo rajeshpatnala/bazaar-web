@@ -414,8 +414,9 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         audit: Arc<R>,
     ) -> Self {
         let max = usize::try_from(max).unwrap_or(usize::MAX);
-        let engine = Outcomes::open(ledger, max, self.io_timeout, block).await;
-        self.outcomes = Some(engine.with_audit(audit));
+        let mut engine = Outcomes::open(ledger, max, self.io_timeout, block).await;
+        engine.set_audit(audit);
+        self.outcomes = Some(engine);
         self
     }
 

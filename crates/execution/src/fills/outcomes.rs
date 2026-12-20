@@ -90,13 +90,12 @@ impl Outcomes {
         }
     }
 
-    /// Sets the store `audit_refusal` writes to.
-    pub(crate) fn with_audit<A: AuditRepo + 'static>(mut self, audit: Arc<A>) -> Self {
+    /// Sets the store `audit_refusal` writes to (a setter: `open` stays the only constructor).
+    pub(crate) fn set_audit<A: AuditRepo + 'static>(&mut self, audit: Arc<A>) {
         self.audit = Some(Box::new(move |draft| {
             let audit = Arc::clone(&audit);
             Box::pin(async move { audit.append(draft, chain_hash).await.map(drop) })
         }));
-        self
     }
 
     /// Writes one `outcome_refused` row (order id and fixed rule code) for an `Err` answer, under
