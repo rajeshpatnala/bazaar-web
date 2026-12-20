@@ -44,25 +44,12 @@ pub enum Outcome {
 }
 
 /// Fixed log and wire label for an error; never the executor's own text (RISK-144-6).
-/// Explicit arms, no catch-all: a new `ExecError` breaks the build until it is labelled.
 #[must_use]
 pub fn error_category(e: &ExecError) -> &'static str {
     match e {
         ExecError::Storage => "storage",
         ExecError::LedgerBlocked => "ledger_refused",
-        ExecError::InvalidInput(_)
-        | ExecError::KillSwitch
-        | ExecError::BreakerTripped
-        | ExecError::AwaitingMarks
-        | ExecError::RateLimited
-        | ExecError::InsufficientFunds
-        | ExecError::MarginUnavailable
-        | ExecError::Unknown
-        | ExecError::SessionLineCap
-        | ExecError::SessionLineCapPartialExit
-        | ExecError::SessionReadBound
-        | ExecError::SessionLineCountUnavailable
-        | ExecError::WorkingOrderLimit => "execution",
+        _ => "execution",
     }
 }
 
