@@ -5,7 +5,11 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::unused_async
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    clippy::doc_markdown,
+    clippy::too_many_lines,
+    unreachable_pub
 )]
 
 use std::collections::BTreeMap;
@@ -13,24 +17,19 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
-use bazaar_cli::compose::{
-    BuiltPipeline, Ports, UnknownCost, build_pipeline, open_store, prod_mode_evidence,
-};
+use bazaar_cli::compose::{BuiltPipeline, Ports, build_pipeline, open_store, prod_mode_evidence};
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::clock::Clock;
 use bazaar_core::config::{CalendarConfig, RiskConfig, parse_str};
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
 use bazaar_core::ports::{
-    ApprovalDecision, ApprovalRepo, AuditDraft, AuditRepo, OrderRecord, OrderRepo, QuoteSnapshot,
-    QuoteSource, RepoError, SourceError,
+    ApprovalDecision, AuditRepo, OrderRepo, QuoteSnapshot, QuoteSource, SourceError,
 };
 use bazaar_core::testutil::FakeClock;
-use bazaar_execution::approval::Outcome;
-use bazaar_execution::audit::{chain_hash, verify_chain};
 use bazaar_execution::breaker::{DayPnl, PnlSource};
 use bazaar_execution::executor::{ApprovedOrder, ExecAck, ExecError, Executor};
 use bazaar_execution::gate_adapter::{GateContext, GateInputsOwned};
-use bazaar_execution::pipeline::{PipelineConfig, PipelineHandle, ReloadReport};
+use bazaar_execution::pipeline::{PipelineHandle, ReloadReport};
 use bazaar_execution::types::{IntentId, OrderIntent, OrderKind, Product};
 use bazaar_paper::account::{ChargeSource, FillBooking, PaperAccount};
 use bazaar_risk::baseline::{BaselineError, LimitsBaseline};
@@ -45,11 +44,11 @@ use bazaar_store::SqliteStore;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone};
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
+use sqlx::ConnectOptions;
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Connection, Row};
 
-pub const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
-pub const OWNER_RISK: &str = include_str!("../../../config/risk.toml");
+pub const RISK: &str = include_str!("../../../../fixtures/config/risk.toml");
+pub const OWNER_RISK: &str = include_str!("../../../../config/risk.toml");
 
 pub fn d(s: &str) -> Decimal {
     s.parse().unwrap()
@@ -86,7 +85,7 @@ pub fn long(qty: u32) -> Position {
 pub struct Base(pub Arc<Held>, pub Arc<FakeClock>);
 impl GateContext for Base {
     #[allow(clippy::too_many_lines)]
-    pub fn inputs(&self, _: &OrderIntent) -> Option<GateInputsOwned> {
+    fn inputs(&self, _: &OrderIntent) -> Option<GateInputsOwned> {
         let held = self.0.0.lock().unwrap().clone();
         let end = t0().date_naive();
         let series = (0..100u32)
@@ -145,7 +144,7 @@ impl GateContext for Base {
                 quote_at: Tri::Unknown, // the adapter takes it from the quote
                 session_open: Tri::Known(true),
                 margin: MarginInputs {
-                    qty: 10,
+                    qty: ORDER_QTY,
                     required: Tri::Known(d("5000")),
                     available: Tri::Known(d("250000")),
                 },
@@ -180,7 +179,7 @@ impl GateContext for Base {
                 tick_size: d("0.05"),
                 lot_size: 1,
             }),
-            stop: Some(d("40")),
+            stop: Some(d("49.5")),
             proposed_price: Some(d("50")),
             // The production context replaces this; a wrong value here would show.
             pending_exit_qty: Some(Decimal::from(9999)),
@@ -191,21 +190,21 @@ impl GateContext for Base {
 #[derive(Debug)]
 pub struct KnownCost;
 impl CostModel for KnownCost {
-    pub fn cost(&self, _: Side, _: u32, _: Decimal) -> Tri<Decimal> {
+    fn cost(&self, _: Side, _: u32, _: Decimal) -> Tri<Decimal> {
         Tri::Known(d("20"))
     }
 }
 
 pub struct NoBaseline;
 impl LimitsBaseline for NoBaseline {
-    pub fn read(&self) -> Result<Baseline, BaselineError> {
+    fn read(&self) -> Result<Baseline, BaselineError> {
         Ok(Baseline::none())
     }
 }
 
 pub struct Pnl;
 impl PnlSource for Pnl {
-    pub async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
+    async fn day_pnl(&self) -> Result<DayPnl, SourceError> {
         tokio::task::yield_now().await;
         Ok(DayPnl {
             pnl: Decimal::ZERO,
@@ -216,7 +215,7 @@ impl PnlSource for Pnl {
 
 pub struct Fee;
 impl ChargeSource for Fee {
-    pub fn charge(
+    fn charge(
         &self,
         _: &str,
         _: bool,
@@ -237,7 +236,7 @@ pub struct QuoteState {
 }
 pub struct Quotes(pub Arc<QuoteState>);
 impl QuoteSource for Quotes {
-    pub async fn quote(&self, _: &str) -> Result<QuoteSnapshot, SourceError> {
+    async fn quote(&self, _: &str) -> Result<QuoteSnapshot, SourceError> {
         tokio::task::yield_now().await;
         if self.0.down.load(SeqCst) {
             return Err(SourceError::Unavailable);
@@ -254,9 +253,6 @@ impl QuoteSource for Quotes {
     }
 }
 
-/// Fake broker/paper executor: fills in full, books the paper ledger and the position; or, when
-/// told, loses the answer (`unknown`). Records every placement attempt.
-
 /// Acks every send with nothing filled yet, so the order rests in `sent`; fills arrive later as
 /// outcomes through the actor command under test.
 pub struct Broker {
@@ -266,7 +262,7 @@ pub struct Broker {
     pub account: Arc<PaperAccount<SqliteStore, Fee>>,
 }
 impl Executor for Broker {
-    pub async fn place(&self, order: &ApprovedOrder) -> Result<ExecAck, ExecError> {
+    async fn place(&self, order: &ApprovedOrder) -> Result<ExecAck, ExecError> {
         let i = order.intent();
         self.placed.lock().unwrap().push(i.id.0);
         Ok(ExecAck {
@@ -420,14 +416,7 @@ pub async fn bought(env: &Env, store: &SqliteStore, qty: u32) {
 // ---- slice 5a helpers ------------------------------------------------------------------------
 
 use bazaar_core::ports::{LedgerEntry, PaperLedgerRepo};
-use bazaar_execution::fills::{
-    ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW,
-    ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW,
-};
 pub use bazaar_execution::fills::{OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult};
-use bazaar_paper::cost_pool::PaperSessionId;
-use bazaar_paper::cost_pool::replay::{PoolKey, replay_pools};
-use bazaar_paper::fill::SYNTH_BASE;
 
 pub const ORDER_QTY: u32 = 200;
 /// The paper session of the first (Initial) reset; fills are sent under it.
@@ -542,7 +531,7 @@ pub async fn counts(env: &Env) -> (i64, i64) {
 }
 
 pub async fn version(s: &SqliteStore, id: u128) -> i64 {
-    i64::try_from(OrderRepo::get(s, id).await.unwrap().unwrap().version).unwrap()
+    i64::from(OrderRepo::get(s, id).await.unwrap().unwrap().version)
 }
 
 /// Every audit row of kind `outcome_refused` (name assumed), as (order_id, rule) from its payload,
@@ -572,7 +561,10 @@ pub async fn sql(env: &Env, q: &str) {
         .connect()
         .await
         .unwrap();
-    sqlx::query(q).execute(&mut c).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(q.to_owned()))
+        .execute(&mut c)
+        .await
+        .unwrap();
 }
 
 /// Refusal audit inserts fail (a trigger scoped to the refusal kind, so row moves still write

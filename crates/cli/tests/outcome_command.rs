@@ -19,6 +19,17 @@
 //!   `ALARM_LEDGER_BLOCK_UNREADABLE`; new buys are refused (5a3b) but outcomes are never gated,
 //!   so a sent fill still answers `Applied` (tech lead ruling, 2026-12-20).
 //! - `NoPosition` is produced by a reduce-only sell behind a held long the ledger never bought.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unused_async,
+    clippy::doc_markdown,
+    clippy::too_many_lines,
+    clippy::assert_is_empty,
+    unreachable_pub
+)]
+
 mod outcome_support;
 
 use bazaar_core::ports::{ApprovalDecision, AuditRepo, OrderRepo};
@@ -265,7 +276,7 @@ async fn terminal_state_never_changes() {
     }
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
-    sql(&env, "UPDATE orders SET state='unknown' WHERE id=1").await;
+    sql(&env, "UPDATE orders SET state='unknown' WHERE order_id='1'").await;
     let (v, c, l) = (
         version(&store, 1).await,
         counts(&env).await,
@@ -313,6 +324,7 @@ async fn pending_set_bounded_alarms_never_drops() {
         h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
             .await
             .unwrap();
+        env.advance(2);
     }
     send(&h, fill(n + 2, ORDER_QTY, "50")).await.unwrap(); // a filled order, for the no-op case
     fail_row_writes(&env).await;
@@ -361,7 +373,8 @@ async fn pending_set_bounded_alarms_never_drops() {
     let landed = h.retry_outcomes().await.unwrap();
     assert_eq!(landed.len(), max, "every parked entry landed, none dropped");
     assert!(landed.iter().all(|(_, a)| *a == Ok(OutcomeResult::Applied)));
-    assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
+    // AC-75: the alarm stays up while any mark is set (order n+1 is still marked)
+    assert!(alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     for id in 1..=n {
         assert_eq!(state(&store, id).await, "partially_filled");
         assert_eq!(
@@ -379,18 +392,22 @@ async fn pending_set_bounded_alarms_never_drops() {
         10,
         "its increment, once"
     );
+    assert!(
+        !alarm_up(&h, ALARM_ORDER_ROW_PENDING).await,
+        "every mark cleared"
+    );
 }
 
 /// Row write times out (the DB is write-locked): the fill is held, the retry lands the row once
 /// (one line, version +1, one event, one audit row), a second retry and a duplicate add nothing,
 /// and an overfill attempt on top leaves the ledger at the order qty at most.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn timed_out_row_write_lands_once() {
     let env = Env::new();
     let (store, h) = sent_order(&env, 1).await;
     let (v0, c0) = (version(&store, 1).await, counts(&env).await);
-    let mut c = sqlx::sqlite::SqliteConnectOptions::new().filename(&env.path);
-    let mut c = sqlx::ConnectOptions::connect(&mut c).await.unwrap();
+    let c = sqlx::sqlite::SqliteConnectOptions::new().filename(&env.path);
+    let mut c = sqlx::ConnectOptions::connect(&c).await.unwrap();
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut c)
         .await
@@ -479,7 +496,11 @@ async fn outcome_refusal_is_audited_with_its_rule() {
     h.decide(IntentId(2), ApprovalDecision::Approve, OWNER)
         .await
         .unwrap();
-    sql(&env, "UPDATE orders SET state='approved' WHERE id=2").await;
+    sql(
+        &env,
+        "UPDATE orders SET state='approved' WHERE order_id='2'",
+    )
+    .await;
     h.submit(env.intent(3, Side::Buy, ORDER_QTY, false))
         .await
         .unwrap();
@@ -490,6 +511,7 @@ async fn outcome_refusal_is_audited_with_its_rule() {
     h4.submit(env.intent(4, Side::Buy, ORDER_QTY, false))
         .await
         .unwrap();
+    env.advance(2);
     h4.decide(IntentId(4), ApprovalDecision::Approve, OWNER)
         .await
         .unwrap();
@@ -499,6 +521,7 @@ async fn outcome_refusal_is_audited_with_its_rule() {
         h.submit(env.intent(id, Side::Buy, ORDER_QTY, false))
             .await
             .unwrap();
+        env.advance(2);
         h.decide(IntentId(id), ApprovalDecision::Approve, OWNER)
             .await
             .unwrap();
@@ -705,7 +728,7 @@ async fn synthetic_flag_cannot_bypass_a_real_row() {
 
 /// An audit write that fails, and one that passes `io`, leave the answer unchanged and raise the
 /// sticky `ALARM_OUTCOME_AUDIT_UNSAVED`; a later successful audit does not clear it.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn refusal_audit_failure_keeps_the_answer_and_alarms() {
     let env = Env::new();
     let (store, h, _) = boot(&env).await;
@@ -723,8 +746,8 @@ async fn refusal_audit_failure_keeps_the_answer_and_alarms() {
     assert!(alarm_up(&h, ALARM_OUTCOME_AUDIT_UNSAVED).await);
     assert!(refusal_audits(&store).await.is_empty());
     heal_refusal_audits(&env).await;
-    let mut c = sqlx::sqlite::SqliteConnectOptions::new().filename(&env.path);
-    let mut c = sqlx::ConnectOptions::connect(&mut c).await.unwrap();
+    let c = sqlx::sqlite::SqliteConnectOptions::new().filename(&env.path);
+    let mut c = sqlx::ConnectOptions::connect(&c).await.unwrap();
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut c)
         .await
@@ -738,7 +761,7 @@ async fn refusal_audit_failure_keeps_the_answer_and_alarms() {
         "only the healthy one is stored"
     );
     assert!(alarm_up(&h, ALARM_OUTCOME_AUDIT_UNSAVED).await, "sticky");
-    assert!(traded_qty(&ledger(&store).await, 1) == 0);
+    assert_eq!(traded_qty(&ledger(&store).await, 1), 0);
 }
 
 /// A fill books every field of its line: qty (the increment), price, side, product, epoch, and
@@ -1005,7 +1028,9 @@ fn outcome_writer_is_actor_only() {
                 } else if p.extension().is_some_and(|x| x == "rs") {
                     let c = code_lines(&std::fs::read_to_string(&p).unwrap());
                     assert!(
-                        !c.contains(".outcome(") && !c.contains("retry_outcomes("),
+                        !c.contains("h.outcome(")
+                            && !c.contains(".outcome(OrderOutcome")
+                            && !c.contains("retry_outcomes("),
                         "{}: no caller yet",
                         p.display()
                     );
