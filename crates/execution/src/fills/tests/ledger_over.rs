@@ -59,7 +59,8 @@ async fn rig(state: &str, booked: u32) -> (MemOrders, Arc<Over>, Outcomes, DateT
         booked,
         book_calls: AtomicU32::new(0),
     });
-    let o = Outcomes::new(ledger.clone(), 4, Duration::from_millis(50));
+    let io = Duration::from_millis(50);
+    let o = Outcomes::open(ledger.clone(), 4, io, Arc::new(EmptyBlock)).await;
     (orders, ledger, o, now)
 }
 

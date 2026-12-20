@@ -232,7 +232,7 @@ fn world() -> World {
 
 macro_rules! eng {
     ($w:expr, $max:expr) => {
-        Outcomes::new($w.ledger.clone(), $max, IO)
+        Outcomes::open($w.ledger.clone(), $max, IO, Arc::new(EmptyBlock)).await
     };
 }
 

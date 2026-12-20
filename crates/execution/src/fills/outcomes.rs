@@ -3,19 +3,22 @@
 //! out in a bounded set that `retry` replays. Only the pipeline actor may own it (slice 5a3).
 
 use std::collections::{BTreeSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bazaar_core::ports::OrderRepo;
+use bazaar_core::ports::{LedgerBlockRepo, OrderRepo, RepoError};
 use chrono::DateTime;
 use chrono_tz::Tz;
 use tokio::time::timeout;
 
 use super::{
-    ALARM_FILL_ON_TERMINAL_ROW, ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING,
-    ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW,
-    ALARM_OUTCOME_UNLIKE_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger,
-    FillLine, LedgerFault, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
+    ALARM_FILL_ON_TERMINAL_ROW, ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_BLOCK_UNSAVED,
+    ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_NO_ORDER_ROW,
+    ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW, ALARM_OUTCOME_UNLIKE_ROW,
+    ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger, FillLine, LedgerFault,
+    LedgerRefusal, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
 };
 use crate::approval::Track;
 use crate::state::{ExecEvent, OrderState};
@@ -23,14 +26,23 @@ use crate::types::{IntentId, OrderIntent, Side};
 
 type Answer = Result<OutcomeResult, OutcomeError>;
 
+/// Writes one block event (order id, rule code, ns): `LedgerBlockRepo::raise` behind a box.
+type RaiseFn = Box<
+    dyn Fn(u128, &'static str, i64) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Outcome engine. Alarms other than `ALARM_ORDER_ROW_PENDING` stay up once raised: the engine
 /// has no clear path (`ALARM_LEDGER_REFUSED` is cleared only by the owner's rule, slice 5a3).
 pub(crate) struct Outcomes {
     ledger: Arc<dyn FillLedger>,
     /// Held-set bound, from `execution.pending_outcomes_max`.
     max: usize,
-    /// Bound of every ledger and row call, from the pipeline's io timeout.
+    /// Bound of every ledger, row and block call, from the pipeline's io timeout.
     io: Duration,
+    /// The durable ledger-refused block; every refusal is written here before it is answered.
+    raise: RaiseFn,
     /// Held outcomes in arrival order, each with its own `send_epoch`.
     held: VecDeque<OrderOutcome>,
     /// Orders with an outcome refused `PendingFull`, each with that outcome's kind: their other
@@ -40,14 +52,31 @@ pub(crate) struct Outcomes {
 }
 
 impl Outcomes {
-    pub(crate) fn new(ledger: Arc<dyn FillLedger>, max: usize, io: Duration) -> Self {
+    /// The only constructor: reads the durable block first (AC-78 b). A stored refusal raises
+    /// `ALARM_LEDGER_REFUSED`; a read that fails or passes `io` fails closed with both alarms.
+    pub(crate) async fn open<B: LedgerBlockRepo + 'static>(
+        ledger: Arc<dyn FillLedger>,
+        max: usize,
+        io: Duration,
+        block: Arc<B>,
+    ) -> Self {
+        let alarms = match timeout(io, block.get()).await {
+            Ok(Ok(false)) => BTreeSet::new(),
+            Ok(Ok(true)) => BTreeSet::from([ALARM_LEDGER_REFUSED]),
+            _ => BTreeSet::from([ALARM_LEDGER_REFUSED, ALARM_LEDGER_BLOCK_UNREADABLE]),
+        };
+        let raise: RaiseFn = Box::new(move |id, rule, at_ns| {
+            let block = Arc::clone(&block);
+            Box::pin(async move { block.raise(id, rule, at_ns).await })
+        });
         Self {
             ledger,
             max,
             io,
+            raise,
             held: VecDeque::new(),
             marks: VecDeque::new(),
-            alarms: BTreeSet::new(),
+            alarms,
         }
     }
 
@@ -117,9 +146,41 @@ impl Outcomes {
         answered
     }
 
+    /// One outcome through `check`; a ledger refusal is written to the block before it is
+    /// answered (from `apply` or `retry`), at `now`.
+    async fn step<O: OrderRepo>(
+        &mut self,
+        orders: &O,
+        o: &OrderOutcome,
+        now: DateTime<Tz>,
+        room: bool,
+        behind: bool,
+    ) -> Answer {
+        let answer = self.check(orders, o, now, room, behind).await;
+        if let Err(OutcomeError::LedgerRefused { rule }) = answer {
+            self.save_block(o.intent_id, rule, now).await;
+        }
+        answer
+    }
+
+    /// Writes a refusal under `io`. A write that fails or passes it (or a time with no ns form)
+    /// raises `ALARM_LEDGER_BLOCK_UNSAVED`; the refusal answer never changes.
+    async fn save_block(&mut self, id: IntentId, rule: LedgerRefusal, now: DateTime<Tz>) {
+        let saved = match now.timestamp_nanos_opt() {
+            Some(at_ns) => {
+                let write = (self.raise)(id.0, rule.code(), at_ns);
+                matches!(timeout(self.io, write).await, Ok(Ok(())))
+            }
+            None => false,
+        };
+        if !saved {
+            self.alarms.insert(ALARM_LEDGER_BLOCK_UNSAVED);
+        }
+    }
+
     /// Checks (all before the ledger), then `book`, then the row. `room`: a hold is possible;
     /// `behind`: earlier entries of this order are held.
-    async fn step<O: OrderRepo>(
+    async fn check<O: OrderRepo>(
         &mut self,
         orders: &O,
         o: &OrderOutcome,

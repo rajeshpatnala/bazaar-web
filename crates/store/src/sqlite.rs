@@ -196,6 +196,13 @@ fn migrations_from_13() -> Vec<Migration> {
             SqlStr::from_static(include_str!("../migrations/0016_backtest_run_universe.sql")),
             false,
         ),
+        Migration::new(
+            17,
+            Cow::Borrowed("ledger_block_events"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0017_ledger_block_events.sql")),
+            false,
+        ),
     ]
 }
 

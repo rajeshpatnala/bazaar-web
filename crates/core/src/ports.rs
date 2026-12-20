@@ -342,6 +342,20 @@ pub trait KillSwitchRepo: Send + Sync {
     ) -> impl Future<Output = Result<(), RepoError>> + Send;
 }
 
+/// Durable "the paper ledger refused a fill" block (F10 AC-78): append-only events, any event
+/// means the block is up. There is no way to lower it here; a read error counts as up.
+pub trait LedgerBlockRepo: Send + Sync {
+    /// Whether any refusal was ever written.
+    fn get(&self) -> impl Future<Output = Result<bool, RepoError>> + Send;
+    /// Append one refusal: the order, the refusing rule's fixed code, the time (ns since epoch).
+    fn raise(
+        &self,
+        order_id: u128,
+        rule: &str,
+        at_ns: i64,
+    ) -> impl Future<Output = Result<(), RepoError>> + Send;
+}
+
 /// Ledger line kind that opens an epoch. Only [`PaperLedgerRepo::new_epoch`] may store it.
 pub const LEDGER_OPENING_KIND: &str = "opening";
 /// Audit row kind that [`PaperLedgerRepo::new_epoch`] requires.
