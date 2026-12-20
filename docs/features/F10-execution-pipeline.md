@@ -261,6 +261,8 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 
 ## Deferred
 - BZ-F10-S10 slice 5a2r (AC-79: a block write that failed is not retried yet; `ledger_block_unsaved` stays up): defer: slice 5a3 (unsaved_ledger_block_is_retried_until_saved)
+- BZ-F10-S10 slice 5a2r (RISK-408-1, owner Q344; AC-80 a, built in 5a3a): defer: slice 5a3 (ac78_alarms_have_no_lowering_path_in_outcomes)
+- BZ-F10-S10 slice 5a2r (RISK-408-3, owner Q344; AC-80 b, built in 5a3c): defer: slice 5a3 (AC-80 b: owner release event with typed reason and audit row, never a row delete)
 - Done in 3b: 2d tests D3 (`exit_near_replay_cap_never_strands_position`).
 - Done in 3a (PR 312): RISK-327-1 (one-read half, from LIVE 9a1h PR 327): held symbols and the restored book come from one read: defer: slice F10-slice10 3a as AC-63 (held_symbols_come_from_the_restored_book, over_bound_old_session_with_open_position_serves_no_entry). CR-327-1/2: backlog.
 - BZ-F10-S10 slice 3b (from LIVE 9a1, risk-guardian): `defer: slice F10-slice10 3b (restart_with_open_position_on_stale_master_exit_fills)` - file-DB server restart with an open Rs 25,000 CNC position on a stale master; the approved reduce_only exit fills with cash, qty, charges and realised P&L asserted; an entry stays refused naming the stale master.
