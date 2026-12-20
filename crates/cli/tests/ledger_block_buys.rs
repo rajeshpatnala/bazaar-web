@@ -5,12 +5,11 @@
 //!
 //! Names assumed (adjust the test, not the rule):
 //! - `ExecError::LedgerBlocked` (unit variant), `Display` names `ledger_refused` and nothing else.
-//!   At submit it comes back as `Err(PipelineError::Exec(LedgerBlocked))` or
-//!   `Ok(Outcome::GuardBlocked(LedgerBlocked))`; at the send after approval as
-//!   `Ok(Outcome::GuardBlocked(LedgerBlocked))` or the `Err` form (`is_blocked` accepts either, the
-//!   variant is exact).
-//! - A buy refused at send ends `blocked`; its audit row (any kind) has a payload that names
-//!   `ledger_refused` and the order id.
+//!   At submit and at send it is `Ok(Outcome::GuardBlocked(LedgerBlocked))` (tech lead 2026-12-20).
+//! - A buy refused at send ends `blocked`; its audit row (any kind) is a JSON object payload with
+//!   one string value equal to `ledger_refused` and one equal to the order id (equality).
+//! - Restart test: an `approved` row is made by an UPDATE of `orders.state` (the `id` column holds
+//!   the decimal id; adjust to the real schema).
 //! - `ledger_block_events.rule` holds `no_position` (the `LedgerRefusal` variant, snake_case) and
 //!   `at_ns` is the `Clock` instant in nanoseconds since the epoch at the moment of the raise.
 //! - `ALARM_LEDGER_BLOCK_UNSAVED` is in `bazaar_execution::fills`.
@@ -57,11 +56,7 @@ async fn send(h: &PipelineHandle, o: OrderOutcome) -> Answer {
 
 /// True when the answer is exactly the typed `LedgerBlocked` refusal (either carrier).
 fn is_blocked(r: &Submitted) -> bool {
-    matches!(
-        r,
-        Err(PipelineError::Exec(ExecError::LedgerBlocked))
-            | Ok(Outcome::GuardBlocked(ExecError::LedgerBlocked))
-    )
+    matches!(r, Ok(Outcome::GuardBlocked(ExecError::LedgerBlocked)))
 }
 
 fn risk_with_max(n: u32) -> String {
@@ -150,8 +145,32 @@ async fn audit_naming(s: &bazaar_store::SqliteStore, id: u128, text: &str) -> us
         .await
         .unwrap()
         .into_iter()
-        .filter(|r| r.draft.payload.contains(text) && r.draft.payload.contains(&id.to_string()))
+        .filter(|r| {
+            let Ok(serde_json::Value::Object(o)) =
+                serde_json::from_str::<serde_json::Value>(&r.draft.payload)
+            else {
+                return false;
+            };
+            let vals: Vec<String> = o
+                .values()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect();
+            vals.iter().any(|x| x == text) && vals.iter().any(|x| *x == id.to_string())
+        })
         .count()
+}
+
+/// The alarm snapshot as a sorted set, compared whole.
+async fn alarm_set(h: &PipelineHandle) -> Vec<String> {
+    let mut a = alarms(h).await;
+    a.sort();
+    a
+}
+
+fn set(codes: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = codes.iter().map(|c| (*c).to_string()).collect();
+    v.sort();
+    v
 }
 
 /// With the alarm up: a new buy is refused with the typed variant (the first and the second, so
@@ -309,8 +328,11 @@ async fn unsaved_ledger_block_is_retried_until_saved() {
     for _ in 0..3 {
         env.advance(3600);
         h.retry_outcomes().await.unwrap();
-        assert!(alarm_up(&h, ALARM_LEDGER_BLOCK_UNSAVED).await);
-        assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+        assert_eq!(
+            alarm_set(&h).await,
+            set(&[ALARM_LEDGER_REFUSED, ALARM_LEDGER_BLOCK_UNSAVED]),
+            "a failed re-attempt lowers nothing"
+        );
         assert!(block_rows(&env).await.is_empty());
         let r = h.submit(env.intent(9, Side::Buy, ORDER_QTY, false)).await;
         assert!(is_blocked(&r), "{r:?}");
@@ -321,8 +343,11 @@ async fn unsaved_ledger_block_is_retried_until_saved() {
 
     heal_block_writes(&env).await;
     h.retry_outcomes().await.unwrap();
-    assert!(!alarm_up(&h, ALARM_LEDGER_BLOCK_UNSAVED).await);
-    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+    assert_eq!(
+        alarm_set(&h).await,
+        set(&[ALARM_LEDGER_REFUSED]),
+        "a save lowers only UNSAVED"
+    );
     assert_eq!(
         block_rows(&env).await,
         vec![("2".to_string(), "no_position".to_string(), at)]
@@ -367,28 +392,107 @@ async fn unsaved_block_is_saved_by_a_later_apply() {
 #[tokio::test]
 async fn unsaved_raises_are_bounded_and_keep_their_time() {
     let env = Env::new();
-    let (_store, h) = boot_with(&env, &risk_with_max(3)).await;
+    let (store, h) = boot_with(&env, &risk_with_max(3)).await;
     fail_block_writes(&env).await;
     let mut ats = Vec::new();
-    for id in 1..=4_u128 {
+    for id in 1..=5_u128 {
         env.advance(100);
         ats.push(raise_block(&env, &h, id).await);
     }
-    assert!(alarm_up(&h, ALARM_LEDGER_BLOCK_UNSAVED).await);
-    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+    assert_eq!(
+        alarm_set(&h).await,
+        set(&[ALARM_LEDGER_REFUSED, ALARM_LEDGER_BLOCK_UNSAVED])
+    );
+    assert!(block_rows(&env).await.is_empty());
     env.advance(10_000);
     heal_block_writes(&env).await;
     h.retry_outcomes().await.unwrap();
-    let rows = block_rows(&env).await;
-    assert!(rows.len() >= 3, "none dropped from the first max: {rows:?}");
-    for (i, id) in (1..=3_u128).enumerate() {
-        assert_eq!(
-            rows[i],
-            (id.to_string(), "no_position".to_string(), ats[i]),
-            "raise {id} keeps its order, rule and original time"
-        );
+    let rule = || "no_position".to_string();
+    assert_eq!(
+        block_rows(&env).await,
+        vec![
+            ("1".to_string(), rule(), ats[0]),
+            ("2".to_string(), rule(), ats[1]),
+            ("3".to_string(), rule(), ats[2]),
+            ("5".to_string(), rule(), ats[4]),
+        ],
+        "first max kept in order; the overflow slot holds the latest raise"
+    );
+    assert_eq!(alarm_set(&h).await, set(&[ALARM_LEDGER_REFUSED]));
+    assert!(
+        refusal_audits(&store)
+            .await
+            .contains(&("4".to_string(), "ledger_refused:no_position".to_string())),
+        "the replaced overflow raise stays in its audit row"
+    );
+}
+
+/// A buy carrying reduce_only=true is still refused (the check keys on side Buy); a plain sell is
+/// not refused; with the alarm down a buy is Queued (guard proof); Decline and TTL expiry of
+/// queued buys still end declined / expired while blocked.
+#[tokio::test]
+async fn blocked_buy_rules_are_keyed_on_side_and_decline_still_works() {
+    let env = Env::new();
+    let (store, h) = boot_with(&env, RISK).await;
+    for id in [40, 41] {
+        let r = h
+            .submit(env.intent(id, Side::Buy, ORDER_QTY, false))
+            .await
+            .unwrap();
+        assert_eq!(r, Outcome::Queued, "alarm down: a buy is queued");
+        env.advance(2);
     }
-    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+    raise_block(&env, &h, 3).await;
+    let flagged = h.submit(env.intent(42, Side::Buy, ORDER_QTY, true)).await;
+    assert!(is_blocked(&flagged), "{flagged:?}");
+    let sell = h.submit(env.intent(43, Side::Sell, SELL_QTY, false)).await;
+    assert!(!is_blocked(&sell), "{sell:?}");
+    let r = h
+        .decide(IntentId(40), ApprovalDecision::Decline, OWNER)
+        .await
+        .unwrap();
+    assert_eq!(r, Outcome::Declined);
+    assert_eq!(state(&store, 40).await, "declined");
+    env.advance(86_400);
+    assert!(h.expire_stale().await.unwrap() >= 1);
+    assert_eq!(state(&store, 41).await, "expired");
+}
+
+/// resume_approved after a restart is a third path to the executor: an approved-but-unsent buy
+/// found at reload with the durable block up is not sent; its row ends blocked with the
+/// ledger_refused audit reason (built through compose, which always opens the outcome engine).
+#[tokio::test]
+async fn approved_buy_resumed_after_restart_is_refused_while_blocked() {
+    let env = Env::new();
+    let (store, h) = boot_with(&env, RISK).await;
+    buy_sent(&env, &h, 1).await;
+    raise_block(&env, &h, 2).await;
+    drop(h);
+    drop(store);
+    sql(&env, "UPDATE orders SET state = 'approved' WHERE id = '1'").await;
+    let placed_before = env.placed();
+    let (store, mut pipe) = build(&env, Arc::new(KnownCost)).await;
+    let rep = pipe.reload().await.unwrap();
+    let _h = pipe.spawn();
+    assert_eq!(rep.blocked, 1);
+    assert_eq!(env.placed(), placed_before, "nothing sent");
+    assert_eq!(state(&store, 1).await, "blocked");
+    assert_eq!(audit_naming(&store, 1, "ledger_refused").await, 1);
+}
+
+/// UNSAVED is derived (tech lead 2026-12-20): never removed from the alarm set by hand, and the
+/// unsaved list is not cleared wholesale (loose scan; the signed
+/// ac78_alarms_have_no_lowering_path_in_outcomes stays as it is).
+#[test]
+fn unsaved_alarm_is_derived_not_removed() {
+    for l in src("execution/src/fills/outcomes.rs").lines() {
+        let l = l.trim();
+        assert!(
+            !(l.contains(".remove(") && l.contains("ALARM_LEDGER_BLOCK_UNSAVED")),
+            "{l}"
+        );
+        assert!(!(l.contains("unsaved") && l.contains(".clear()")), "{l}");
+    }
 }
 
 /// A re-attempt is one store call under `io`: an outcome of another order (its row write failed,
@@ -430,4 +534,6 @@ fn ledger_blocked_is_mapped_by_name() {
     assert!(src("execution/src/executor.rs").contains("LedgerBlocked"));
     let pipe = src("execution/src/pipeline.rs");
     assert!(pipe.contains("LedgerBlocked"));
+    assert!(src("server/src/routes/approvals.rs").contains("LedgerBlocked"));
+    assert!(src("execution/src/approval.rs").contains("LedgerBlocked"));
 }
