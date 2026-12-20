@@ -745,10 +745,43 @@ async fn refusal_audit_failure_keeps_the_answer_and_alarms() {
 /// the amount and the charge; the replay of the stored lines gives the pool the sum.
 #[tokio::test]
 async fn booked_fill_round_trips_into_pool() {
-    let (store, h) = sent_order(&Env::new(), 1).await;
+    let env = Env::new();
+    let (store, h) = sent_order(&env, 1).await;
     send(&h, fill(1, 50, "50.05")).await.unwrap();
     send(&h, fill(1, 150, "51.10")).await.unwrap();
+    // A reduce-only sell of 40 at 52.25 behind the 150 bought: credit exactly +2090.00, its own
+    // charge line, and the side comes from the order row in SQLite.
+    env.held.0.lock().unwrap().push(long(150));
+    h.submit(env.intent(2, Side::Sell, 40, true)).await.unwrap();
+    h.decide(IntentId(2), ApprovalDecision::Approve, OWNER)
+        .await
+        .unwrap();
+    let row = OrderRepo::get(&store, 2).await.unwrap().unwrap();
+    assert!(
+        row.payload.to_lowercase().contains("sell"),
+        "{}",
+        row.payload
+    );
+    let mut sell = fill(2, 40, "52.25");
+    sell.is_buy = false;
+    assert_eq!(send(&h, sell).await, Ok(OutcomeResult::Applied));
     let lines = ledger(&store).await;
+    let s = trades(&lines, 2);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].kind, "sell");
+    assert_eq!(s[0].amount, d("2090.00"));
+    assert_eq!(s[0].epoch, EPOCH);
+    let f = s[0].fill.as_ref().unwrap();
+    assert_eq!(
+        (f.symbol.as_str(), f.qty, f.product.as_str()),
+        ("ABC", 40, "mis")
+    );
+    let sell_charges: Vec<_> = lines
+        .iter()
+        .filter(|e| e.ref_id == Some(2) && e.kind == "charge")
+        .collect();
+    assert_eq!(sell_charges.len(), 1);
+    assert_eq!(sell_charges[0].amount, -Decimal::ONE);
     let t = trades(&lines, 1);
     assert_eq!(t.len(), 2);
     for (e, qty, price) in [(t[0], 50u32, "50.05"), (t[1], 100, "51.10")] {
@@ -785,7 +818,7 @@ async fn booked_fill_round_trips_into_pool() {
         symbol: "ABC".into(),
         product: bazaar_execution::types::Product::Mis,
     };
-    assert_eq!(pools.pools[&key].qty(), 150);
+    assert_eq!(pools.pools[&key].qty(), 110, "150 bought less 40 sold");
 }
 
 /// Fail closed means new buys are refused (AC-77, 5a3b); outcomes are never gated. A fill on an
@@ -815,6 +848,9 @@ async fn sent_fill_books_while_buys_are_blocked() {
     );
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
     assert_eq!(state(&store, 1).await, "partially_filled");
+    let codes = alarms(&h).await;
+    assert!(codes.contains(&ALARM_LEDGER_REFUSED.to_string()));
+    assert!(codes.contains(&ALARM_LEDGER_BLOCK_UNREADABLE.to_string()));
     // (b) the kill switch is engaged.
     let env = Env::new();
     let (store, h) = sent_order(&env, 2).await;
@@ -825,6 +861,7 @@ async fn sent_fill_books_while_buys_are_blocked() {
     );
     assert_eq!(traded_qty(&ledger(&store).await, 2), 50);
     assert_eq!(state(&store, 2).await, "partially_filled");
+    assert!(h.kill_switch_latched(), "still engaged after the fill");
 }
 
 // ---- source scans -------------------------------------------------------------------------
