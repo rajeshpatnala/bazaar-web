@@ -153,3 +153,102 @@ fn no_unlocked_open_store_caller_remains_in_checkpoint_command() {
     assert!(!prod.contains("compose::open_store("), "unlocked open_store call");
     assert!(prod.contains("DataDirLock"), "the lock is taken here");
 }
+
+fn cli(data: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
+        .arg("--config-dir")
+        .arg(bazaar_core::testutil::fixture_path("config"))
+        .arg("--data-dir")
+        .arg(data)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Tech-lead ruling: `verify` can migrate or write the anchor catch-up, so it is locked too.
+#[tokio::test]
+async fn checkpoint_verify_refused_while_server_holds_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(bazaar_cli::commands::DB_FILE);
+    drop(bazaar_cli::compose::open_store(&db).await.unwrap());
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let after_lock = names(dir.path());
+    let o = cli(dir.path(), &["history-checkpoint", "verify"]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
+    assert!(err.contains("stop"), "refusal says to stop the server: {err}");
+    assert_eq!(names(dir.path()), after_lock);
+}
+
+#[tokio::test]
+async fn fetch_candles_refused_while_server_holds_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(bazaar_cli::commands::DB_FILE);
+    drop(bazaar_cli::compose::open_store(&db).await.unwrap());
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let after_lock = names(dir.path());
+    let secrets = dir.path().join("no-secrets");
+    let o = cli(
+        dir.path(),
+        &[
+            "fetch-candles",
+            "--symbol",
+            "TCS",
+            "--interval",
+            "day",
+            "--from",
+            "2026-11-02",
+            "--to",
+            "2026-11-06",
+            "--secrets-dir",
+            secrets.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+    .to_lowercase();
+    assert!(all.contains("stop"), "refusal says to stop the server: {all}");
+    assert_eq!(names(dir.path()), after_lock);
+}
+
+fn production_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n == "tests") {
+                continue;
+            }
+            production_sources(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// Tech-lead ruling: every opener of the data-dir DB takes the lock. `compose.rs` (the opener
+/// itself) and `data_lock.rs` (the one lock-taking function) are the only production files that
+/// may name `open_store(`; no other cli or server production code may.
+#[test]
+fn every_store_open_takes_the_data_dir_lock() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    production_sources(&root.join("src"), &mut files);
+    production_sources(&root.join("../server/src"), &mut files);
+    let mut bad = Vec::new();
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "compose.rs" || name == "data_lock.rs" {
+            continue;
+        }
+        let src = std::fs::read_to_string(&f).unwrap();
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        if prod.contains("open_store(") {
+            bad.push(f.display().to_string());
+        }
+    }
+    assert!(bad.is_empty(), "unlocked open_store callers: {bad:?}");
+}
