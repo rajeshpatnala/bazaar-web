@@ -23,6 +23,7 @@ use bazaar_core::ports::{CandleRange, CandleSource, InstrumentRepo};
 use bazaar_core::segment::InstrumentKind;
 use bazaar_regime::{MARKET_INDEX_KEY, ParamsError, RegimeParams};
 use bazaar_risk::sizing::Sized;
+use bazaar_store::SqliteStore;
 use bazaar_strategies::registry::factories;
 use bazaar_strategies::{Signal, Strategy, build_one};
 use chrono::NaiveDate;
@@ -330,7 +331,7 @@ async fn partial_run(
     if !path.is_file() {
         return Err(BacktestCmdError::NoStore);
     }
-    let store = crate::data_lock::open_read_only_unlocked(&path)
+    let store = SqliteStore::open_read_only(&path)
         .await
         .map_err(|e| BacktestCmdError::Store(e.safe_reason()))?;
     let req = AssembleRequest {

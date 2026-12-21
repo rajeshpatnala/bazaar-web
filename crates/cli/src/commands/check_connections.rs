@@ -7,7 +7,9 @@ use bazaar_core::clock::Clock;
 use bazaar_core::config::{self, CalendarConfig, DataConfig};
 use bazaar_core::ports::InstrumentRepo;
 use bazaar_core::segment::Segment;
-use bazaar_store::DuckStore;
+use bazaar_store::{DuckStore, SqliteStore};
+
+use crate::data_lock::DataDirLock;
 
 use super::{CANDLES_DIR, CommandError, DB_FILE, ensure_data_dir, repo_label};
 
@@ -26,16 +28,17 @@ pub async fn check_connections(
     clock: &dyn Clock,
 ) -> CheckReport {
     let mut lines = Vec::new();
-    // Held to the end of the function, so the check never runs beside a running server.
+    // The lock is held to the end of the function: no check beside a running server (AC-35).
     let mut _lock = None;
     let store = match ensure_data_dir(data_dir) {
-        Ok(()) => match crate::data_lock::open_plain_locked(&data_dir.join(DB_FILE)).await {
-            Ok((s, l)) => {
+        Ok(()) => match DataDirLock::acquire(data_dir) {
+            Ok(l) => {
                 _lock = Some(l);
-                Ok(s)
+                SqliteStore::open(&data_dir.join(DB_FILE))
+                    .await
+                    .map_err(repo_label)
             }
-            Err(crate::data_lock::OpenLockedError::Lock(l)) => Err(CommandError::Lock(l)),
-            Err(crate::data_lock::OpenLockedError::Store(r)) => Err(repo_label(r)),
+            Err(e) => Err(CommandError::Lock(e)),
         },
         Err(e) => Err(e),
     };

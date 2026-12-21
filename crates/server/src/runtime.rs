@@ -834,6 +834,45 @@ mod tests {
         );
     }
 
+    /// AC-35: the data-folder lock is held through the final checkpoint flush and freed only when
+    /// the runtime is dropped, which `main` does after `shutdown` (it never drops or moves `rt`
+    /// earlier).
+    #[tokio::test]
+    async fn lock_held_until_after_final_anchor_flush() {
+        use bazaar_cli::data_lock::{DataDirLock, LockError};
+        let e = env(&["TESTEQ"]).await;
+        let dir = e.db.parent().unwrap().to_path_buf();
+        let rt = e.open().await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut task = tokio::spawn(async {});
+        let during = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = during.clone();
+        let store = rt.store.clone();
+        let flush_dir = dir.clone();
+        let served =
+            shutdown(Ok(()), &cancel, &mut task, STOP_WAIT, async move {
+                *seen.lock().unwrap() = Some(DataDirLock::acquire(&flush_dir).err());
+                store.anchor_flush().await.unwrap();
+            })
+            .await;
+        served.unwrap();
+        assert_eq!(
+            *during.lock().unwrap(),
+            Some(Some(LockError::Held)),
+            "lock not held during the flush"
+        );
+        // Still held after shutdown returns, while the runtime is alive.
+        assert_eq!(DataDirLock::acquire(&dir).err(), Some(LockError::Held));
+        drop(rt);
+        assert!(DataDirLock::acquire(&dir).is_ok());
+        // main.rs keeps `rt` alive across the flush: it is never dropped or moved before it.
+        let src = include_str!("main.rs");
+        assert!(
+            !src.contains("drop(rt)"),
+            "rt must live to the end of serve"
+        );
+    }
+
     #[tokio::test]
     async fn an_approved_unsent_order_is_blocked_at_restart_and_never_sent() {
         let dir = tempfile::tempdir().unwrap();

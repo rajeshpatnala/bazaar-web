@@ -30,9 +30,7 @@ const ARGS: CandleArgs<'static> = CandleArgs {
 async fn candle_master_gives_the_row_a_derivative_stand_in_or_nothing() {
     let dir = tempfile::tempdir().unwrap();
     use crate::compose::open_store as open_verified;
-    let store = open_verified(&dir.path().join("t.sqlite"))
-        .await
-        .unwrap();
+    let store = open_verified(&dir.path().join("t.sqlite")).await.unwrap();
     let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
     let eq = row(1, "INFY", InstrumentType::Equity, Exchange::Nse);
     let mut fut = row(2, "INFY26AUGFUT", InstrumentType::Future, Exchange::Nfo);

@@ -126,28 +126,6 @@ pub async fn open_locked_store_with(
     Ok(LockedStore { store, lock })
 }
 
-/// Open the plain (non-anchored) store for the offline tools that write the master or report on
-/// it (`import-instruments`, `check-connections`) with the lock held, so they cannot migrate or
-/// write beside a running server.
-///
-/// # Errors
-/// As [`open_locked_store`].
-pub async fn open_plain_locked(db: &Path) -> Result<(SqliteStore, DataDirLock), OpenLockedError> {
-    let dir = db.parent().filter(|p| !p.as_os_str().is_empty());
-    let lock = DataDirLock::acquire(dir.unwrap_or_else(|| Path::new(".")))?;
-    let store = SqliteStore::open(db).await?;
-    Ok((store, lock))
-}
-
-/// Open the store read-only, with no lock: a read-only WAL reader neither migrates nor writes, so
-/// it cannot race the server's single writer (`backtest` reads stored bars this way).
-///
-/// # Errors
-/// The store's `RepoError`.
-pub async fn open_read_only_unlocked(db: &Path) -> Result<SqliteStore, RepoError> {
-    SqliteStore::open_read_only(db).await
-}
-
 /// Open the verified store while the caller holds `lock` (the guard is taken by type, so no
 /// caller can open without one).
 ///

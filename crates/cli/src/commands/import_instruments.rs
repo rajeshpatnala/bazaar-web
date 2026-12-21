@@ -7,8 +7,10 @@ use std::path::Path;
 use bazaar_core::clock::Clock;
 use bazaar_core::ports::{InstrumentRepo, RepoError};
 use bazaar_data::instruments::{ParseError, ParseLimits, parse_instruments};
+use bazaar_store::SqliteStore;
 
 use super::{CommandError, DB_FILE, ensure_data_dir, repo_label};
+use crate::data_lock::DataDirLock;
 
 /// Outcome of one import, for printing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,13 +70,11 @@ pub async fn import_instruments(
         return Err(CommandError::Parse);
     }
     ensure_data_dir(data_dir)?;
-    // The lock is held until this function returns.
-    let (store, _lock) = crate::data_lock::open_plain_locked(&data_dir.join(DB_FILE))
+    // Held to the end of this function: no import beside a running server (AC-35).
+    let _lock = DataDirLock::acquire(data_dir)?;
+    let store = SqliteStore::open(&data_dir.join(DB_FILE))
         .await
-        .map_err(|e| match e {
-            crate::data_lock::OpenLockedError::Lock(l) => CommandError::Lock(l),
-            crate::data_lock::OpenLockedError::Store(r) => repo_label(r),
-        })?;
+        .map_err(repo_label)?;
     let fetched_on = clock.now_ist().date_naive();
     let summary = store
         .upsert_instruments(&parsed.instruments, fetched_on)
