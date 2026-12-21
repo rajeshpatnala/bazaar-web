@@ -318,9 +318,46 @@ fn production_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Whitespace-squeezed source mentions the raw opener in any form: the call, a path to it, an
+/// alias (`open_store as x`) or a brace import (`{open_store}`, `{a, open_store}`).
+fn names_unlocked_open_store(squeezed: &str) -> bool {
+    [
+        "open_store(",
+        "compose::open_store",
+        "open_storeas",
+        "{open_store",
+        ",open_store",
+        "open_store}",
+    ]
+    .iter()
+    .any(|p| squeezed.contains(p))
+}
+
+fn squeeze(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// RISK-414-1: the scan catches an alias import, not only the call form.
+#[test]
+fn open_store_scan_flags_alias_and_path_forms() {
+    for src in [
+        "use crate::compose::open_store as x;\nfn f() { x(p); }",
+        "use crate::compose::{open_store as x};",
+        "use crate::compose::{self, open_store};",
+        "use crate::compose::open_store;",
+        "let f = crate::compose::open_store;",
+        "open_store(&db).await",
+    ] {
+        assert!(names_unlocked_open_store(&squeeze(src)), "missed: {src}");
+    }
+    assert!(!names_unlocked_open_store(&squeeze(
+        "let l = DataDirLock::acquire(d)?; open_locked(&db)"
+    )));
+}
+
 /// Tech-lead ruling: every opener of the data-dir DB takes the lock. `compose.rs` (the opener
 /// itself) and `data_lock.rs` (the one lock-taking function) are the only production files that
-/// may name `open_store(`; no other cli or server production code may.
+/// may name `open_store` in any form (call, path, alias, import); `tests.rs` files are skipped.
 #[test]
 fn every_store_open_takes_the_data_dir_lock() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -344,7 +381,8 @@ fn every_store_open_takes_the_data_dir_lock() {
                 _ => false,
             };
         let opener_ok = name == "compose.rs" || name == "data_lock.rs";
-        if !opener_ok && squeezed.contains("open_store(") {
+        // Test-only modules (tests.rs, declared #[cfg(test)]) may keep their alias.
+        if !opener_ok && name != "tests.rs" && names_unlocked_open_store(&squeezed) {
             bad.push(format!("{} open_store", f.display()));
         }
         if !opener_ok && !adopt_ok && squeezed.contains("::anchor_adopt(") {
@@ -368,6 +406,37 @@ fn every_store_open_takes_the_data_dir_lock() {
         }
     }
     assert!(bad.is_empty(), "unlocked store openers: {bad:?}");
+}
+
+/// SEC-414-1: a symlink planted at `.bazaar.lock` is refused (the lock file is opened without
+/// following links), and the link's target is neither created nor changed.
+#[cfg(unix)]
+#[test]
+fn lock_file_symlink_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("victim");
+    std::fs::write(&target, b"keep me").unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join(".bazaar.lock")).unwrap();
+    let r = DataDirLock::acquire(dir.path());
+    assert!(
+        matches!(r, Err(LockError::Io(_))),
+        "a symlinked lock file is an Io refusal, not Held and not Ok"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+    assert_eq!(
+        names(outside.path()),
+        vec![std::ffi::OsString::from("victim")]
+    );
+    // A dangling link must not be created through either.
+    let dangling = outside.path().join("never");
+    let dir2 = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(&dangling, dir2.path().join(".bazaar.lock")).unwrap();
+    assert!(matches!(
+        DataDirLock::acquire(dir2.path()),
+        Err(LockError::Io(_))
+    ));
+    assert!(!dangling.exists(), "the link target was created");
 }
 
 fn out_text(o: &std::process::Output) -> String {
