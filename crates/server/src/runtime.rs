@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use bazaar_cli::compose::{BuiltPipeline, ComposeError, Ports, UnknownCost, build_pipeline};
 use bazaar_cli::costs::{F9Charges, GateCost};
+use bazaar_cli::data_lock::{LockedStore, OpenLockedError, open_locked_store};
 use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot};
 use bazaar_core::calendar::{CalendarError, MarketCalendar};
 use bazaar_core::clock::Clock;
@@ -235,6 +236,10 @@ pub type Built<Q, B> = BuiltPipeline<SharedPaper, LedgerPnl, GuardedQuotes<Q>, B
 pub enum StartError {
     #[error("store: {0}")]
     Store(#[from] RepoError),
+    /// The data folder is in use by another process, or could not be locked (AC-35). Nothing was
+    /// opened or written.
+    #[error("{0}")]
+    Lock(#[from] bazaar_cli::data_lock::LockError),
     #[error("config: {0}")]
     Config(String),
     #[error("paper setup: {0}")]
@@ -261,6 +266,9 @@ pub struct Runtime {
     pub pending: Arc<dyn PendingRead>,
     /// How long decision replies are kept: `[hard_limits] max_approval_ttl_secs`.
     pub replay_retention_secs: u32,
+    /// The data-folder lock (AC-35). Declared last so it drops last: held until the owner drops
+    /// the runtime, which `main` does only after the final checkpoint flush.
+    _lock: bazaar_cli::data_lock::DataDirLock,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -410,7 +418,12 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
     quotes: Q,
     base: B,
 ) -> Result<Runtime, StartError> {
-    let store = bazaar_cli::compose::open_store(db).await?;
+    // The lock first, before the store opens: a second server is refused before any restore or
+    // reconcile writes. Any lock error also refuses.
+    let LockedStore { store, lock } = open_locked_store(db).await.map_err(|e| match e {
+        OpenLockedError::Lock(l) => StartError::Lock(l),
+        OpenLockedError::Store(r) => StartError::Store(r),
+    })?;
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let pending = Arc::new(StorePending {
         store: store.clone(),
@@ -449,6 +462,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         store,
         pending,
         replay_retention_secs: replays.retention_secs,
+        _lock: lock,
     })
 }
 

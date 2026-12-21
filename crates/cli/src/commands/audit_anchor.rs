@@ -6,8 +6,9 @@
 //! of any kind is replaced only with `--accept-missing-entries`. Neither command creates a
 //! database that is missing.
 //!
-//! Stop the server first: `accept-current` takes no lock, and a running server's checkpoint
-//! writer could race it (single writer per database, ADR 0003). It leaves no audit row; the
+//! Both commands take the data-folder lock first (AC-35): beside a running server they are
+//! refused before the database or checkpoint file is touched (single writer per database, ADR
+//! 0003). Stop the server first. `accept-current` leaves no audit row; the
 //! printed report (old entry number, old checkpoint state, new entry number, last entry time) is
 //! the owner's only trail (ADR 0003).
 
@@ -18,6 +19,7 @@ use bazaar_execution::audit::chain_hash;
 use bazaar_store::{AdoptReport, SqliteStore};
 
 use super::{CommandError, DB_FILE, repo_label};
+use crate::data_lock::{DataDirLock, open_store_under};
 
 /// What `accept-current` changed, plus the tail it anchored so the owner can check it against
 /// their own records (a missing anchor adopts the current tail on trust, ADR 0003).
@@ -57,10 +59,10 @@ fn after_adopt(e: RepoError) -> CommandError {
 /// Verify the chain and write the anchor for the tail. `accept_rollback` allows replacing an
 /// existing anchor (ahead of the log, different hash, unparsable, or consistent). A MISSING
 /// anchor adopts without it and trusts the current tail: check the printed tail seq and time
-/// against your own records. Stop the server first (no lock is taken).
+/// against your own records. Takes the data-folder lock first: refused while the server runs.
 ///
 /// # Errors
-/// `NoDatabase`; `Store("corrupt")` on a broken chain (nothing written); `Store("conflict")` when
+/// `NoDatabase`; `Lock` while another process holds the data folder; `Store("corrupt")` on a broken chain (nothing written); `Store("conflict")` when
 /// an anchor exists and `accept_rollback` is false (nothing written); `EmptyHistory` when the
 /// history is empty and an anchor file exists (nothing written); `AfterAdopt` for a failure after
 /// the adopt step.
@@ -69,6 +71,7 @@ pub async fn audit_anchor_adopt(
     accept_rollback: bool,
 ) -> Result<AdoptOutcome, CommandError> {
     let db = db_path(data_dir)?;
+    let lock = DataDirLock::acquire(data_dir)?;
     let report = SqliteStore::anchor_adopt(&db, chain_hash, accept_rollback)
         .await
         .map_err(repo_label)?;
@@ -79,7 +82,7 @@ pub async fn audit_anchor_adopt(
     }
     // The adopt verified the chain and wrote the anchor, so this open passes; it only reads the
     // tail time for the report.
-    let store = crate::compose::open_store(&db).await.map_err(after_adopt)?;
+    let store = open_store_under(&lock, &db).await.map_err(after_adopt)?;
     let rows = AuditRepo::read_all(&store).await.map_err(after_adopt)?;
     let tail_ts = rows.last().map(|r| r.draft.ts_ist_rfc3339.clone());
     Ok(AdoptOutcome { report, tail_ts })
@@ -93,7 +96,8 @@ pub async fn audit_anchor_adopt(
 /// `NoDatabase`; `Store("corrupt")` when the chain or the anchor check refuses.
 pub async fn audit_anchor_status(data_dir: &Path) -> Result<AnchorReport, CommandError> {
     let db = db_path(data_dir)?;
-    let store = crate::compose::open_store(&db).await.map_err(repo_label)?;
+    let lock = DataDirLock::acquire(data_dir)?;
+    let store = open_store_under(&lock, &db).await.map_err(repo_label)?;
     // `open_anchored` always sets an anchor; a store without one cannot be reported on.
     let s = store
         .anchor_status()

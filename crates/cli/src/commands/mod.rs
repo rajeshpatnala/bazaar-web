@@ -76,6 +76,9 @@ pub enum CommandError {
     /// The store failed after the adopt step, so the checkpoint may already be written.
     #[error("store error after writing")]
     AfterAdopt(&'static str),
+    /// The data folder is locked by another process, or could not be locked (AC-35).
+    #[error(transparent)]
+    Lock(#[from] crate::data_lock::LockError),
 }
 
 /// Make sure `dir` exists. A directory this call creates (with its new parents) is owner-only

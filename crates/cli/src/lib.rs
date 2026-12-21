@@ -8,6 +8,7 @@ pub mod backtest;
 pub mod commands;
 pub mod compose;
 pub mod costs;
+pub mod data_lock;
 pub mod specs;
 
 use std::path::PathBuf;

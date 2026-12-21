@@ -29,7 +29,8 @@ const ARGS: CandleArgs<'static> = CandleArgs {
 #[tokio::test]
 async fn candle_master_gives_the_row_a_derivative_stand_in_or_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::compose::open_store(&dir.path().join("t.sqlite"))
+    use crate::compose::open_store as open_verified;
+    let store = open_verified(&dir.path().join("t.sqlite"))
         .await
         .unwrap();
     let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
@@ -75,7 +76,7 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
             Some(read("data.toml")),
             Some(read("calendar.toml")),
             true,
-            "store unavailable",
+            "data folder could not be locked",
         ),
     ];
     for (i, (data_toml, cal_toml, data_is_file, want)) in table.iter().enumerate() {

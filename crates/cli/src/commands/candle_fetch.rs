@@ -397,6 +397,14 @@ pub async fn fetch_candles_cmd(
     args: &CandleArgs<'_>,
 ) -> (u8, String) {
     let setup = |e: CandleSetupError| (1, format!("not run: {e}"));
+    // The data-folder lock first, held until this function returns (AC-35): beside a running
+    // server nothing is read, requested or written.
+    use crate::data_lock::{DataDirLock, LockError};
+    let lock = match DataDirLock::acquire(data_dir) {
+        Ok(l) => l,
+        Err(e @ LockError::Held) => return (1, format!("not run: {e}")),
+        Err(LockError::Io(_)) => return setup(CandleSetupError("data folder could not be locked")),
+    };
     let Ok(data) = bazaar_core::config::load::<bazaar_core::config::DataConfig>(config_dir) else {
         return setup(CandleSetupError("data.toml unreadable"));
     };
@@ -409,10 +417,12 @@ pub async fn fetch_candles_cmd(
     let Ok(client) = KiteClient::new(&kite) else {
         return setup(CandleSetupError("kite client unavailable"));
     };
-    let Ok(store) = crate::compose::open_store(&data_dir.join(super::DB_FILE)).await else {
+    let Ok(store) = crate::data_lock::open_store_under(&lock, &data_dir.join(super::DB_FILE)).await
+    else {
         return setup(CandleSetupError("store unavailable"));
     };
-    let master = match candle_master(&store, args.symbol).await {
+    let store = &store;
+    let master = match candle_master(store, args.symbol).await {
         Ok(m) => m,
         Err(e) => return setup(e),
     };
@@ -421,7 +431,7 @@ pub async fn fetch_candles_cmd(
         config: &kite,
         calendar: &calendar,
         clock: Arc::new(bazaar_core::clock::SystemClock),
-        store: &store,
+        store,
     };
     let result = candle_fetch(&deps, secrets_dir, &master, args).await;
     let code = candle_exit_code(&result);
