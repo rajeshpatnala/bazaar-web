@@ -72,6 +72,24 @@ async fn a_start_through_a_symlinked_data_dir_hits_the_same_lock() {
     ));
 }
 
+/// RISK-414-4: a data dir whose `.bazaar.lock` is a directory cannot be locked; start fails with
+/// the Io rule (not Held) and no database file is created.
+#[tokio::test]
+async fn a_lock_path_that_is_a_directory_refuses_start_with_io_and_creates_no_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(DB_FILE);
+    std::fs::create_dir(dir.path().join(".bazaar.lock")).unwrap();
+    match boot(&db).await {
+        Err(StartError::Lock(LockError::Io(_))) => {}
+        Err(e) => panic!("wrong rule refused: {e}"),
+        Ok(_) => panic!("server started without a lock"),
+    }
+    assert!(
+        !db.exists(),
+        "the store was opened despite the lock failure"
+    );
+}
+
 /// L6: server start reaches the store only through the locked path.
 #[test]
 fn no_unlocked_open_store_in_server_start() {
