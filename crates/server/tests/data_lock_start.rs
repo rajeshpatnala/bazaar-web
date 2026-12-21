@@ -9,9 +9,9 @@ use std::sync::Arc;
 use bazaar_cli::commands::DB_FILE;
 use bazaar_cli::data_lock::{DataDirLock, LockError};
 use bazaar_core::calendar::MarketCalendar;
-use bazaar_core::config::{load, CalendarConfig};
+use bazaar_core::config::{CalendarConfig, load};
 use bazaar_core::testutil::FakeClock;
-use bazaar_server::runtime::{start, Runtime, StartError};
+use bazaar_server::runtime::{Runtime, StartError, start};
 use chrono::TimeZone;
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");

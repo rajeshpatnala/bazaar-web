@@ -396,10 +396,10 @@ pub async fn fetch_candles_cmd(
     secrets_dir: &Path,
     args: &CandleArgs<'_>,
 ) -> (u8, String) {
+    use crate::data_lock::{DataDirLock, LockError};
     let setup = |e: CandleSetupError| (1, format!("not run: {e}"));
     // The data-folder lock first, held until this function returns (AC-35): beside a running
     // server nothing is read, requested or written.
-    use crate::data_lock::{DataDirLock, LockError};
     let lock = match DataDirLock::acquire(data_dir) {
         Ok(l) => l,
         Err(e @ LockError::Held) => return (1, format!("not run: {e}")),

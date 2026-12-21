@@ -849,12 +849,11 @@ mod tests {
         let seen = during.clone();
         let store = rt.store.clone();
         let flush_dir = dir.clone();
-        let served =
-            shutdown(Ok(()), &cancel, &mut task, STOP_WAIT, async move {
-                *seen.lock().unwrap() = Some(DataDirLock::acquire(&flush_dir).err());
-                store.anchor_flush().await.unwrap();
-            })
-            .await;
+        let served = shutdown(Ok(()), &cancel, &mut task, STOP_WAIT, async move {
+            *seen.lock().unwrap() = Some(DataDirLock::acquire(&flush_dir).err());
+            store.anchor_flush().await.unwrap();
+        })
+        .await;
         served.unwrap();
         assert_eq!(
             *during.lock().unwrap(),
