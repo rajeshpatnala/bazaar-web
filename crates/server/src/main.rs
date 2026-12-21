@@ -303,8 +303,9 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve { port } => {
-            let tokio_rt = tokio::runtime::Runtime::new().context("starting the async runtime")?;
+            // Declared first so a panic in `serve` unwinds the runtime before the lock.
             let mut lock = None;
+            let tokio_rt = tokio::runtime::Runtime::new().context("starting the async runtime")?;
             let out = tokio_rt.block_on(serve(port, &mut lock));
             // The lock is freed last: after every task on the runtime has stopped.
             drop(tokio_rt);

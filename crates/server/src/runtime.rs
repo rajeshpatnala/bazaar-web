@@ -834,6 +834,10 @@ mod tests {
         let flush = src.find("rt.store.anchor_flush()").unwrap();
         let ret = src.find("served??;").unwrap();
         assert!(serve < shut && shut < flush && flush < ret);
+        // RISK-414-6: `lock` is declared before the runtime, so a panic unwinds the runtime first.
+        let lock_decl = flat.find("letmutlock=None;").unwrap();
+        let rt_decl = flat.find("lettokio_rt=").unwrap();
+        assert!(lock_decl < rt_decl, "declare `lock` before `tokio_rt`");
         assert!(!src.contains("runtime::stop("), "stop only via shutdown");
         assert!(
             !src[serve..shut].contains("?;"),
