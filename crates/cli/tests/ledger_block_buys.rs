@@ -470,6 +470,41 @@ async fn unsaved_raises_are_bounded_and_keep_their_time() {
     );
 }
 
+/// Exactly max+1 failed raises (max 3): the overflow slot holds the 4th, so after the heal all
+/// four are saved in order, each with its original at_ns although the clock moved on; UNSAVED
+/// drops only then, REFUSED stays up; before the heal both are up and nothing is dropped.
+#[tokio::test]
+async fn max_plus_one_unsaved_raises_are_all_saved_with_their_time() {
+    let env = Env::new();
+    let (_store, h) = boot_with(&env, &risk_with_max(3)).await;
+    fail_block_writes(&env).await;
+    let mut ats = Vec::new();
+    for id in 1..=4_u128 {
+        env.advance(100);
+        ats.push(raise_block(&env, &h, id).await);
+    }
+    assert_eq!(
+        alarm_set(&h).await,
+        set(&[ALARM_LEDGER_REFUSED, ALARM_LEDGER_BLOCK_UNSAVED])
+    );
+    assert!(block_rows(&env).await.is_empty());
+    env.advance(10_000);
+    heal_block_writes(&env).await;
+    h.retry_outcomes().await.unwrap();
+    let rule = || "no_position".to_string();
+    assert_eq!(
+        block_rows(&env).await,
+        vec![
+            ("1".to_string(), rule(), ats[0]),
+            ("2".to_string(), rule(), ats[1]),
+            ("3".to_string(), rule(), ats[2]),
+            ("4".to_string(), rule(), ats[3]),
+        ],
+        "all max+1 raises saved in order with their original times"
+    );
+    assert_eq!(alarm_set(&h).await, set(&[ALARM_LEDGER_REFUSED]));
+}
+
 /// A buy carrying reduce_only=true is still refused (the check keys on side Buy); a plain sell is
 /// not refused; with the alarm down a buy is Queued (guard proof); Decline and TTL expiry of
 /// queued buys still end declined / expired while blocked.
@@ -636,7 +671,7 @@ fn every_production_pipeline_wires_outcomes() {
                 if name != "tests" && name != "target" && name != "benches" {
                     walk(&p, out);
                 }
-            } else if name.ends_with(".rs") && name != "tests.rs" {
+            } else if p.extension().is_some_and(|x| x == "rs") && name != "tests.rs" {
                 out.push(p);
             }
         }
