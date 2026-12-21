@@ -30,6 +30,7 @@
 
 mod outcome_support;
 
+use bazaar_core::clock::Clock;
 use bazaar_core::ports::{ApprovalDecision, AuditRepo};
 use bazaar_execution::approval::Outcome;
 use bazaar_execution::executor::ExecError;
@@ -72,8 +73,16 @@ fn risk_with_max(n: u32) -> String {
 async fn boot_with(env: &Env, risk: &str) -> (bazaar_store::SqliteStore, PipelineHandle) {
     let (store, mut pipe) = build_with(env, Arc::new(KnownCost), risk).await;
     pipe.reload().await.unwrap();
-    env.held.0.lock().unwrap().push(long(ORDER_QTY));
     (store, pipe.spawn())
+}
+
+/// Adds the held long of `ORDER_QTY` (the ledger never bought it) once per environment; call it
+/// after the setup buys, right before the first reduce-only sell.
+fn hold_long(env: &Env) {
+    let mut held = env.held.0.lock().unwrap();
+    if held.is_empty() {
+        held.push(long(ORDER_QTY));
+    }
 }
 
 async fn buy_sent(env: &Env, h: &PipelineHandle, id: u128) {
@@ -90,6 +99,7 @@ async fn buy_sent(env: &Env, h: &PipelineHandle, id: u128) {
 /// A reduce-only sell sent, then its fill refused `NoPosition`: raises ALARM_LEDGER_REFUSED and
 /// the durable block. Returns the clock instant (ns) of the raise.
 async fn raise_block(env: &Env, h: &PipelineHandle, id: u128) -> i64 {
+    hold_long(env);
     h.submit(env.intent(id, Side::Sell, SELL_QTY, true))
         .await
         .unwrap();
@@ -155,7 +165,9 @@ async fn audit_naming(s: &bazaar_store::SqliteStore, id: u128, text: &str) -> us
                 .values()
                 .filter_map(|x| x.as_str().map(str::to_owned))
                 .collect();
-            vals.iter().any(|x| x == text) && vals.iter().any(|x| *x == id.to_string())
+            // Blocked transition rows name the order by `IntentId`'s hex form only.
+            let order = IntentId(id).to_string();
+            vals.iter().any(|x| x == text) && vals.iter().any(|x| *x == order)
         })
         .count()
 }
@@ -200,7 +212,11 @@ async fn ledger_refusal_blocks_new_entries() {
         !text.contains("10") && !text.contains("unsaved") && !text.contains("unreadable"),
         "ids and other codes never appear: {text}"
     );
-    assert_eq!(ledger(&store).await, lines, "a refused buy writes no ledger line");
+    assert_eq!(
+        ledger(&store).await,
+        lines,
+        "a refused buy writes no ledger line"
+    );
     assert_eq!(block_rows(&env).await, rows, "and no block row");
     assert!(!env.placed().contains(&10) && !env.placed().contains(&11));
 
@@ -216,14 +232,20 @@ async fn ledger_refusal_blocks_new_entries() {
         .await;
     assert!(matches!(r, Ok(Outcome::Placed(_))), "{r:?}");
     // Outcomes of orders already sent still go through, each kind.
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert_eq!(
         send(&h, plain(2, OutcomeKind::SquareOffCancel)).await,
         Ok(OutcomeResult::Applied)
     );
     assert_eq!(state(&store, 2).await, "cancelled");
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
-    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await, "still up after exits");
+    assert!(
+        alarm_up(&h, ALARM_LEDGER_REFUSED).await,
+        "still up after exits"
+    );
 }
 
 /// A buy queued before the block rose is refused at the moment of sending: no order placed, its
@@ -239,6 +261,9 @@ async fn buy_approved_before_block_is_refused_at_send() {
             .unwrap();
         env.advance(2);
     }
+    // Small long (covers the two sells only): a bigger open risk makes the gate refuse the
+    // queued buys at send (G02) before the ledger block is reached.
+    env.held.0.lock().unwrap().push(long(2 * SELL_QTY));
     h.submit(env.intent(3, Side::Sell, SELL_QTY, true))
         .await
         .unwrap();
@@ -284,12 +309,16 @@ async fn unreadable_block_refuses_buys() {
     assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
     let r = h.submit(env.intent(5, Side::Buy, ORDER_QTY, false)).await;
     assert!(is_blocked(&r), "{r:?}");
+    hold_long(&env);
     let r = h
         .submit(env.intent(6, Side::Sell, SELL_QTY, true))
         .await
         .unwrap();
     assert_eq!(r, Outcome::Queued);
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert_eq!(traded_qty(&ledger(&store).await, 1), 50);
 }
 
@@ -308,10 +337,16 @@ async fn unsaved_block_refuses_buys() {
     let lines = ledger(&store).await;
     let r = h.submit(env.intent(5, Side::Buy, ORDER_QTY, false)).await;
     assert!(is_blocked(&r), "{r:?}");
-    assert!(block_rows(&env).await.is_empty(), "the refusal saves no block row");
+    assert!(
+        block_rows(&env).await.is_empty(),
+        "the refusal saves no block row"
+    );
     assert_eq!(ledger(&store).await, lines);
     // A sent order's outcome still books while unsaved.
-    assert_eq!(send(&h, fill(1, 50, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
 }
 
 /// The raise is re-attempted on every retry tick and every later apply: still failing = UNSAVED
@@ -325,7 +360,7 @@ async fn unsaved_ledger_block_is_retried_until_saved() {
     buy_sent(&env, &h, 1).await;
     fail_block_writes(&env).await;
     let at = raise_block(&env, &h, 2).await;
-    for _ in 0..3 {
+    for i in 0..3u128 {
         env.advance(3600);
         h.retry_outcomes().await.unwrap();
         assert_eq!(
@@ -334,11 +369,16 @@ async fn unsaved_ledger_block_is_retried_until_saved() {
             "a failed re-attempt lowers nothing"
         );
         assert!(block_rows(&env).await.is_empty());
-        let r = h.submit(env.intent(9, Side::Buy, ORDER_QTY, false)).await;
+        let r = h
+            .submit(env.intent(9 + i, Side::Buy, ORDER_QTY, false))
+            .await;
         assert!(is_blocked(&r), "{r:?}");
     }
     // A later apply (not a retry) also re-attempts, still failing.
-    assert_eq!(send(&h, fill(1, 10, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, 10, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert!(alarm_up(&h, ALARM_LEDGER_BLOCK_UNSAVED).await);
 
     heal_block_writes(&env).await;
@@ -377,7 +417,10 @@ async fn unsaved_block_is_saved_by_a_later_apply() {
     let at = raise_block(&env, &h, 2).await;
     heal_block_writes(&env).await;
     env.advance(500);
-    assert_eq!(send(&h, fill(1, 10, "50")).await, Ok(OutcomeResult::Applied));
+    assert_eq!(
+        send(&h, fill(1, 10, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
     assert!(!alarm_up(&h, ALARM_LEDGER_BLOCK_UNSAVED).await);
     assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
     assert_eq!(
@@ -469,7 +512,11 @@ async fn approved_buy_resumed_after_restart_is_refused_while_blocked() {
     raise_block(&env, &h, 2).await;
     drop(h);
     drop(store);
-    sql(&env, "UPDATE orders SET state = 'approved' WHERE id = '1'").await;
+    sql(
+        &env,
+        "UPDATE orders SET state = 'approved' WHERE order_id = '1'",
+    )
+    .await;
     let placed_before = env.placed();
     let (store, mut pipe) = build(&env, Arc::new(KnownCost)).await;
     let rep = pipe.reload().await.unwrap();
@@ -505,7 +552,10 @@ async fn unsaved_raise_does_not_block_another_orders_retry() {
     fail_block_writes(&env).await;
     raise_block(&env, &h, 2).await;
     fail_row_writes(&env).await;
-    assert_eq!(send(&h, fill(1, 10, "50")).await, Ok(OutcomeResult::Pending));
+    assert_eq!(
+        send(&h, fill(1, 10, "50")).await,
+        Ok(OutcomeResult::Pending)
+    );
     assert!(alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
     heal_row_writes(&env).await;
     let landed = h.retry_outcomes().await.unwrap();
