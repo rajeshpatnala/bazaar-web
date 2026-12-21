@@ -823,6 +823,8 @@ mod tests {
 
     /// RISK-175-1/2 wiring pin (behaviour is tested on `shutdown` in driver.rs): `main` watches
     /// the store's anchor, hands the flush to `shutdown`, and returns the serve result only after.
+    /// RISK-414-6: also pins that `lock` is declared before `tokio_rt`, so a panic drops the
+    /// runtime first and the data-folder lock last.
     #[test]
     fn main_wires_the_anchor_and_routes_shutdown_through_the_tested_fn() {
         let src = include_str!("main.rs");
