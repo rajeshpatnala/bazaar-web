@@ -266,9 +266,16 @@ pub struct Runtime {
     pub pending: Arc<dyn PendingRead>,
     /// How long decision replies are kept: `[hard_limits] max_approval_ttl_secs`.
     pub replay_retention_secs: u32,
-    /// The data-folder lock (AC-35). Declared last so it drops last: held until the owner drops
-    /// the runtime, which `main` does only after the final checkpoint flush.
-    _lock: bazaar_cli::data_lock::DataDirLock,
+    /// The data-folder lock (AC-35). `main` takes it out with [`Runtime::take_lock`] and drops it
+    /// only after the tokio runtime is gone, so no pipeline task can write after it is freed.
+    lock: Option<bazaar_cli::data_lock::DataDirLock>,
+}
+
+impl Runtime {
+    /// Hand the data-folder lock to the caller (once); until then it lives as long as `self`.
+    pub fn take_lock(&mut self) -> Option<bazaar_cli::data_lock::DataDirLock> {
+        self.lock.take()
+    }
 }
 
 impl std::fmt::Debug for Runtime {
@@ -462,7 +469,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         store,
         pending,
         replay_retention_secs: replays.retention_secs,
-        _lock: lock,
+        lock: Some(lock),
     })
 }
 
@@ -870,6 +877,16 @@ mod tests {
             !src.contains("drop(rt)"),
             "rt must live to the end of serve"
         );
+        // RISK-414-2: `main` holds the lock outside the tokio runtime and frees it only after
+        // the runtime (and every task on it) is dropped.
+        let flat: String = src.split_whitespace().collect();
+        let take = flat.find("rt.take_lock()").unwrap();
+        let flush = flat.find("rt.store.anchor_flush()").unwrap();
+        assert!(take < flush, "the lock is handed out right after start");
+        let block = flat.find("block_on(serve(").unwrap();
+        let rt_drop = flat.find("drop(tokio_rt)").unwrap();
+        let lock_drop = flat.find("drop(lock)").unwrap();
+        assert!(block < rt_drop && rt_drop < lock_drop);
     }
 
     #[tokio::test]

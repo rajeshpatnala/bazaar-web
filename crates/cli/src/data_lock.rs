@@ -66,7 +66,13 @@ impl DataDirLock {
         let mut opts = OpenOptions::new();
         opts.create(true).truncate(false).write(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // SEC-414-1: never follow a symlink planted at the lock path.
+            #[allow(clippy::cast_possible_wrap)] // a small flag constant
+            opts.mode(0o600)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
         let file = opts
             .open(dir.join(LOCK_FILE))
             .map_err(|e| LockError::Io(e.kind()))?;
@@ -119,8 +125,9 @@ pub async fn open_locked_store_with(
     Ok(LockedStore { store, lock })
 }
 
-/// Open the verified store while the caller holds `lock` (the guard is taken by type, so no
-/// caller can open without one).
+/// Open the verified store while the caller holds `lock` (the guard is taken by type, so a caller
+/// must hold some data-folder lock; it does not check that `db` lies in the locked folder, which
+/// every caller derives from the same `data_dir`).
 ///
 /// # Errors
 /// The store's `RepoError`.

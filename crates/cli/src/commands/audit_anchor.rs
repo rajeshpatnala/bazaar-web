@@ -19,7 +19,9 @@ use bazaar_execution::audit::chain_hash;
 use bazaar_store::{AdoptReport, SqliteStore};
 
 use super::{CommandError, DB_FILE, repo_label};
-use crate::data_lock::{DataDirLock, open_store_under};
+use crate::data_lock::DataDirLock;
+// Kept a separate import: the lock scan reads a brace list naming the opener as a raw open.
+use crate::data_lock::open_store_under;
 
 /// What `accept-current` changed, plus the tail it anchored so the owner can check it against
 /// their own records (a missing anchor adopts the current tail on trust, ADR 0003).

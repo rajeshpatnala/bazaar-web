@@ -138,7 +138,10 @@ fn startup_error(e: runtime::StartError) -> anyhow::Error {
 }
 
 #[allow(clippy::too_many_lines)] // one linear startup sequence; each step must fail before the bind
-async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
+async fn serve(
+    port_flag: Option<u16>,
+    lock_out: &mut Option<bazaar_cli::data_lock::DataDirLock>,
+) -> anyhow::Result<()> {
     // Dev fallback file: absent is fine, malformed is an error.
     match dotenvy::dotenv() {
         Ok(_) => {}
@@ -200,7 +203,7 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     let calendar = MarketCalendar::from_config(&config.calendar);
     // Store open, build, reload once, spawn. Any error exits non-zero BEFORE the port is bound
     // (RISK-133-3): nothing is served on a failed start.
-    let rt = runtime::start(
+    let mut rt = runtime::start(
         &data_dir.join(DB_FILE),
         &risk_toml,
         &config_dir,
@@ -209,6 +212,8 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     )
     .await
     .map_err(startup_error)?;
+    // RISK-414-2: the data-folder lock outlives the tokio runtime (see `main`).
+    *lock_out = rt.take_lock();
     tracing::info!(report = ?rt.report, "pipeline reloaded");
     // Restored before the bind, so the first request already sees the login.
     let kite = configured_kite_login(&config.data, Path::new(SECRETS_DIR), clock.clone()).await;
@@ -290,15 +295,22 @@ async fn configured_kite_login(
     runtime::kite_login(secrets_dir, section, clock).await
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Openapi => {
             let json = bazaar_server::openapi::document().to_pretty_json()?;
             writeln!(std::io::stdout().lock(), "{json}")?;
             Ok(())
         }
-        Command::Serve { port } => serve(port).await,
+        Command::Serve { port } => {
+            let tokio_rt = tokio::runtime::Runtime::new().context("starting the async runtime")?;
+            let mut lock = None;
+            let out = tokio_rt.block_on(serve(port, &mut lock));
+            // The lock is freed last: after every task on the runtime has stopped.
+            drop(tokio_rt);
+            drop(lock);
+            out
+        }
     }
 }
 

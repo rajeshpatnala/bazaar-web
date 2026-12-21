@@ -10,7 +10,7 @@ use chrono_tz::Asia::Kolkata;
 
 use super::*;
 use crate::commands::{DB_FILE, import_instruments};
-use crate::compose::open_store as open_verified; // test helper: no running server here
+use crate::compose::open_store as open_verified; // test-only alias (no running server here); the lock scan skips tests.rs
 
 fn clock(d: u32) -> FakeClock {
     FakeClock::at(Kolkata.with_ymd_and_hms(2026, 1, d, 10, 0, 0).unwrap())

@@ -99,6 +99,9 @@ fn error_label(e: CommandError) -> &'static str {
         CommandError::Lock(crate::data_lock::LockError::Held) => {
             "data_dir_locked (another Bazaar process is running; stop it first)"
         }
+        CommandError::Lock(crate::data_lock::LockError::Io(_)) => {
+            "data_dir_lock_unavailable (check the data folder is writable)"
+        }
         _ => "unavailable",
     }
 }

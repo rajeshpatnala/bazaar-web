@@ -402,8 +402,7 @@ pub async fn fetch_candles_cmd(
     // server nothing is read, requested or written.
     let lock = match DataDirLock::acquire(data_dir) {
         Ok(l) => l,
-        Err(e @ LockError::Held) => return (1, format!("not run: {e}")),
-        Err(LockError::Io(_)) => return setup(CandleSetupError("data folder could not be locked")),
+        Err(e @ (LockError::Held | LockError::Io(_))) => return (1, format!("not run: {e}")),
     };
     let Ok(data) = bazaar_core::config::load::<bazaar_core::config::DataConfig>(config_dir) else {
         return setup(CandleSetupError("data.toml unreadable"));
