@@ -588,6 +588,88 @@ fn ledger_blocked_is_mapped_by_name() {
     assert!(src("execution/src/approval.rs").contains("LedgerBlocked"));
 }
 
+/// Block up AND kill switch engaged: a reduce-only sell of a held long is still sent (the last
+/// exit must never be trapped), while a buy under the same two guards is refused naming
+/// `ledger_refused`.
+#[tokio::test]
+async fn blocked_and_killed_reduce_only_sell_is_still_sent() {
+    let env = Env::new();
+    let (store, h) = boot_with(&env, RISK).await;
+    buy_sent(&env, &h, 1).await;
+    raise_block(&env, &h, 2).await;
+    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+    h.set_kill_switch(true, OWNER, "test").await.unwrap();
+    env.advance(2);
+
+    let r = h.submit(env.intent(30, Side::Buy, ORDER_QTY, false)).await;
+    assert!(is_blocked(&r), "buy under both guards is refused: {r:?}");
+    assert_eq!(audit_naming(&store, 30, "ledger_refused").await, 1);
+    assert!(!env.placed().contains(&30));
+
+    let r = h
+        .submit(env.intent(31, Side::Sell, SELL_QTY, true))
+        .await
+        .unwrap();
+    assert_eq!(r, Outcome::Queued);
+    env.advance(2);
+    let r = h
+        .decide(IntentId(31), ApprovalDecision::Approve, OWNER)
+        .await;
+    assert!(matches!(r, Ok(Outcome::Placed(_))), "{r:?}");
+    assert_eq!(state(&store, 31).await, "sent");
+    assert_eq!(env.placed().iter().filter(|p| **p == 31).count(), 1);
+    assert!(alarm_up(&h, ALARM_LEDGER_REFUSED).await);
+}
+
+/// Fail closed by construction: every non-test `Pipeline::new(` under `crates/` is followed by
+/// `.with_outcomes(` in the same statement, so no production builder skips the buy block.
+#[test]
+fn every_production_pipeline_wires_outcomes() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if name != "tests" && name != "target" && name != "benches" {
+                    walk(&p, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+        &mut files,
+    );
+    let mut found = 0;
+    for f in files {
+        let full = std::fs::read_to_string(&f).unwrap();
+        let prod = full.split("#[cfg(test)]").next().unwrap_or("");
+        let mut from = 0;
+        while let Some(i) = prod[from..].find("Pipeline::new(") {
+            let at = from + i;
+            from = at + 1;
+            let line_start = prod[..at].rfind('\n').map_or(0, |n| n + 1);
+            if prod[line_start..at].trim_start().starts_with("//") {
+                continue;
+            }
+            found += 1;
+            let stmt = prod[at..].split(';').next().unwrap_or("");
+            assert!(
+                stmt.contains(".with_outcomes("),
+                "{}: Pipeline::new without .with_outcomes in the same statement",
+                f.display()
+            );
+        }
+    }
+    assert!(found >= 1, "scan found no production Pipeline::new(");
+}
+
 /// While blocked, a reject, an expiry and (with the kill switch engaged) a square-off cancel of
 /// sent orders each answer exactly as with the block down, never refused.
 #[tokio::test]
