@@ -8,5 +8,6 @@
 - [pre-pr judges agreed tests](project_pre_pr_judges_agreed_tests.md) — an AC can be "not met" from a signed test's gap; dry-run right after take-tests
 - [Fix-round size budget](project_fix_round_size_budget.md) — measure branch lines vs cap before writing fix tests; needs-decision if required tests cannot fit
 - [Stale dispatch](project_stale_dispatch.md) — check branch and PR state first; a slice may already be merged
+- [Split slice PRs](project_split_slice_prs.md) — part 1 needs a plan row; part 2 keeps parent id, --after part 1, record note at file end
 - [core alone nextest](project_core_alone_nextest.md) — -p bazaar-core alone fails on testutil; add -p bazaar-paper
 - [just fmt rewrites signed files](project_just_fmt_rewrites_signed.md) — fmt touches signed tests and web/; diff signed files before commit
