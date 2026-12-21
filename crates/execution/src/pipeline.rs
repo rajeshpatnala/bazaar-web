@@ -544,7 +544,8 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
     }
 
     /// AC-77: a buy (even one flagged reduce-only) is refused while `ALARM_LEDGER_REFUSED` is up;
-    /// sells pass. Read at submit and at send. No outcome engine (tests only) is not blocked.
+    /// sells pass. Read at submit and at send. No outcome engine (tests only) is not blocked;
+    /// production must call `with_outcomes` (`every_production_pipeline_wires_outcomes`).
     fn ledger_blocks(&self, intent: &OrderIntent) -> bool {
         intent.side == Side::Buy && self.outcomes.as_ref().is_some_and(Outcomes::buys_blocked)
     }
@@ -578,6 +579,8 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             version: 0,
             state: OrderState::Proposed,
         };
+        // The state machine has no `Proposed -> GuardBlocked` edge, so a refusal at submit is
+        // recorded as `GateBlocked`; the audit reason (`ledger_refused`) names the rule.
         if self.ledger_blocks(&intent) {
             track
                 .advance_why(

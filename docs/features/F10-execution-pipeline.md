@@ -268,6 +268,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - CR-411-2 (PR 411, retry pass holds the actor): defer: slice 5b (kill_engage_is_not_starved_by_a_long_retry)
 - RISK-411-3 (PR 411, kill engage waits behind a long retry): defer: slice 5b (kill_engage_is_not_starved_by_a_long_retry)
 - SEC-411-1 (PR 411, repeated identical refusals grow the audit chain): defer: slice 5b (identical_refusals_write_a_bounded_number_of_audit_rows)
+- RISK-413-4 (PR 413, live-trading follow-up): the ledger-block rule keys on `Side::Buy`, so a sell that opens a short is not refused. That is safe in paper only because the paper executor refuses a sell with nothing held. Before shorts are enabled, key the rule on entry vs exit (the `classify` result), not on side.
 - BZ-F10-S10 slice 5a2r (AC-79: a block write that failed is not retried yet; `ledger_block_unsaved` stays up): defer: slice 5a3 (unsaved_ledger_block_is_retried_until_saved). Engine part done in 5a3b1 (`unsaved_block_write_timeout_keeps_block_up`, `unsaved_raise_err_keeps_block_and_retries`); named test `unsaved_ledger_block_is_retried_until_saved` lands in 5a3b2.
 - Done in 5a3a: BZ-F10-S10 slice 5a2r (RISK-408-1, owner Q344; AC-80 a): defer: slice 5a3 (ac78_alarms_have_no_lowering_path_in_outcomes)
 - BZ-F10-S10 slice 5a2r (RISK-408-3, owner Q344; AC-80 b, built in 5a3c): defer: slice 5a3 (AC-80 b: owner release event with typed reason and audit row, never a row delete)

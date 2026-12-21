@@ -434,6 +434,8 @@ impl From<PipelineError> for ApiError {
             PipelineError::Exec(ExecError::KillSwitch) => Self::KillSwitchEngaged,
             PipelineError::Exec(ExecError::BreakerTripped) => Self::BreakerTripped,
             PipelineError::Exec(ExecError::AwaitingMarks) => Self::AwaitingMarks,
+            // Backstop: submit and send return the refusal as `Ok(GuardBlocked)`; this arm keeps
+            // the fixed 409 if a path ever returns it as an error instead.
             PipelineError::Exec(ExecError::LedgerBlocked) => Self::LedgerRefused,
             PipelineError::Exec(ExecError::RateLimited) => Self::RateLimited,
             PipelineError::Exec(ExecError::InsufficientFunds) => Self::InsufficientFunds,
