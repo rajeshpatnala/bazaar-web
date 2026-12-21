@@ -350,6 +350,117 @@ fn every_store_open_takes_the_data_dir_lock() {
         if !opener_ok && !adopt_ok && squeezed.contains("::anchor_adopt(") {
             bad.push(format!("{} anchor_adopt", f.display()));
         }
+        // Plain opens (they migrate) are allowed only after the lock call in the same file.
+        let open_ok = match (
+            squeezed.find("DataDirLock::acquire("),
+            squeezed.find("SqliteStore::open("),
+        ) {
+            (Some(l), Some(o)) => l < o,
+            (_, None) => true,
+            _ => false,
+        };
+        if !opener_ok && !open_ok {
+            bad.push(format!("{} SqliteStore::open before the lock", f.display()));
+        }
+        // The read-only open (query_only, writes nothing) is allowed in backtest.rs only.
+        if !opener_ok && name != "backtest.rs" && squeezed.contains("::open_read_only(") {
+            bad.push(format!("{} open_read_only", f.display()));
+        }
     }
-    assert!(bad.is_empty(), "unlocked open_store callers: {bad:?}");
+    assert!(bad.is_empty(), "unlocked store openers: {bad:?}");
+}
+
+fn out_text(o: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+    .to_lowercase()
+}
+
+/// Tech-lead ruling 2026-12-21: `import-instruments` upserts the instrument master (and can
+/// migrate), so it takes the lock in its own file and writes nothing beside a running server.
+#[tokio::test]
+async fn import_instruments_refused_while_server_holds_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(bazaar_cli::commands::DB_FILE);
+    drop(bazaar_cli::compose::open_store(&db).await.unwrap());
+    let before = std::fs::read(&db).unwrap();
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let after_lock = names(dir.path());
+    let file = bazaar_core::testutil::fixture_path("data/instruments_good.csv");
+    let o = cli(
+        dir.path(),
+        &["import-instruments", "--file", file.to_str().unwrap()],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let all = out_text(&o);
+    assert!(
+        all.contains("stop"),
+        "refusal says to stop the server: {all}"
+    );
+    assert!(!all.contains("imported"), "nothing was imported: {all}");
+    assert_eq!(names(dir.path()), after_lock);
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "instrument rows untouched"
+    );
+}
+
+/// Same, with no database yet: the refused import creates none.
+#[test]
+fn import_instruments_beside_a_held_lock_creates_no_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let after_lock = names(dir.path());
+    let file = bazaar_core::testutil::fixture_path("data/instruments_good.csv");
+    let o = cli(
+        dir.path(),
+        &["import-instruments", "--file", file.to_str().unwrap()],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(names(dir.path()), after_lock);
+}
+
+/// Tech-lead ruling 2026-12-21: `check-connections` opens with a migration, so it takes the
+/// lock too and reports `data_dir_locked`; it migrates and writes nothing.
+#[tokio::test]
+async fn check_connections_beside_a_held_lock_migrates_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(bazaar_cli::commands::DB_FILE);
+    drop(bazaar_cli::compose::open_store(&db).await.unwrap());
+    let before = std::fs::read(&db).unwrap();
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let after_lock = names(dir.path());
+    let o = cli(dir.path(), &["check-connections"]);
+    assert_eq!(o.status.code(), Some(1));
+    let all = out_text(&o);
+    assert!(
+        all.contains("data_dir_locked"),
+        "reported as data_dir_locked: {all}"
+    );
+    assert!(
+        all.contains("stop"),
+        "next step is to stop the server: {all}"
+    );
+    assert_eq!(names(dir.path()), after_lock);
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "database bytes untouched"
+    );
+}
+
+/// Same, with no database yet: the refused check creates none (no migration ran).
+#[test]
+fn check_connections_beside_a_held_lock_creates_no_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = DataDirLock::acquire(dir.path()).unwrap();
+    let after_lock = names(dir.path());
+    let o = cli(dir.path(), &["check-connections"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!dir.path().join(bazaar_cli::commands::DB_FILE).exists());
+    assert_eq!(names(dir.path()), after_lock);
 }
