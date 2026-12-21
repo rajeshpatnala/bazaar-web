@@ -167,7 +167,7 @@ async fn audit_naming(s: &bazaar_store::SqliteStore, id: u128, text: &str) -> us
                 .collect();
             // Blocked transition rows name the order by `IntentId`'s hex form only.
             let order = IntentId(id).to_string();
-            vals.iter().any(|x| x == text) && vals.iter().any(|x| *x == order)
+            vals.iter().any(|x| x == text) && vals.contains(&order)
         })
         .count()
 }
