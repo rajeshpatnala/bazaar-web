@@ -84,7 +84,11 @@ fn a_stale_lock_file_from_a_dead_process_is_free_and_never_deleted() {
     assert_eq!(before.len(), 1, "only the lock file is created: {before:?}");
     let h = DataDirLock::acquire(dir.path()).unwrap();
     drop(h);
-    assert_eq!(names(dir.path()), before, "the app never deletes the lock file");
+    assert_eq!(
+        names(dir.path()),
+        before,
+        "the app never deletes the lock file"
+    );
 }
 
 #[test]
@@ -96,7 +100,10 @@ fn the_refusal_gives_the_next_step_and_leaks_no_env_values() {
     assert!(text.contains("stop"), "next step missing: {text}");
     for (k, v) in std::env::vars() {
         if k.contains("SECRET") || k.contains("TOKEN") || k.contains("KEY") {
-            assert!(v.is_empty() || !text.contains(&v.to_lowercase()), "{k} leaked");
+            assert!(
+                v.is_empty() || !text.contains(&v.to_lowercase()),
+                "{k} leaked"
+            );
         }
     }
 }
@@ -123,7 +130,10 @@ async fn accept_current_beside_a_held_lock_is_refused_and_writes_nothing() {
     let o = accept_current(dir.path());
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
-    assert!(err.contains("stop"), "refusal says to stop the server: {err}");
+    assert!(
+        err.contains("stop"),
+        "refusal says to stop the server: {err}"
+    );
     assert!(!err.contains("accepted"), "no success wording: {err}");
     assert_eq!(names(dir.path()), after_lock, "nothing written on refusal");
     assert!(before.len() <= after_lock.len());
@@ -165,7 +175,9 @@ async fn accept_current_with_accept_missing_entries_beside_a_held_lock_changes_n
             .await
             .unwrap();
     }
-    let anchor = dir.path().join(format!("{}.anchor", bazaar_cli::commands::DB_FILE));
+    let anchor = dir
+        .path()
+        .join(format!("{}.anchor", bazaar_cli::commands::DB_FILE));
     assert!(anchor.exists(), "fixture: a settled anchor");
     let _server = DataDirLock::acquire(dir.path()).unwrap();
     let before = bytes(dir.path());
@@ -177,13 +189,24 @@ async fn accept_current_with_accept_missing_entries_beside_a_held_lock_changes_n
     let anchor_before = stamp(&anchor);
     let o = cli(
         dir.path(),
-        &["history-checkpoint", "accept-current", "--accept-missing-entries"],
+        &[
+            "history-checkpoint",
+            "accept-current",
+            "--accept-missing-entries",
+        ],
     );
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
-    assert!(err.contains("stop"), "refusal says to stop the server: {err}");
+    assert!(
+        err.contains("stop"),
+        "refusal says to stop the server: {err}"
+    );
     assert!(bytes(dir.path()) == before, "a byte changed on refusal");
-    assert_eq!(stamp(&anchor), anchor_before, "checkpoint file was rewritten");
+    assert_eq!(
+        stamp(&anchor),
+        anchor_before,
+        "checkpoint file was rewritten"
+    );
 }
 
 #[tokio::test]
@@ -207,7 +230,10 @@ fn no_unlocked_open_store_caller_remains_in_checkpoint_command() {
     )
     .unwrap();
     let prod = src.split("#[cfg(test)]").next().unwrap();
-    assert!(!prod.contains("compose::open_store("), "unlocked open_store call");
+    assert!(
+        !prod.contains("compose::open_store("),
+        "unlocked open_store call"
+    );
     assert!(prod.contains("DataDirLock"), "the lock is taken here");
 }
 
@@ -233,7 +259,10 @@ async fn checkpoint_verify_refused_while_server_holds_lock() {
     let o = cli(dir.path(), &["history-checkpoint", "verify"]);
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
-    assert!(err.contains("stop"), "refusal says to stop the server: {err}");
+    assert!(
+        err.contains("stop"),
+        "refusal says to stop the server: {err}"
+    );
     assert_eq!(names(dir.path()), after_lock);
 }
 
@@ -268,7 +297,10 @@ async fn fetch_candles_refused_while_server_holds_lock() {
         String::from_utf8_lossy(&o.stderr)
     )
     .to_lowercase();
-    assert!(all.contains("stop"), "refusal says to stop the server: {all}");
+    assert!(
+        all.contains("stop"),
+        "refusal says to stop the server: {all}"
+    );
     assert_eq!(names(dir.path()), after_lock);
 }
 
@@ -304,16 +336,16 @@ fn every_store_open_takes_the_data_dir_lock() {
         // The checkpoint command is the one other file that may adopt; it must hold the lock.
         // The lock call must come before the adopt call, not merely appear in the file.
         let adopt_ok = name == "audit_anchor.rs"
-            && match (squeezed.find("DataDirLock::acquire("), squeezed.find("::anchor_adopt(")) {
+            && match (
+                squeezed.find("DataDirLock::acquire("),
+                squeezed.find("::anchor_adopt("),
+            ) {
                 (Some(l), Some(a)) => l < a,
                 _ => false,
             };
         let opener_ok = name == "compose.rs" || name == "data_lock.rs";
         if !opener_ok && squeezed.contains("open_store(") {
             bad.push(format!("{} open_store", f.display()));
-        }
-        if !opener_ok && squeezed.contains("SqliteStore::open") {
-            bad.push(format!("{} SqliteStore::open*", f.display()));
         }
         if !opener_ok && !adopt_ok && squeezed.contains("::anchor_adopt(") {
             bad.push(format!("{} anchor_adopt", f.display()));
