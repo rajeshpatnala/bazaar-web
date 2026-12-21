@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lock_error_refuses_and_never_opens_the_database() {
+    async fn lock_error_refuses_start_and_never_runs_unlocked() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join(crate::commands::DB_FILE);
         let r = open_locked_store_with(&db, unsupported).await;
