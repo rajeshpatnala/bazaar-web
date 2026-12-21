@@ -266,7 +266,7 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 
 ## BZ-F10-S10 slice 7 (data-folder lock; AC-35)
 
-- One process at a time uses the data folder: `cli::data_lock` takes an exclusive `flock` on `.bazaar.lock` in the canonical data dir BEFORE the store opens. The server (`Runtime`, last field, so it drops after the final `anchor_flush`), `fetch-candles`, `audit-anchor` adopt/status, `import-instruments` and `check-connections` take it; `backtest` stays unlocked (read-only). Held gives `data_dir_locked`; any other lock error gives `data_dir_lock_unavailable` and refuses (never runs unlocked). The lock file is never deleted.
+- One process at a time uses the data folder: `cli::data_lock` takes an exclusive `flock` on `.bazaar.lock` in the canonical data dir BEFORE the store opens. The server (`main` takes it out of `Runtime` with `take_lock` and drops it after the tokio runtime, so after the final `anchor_flush` and every task), `fetch-candles`, `audit-anchor` adopt/status, `import-instruments` and `check-connections` take it; `backtest` stays unlocked (read-only). Held gives `data_dir_locked`; any other lock error gives `data_dir_lock_unavailable` and refuses (never runs unlocked). The lock file is never deleted.
 - Tests: `lock_held_until_after_final_anchor_flush`, `lock_error_refuses_start_and_never_runs_unlocked`, plus the signed scan `every_store_open_takes_the_data_dir_lock`.
 
 ## Deferred
