@@ -823,8 +823,6 @@ mod tests {
 
     /// RISK-175-1/2 wiring pin (behaviour is tested on `shutdown` in driver.rs): `main` watches
     /// the store's anchor, hands the flush to `shutdown`, and returns the serve result only after.
-    /// RISK-414-6: also pins that `lock` is declared before `tokio_rt`, so a panic drops the
-    /// runtime first and the data-folder lock last.
     #[test]
     fn main_wires_the_anchor_and_routes_shutdown_through_the_tested_fn() {
         let src = include_str!("main.rs");
@@ -836,15 +834,21 @@ mod tests {
         let flush = src.find("rt.store.anchor_flush()").unwrap();
         let ret = src.find("served??;").unwrap();
         assert!(serve < shut && shut < flush && flush < ret);
-        // RISK-414-6: `lock` is declared before the runtime, so a panic unwinds the runtime first.
-        let lock_decl = flat.find("letmutlock=None;").unwrap();
-        let rt_decl = flat.find("lettokio_rt=").unwrap();
-        assert!(lock_decl < rt_decl, "declare `lock` before `tokio_rt`");
         assert!(!src.contains("runtime::stop("), "stop only via shutdown");
         assert!(
             !src[serve..shut].contains("?;"),
             "no early `?` before shutdown"
         );
+    }
+
+    /// RISK-414-6: `main` declares `lock` before `tokio_rt`, so a panic in `serve` drops the
+    /// runtime first and the data-folder lock last.
+    #[test]
+    fn main_declares_lock_before_runtime() {
+        let flat: String = include_str!("main.rs").split_whitespace().collect();
+        let lock_decl = flat.find("letmutlock=None;").unwrap();
+        let rt_decl = flat.find("lettokio_rt=").unwrap();
+        assert!(lock_decl < rt_decl, "declare `lock` before `tokio_rt`");
     }
 
     /// AC-35: the data-folder lock is held through the final checkpoint flush and freed only when
