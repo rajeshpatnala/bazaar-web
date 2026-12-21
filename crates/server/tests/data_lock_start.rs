@@ -9,9 +9,9 @@ use std::sync::Arc;
 use bazaar_cli::commands::DB_FILE;
 use bazaar_cli::data_lock::{DataDirLock, LockError};
 use bazaar_core::calendar::MarketCalendar;
-use bazaar_core::config::{CalendarConfig, load};
+use bazaar_core::config::{load, CalendarConfig};
 use bazaar_core::testutil::FakeClock;
-use bazaar_server::runtime::{Runtime, StartError, start};
+use bazaar_server::runtime::{start, Runtime, StartError};
 use chrono::TimeZone;
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
@@ -78,5 +78,8 @@ fn no_unlocked_open_store_in_server_start() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime.rs"))
         .unwrap();
     let prod = src.split("#[cfg(test)]").next().unwrap();
-    assert!(!prod.contains("compose::open_store("), "unlocked open_store call");
+    assert!(
+        !prod.contains("compose::open_store("),
+        "unlocked open_store call"
+    );
 }
