@@ -165,9 +165,9 @@ async fn audit_naming(s: &bazaar_store::SqliteStore, id: u128, text: &str) -> us
                 .values()
                 .filter_map(|x| x.as_str().map(str::to_owned))
                 .collect();
-            // Schema fix (dev): transition audit rows name the order by `IntentId`'s hex form.
-            let ids = [id.to_string(), IntentId(id).to_string()];
-            vals.iter().any(|x| x == text) && vals.iter().any(|x| ids.contains(x))
+            // Blocked transition rows name the order by `IntentId`'s hex form only.
+            let order = IntentId(id).to_string();
+            vals.iter().any(|x| x == text) && vals.iter().any(|x| *x == order)
         })
         .count()
 }
