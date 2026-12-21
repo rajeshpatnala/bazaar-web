@@ -10,7 +10,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bazaar_core::ports::RepoError;
 use bazaar_store::SqliteStore;
@@ -41,7 +41,6 @@ pub enum LockError {
 #[derive(Debug)]
 pub struct DataDirLock {
     _file: File,
-    dir: PathBuf,
 }
 
 impl DataDirLock {
@@ -72,16 +71,10 @@ impl DataDirLock {
             .open(dir.join(LOCK_FILE))
             .map_err(|e| LockError::Io(e.kind()))?;
         match locker(&file) {
-            Ok(()) => Ok(Self { _file: file, dir }),
+            Ok(()) => Ok(Self { _file: file }),
             Err(TryLockError::WouldBlock) => Err(LockError::Held),
             Err(TryLockError::Error(e)) => Err(LockError::Io(e.kind())),
         }
-    }
-
-    /// The canonical data directory this lock covers.
-    #[must_use]
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 }
 
