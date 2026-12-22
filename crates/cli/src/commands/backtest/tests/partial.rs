@@ -1217,16 +1217,9 @@ async fn partial_run_without_stored_index_bars_refuses_and_evaluates_no_entry() 
 // date, says "closing auction" and says the kind is the instrument master's current kind.
 
 fn quiet_run(changes: Vec<bazaar_backtest::engine::CloseMethodChange>) -> RunOutput {
-    RunOutput {
-        trades: Vec::new(),
-        equity: Vec::new(),
-        skipped: 0,
-        order_cap_skips: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        close_method_changes: changes,
-        capital: rust_decimal::Decimal::ZERO,
-    }
+    let mut run = RunOutput::hand_built(Vec::new(), rust_decimal::Decimal::ZERO);
+    run.close_method_changes = changes;
+    run
 }
 
 fn change(symbol: &str, date: &str) -> bazaar_backtest::engine::CloseMethodChange {

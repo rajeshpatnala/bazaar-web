@@ -73,6 +73,8 @@ pub struct Assembly {
     config: BacktestConfig,
     charges: ChargesConfig,
     exchange: ChargeExchange,
+    /// `risk.toml` itself: every walk-forward window's gate must hold an equal config (RISK-417-1).
+    gate: GateConfig,
     /// From `risk.toml`, no baseline: the G16 per-order cap holds in every run (AC-17).
     limits: EffectiveLimits,
     /// The requested range, inclusive: the record's data range.
@@ -304,12 +306,13 @@ fn read_hashed(dir: &Path, file: &'static str) -> Result<(String, String), Assem
 
 /// The limits a run sizes with: `risk.toml` as written, no baseline. Read through the capped
 /// config read, so a FIFO in its place is refused, not waited on (SEC-338-1).
-fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
+fn read_limits(config_dir: &Path) -> Result<(GateConfig, EffectiveLimits), AssembleError> {
     let file = "risk.toml";
     let text =
         config::read_text(config_dir, file).map_err(|e| AssembleError::Config(e.to_string()))?;
     let gate = GateConfig::from_toml_str(&text).map_err(|e| config_error(file, e))?;
-    Ok(gate.effective(&Baseline::none()))
+    let limits = gate.effective(&Baseline::none());
+    Ok((gate, limits))
 }
 
 /// Longest trading symbol a request accepts (AC-82).
@@ -555,7 +558,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     let (text, backtest_sha256) = read_hashed(config_dir, "backtest.toml")?;
     let backtest =
         BacktestConfig::parse_str(&text).map_err(|e| config_error("backtest.toml", e))?;
-    let limits = read_limits(config_dir)?;
+    let (gate, limits) = read_limits(config_dir)?;
     let exchange = match req.exchange {
         Exchange::Nse => ChargeExchange::Nse,
         Exchange::Bse => ChargeExchange::Bse,
@@ -580,6 +583,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
         config: backtest,
         charges,
         exchange,
+        gate,
         limits,
         from: req.from,
         to: req.to,

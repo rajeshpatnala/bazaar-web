@@ -35,6 +35,13 @@ fn cfg() -> BacktestConfig {
     c
 }
 
+/// The shipped `risk.toml`: the config every gated run's policy must hold.
+fn gate() -> bazaar_risk::config::GateConfig {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let text = std::fs::read_to_string(dir.join("risk.toml")).unwrap();
+    bazaar_risk::config::GateConfig::from_toml_str(&text).unwrap()
+}
+
 fn bars(close: &str) -> Vec<Candle> {
     let mut out = Vec::new();
     let mut date = day(2024, 1, 1);
@@ -88,16 +95,7 @@ fn trade(at: DateTime<chrono_tz::Tz>, net: &str, r: &str) -> Trade {
 }
 
 fn out(trades: Vec<Trade>) -> RunOutput {
-    RunOutput {
-        trades,
-        equity: Vec::new(),
-        skipped: 0,
-        order_cap_skips: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        close_method_changes: Vec::new(),
-        capital: rust_decimal::Decimal::ZERO,
-    }
+    RunOutput::hand_built(trades, d("100000"))
 }
 
 fn charges() -> ChargesConfig {
@@ -599,9 +597,11 @@ fn the_gated_runner_gives_in_sample_runs_selection_only_evidence() {
                 Window::InSample => wl(slice, ("10", "0.1"), ("-5", "-0.05")),
                 Window::OutOfSample => out(vec![]),
             },
-        ))
+        )
+        .stamped_for_test(&env))
     };
-    let (res, _) = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run).unwrap();
+    let (res, _) =
+        walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run).unwrap();
     assert_eq!(res.folds.len(), 5);
     // The check is not vacuous: in-sample runs happened.
     assert!(seen.iter().any(|(w, _)| *w == Window::InSample));
@@ -652,14 +652,15 @@ fn gated_range(with_sell_candidate: bool) -> ChargesEvidence {
     let (bs, ch, ps) = (bars("100"), dated_charges(), sets(2));
     let mut params = params(&ch, &ps);
     params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
-    let mut run = |win: Window, i: usize, slice: &WindowBars<'_>, _: GateEnv<'_>| {
+    let mut run = |win: Window, i: usize, slice: &WindowBars<'_>, env: GateEnv<'_>| {
         Ok(match (win, i) {
             (Window::InSample, 0) => one_sided(slice, LegSide::Buy),
             (Window::InSample, 1) if with_sell_candidate => one_sided(slice, LegSide::Sell),
             _ => out(vec![]),
-        })
+        }
+        .stamped_for_test(&env))
     };
-    walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run)
+    walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run)
         .unwrap()
         .1
 }
@@ -685,9 +686,19 @@ fn the_gated_runner_spans_rate_sets_used_only_in_sample() {
 #[test]
 fn a_gated_run_with_no_trades_levies_no_charges() {
     let (bs, ch, ps) = (bars("100"), charges(), sets(1));
-    let mut run = |_: Window, _: usize, _: &WindowBars<'_>, _: GateEnv<'_>| Ok(out(vec![]));
-    let (_, used) =
-        walk_forward_gated(&cfg(), &bs, &params(&ch, &ps), "IT", &quiet, &mut run).unwrap();
+    let mut run = |_: Window, _: usize, _: &WindowBars<'_>, env: GateEnv<'_>| {
+        Ok(out(vec![]).stamped_for_test(&env))
+    };
+    let (_, used) = walk_forward_gated(
+        &cfg(),
+        &gate(),
+        &bs,
+        &params(&ch, &ps),
+        "IT",
+        &quiet,
+        &mut run,
+    )
+    .unwrap();
     assert_eq!(
         used,
         ChargesEvidence::for_test(ChargesUsed::NoneLevied, HistoryPolicy::Strict)
@@ -791,9 +802,10 @@ fn the_oos_gate_env_evidence_is_the_evidence_given_to_the_closure() {
     let seen: RefCell<Vec<(Window, EvidenceInputs)>> = RefCell::new(Vec::new());
     let mut run = |win: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         seen.borrow_mut().push((win, env.evidence));
-        Ok(costed(&cost, winner_loser(s, "50")))
+        Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
     };
-    let (res, _) = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run).unwrap();
+    let (res, _) =
+        walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run).unwrap();
     let seen = seen.into_inner();
     let oos: Vec<&EvidenceInputs> = seen
         .iter()
@@ -826,15 +838,60 @@ fn the_gated_runner_refuses_charges_from_another_cost_model() {
     params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
     let cost = params.cost;
     // Correct charges pass; a tampered component, or a zero (never costed) run, is refused.
-    let mut ok = |_: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
-        Ok(costed(&cost, winner_loser(s, "50")))
+    let mut ok = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
     };
-    assert!(walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut ok).is_ok());
-    let mut tampered = |_: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
+    assert!(walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut ok).is_ok());
+    // Stamped after the edit, so only the charges check can refuse it.
+    let mut tampered = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         let mut o = costed(&cost, winner_loser(s, "50"));
         o.trades[0].exit.charges.stt += d("1");
-        Ok(o)
+        Ok(o.stamped_for_test(&env))
     };
-    let r = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut tampered);
-    assert!(matches!(r, Err(BacktestError::Invalid(_))));
+    let r = walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut tampered);
+    assert!(matches!(r, Err(BacktestError::Invalid(m)) if m.contains("recorded charges differ")));
+}
+
+/// AC-115, beyond the acceptance file: a stamped output edited after the run (a clone too), or
+/// stamped under an env changed after the runner issued it, is refused; the plain run is not.
+#[test]
+fn the_gated_runner_refuses_a_stamped_output_edited_or_its_env_changed() {
+    type Edit = fn(&mut RunOutput, &mut GateEnv<'_>);
+    fn loud(day: NaiveDate) -> bazaar_risk::rules::inputs::EventFlags {
+        quiet(day)
+    }
+    let (bs, ch, ps) = (bars("100"), charges(), sets(1));
+    let mut params = params(&ch, &ps);
+    params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let cost = params.cost;
+    // (edit, lands after the stamp on a clone; else on the env before the engine mints with it)
+    let edits: [(Edit, bool); 6] = [
+        (|_, _| {}, true),
+        (|o, _| o.skipped += 1, true),
+        (|o, _| o.trades[0].net_pnl += Decimal::ONE, true),
+        (|_, e| e.sector = "ENERGY".into(), false),
+        (|_, e| e.evidence.oos_trades = Tri::Known(1), false),
+        (|_, e| e.events = &loud, false),
+    ];
+    for (i, (edit, after)) in edits.into_iter().enumerate() {
+        let mut run = |_: Window, _: usize, s: &WindowBars<'_>, mut env: GateEnv<'_>| {
+            let mut o = costed(&cost, winner_loser(s, "50"));
+            if !after {
+                edit(&mut o, &mut env);
+            }
+            let mut copy = o.stamped_for_test(&env).clone();
+            if after {
+                edit(&mut copy, &mut env);
+            }
+            Ok(copy)
+        };
+        let r = walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run);
+        match i {
+            0 => assert!(r.is_ok(), "an unedited clone passes"),
+            _ => assert!(
+                matches!(r, Err(BacktestError::Invalid(m)) if m == NOT_GATED),
+                "edit {i}"
+            ),
+        }
+    }
 }

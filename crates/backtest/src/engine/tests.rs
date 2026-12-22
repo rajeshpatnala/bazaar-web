@@ -296,6 +296,7 @@ struct Env {
     history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
+    gate: GateConfig,
     limits: EffectiveLimits,
     capital: Decimal,
     start: NaiveDate,
@@ -312,6 +313,7 @@ fn env() -> Env {
         history: history_of(instrument()),
         cfg: BacktestConfig::load(&dir).unwrap(),
         charges: charges(),
+        gate: GateConfig::from_toml_str(&risk).unwrap(),
         limits: GateConfig::from_toml_str(&risk)
             .unwrap()
             .effective(&Baseline::none()),
@@ -920,16 +922,7 @@ fn stress_pnl_change_reports_overflow() {
     let run_of = |net: Decimal| {
         let mut t = template.clone();
         t.net_pnl = net;
-        RunOutput {
-            trades: vec![t],
-            equity: vec![],
-            skipped: 0,
-            order_cap_skips: 0,
-            lot_skips: Vec::new(),
-            snapshot_dates: Vec::new(),
-            close_method_changes: Vec::new(),
-            capital: rust_decimal::Decimal::ZERO,
-        }
+        RunOutput::hand_built(vec![t], Decimal::ZERO)
     };
     let s = |base: Decimal, stress: Decimal| StressedRun {
         base: run_of(base),
@@ -958,16 +951,7 @@ fn stress_pnl_change_reports_a_sum_overflow() {
     let base = stressed(&e, &rows, 1, Decimal::ONE).unwrap();
     let mut t = base.base.trades[0].clone();
     t.net_pnl = Decimal::MAX;
-    let two = RunOutput {
-        trades: vec![t.clone(), t],
-        equity: vec![],
-        skipped: 0,
-        order_cap_skips: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        close_method_changes: Vec::new(),
-        capital: rust_decimal::Decimal::ZERO,
-    };
+    let two = RunOutput::hand_built(vec![t.clone(), t], Decimal::ZERO);
     let r = StressedRun {
         stress: two,
         ..base
@@ -1119,7 +1103,7 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
         instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let runs = RefCell::new(Vec::new());
-    let mut closure = |w: Window, c: usize, b: &WindowBars<'_>, _env: GateEnv<'_>| {
+    let mut closure = |w: Window, c: usize, b: &WindowBars<'_>, env: GateEnv<'_>| {
         let spec = RunSpec {
             bars: b.with_history(),
             history: &e.history,
@@ -1142,10 +1126,10 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
         )?;
         runs.borrow_mut()
             .push((w, c, b[0].close_time(), out.trades.clone()));
-        Ok(out)
+        Ok(out.stamped_for_test(&env))
     };
     let (result, charges) =
-        walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure).unwrap();
+        walk_forward_gated(&e.cfg, &e.gate, &all, &p, "IT", &quiet_events, &mut closure).unwrap();
     WfCapture {
         result,
         charges,
@@ -1294,7 +1278,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
             let reg = close_trend(b.with_history());
             run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
         };
-        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        let out = walk_forward_gated(&e.cfg, &gate, &all, &p, "IT", &quiet_events, &mut closure);
         if mode == Paper {
             assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
         } else {
@@ -1349,7 +1333,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_instrument_b
             let reg = close_trend(b.with_history());
             run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
         };
-        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        let out = walk_forward_gated(&e.cfg, &gate, &all, &p, "IT", &quiet_events, &mut closure);
         if mode == Paper {
             assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
         } else {

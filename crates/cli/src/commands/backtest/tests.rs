@@ -173,16 +173,8 @@ fn config_load_failure_text_has_no_path() {
 
 #[test]
 fn report_refuses_totals_that_would_overflow() {
-    let run = RunOutput {
-        trades: Vec::new(),
-        equity: Vec::new(),
-        skipped: u32::MAX,
-        order_cap_skips: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        close_method_changes: Vec::new(),
-        capital: rust_decimal::Decimal::ZERO,
-    };
+    let mut run = RunOutput::hand_built(Vec::new(), Decimal::ZERO);
+    run.skipped = u32::MAX;
     let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
     let runs = [("ABC", run.clone()), ("XYZ", run.clone())];
     let err = report("x", (day, day), Decimal::ONE, "r", &runs).unwrap_err();
