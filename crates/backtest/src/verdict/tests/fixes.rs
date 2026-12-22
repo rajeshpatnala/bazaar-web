@@ -70,8 +70,8 @@ fn result(
 }
 
 fn reasons(c: &BacktestConfig, r: &PooledWalkForwardResult) -> Vec<String> {
-    match build_verdict(c, r, Some(Decimal::ONE), CostBasis::Dated) {
-        Verdict::Fail { reasons } => reasons,
+    match build_verdict(c, r, Some(Decimal::ONE), CostBasis::Dated).verdict() {
+        Verdict::Fail { reasons } => reasons.clone(),
         _ => Vec::new(),
     }
 }

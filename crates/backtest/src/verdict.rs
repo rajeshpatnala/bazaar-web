@@ -25,6 +25,22 @@ fn opt(v: Option<Decimal>) -> String {
     v.map_or_else(|| "n/a".to_owned(), n)
 }
 
+/// A verdict that came out of `build_verdict` (AC-116, RISK-370-3): the field is private and
+/// this module is the only place that fills it, so a `Pass` held in an `Assessed` was earned by
+/// every check above. The walk-forward seal (slice 16b2) takes this, never a bare `Verdict`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assessed {
+    verdict: Verdict,
+}
+
+impl Assessed {
+    /// The verdict, read only.
+    #[must_use]
+    pub const fn verdict(&self) -> &Verdict {
+        &self.verdict
+    }
+}
+
 /// Builds the verdict. `stress_expectancy_r` is the after-charges expectancy of the same run at
 /// the stress slippage multiple (`None` = not run, a fail).
 #[must_use]
@@ -33,7 +49,7 @@ pub fn build_verdict(
     result: &PooledWalkForwardResult,
     stress_expectancy_r: Option<Decimal>,
     basis: CostBasis,
-) -> Verdict {
+) -> Assessed {
     let mut why: Vec<String> = Vec::new();
     let (wf, ev) = (&cfg.walk_forward, &cfg.evidence);
     let pooled = &result.pooled;
@@ -88,11 +104,12 @@ pub fn build_verdict(
     if basis == CostBasis::Dated && !result.assessment.meets_pooled_bar {
         why.push("pooled assessment does not meet the bar".to_owned());
     }
-    if why.is_empty() {
+    let verdict = if why.is_empty() {
         Verdict::Pass { basis }
     } else {
         Verdict::Fail { reasons: why }
-    }
+    };
+    Assessed { verdict }
 }
 
 /// A symbol for a reason text: an allowlist of what NSE symbols use, at most 32 characters (SEC-401-1, SEC-401-4).
