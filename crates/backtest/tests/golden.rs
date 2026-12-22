@@ -402,22 +402,23 @@ fn ac7_folds_do_not_overlap_oos_uses_the_is_choice_and_trials_are_counted() {
     }
     let calls: RefCell<Vec<Call>> = RefCell::new(Vec::new());
     let ns = [5usize, 3];
-    let (res, charges) = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, env| {
-        let at = b[0].close_time();
-        let first = bars.iter().position(|x| x.close_time() == at).unwrap();
-        let s = spec(&e, b.with_history(), b.warmup());
-        let out = run(
-            &s,
-            &mut every(ns[c]),
-            &regimes(b.with_history()),
-            &mut ApproveAll,
-        )?;
-        let net = out.trades.iter().map(|t| t.net_pnl).sum();
-        calls.borrow_mut().push((w, c, first, first + b.len(), net));
-        // The golden figures are the approve-all engine's; stamped as the gate would.
-        Ok(out.stamped_for_test(&env))
-    })
-    .unwrap();
+    let (res, charges) =
+        walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, env| {
+            let at = b[0].close_time();
+            let first = bars.iter().position(|x| x.close_time() == at).unwrap();
+            let s = spec(&e, b.with_history(), b.warmup());
+            let out = run(
+                &s,
+                &mut every(ns[c]),
+                &regimes(b.with_history()),
+                &mut ApproveAll,
+            )?;
+            let net = out.trades.iter().map(|t| t.net_pnl).sum();
+            calls.borrow_mut().push((w, c, first, first + b.len(), net));
+            // The golden figures are the approve-all engine's; stamped as the gate would.
+            Ok(out.stamped_for_test(&env))
+        })
+        .unwrap();
     let calls = calls.into_inner();
     assert_eq!(res.trials, e.cfg.trials.total_trials(2));
     assert_eq!(res.param_sets, sets);

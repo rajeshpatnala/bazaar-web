@@ -13,9 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use bazaar_backtest::engine::{
-    EntryPolicy, EntryVerdict, RegimeProvider, RunOutput, RunSpec, run,
-};
+use bazaar_backtest::engine::{EntryPolicy, EntryVerdict, RegimeProvider, RunOutput, RunSpec, run};
 use bazaar_backtest::gate_policy::{GateEnv, GatePolicy};
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::walkforward::pooled::{PooledInstrument, walk_forward_pooled_gated};
@@ -95,8 +93,9 @@ fn rig() -> Rig {
         bars.push(Candle::new(close, Interval::Day, px, 1000, true).unwrap());
         day = cal.next_trading_day(day, Segment::Equity).unwrap();
     }
-    let gate = GateConfig::from_toml_str(&std::fs::read_to_string(dir().join("risk.toml")).unwrap())
-        .unwrap();
+    let gate =
+        GateConfig::from_toml_str(&std::fs::read_to_string(dir().join("risk.toml")).unwrap())
+            .unwrap();
     let limits = gate.effective(&Baseline::none());
     Rig {
         cal,
@@ -114,7 +113,11 @@ fn rig() -> Rig {
 
 impl Rig {
     fn cost(&self) -> CostModel<'_> {
-        CostModel::new(&self.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse)
+        CostModel::new(
+            &self.charges,
+            HistoryPolicy::LatestForAll,
+            ChargeExchange::Nse,
+        )
     }
 
     fn params(&self) -> WfParams<'_> {
@@ -302,7 +305,13 @@ enum How {
     UngatedAt(usize),
 }
 
-type SingleOut = Result<(WalkForwardResult, bazaar_backtest::provenance::ChargesEvidence), BacktestError>;
+type SingleOut = Result<
+    (
+        WalkForwardResult,
+        bazaar_backtest::provenance::ChargesEvidence,
+    ),
+    BacktestError,
+>;
 
 fn single(r: &Rig, how: How, events: &dyn Fn(NaiveDate) -> EventFlags) -> SingleOut {
     let (first, calls): (RefCell<Option<RunOutput>>, RefCell<usize>) =
@@ -380,16 +389,26 @@ fn walk_forward_one_unstamped_run_among_stamped_refuses_whole() {
     let r = rig();
     let total = {
         let mut n = 0;
-        walk_forward_gated(&r.cfg, &r.bars, &r.params(), "IT", &quiet, &mut |_, _, s, env| {
-            n += 1;
-            Ok(r.engine(s, Some(env)))
-        })
+        walk_forward_gated(
+            &r.cfg,
+            &r.bars,
+            &r.params(),
+            "IT",
+            &quiet,
+            &mut |_, _, s, env| {
+                n += 1;
+                Ok(r.engine(s, Some(env)))
+            },
+        )
         .unwrap();
         n
     };
     assert!(total > 2);
     for k in [0, total / 2, total - 1] {
-        assert_refused(single(&r, How::UngatedAt(k), &quiet), &format!("run {k} of {total}"));
+        assert_refused(
+            single(&r, How::UngatedAt(k), &quiet),
+            &format!("run {k} of {total}"),
+        );
     }
 }
 
@@ -409,17 +428,29 @@ fn walk_forward_stamp_from_another_sector_env_refused() {
     let r = rig();
     let other: RefCell<Option<RunOutput>> = RefCell::new(None);
     // First walk-forward (sector ENERGY) leaves one stamped output behind.
-    walk_forward_gated(&r.cfg, &r.bars, &r.params(), "ENERGY", &quiet, &mut |_, _, s, env| {
-        let o = r.engine(s, Some(env));
-        other.borrow_mut().get_or_insert(o.clone());
-        Ok(o)
-    })
+    walk_forward_gated(
+        &r.cfg,
+        &r.bars,
+        &r.params(),
+        "ENERGY",
+        &quiet,
+        &mut |_, _, s, env| {
+            let o = r.engine(s, Some(env));
+            other.borrow_mut().get_or_insert(o.clone());
+            Ok(o)
+        },
+    )
     .unwrap();
     let stolen = other.into_inner().unwrap();
     // Second walk-forward (sector IT) returns it for its first window: same window, other env.
-    let got = walk_forward_gated(&r.cfg, &r.bars, &r.params(), "IT", &quiet, &mut |_, _, _, _| {
-        Ok(stolen.clone())
-    });
+    let got = walk_forward_gated(
+        &r.cfg,
+        &r.bars,
+        &r.params(),
+        "IT",
+        &quiet,
+        &mut |_, _, _, _| Ok(stolen.clone()),
+    );
     assert_refused(got, "stamp of another sector's env");
 }
 
@@ -431,14 +462,25 @@ fn walk_forward_real_gate_refused_signal_absent_from_pooled() {
     // Out of sample the real gate refuses (G01: the in-sample window holds too few trades),
     // while the same window under an approve-all policy WOULD trade: the refused signal exists.
     let would: RefCell<Vec<usize>> = RefCell::new(Vec::new());
-    let (res, _) = walk_forward_gated(&r.cfg, &r.bars, &r.params(), "IT", &quiet, &mut |w, _, s, env| {
-        if w == Window::OutOfSample {
-            would.borrow_mut().push(r.engine(s, None).trades.len());
-        }
-        Ok(r.engine(s, Some(env)))
-    })
+    let (res, _) = walk_forward_gated(
+        &r.cfg,
+        &r.bars,
+        &r.params(),
+        "IT",
+        &quiet,
+        &mut |w, _, s, env| {
+            if w == Window::OutOfSample {
+                would.borrow_mut().push(r.engine(s, None).trades.len());
+            }
+            Ok(r.engine(s, Some(env)))
+        },
+    )
     .unwrap();
-    assert!(res.folds.iter().all(|f| f.is.trades > 0 && f.oos.is_some()), "{:?}", res.folds[0]);
+    assert!(
+        res.folds.iter().all(|f| f.is.trades > 0 && f.oos.is_some()),
+        "{:?}",
+        res.folds[0]
+    );
     let would = would.into_inner();
     assert_eq!(would.len(), res.folds.len());
     assert!(would.iter().all(|n| *n > 0), "the signal exists: {would:?}");
@@ -455,7 +497,10 @@ fn walk_forward_real_gate_refused_signal_absent_from_pooled() {
         (res.pooled.trades, res.pooled.r_trades, res.pooled.net_pnl),
         (0, 0, Decimal::ZERO)
     );
-    assert_eq!((res.pooled.profit_factor, res.pooled.expectancy_r), (None, None));
+    assert_eq!(
+        (res.pooled.profit_factor, res.pooled.expectancy_r),
+        (None, None)
+    );
 }
 
 /// Half right: refusing only the later dates removes exactly the later folds' trades and keeps
@@ -499,10 +544,7 @@ fn pooled(
     r: &Rig,
     how: How,
     events: &dyn Fn(NaiveDate) -> EventFlags,
-) -> Result<
-    bazaar_backtest::walkforward::pooled::PooledWalkForwardResult,
-    BacktestError,
-> {
+) -> Result<bazaar_backtest::walkforward::pooled::PooledWalkForwardResult, BacktestError> {
     let ms = members(&r.bars);
     let (stash, calls): (RefCell<Option<RunOutput>>, RefCell<usize>) =
         (RefCell::new(None), RefCell::new(0));
@@ -574,13 +616,14 @@ fn pooled_real_gate_refused_signal_absent_from_pooled() {
     let r = rig();
     let ms = members(&r.bars);
     let would: RefCell<Vec<usize>> = RefCell::new(Vec::new());
-    let (res, _) = walk_forward_pooled_gated(&r.cfg, &ms, &r.params(), &quiet, &mut |_, w, _, s, env| {
-        if w == Window::OutOfSample {
-            would.borrow_mut().push(r.engine(s, None).trades.len());
-        }
-        Ok(r.engine(s, Some(env)))
-    })
-    .unwrap();
+    let (res, _) =
+        walk_forward_pooled_gated(&r.cfg, &ms, &r.params(), &quiet, &mut |_, w, _, s, env| {
+            if w == Window::OutOfSample {
+                would.borrow_mut().push(r.engine(s, None).trades.len());
+            }
+            Ok(r.engine(s, Some(env)))
+        })
+        .unwrap();
     assert!(res.folds.iter().all(|f| f.is.trades > 0 && f.oos.is_some()));
     assert!(!would.borrow().is_empty() && would.borrow().iter().all(|n| *n > 0));
     for f in &res.folds {
@@ -592,9 +635,11 @@ fn pooled_real_gate_refused_signal_absent_from_pooled() {
         (0, 0, Decimal::ZERO)
     );
     assert_eq!(res.distinct_entry_dates, 0);
-    assert!(res.per_instrument.iter().all(|i| i.trades == 0
-        && i.net_pnl == Decimal::ZERO
-        && i.sum_r == Decimal::ZERO));
+    assert!(
+        res.per_instrument
+            .iter()
+            .all(|i| i.trades == 0 && i.net_pnl == Decimal::ZERO && i.sum_r == Decimal::ZERO)
+    );
 }
 
 // ---- forgery guard: the stamp cannot be built outside the engine ----
@@ -607,7 +652,11 @@ fn run_output_stamp_cannot_be_forged_outside_the_engine() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let home = walk(&src)
         .into_iter()
-        .find(|p| std::fs::read_to_string(p).unwrap().contains("pub struct RunOutput"))
+        .find(|p| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .contains("pub struct RunOutput")
+        })
         .expect("RunOutput is defined in the crate");
     let types = std::fs::read_to_string(&home).unwrap();
     let at = types.find("pub struct RunOutput").unwrap();
@@ -623,14 +672,21 @@ fn run_output_stamp_cannot_be_forged_outside_the_engine() {
         .filter(|l| l.to_lowercase().contains("stamp") || l.to_lowercase().contains("gate"))
         .filter(|l| l.trim_start().starts_with("pub ") && l.contains(':'))
         .collect();
-    assert!(stamp_lines.is_empty(), "stamp field is pub: {stamp_lines:?}");
+    assert!(
+        stamp_lines.is_empty(),
+        "stamp field is pub: {stamp_lines:?}"
+    );
     assert!(
         body.to_lowercase().contains("stamp") || body.to_lowercase().contains("gate"),
         "RunOutput carries no gate stamp field"
     );
     // No struct literal of RunOutput in library code outside engine and gate policy.
     for entry in walk(&src) {
-        let rel = entry.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = entry
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         if matches!(rel.as_str(), "types.rs" | "gate_policy.rs" | "engine.rs")
             || rel.starts_with("engine")
             || rel.ends_with("tests.rs")

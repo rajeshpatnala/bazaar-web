@@ -280,11 +280,7 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
         } else {
             ("50", "0.5")
         };
-        Ok(costed(
-            &p.cost,
-            winner_loser(members[m].token, s, net.0, net.1),
-        )
-        .stamped_for_test(&env))
+        Ok(costed(&p.cost, winner_loser(members[m].token, s, net.0, net.1)).stamped_for_test(&env))
     };
     let (r, _) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
     assert!(r.folds[1].skipped_in_is);

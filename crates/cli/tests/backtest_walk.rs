@@ -1044,9 +1044,13 @@ async fn walk_forward_without_positive_capital_or_with_bad_strategy_id_is_refuse
 async fn walk_forward_refuses_ungated_window_run() {
     let (w, a, _) = long_world(&[]).await;
     // Entries that never reached the gate's event check were not judged by `GatePolicy`.
-    let e = err(scripted_gated(&w, &a, "500000", (false, true), |_, bars, cost| {
-        Ok(vec![trade(cost, bars, "50", "0.5")])
-    }));
+    let e = err(scripted_gated(
+        &w,
+        &a,
+        "500000",
+        (false, true),
+        |_, bars, cost| Ok(vec![trade(cost, bars, "50", "0.5")]),
+    ));
     assert!(
         matches!(&e, AssembleError::Backtest(bazaar_backtest::BacktestError::Invalid(m))
             if m == "window run not gated"),
