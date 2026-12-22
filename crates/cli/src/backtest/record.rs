@@ -6,7 +6,9 @@
 //! run is never evidence). Nothing is stored here; the insert is slice 15b1.
 //!
 //! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, RG-280-1);
-//! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`.
+//! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`. The seal takes
+//! the `Assessed` that `bazaar_backtest::verdict::build_verdict` returns, never a bare `Verdict`
+//! (AC-116). Until 16b2 a bare `Verdict` can still reach `BacktestRunRecord::new` (RISK-419-2).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};

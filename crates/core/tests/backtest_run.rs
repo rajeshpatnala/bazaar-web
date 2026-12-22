@@ -648,3 +648,34 @@ fn label_with_newline_refused() {
     };
     refused_naming(i, "verdict");
 }
+
+/// Security allow-list pin: `backtest_run.rs` may mention `Verdict::Pass` only at the two existing
+/// reads (the "is it a pass" check and the basis read). A third site could mint a pass: fail loudly.
+#[test]
+fn verdict_pass_sites_in_backtest_run_are_pinned_to_the_two_reads() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/backtest_run.rs"))
+        .unwrap();
+    let prod = src.split("#[cfg(test)]").next().unwrap();
+    // One entry per occurrence (not per line), so two uses on one line count twice.
+    let sites: Vec<(usize, &str)> = prod
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+        .flat_map(|(n, l)| {
+            std::iter::repeat_n((n + 1, l.trim()), l.matches("Verdict::Pass").count())
+        })
+        .collect();
+    assert_eq!(
+        sites.len(),
+        2,
+        "Verdict::Pass sites in backtest_run.rs changed (expected 2 reads): {sites:?}"
+    );
+    assert!(
+        sites.iter().all(|(_, l)| {
+            (l.matches("Verdict::Pass").count() == 1)
+                && (l.contains("matches!(i.verdict, Verdict::Pass { .. })")
+                    || l.starts_with("Verdict::Pass { basis } =>"))
+        }),
+        "a Verdict::Pass site is not one of the two known reads (no construction allowed): {sites:?}"
+    );
+}

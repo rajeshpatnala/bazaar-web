@@ -70,8 +70,8 @@ fn result(
 }
 
 fn reasons(c: &BacktestConfig, r: &PooledWalkForwardResult) -> Vec<String> {
-    match build_verdict(c, r, Some(Decimal::ONE), CostBasis::Dated) {
-        Verdict::Fail { reasons } => reasons,
+    match build_verdict(c, r, Some(Decimal::ONE), CostBasis::Dated).verdict() {
+        Verdict::Fail { reasons } => reasons.clone(),
         _ => Vec::new(),
     }
 }
@@ -129,4 +129,34 @@ fn symbol_allowlist_drops_line_separators_and_letter_marks() {
 #[test]
 fn symbol_is_capped_at_32_characters() {
     assert_eq!(clean_symbol(&"A".repeat(100)).len(), 32);
+}
+
+/// QUAN-419-1: the fingerprint binds an `Assessed` to the result, stress figure, basis and
+/// config it judged, so one built for another run (even with an equal verdict) differs.
+#[test]
+fn assessed_fingerprint_differs_for_another_result() {
+    let c = cfg();
+    let r = result(&c, 3, 1, "2", 1);
+    let one = Some(Decimal::ONE);
+    let base = build_verdict(&c, &r, one, CostBasis::Dated);
+    assert!(base.fingerprint.is_some());
+    assert_eq!(build_verdict(&c, &r, one, CostBasis::Dated), base);
+    // Another result with the same verdict: only the fingerprint tells them apart.
+    let other = PooledWalkForwardResult {
+        gate_evidence: "another run",
+        ..r.clone()
+    };
+    let a = build_verdict(&c, &other, one, CostBasis::Dated);
+    assert_eq!(a.verdict(), base.verdict());
+    assert_ne!(a.fingerprint, base.fingerprint);
+    let mut c2 = cfg();
+    c2.walk_forward.min_folds += 1;
+    for differs in [
+        build_verdict(&c, &r, Some(d("2")), CostBasis::Dated),
+        build_verdict(&c, &r, None, CostBasis::Dated),
+        build_verdict(&c, &r, one, CostBasis::Approximate),
+        build_verdict(&c2, &r, one, CostBasis::Dated),
+    ] {
+        assert_ne!(differs.fingerprint, base.fingerprint, "{differs:?}");
+    }
 }
