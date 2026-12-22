@@ -150,32 +150,32 @@ fn skip_group(t: &[Tok], open: usize) -> usize {
 }
 
 /// Drops every `#[cfg(test)] ... mod x { .. }` (or `mod x;`); a lone `#[cfg(test)] fn` stays.
-fn without_test_modules(t: Vec<Tok>) -> Vec<Tok> {
+fn without_test_modules(t: &[Tok]) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() {
-        let cfg_test = is(&t, i, "#")
-            && is(&t, i + 1, "[")
-            && is(&t, i + 2, "cfg")
-            && is(&t, i + 3, "(")
-            && is(&t, i + 4, "test")
-            && is(&t, i + 5, ")")
-            && is(&t, i + 6, "]");
+        let cfg_test = is(t, i, "#")
+            && is(t, i + 1, "[")
+            && is(t, i + 2, "cfg")
+            && is(t, i + 3, "(")
+            && is(t, i + 4, "test")
+            && is(t, i + 5, ")")
+            && is(t, i + 6, "]");
         if cfg_test {
             let mut j = i + 7;
-            while is(&t, j, "#") {
-                j = skip_group(&t, j + 1);
+            while is(t, j, "#") {
+                j = skip_group(t, j + 1);
             }
-            if is(&t, j, "pub") {
+            if is(t, j, "pub") {
                 j += 1;
             }
-            if is(&t, j, "mod") {
+            if is(t, j, "mod") {
                 let mut k = j + 2;
-                while k < t.len() && !is(&t, k, "{") && !is(&t, k, ";") {
+                while k < t.len() && !is(t, k, "{") && !is(t, k, ";") {
                     k += 1;
                 }
-                i = if is(&t, k, "{") {
-                    skip_group(&t, k)
+                i = if is(t, k, "{") {
+                    skip_group(t, k)
                 } else {
                     k + 1
                 };
@@ -196,19 +196,21 @@ fn is_test_code(path: &str) -> bool {
 
 /// Every site in one production file that can name `Verdict::Pass`, as `path:line: form`.
 fn sites(path: &str, src: &str) -> Vec<String> {
-    let t = without_test_modules(tokens(src));
+    let t = without_test_modules(&tokens(src));
     let mut names = vec!["Verdict".to_owned()];
     // Aliases: `use ...::Verdict as V;`, `type V = Verdict;`, `Verdict::{self as V}`.
     for i in 0..t.len() {
-        if t[i].0 == "Verdict" && is(&t, i + 1, "as") {
-            if let Some(a) = t.get(i + 2) {
-                names.push(a.0.clone());
-            }
+        if t[i].0 == "Verdict"
+            && is(&t, i + 1, "as")
+            && let Some(a) = t.get(i + 2)
+        {
+            names.push(a.0.clone());
         }
-        if t[i].0 == "self" && is(&t, i + 1, "as") {
-            if let Some(a) = t.get(i + 2) {
-                names.push(a.0.clone());
-            }
+        if t[i].0 == "self"
+            && is(&t, i + 1, "as")
+            && let Some(a) = t.get(i + 2)
+        {
+            names.push(a.0.clone());
         }
         if t[i].0 == "type" {
             let mut k = i + 1;
@@ -217,10 +219,10 @@ fn sites(path: &str, src: &str) -> Vec<String> {
                 if t[k].0 == "=" && alias.is_none() {
                     alias = t.get(i + 1).map(|x| x.0.clone());
                 }
-                if t[k].0 == "Verdict" {
-                    if let Some(a) = &alias {
-                        names.push(a.clone());
-                    }
+                if t[k].0 == "Verdict"
+                    && let Some(a) = &alias
+                {
+                    names.push(a.clone());
                 }
                 k += 1;
             }
@@ -281,7 +283,9 @@ fn root() -> PathBuf {
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("unreadable dir {dir:?}: {e}")) {
+    for e in
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("unreadable dir {}: {e}", dir.display()))
+    {
         let p = e.unwrap().path();
         if p.is_dir() {
             if p.file_name()
@@ -499,7 +503,7 @@ fn pass_scan_fails_closed() {
 
 fn verdict_src() -> Vec<Tok> {
     let text = std::fs::read_to_string(root().join("crates/backtest/src/verdict.rs")).unwrap();
-    without_test_modules(tokens(&text))
+    without_test_modules(&tokens(&text))
 }
 
 /// Tokens of the group that follows the first `start` sequence at or after the token `from`.
@@ -581,7 +585,7 @@ fn assessed_has_no_default_from_or_other_impl_anywhere() {
         if is_test_code(&path) {
             continue;
         }
-        let t = without_test_modules(tokens(&text));
+        let t = without_test_modules(&tokens(&text));
         for i in 0..t.len() {
             if t[i].0 == "impl" {
                 let head_end = (i..t.len())
@@ -647,7 +651,7 @@ fn seal_takes_assessed_never_a_bare_verdict() {
         "record.rs doc must say the seal takes `Assessed`"
     );
     for (path, text) in &files {
-        let t = without_test_modules(tokens(text));
+        let t = without_test_modules(&tokens(text));
         for i in 0..t.len() {
             if t[i].0 != "fn" {
                 continue;
@@ -685,7 +689,7 @@ fn run_input_keeps_not_assessed() {
         .find(|f| f.0 == "crates/cli/src/backtest/record.rs")
         .expect("record.rs")
         .1;
-    let t = without_test_modules(tokens(text));
+    let t = without_test_modules(&tokens(text));
     let at = (0..t.len())
         .find(|&i| is(&t, i, "fn") && is(&t, i + 1, "run_input"))
         .expect("fn run_input");
