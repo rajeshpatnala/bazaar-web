@@ -214,7 +214,9 @@ impl Assembly {
     /// refused key of a tried set. Then the first error of `run` itself (AC-94), or any error of
     /// `walk_forward_gated` as `Backtest`, including an entry on a window's first bar, which only
     /// a signal from a warm-up bar can fill (RISK-351-1), or a window run whose entries the gate
-    /// did not judge (`window run not gated`, RISK-370-2). No draft on any error.
+    /// did not judge (`window run not gated`: the runner refuses an output without the engine's
+    /// gate stamp, AC-115; fewer calendar reads than entries is a second check, RISK-370-2).
+    /// No draft on any error.
     #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,

@@ -17,7 +17,8 @@ fn metadata() -> Value {
     serde_json::from_slice(&out.stdout).expect("metadata json")
 }
 
-/// Workspace (`bazaar-*`) edges per crate, dev-dependencies included.
+/// Workspace (`bazaar-*`) edges per crate, dev-dependencies included. A crate's dev-dependency
+/// on itself (to turn on its own `test-util` kit for its integration tests) is no edge.
 fn edges(meta: &Value) -> BTreeMap<String, Vec<String>> {
     let mut map = BTreeMap::new();
     for pkg in meta["packages"].as_array().unwrap() {
@@ -26,6 +27,7 @@ fn edges(meta: &Value) -> BTreeMap<String, Vec<String>> {
             .as_array()
             .unwrap()
             .iter()
+            .filter(|d| !(d["kind"] == "dev" && d["name"] == name.as_str()))
             .filter_map(|d| d["name"].as_str())
             .filter(|n| n.starts_with("bazaar-"))
             .map(str::to_string)
