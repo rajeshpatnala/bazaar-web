@@ -943,21 +943,46 @@ fn lowering_hits(src: &str) -> Vec<&'static str> {
     .collect()
 }
 
-/// AC-80 (a): no code path of the engine lowers an alarm; the scan cannot pass vacuously.
+/// The one permitted lowering, as `code_lines` writes it (spaces removed).
+const RELEASE_LOWERING: &str = "self.alarms.remove(ALARM_LEDGER_REFUSED)";
+
+/// AC-80 (a) narrowed by AC-82: the only lowering path of an alarm is the owner's release, which
+/// removes `ALARM_LEDGER_REFUSED` inside `fn release`; any other lowering, or a second use of the
+/// allowed line, fails. The scan cannot pass vacuously.
 #[test]
-fn ac78_alarms_have_no_lowering_path_in_outcomes() {
+fn ac80_alarms_lowered_only_by_release_event() {
     let src = crate_src("execution/src/fills/outcomes.rs");
+    let code = code_lines(&src);
     assert!(
-        code_lines(&src).contains("self.alarms.insert"),
+        code.contains("self.alarms.insert"),
         "the scan reads the engine"
     );
-    assert_eq!(lowering_hits(&src), Vec::<&str>::new());
+    assert_eq!(
+        code.matches(RELEASE_LOWERING).count(),
+        1,
+        "exactly one lowering line"
+    );
+    let at = code.find(RELEASE_LOWERING).unwrap();
+    let fn_at = code.find("fnrelease(").expect("fn release exists");
+    assert!(fn_at < at, "the lowering comes after the start of fn release");
+    let next = ["\npub(crate)", "\nfn", "\nasyncfn", "\npubfn"]
+        .iter()
+        .filter_map(|m| code[fn_at..].find(m))
+        .min()
+        .map_or(code.len(), |i| fn_at + i);
+    assert!(at < next, "the lowering sits inside fn release, not a later fn");
+    // Everything else is still a hit; the allowed line alone is not.
+    assert_eq!(
+        lowering_hits(&src.replace(RELEASE_LOWERING, "ok")),
+        Vec::<&str>::new()
+    );
     for planted in [
         "self.alarms.clear();",
         "self . alarms . retain(|_| false);",
         "self.alarms = BTreeSet::new();",
         "*self = Self::fresh();",
         "let a = std::mem::take(&mut self.alarms);",
+        "self.alarms.remove(ALARM_OUTCOME_AUDIT_UNSAVED);",
         "self.alarms.remove(X);",
         "self.alarms.pop_first();",
         "self.alarms.take(X);",
@@ -971,10 +996,25 @@ fn ac78_alarms_have_no_lowering_path_in_outcomes() {
             "{planted}"
         );
     }
+    assert!(lowering_hits("// self.alarms.clear();\nfn f(){}").is_empty());
+    // The struct doc no longer points at a later slice; it names the owner's release.
+    let head = src.split("pub(crate) struct Outcomes").next().unwrap();
     assert!(
-        lowering_hits("// self.alarms.clear();\nfn f(){}").is_empty(),
-        "comments are not code"
+        head.contains("release") && !head.contains("slice 5a3"),
+        "the Outcomes doc names the owner's release"
     );
+    // The release is reached only through the handle method, inside the actor.
+    let pipeline = code_lines(&crate_src("execution/src/pipeline.rs"));
+    let handle = pipeline
+        .split("implPipelineHandle")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(handle.contains("release_ledger_block("), "handle method");
+    assert!(!handle.contains("outcomes.release("), "handle only sends");
+    assert!(pipeline.contains("outcomes.release("), "the actor calls it");
 }
 
 /// L6: only the pipeline actor calls the engine; the handle methods only send commands, no other
