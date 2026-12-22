@@ -9,9 +9,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bazaar_core::ports::LEDGER_BLOCK_RELEASE_ACTOR;
 use bazaar_core::ports::{
-    AuditDraft, AuditRepo, LEDGER_BLOCK_RELEASE_ACTOR, LEDGER_BLOCK_RELEASED_KIND, LedgerBlockRepo,
-    OrderRepo, RepoError,
+    AuditDraft, AuditRepo, ChainFn, LEDGER_BLOCK_RELEASED_KIND, LedgerBlockRepo, OrderRepo,
+    RepoError,
 };
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -39,19 +40,6 @@ type RaiseFn = Box<
         + Sync,
 >;
 
-/// Writes the owner's release (reason, through id, ns, its audit draft):
-/// `LedgerBlockRepo::release` as `LEDGER_BLOCK_RELEASE_ACTOR` with `chain_hash`, behind a box.
-type ReleaseFn = Box<
-    dyn Fn(
-            String,
-            i64,
-            i64,
-            AuditDraft,
-        ) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>
-        + Send
-        + Sync,
->;
-
 /// Appends one audit row: `AuditRepo::append` (with `chain_hash`) behind a box.
 type AuditFn = Box<
     dyn Fn(AuditDraft) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>> + Send + Sync,
@@ -68,8 +56,8 @@ pub(crate) struct Outcomes {
     io: Duration,
     /// The durable ledger-refused block; every refusal is written here before it is answered.
     raise: RaiseFn,
-    /// The owner's release of that block (AC-82).
-    release: ReleaseFn,
+    /// The same block, for the owner's release only (AC-82), called only in `release`.
+    block: Box<dyn BlockRelease>,
     /// Writer of `outcome_refused` rows; `None` (never set) fails closed in `audit_refusal`.
     audit: Option<AuditFn>,
     /// Held outcomes in arrival order, each with its own `send_epoch`.
@@ -102,21 +90,12 @@ impl Outcomes {
             let block = Arc::clone(&up);
             Box::pin(async move { block.raise(id, rule, at_ns).await })
         });
-        let release: ReleaseFn = Box::new(move |reason, through_id, at_ns, draft| {
-            let block = Arc::clone(&block);
-            Box::pin(async move {
-                let actor = LEDGER_BLOCK_RELEASE_ACTOR;
-                block
-                    .release(actor, &reason, through_id, at_ns, &draft, chain_hash)
-                    .await
-            })
-        });
         Self {
             ledger,
             max,
             io,
             raise,
-            release,
+            block: Box::new(block),
             audit: None,
             held: VecDeque::new(),
             marks: VecDeque::new(),
@@ -190,7 +169,14 @@ impl Outcomes {
             kind: LEDGER_BLOCK_RELEASED_KIND.into(),
             payload: serde_json::json!({ "through_id": through_id, "reason": reason }).to_string(),
         };
-        let write = (self.release)(reason.to_owned(), through_id, at_ns, draft);
+        let write = self.block.release(
+            LEDGER_BLOCK_RELEASE_ACTOR,
+            reason.to_owned(),
+            through_id,
+            at_ns,
+            draft,
+            chain_hash,
+        );
         let why = match timeout(self.io, write).await {
             Ok(Ok(())) => {
                 self.alarms.remove(ALARM_LEDGER_REFUSED);
@@ -534,6 +520,40 @@ fn rule_code(e: &OutcomeError) -> String {
         }
     };
     code.to_owned()
+}
+
+type ReleaseFuture = Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>;
+
+/// `LedgerBlockRepo::release` with owned inputs, as a trait object (that trait is not
+/// dyn-compatible); only `Outcomes::release` calls it.
+trait BlockRelease: Send + Sync {
+    fn release(
+        &self,
+        actor: &'static str,
+        reason: String,
+        through_id: i64,
+        at_ns: i64,
+        draft: AuditDraft,
+        chain: ChainFn,
+    ) -> ReleaseFuture;
+}
+
+impl<B: LedgerBlockRepo + 'static> BlockRelease for Arc<B> {
+    fn release(
+        &self,
+        actor: &'static str,
+        reason: String,
+        through_id: i64,
+        at_ns: i64,
+        draft: AuditDraft,
+        chain: ChainFn,
+    ) -> ReleaseFuture {
+        let block = Arc::clone(self);
+        Box::pin(async move {
+            LedgerBlockRepo::release(&*block, actor, &reason, through_id, at_ns, &draft, chain)
+                .await
+        })
+    }
 }
 
 #[cfg(test)]
