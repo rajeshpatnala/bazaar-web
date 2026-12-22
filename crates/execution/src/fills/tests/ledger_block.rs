@@ -97,6 +97,8 @@ struct Block {
     get_mode: Mutex<Mode>,
     raise_mode: Mutex<Mode>,
     gets: AtomicU32,
+    /// (actor, reason, through_id, at_ns) of every `release` call (RG T11: none from apply/retry/open).
+    releases: Mutex<Vec<(String, String, i64, i64)>>,
     log: Log,
 }
 
@@ -121,6 +123,19 @@ impl LedgerBlockRepo for Block {
             Mode::Ok => {}
         }
         lk(&self.events).push((order_id, rule.to_owned(), at_ns));
+        Ok(())
+    }
+    async fn release(
+        &self,
+        actor: &str,
+        reason: &str,
+        through_id: i64,
+        at_ns: i64,
+        _: &AuditDraft,
+        _: ChainFn,
+    ) -> Result<(), RepoError> {
+        lk(&self.log).push("block.release".into());
+        lk(&self.releases).push((actor.into(), reason.into(), through_id, at_ns));
         Ok(())
     }
 }
@@ -194,6 +209,7 @@ fn world() -> World {
             get_mode: Mutex::new(Mode::Ok),
             raise_mode: Mutex::new(Mode::Ok),
             gets: AtomicU32::new(0),
+            releases: Mutex::default(),
             log: log.clone(),
         }),
         log,
@@ -232,6 +248,9 @@ impl World {
     }
     fn refuse_book(&self, r: Option<LedgerRefusal>) {
         lk(&self.ledger.st).refuse_book = r;
+    }
+    fn release_calls(&self) -> Vec<(String, String, i64, i64)> {
+        lk(&self.block.releases).clone()
     }
     fn calls(&self) -> Vec<String> {
         lk(&self.log).clone()
@@ -597,6 +616,17 @@ async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
     );
     assert!(again.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
     assert_eq!(w.events().len(), 1, "no event lowers or replaces the block");
+    // RG T11: apply, retry and open never call the port's `release` themselves (only the owner's
+    // release does); a stray automatic release would pass a restart and drop the stop.
+    assert!(
+        w.release_calls().is_empty(),
+        "release called: {:?}",
+        w.release_calls()
+    );
+    assert!(
+        !w.calls().iter().any(|c| c == "block.release"),
+        "block.release in the call log"
+    );
 
     // Source scans: no clear path in the port, none in the adapter.
     let ports = include_str!("../../../../core/src/ports.rs");

@@ -967,6 +967,92 @@ fn lowering_position_ok(code: &str) -> bool {
     at < next
 }
 
+/// RG T11: in production code of the files that drive the engine, the owner constant and a block
+/// `.release(` call (not the actor's `outcomes.release(`) appear only inside `fn release` of
+/// `outcomes.rs`. `files` is `(name, code_lines text)`; true when the rule holds and the scan saw
+/// both needles (not vacuous).
+fn release_needles_only_in_release(files: &[(&str, String)]) -> bool {
+    let (mut calls, mut consts) = (0, 0);
+    for (name, code) in files {
+        let span = if name.ends_with("outcomes.rs") {
+            code.find("fnrelease(").map(|a| {
+                let next = ["\npub(crate)", "\nfn", "\nasyncfn", "\npubfn"]
+                    .iter()
+                    .filter_map(|m| code[a..].find(m))
+                    .min()
+                    .map_or(code.len(), |i| a + i);
+                (a, next)
+            })
+        } else {
+            None
+        };
+        let mut from = 0;
+        for line in code.split('\n') {
+            let at = from;
+            from += line.len() + 1;
+            if line.starts_with("use") || line.starts_with("pubuse") {
+                continue;
+            }
+            for (needle, n) in [
+                (".release(", &mut calls),
+                ("LEDGER_BLOCK_RELEASE_ACTOR", &mut consts),
+            ] {
+                for (i, _) in line.match_indices(needle) {
+                    if needle == ".release(" && line[..i].ends_with("outcomes") {
+                        continue;
+                    }
+                    *n += 1;
+                    if !span.is_some_and(|(a, b)| a <= at + i && at + i < b) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    calls >= 1 && consts >= 1
+}
+
+#[test]
+fn ac80_release_call_and_owner_constant_only_inside_fn_release() {
+    let names = [
+        "execution/src/fills/outcomes.rs",
+        "execution/src/fills.rs",
+        "execution/src/pipeline.rs",
+        "execution/src/executor.rs",
+    ];
+    let real: Vec<(&str, String)> = names
+        .iter()
+        .map(|n| (*n, code_lines(&crate_src(n))))
+        .collect();
+    assert!(
+        release_needles_only_in_release(&real),
+        "the real engine passes"
+    );
+    // Planted copies must fail: a block release call in `apply`, in the pipeline, a stray owner
+    // constant outside `fn release`, and a call on another receiver.
+    for (i, plant) in [
+        (
+            0,
+            "\nfnapply_x(){self.block.release(LEDGER_BLOCK_RELEASE_ACTOR,r,1,2,&d,chain_hash);}",
+        ),
+        (1, "\nfnx(){block.release(a,b,1,2,&d,c);}"),
+        (2, "\nfnx(){letw=LEDGER_BLOCK_RELEASE_ACTOR;}"),
+        (3, "\nfnx(){self.store.release(a,b,1,2,&d,c);}"),
+    ] {
+        let mut mutated = real.clone();
+        mutated[i].1.push_str(plant);
+        assert!(
+            !release_needles_only_in_release(&mutated),
+            "planted in {}",
+            names[i]
+        );
+    }
+    // Removing the real call leaves nothing to scan: the check is not vacuous.
+    let mut empty = real.clone();
+    empty[0].1 = empty[0].1.replace(".release(", ".other(");
+    assert!(!release_needles_only_in_release(&empty));
+}
+
 /// AC-80 (a) narrowed by AC-82: the only lowering path of an alarm is the owner's release, which
 /// removes `ALARM_LEDGER_REFUSED` inside `fn release`; any other lowering, or a second use of the
 /// allowed line, fails. The scan cannot pass vacuously.
@@ -978,7 +1064,10 @@ fn ac80_alarms_lowered_only_by_release_event() {
         code.contains("self.alarms.insert"),
         "the scan reads the engine"
     );
-    assert!(lowering_position_ok(&code), "the real engine passes the scan");
+    assert!(
+        lowering_position_ok(&code),
+        "the real engine passes the scan"
+    );
     // Mutated copies must fail the scan (the check is not vacuous).
     let moved = code.replacen(RELEASE_LOWERING, "ok", 1)
         + "\nfnsomething_else(){"
