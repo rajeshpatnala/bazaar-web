@@ -745,3 +745,66 @@ async fn backtest_cmd_partial_uses_paper_cash_and_delivery() {
     );
     assert!(!line.contains("intraday"), "wrong product: {line}");
 }
+
+/// A value of exactly the length cap passes the length check (cap + 1 is refused above): the
+/// refusal that follows names a different rule, never the length one.
+#[tokio::test]
+async fn backtest_cmd_value_at_the_length_cap_passes_the_length_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path(), &["TCS"], &[]).await;
+    let before = counts(tmp.path()).await;
+
+    let strategy = "a".repeat(MAX_LABEL_LEN);
+    let o = cli(tmp.path(), &args(&strategy, FROM, TO, "TCS"));
+    let (out, err) = text(&o);
+    assert!(!o.status.success(), "an unknown strategy ran");
+    assert!(err.contains("--strategy"), "not named: {err}");
+    assert!(
+        !err.contains("too long"),
+        "cap-length strategy hit the length rule: {err}"
+    );
+    assert!(!out.contains(BANNER));
+
+    let symbol = "Q".repeat(MAX_SYMBOL_LEN);
+    let o = cli(tmp.path(), &args(STRATEGY, FROM, TO, &symbol));
+    let (out, err) = text(&o);
+    assert!(!o.status.success(), "an unknown symbol ran");
+    assert!(
+        !err.contains("within the length cap"),
+        "cap-length symbol hit the allow-list rule: {err}"
+    );
+    assert!(
+        err.contains("no adjusted daily candles"),
+        "wrong rule: {err}"
+    );
+    assert!(!out.contains(BANNER));
+    assert_eq!(counts(tmp.path()).await, before);
+}
+
+/// `--from` equal to `--to` is one day, not "from after to".
+#[tokio::test]
+async fn backtest_cmd_from_equal_to_is_not_refused_as_after() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path(), &["TCS"], &[]).await;
+    let o = cli(tmp.path(), &args(STRATEGY, FROM, FROM, "TCS"));
+    let (_, err) = text(&o);
+    assert!(
+        !err.contains("is after --to"),
+        "equal days refused as after: {err}"
+    );
+}
+
+/// A bad `--strategy` with good symbols names `--strategy`, not `--symbols`.
+#[tokio::test]
+async fn backtest_cmd_bad_strategy_with_good_symbols_names_strategy_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path(), &["TCS", "INFY"], &[]).await;
+    let before = counts(tmp.path()).await;
+    let o = cli(tmp.path(), &args("Bad-Strategy", FROM, TO, "TCS,INFY"));
+    let (out, err) = text(&o);
+    assert!(!o.status.success());
+    assert!(err.contains("--strategy"), "not named: {err}");
+    assert!(!err.contains("--symbols"), "blamed the good symbols: {err}");
+    assert!(!out.contains(BANNER));
+    assert_eq!(counts(tmp.path()).await, before);
+}
