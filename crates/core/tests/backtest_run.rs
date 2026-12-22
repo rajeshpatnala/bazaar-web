@@ -653,7 +653,8 @@ fn label_with_newline_refused() {
 /// reads (the "is it a pass" check and the basis read). A third site could mint a pass: fail loudly.
 #[test]
 fn verdict_pass_sites_in_backtest_run_are_pinned_to_the_two_reads() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/backtest_run.rs")).unwrap();
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/backtest_run.rs"))
+        .unwrap();
     let prod = src.split("#[cfg(test)]").next().unwrap();
     let sites: Vec<(usize, &str)> = prod
         .lines()
@@ -667,8 +668,10 @@ fn verdict_pass_sites_in_backtest_run_are_pinned_to_the_two_reads() {
         "Verdict::Pass sites in backtest_run.rs changed (expected 2 reads): {sites:?}"
     );
     assert!(
-        sites.iter().all(|(_, l)| l.contains("matches!(i.verdict, Verdict::Pass { .. })")
-            || l.starts_with("Verdict::Pass { basis } =>")),
+        sites.iter().all(
+            |(_, l)| l.contains("matches!(i.verdict, Verdict::Pass { .. })")
+                || l.starts_with("Verdict::Pass { basis } =>")
+        ),
         "a Verdict::Pass site is not one of the two known reads (no construction allowed): {sites:?}"
     );
 }
