@@ -60,7 +60,11 @@ impl FillLedger for Led {
             if let Some(r) = s.refuse_qty {
                 return Err(LedgerFault::Refused(r));
             }
-            Ok(s.lines.iter().filter(|l| l.ref_id == ref_id).map(|l| l.qty).sum())
+            Ok(s.lines
+                .iter()
+                .filter(|l| l.ref_id == ref_id)
+                .map(|l| l.qty)
+                .sum())
         })
     }
     fn book(&self, line: FillLine) -> LedgerFut<'_, ()> {
@@ -238,7 +242,9 @@ impl World {
         Outcomes::open(self.ledger.clone(), max, IO, self.block.clone()).await
     }
     fn row(&self, id: u128) -> Option<(u32, String)> {
-        lk(&self.repo.rows).get(&id).map(|(v, s, _)| (*v, s.clone()))
+        lk(&self.repo.rows)
+            .get(&id)
+            .map(|(v, s, _)| (*v, s.clone()))
     }
     fn lines(&self) -> Vec<FillLine> {
         lk(&self.ledger.st).lines.clone()
@@ -364,7 +370,12 @@ async fn ac78_block_is_written_on_every_refusal_path() {
     );
     assert_eq!(w.events().len(), 1);
     assert_eq!(w.events()[0].1, LedgerRefusal::Corrupt.code());
-    assert!(w.open(4).await.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert!(
+        w.open(4)
+            .await
+            .alarm_codes()
+            .contains(&ALARM_LEDGER_REFUSED)
+    );
 
     // Held after Unavailable, the ledger then refuses on retry.
     let w = world();
@@ -397,7 +408,12 @@ async fn ac78_block_is_written_on_every_refusal_path() {
         w.events(),
         vec![(2, LedgerRefusal::InvalidFill.code().to_owned(), ns(at))]
     );
-    assert!(w.open(4).await.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert!(
+        w.open(4)
+            .await
+            .alarm_codes()
+            .contains(&ALARM_LEDGER_REFUSED)
+    );
 }
 
 /// AC-78 (b): `open` reads the block before anything else (no ledger call, no row read first), and
@@ -424,7 +440,10 @@ async fn ac78_outcomes_open_reads_block_first() {
 
     // Source scan (L6): no constructor but `open` builds the engine.
     let src = include_str!("../outcomes.rs");
-    assert!(src.contains("async fn open"), "Outcomes::open must be async");
+    assert!(
+        src.contains("async fn open"),
+        "Outcomes::open must be async"
+    );
     assert!(
         !src.contains("fn new("),
         "the unchecked constructor must be gone"
@@ -586,7 +605,8 @@ async fn ac78_second_refusal_keeps_one_block() {
 }
 
 /// AC-78 (g): a clock stepped back, later successes, a retry and a restart never lower the alarm;
-/// the port has no way to clear it (it has `get`, `raise` and `release` and nothing else), and the adapter
+/// the port has no way to clear it except the owner's `release` (it has `get`, `raise` and
+/// `release` and nothing else), and the adapter
 /// never issues an UPDATE or DELETE.
 #[tokio::test]
 async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
