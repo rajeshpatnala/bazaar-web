@@ -117,19 +117,11 @@ fn backtest_evidence_carries_run_cost_basis() {
         walk_forward_gated(&cfg, &bars(), &p, "IT", &quiet, &mut |w, _, b, env| {
             seen.push((w, env.evidence.cost_basis));
             let bar = b.last().unwrap();
-            Ok(RunOutput {
-                trades: vec![
-                    trade(&cost, bar, "50", "0.5"),
-                    trade(&cost, bar, "-5", "-0.05"),
-                ],
-                equity: Vec::new(),
-                skipped: 0,
-                order_cap_skips: 0,
-                lot_skips: Vec::new(),
-                snapshot_dates: Vec::new(),
-                close_method_changes: Vec::new(),
-                capital: rust_decimal::Decimal::ZERO,
-            })
+            let trades = vec![
+                trade(&cost, bar, "50", "0.5"),
+                trade(&cost, bar, "-5", "-0.05"),
+            ];
+            Ok(RunOutput::hand_built(trades, rust_decimal::Decimal::ZERO).stamped_for_test(&env))
         })
         .unwrap();
         for window in [Window::InSample, Window::OutOfSample] {

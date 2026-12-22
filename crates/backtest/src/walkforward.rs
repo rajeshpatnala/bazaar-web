@@ -277,11 +277,23 @@ pub(crate) fn window_env(
             ));
         }
     };
-    Ok(GateEnv {
-        evidence,
-        sector,
-        events,
-    })
+    Ok(GateEnv::issued(evidence, sector, events))
+}
+
+/// The refusal of a window run the engine did not stamp under its runner-issued env (AC-115).
+pub(crate) const NOT_GATED: &str = "window run not gated";
+
+/// `out` when the engine stamped exactly it under the env whose identity is `id`.
+///
+/// # Errors
+/// `Invalid(NOT_GATED)` otherwise: hand-built, edited after the run, run under another policy,
+/// or under another window's or member's env.
+pub(crate) fn gated(id: Option<u64>, out: RunOutput) -> Result<RunOutput, BacktestError> {
+    if out.stamped_for(id) {
+        Ok(out)
+    } else {
+        Err(BacktestError::Invalid(NOT_GATED.into()))
+    }
 }
 
 fn first_at_or_after(bars: &[Candle], day: NaiveDate) -> usize {
@@ -537,7 +549,8 @@ pub fn walk_forward_gated(
     let instr = p.instrument_basis.into();
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
         let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?;
-        let out = run(w, c, b, env)?;
+        let id = env.identity();
+        let out = gated(id, run(w, c, b, env)?)?;
         range = merge_range(range, checked_range(&p.cost, &out)?);
         Ok(out)
     })?;

@@ -172,16 +172,7 @@ fn trade(token: u32, at: DateTime<Tz>, net: &str, r: &str) -> Trade {
 }
 
 fn out(trades: Vec<Trade>) -> RunOutput {
-    RunOutput {
-        trades,
-        equity: Vec::new(),
-        skipped: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        order_cap_skips: 0,
-        close_method_changes: Vec::new(),
-        capital: rust_decimal::Decimal::ZERO,
-    }
+    RunOutput::hand_built(trades, rust_decimal::Decimal::ZERO)
 }
 
 /// A winner and a small loser at the window's last bar; nothing when the window has no bars.
@@ -292,7 +283,8 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
         Ok(costed(
             &p.cost,
             winner_loser(members[m].token, s, net.0, net.1),
-        ))
+        )
+        .stamped_for_test(&env))
     };
     let (r, _) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
     assert!(r.folds[1].skipped_in_is);
@@ -329,12 +321,12 @@ fn pooled_ac48_gated_runner_refuses_another_cost_models_charges_naming_the_membe
         (Window::InSample, is_windows()[2].1),
         (Window::OutOfSample, oos_windows()[2].1),
     ] {
-        let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
+        let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
             let mut o = costed(&p.cost, winner_loser(members[m].token, s, "50", "0.5"));
             if m == 1 && w == window && date_of(s.last().unwrap()) == last {
                 o.trades[0].exit.charges.stt += d("1");
             }
-            Ok(o)
+            Ok(o.stamped_for_test(&env))
         };
         let err = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run)
             .map(|_| ())
@@ -397,13 +389,13 @@ fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
         t.exit.leg.side = side;
         t
     };
-    let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
+    let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         let trades = match (m, w) {
             (0, _) => vec![one_sided(1, LegSide::Buy, s)],
             (_, Window::InSample) => vec![one_sided(2, LegSide::Sell, s)],
             _ => Vec::new(),
         };
-        Ok(costed(&p.cost, out(trades)))
+        Ok(costed(&p.cost, out(trades)).stamped_for_test(&env))
     };
     let (_, used) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
     let legs = [LegSide::Buy, LegSide::Sell]

@@ -402,7 +402,7 @@ fn ac7_folds_do_not_overlap_oos_uses_the_is_choice_and_trials_are_counted() {
     }
     let calls: RefCell<Vec<Call>> = RefCell::new(Vec::new());
     let ns = [5usize, 3];
-    let (res, charges) = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, _| {
+    let (res, charges) = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, env| {
         let at = b[0].close_time();
         let first = bars.iter().position(|x| x.close_time() == at).unwrap();
         let s = spec(&e, b.with_history(), b.warmup());
@@ -414,7 +414,8 @@ fn ac7_folds_do_not_overlap_oos_uses_the_is_choice_and_trials_are_counted() {
         )?;
         let net = out.trades.iter().map(|t| t.net_pnl).sum();
         calls.borrow_mut().push((w, c, first, first + b.len(), net));
-        Ok(out)
+        // The golden figures are the approve-all engine's; stamped as the gate would.
+        Ok(out.stamped_for_test(&env))
     })
     .unwrap();
     let calls = calls.into_inner();
@@ -594,7 +595,7 @@ fn ac6_walk_forward_missing_snapshot_is_error() {
     // only snapshot on its first decision bar, so its warm-up bars have none.
     let walk = |starve: Option<Window>| {
         let failed_on = RefCell::new(None);
-        let out = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, _| {
+        let out = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, env| {
             let on = b.with_history()[b.warmup()].close_time().date_naive();
             let from = if starve == Some(w) {
                 failed_on.borrow_mut().get_or_insert(on);
@@ -613,6 +614,7 @@ fn ac6_walk_forward_missing_snapshot_is_error() {
                 &regimes(b.with_history()),
                 &mut ApproveAll,
             )
+            .map(|o| o.stamped_for_test(&env))
         });
         (out, failed_on.into_inner())
     };

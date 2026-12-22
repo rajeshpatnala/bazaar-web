@@ -38,6 +38,7 @@ use crate::types::{BacktestError, EquityPoint, Product, SlippageClass, Trade};
 
 mod close_method;
 mod sizing;
+pub(crate) mod stamp;
 mod state;
 mod stress;
 
@@ -62,6 +63,14 @@ pub trait EntryPolicy {
     fn observe(&mut self, _closed: &[Trade]) {}
 
     fn decide(&mut self, signal: &Signal, sized: &Sized, equity: Decimal) -> EntryVerdict;
+
+    /// The identity of the runner-issued gate env this policy judges with (AC-115). Only
+    /// `GatePolicy` answers: the argument cannot be named outside this crate, so no other policy
+    /// can override (or forward) it.
+    #[doc(hidden)]
+    fn gate_identity(&self, _: stamp::Seal) -> Option<u64> {
+        None
+    }
 }
 
 /// Builds the strategy context for a decision bar. The implementation owns the regimes and must
@@ -99,7 +108,14 @@ pub struct RunSpec<'a> {
     pub kind: InstrumentKind,
 }
 
-/// What a run produced.
+/// What a run produced. Only [`run`] builds one: the private gate stamp (AC-115) cannot be set,
+/// copied onto other content or filled by struct update outside the engine:
+///
+/// ```compile_fail,E0451
+/// # fn f(o: bazaar_backtest::engine::RunOutput) -> bazaar_backtest::engine::RunOutput {
+/// bazaar_backtest::engine::RunOutput { skipped: 0, ..o }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutput {
     pub trades: Vec<Trade>,
@@ -118,6 +134,8 @@ pub struct RunOutput {
     /// The starting capital this run was sized and measured from: a record's drawdown must use
     /// this very figure (QUAN-396-10).
     pub capital: rust_decimal::Decimal,
+    /// Set by [`run`] only, under a `GatePolicy` with a runner-issued env.
+    gate: Option<stamp::GateStamp>,
 }
 
 /// An entry sized on `signal_date` whose quantity is not a whole number of `fill_date`'s lots.
@@ -236,7 +254,9 @@ pub fn run(
         snapshot_dates: snapshot_dates.into_iter().collect(),
         close_method_changes: close_method::changes(spec),
         capital: spec.capital,
-    })
+        gate: None,
+    }
+    .mint(policy.gate_identity(stamp::Seal)))
 }
 
 #[cfg(test)]

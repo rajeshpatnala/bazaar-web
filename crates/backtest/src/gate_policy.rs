@@ -18,6 +18,8 @@
 //! most one trade a day, G16 counts entry and exit only, and G17 minutes run from the 15:30 close.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
@@ -41,6 +43,7 @@ use chrono::{DateTime, Datelike, Days, NaiveDate};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 
+use crate::engine::stamp::{Seal, hash_debug};
 use crate::engine::{EntryPolicy, EntryVerdict, RunSpec, fill_params, round_trip_cost, snap};
 use crate::fill::{FillParams, trade_date};
 use crate::types::{BacktestError, Trade};
@@ -61,6 +64,44 @@ pub struct GateEnv<'a> {
     /// Sector of the run's symbol (G05).
     pub sector: String,
     pub events: EventsFor<'a>,
+    /// Set only by a walk-forward runner (`issued`): one fresh number per window run, so a
+    /// run's gate stamp (AC-115) is bound to that very env. `None` stamps nothing.
+    issued: Option<u64>,
+}
+
+/// The next runner-issued env number: process-wide, never reused.
+static ISSUED: AtomicU64 = AtomicU64::new(0);
+
+impl<'a> GateEnv<'a> {
+    /// An env for a plain run: its outputs carry no gate stamp, so no gated runner accepts them.
+    #[must_use]
+    pub fn new(evidence: EvidenceInputs, sector: String, events: EventsFor<'a>) -> Self {
+        Self {
+            evidence,
+            sector,
+            events,
+            issued: None,
+        }
+    }
+
+    /// A runner's env for one window run, with a number no other env has.
+    pub(crate) fn issued(evidence: EvidenceInputs, sector: String, events: EventsFor<'a>) -> Self {
+        let n = ISSUED.fetch_add(1, Ordering::Relaxed);
+        Self {
+            issued: Some(n),
+            ..Self::new(evidence, sector, events)
+        }
+    }
+
+    /// The hash of the issued number and the env's current inputs (an env changed after issue
+    /// no longer matches); `None` for an env no runner issued.
+    pub(crate) fn identity(&self) -> Option<u64> {
+        let mut h = DefaultHasher::new();
+        h.write_u64(self.issued?);
+        std::ptr::from_ref(self.events).hash(&mut h);
+        hash_debug(&mut h, &(&self.evidence, &self.sector))?;
+        Some(h.finish())
+    }
 }
 
 impl std::fmt::Debug for GateEnv<'_> {
@@ -404,6 +445,10 @@ impl<'a> GatePolicy<'a> {
 }
 
 impl EntryPolicy for GatePolicy<'_> {
+    fn gate_identity(&self, _: Seal) -> Option<u64> {
+        self.env.identity()
+    }
+
     fn observe(&mut self, closed: &[Trade]) {
         // A shorter ledger than we hold means the policy is being reused for a new run: start over
         // rather than keep stale trades in the day/week sums.

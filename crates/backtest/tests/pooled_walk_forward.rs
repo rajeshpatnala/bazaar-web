@@ -167,16 +167,7 @@ fn trade(token: u32, at: DateTime<Tz>, net: &str, r: &str) -> Trade {
 }
 
 fn out(trades: Vec<Trade>) -> RunOutput {
-    RunOutput {
-        trades,
-        equity: Vec::new(),
-        skipped: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        order_cap_skips: 0,
-        close_method_changes: Vec::new(),
-        capital: rust_decimal::Decimal::ZERO,
-    }
+    RunOutput::hand_built(trades, rust_decimal::Decimal::ZERO)
 }
 
 /// A winner and a small loser at the window's last bar; nothing when the window has no bars.
