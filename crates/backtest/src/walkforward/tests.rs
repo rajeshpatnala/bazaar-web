@@ -839,14 +839,14 @@ fn the_gated_runner_refuses_charges_from_another_cost_model() {
 /// stamped under an env changed after the runner issued it, is refused; the plain run is not.
 #[test]
 fn the_gated_runner_refuses_a_stamped_output_edited_or_its_env_changed() {
-    let (bs, ch, ps) = (bars("100"), charges(), sets(1));
-    let mut params = params(&ch, &ps);
-    params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
-    let cost = params.cost;
     type Edit = fn(&mut RunOutput, &mut GateEnv<'_>);
     fn loud(day: NaiveDate) -> bazaar_risk::rules::inputs::EventFlags {
         quiet(day)
     }
+    let (bs, ch, ps) = (bars("100"), charges(), sets(1));
+    let mut params = params(&ch, &ps);
+    params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let cost = params.cost;
     // (edit, lands after the stamp on a clone; else on the env before the engine mints with it)
     let edits: [(Edit, bool); 6] = [
         (|_, _| {}, true),

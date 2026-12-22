@@ -329,10 +329,9 @@ fn single(r: &Rig, how: How, events: &dyn Fn(NaiveDate) -> EventFlags) -> Single
                 *c - 1
             };
             Ok(match how {
-                How::Real => r.engine(s, Some(env)),
                 How::Ungated => r.engine(s, None),
                 How::UngatedAt(k) if k == n => r.engine(s, None),
-                How::UngatedAt(_) => r.engine(s, Some(env)),
+                How::Real | How::UngatedAt(_) => r.engine(s, Some(env)),
                 How::ReplayFirst => {
                     let seen = first.borrow().clone();
                     seen.unwrap_or_else(|| {
@@ -369,7 +368,7 @@ fn assert_no_trades(m: &Metrics) {
 fn walk_forward_stamped_runs_are_accepted() {
     let r = rig();
     let (res, _) = single(&r, How::Real, &quiet).expect("engine-stamped runs pass");
-    assert!(!res.folds.is_empty());
+    assert_ne!(res.folds.len(), 0);
     assert!(
         res.folds.iter().all(|f| f.is.trades > 0),
         "the rig must trade or the refusal tests prove nothing"
@@ -492,7 +491,7 @@ fn walk_forward_real_gate_refused_signal_absent_from_pooled() {
     for f in &none.folds {
         assert_no_trades(&f.is);
     }
-    assert!(res.oos_trades.is_empty());
+    assert_eq!(res.oos_trades.len(), 0);
     assert_eq!(
         (res.pooled.trades, res.pooled.r_trades, res.pooled.net_pnl),
         (0, 0, Decimal::ZERO)
@@ -560,10 +559,9 @@ fn pooled(
                 *c - 1
             };
             Ok(match how {
-                How::Real => r.engine(s, Some(env)),
                 How::Ungated => r.engine(s, None),
                 How::UngatedAt(k) if k == n => r.engine(s, None),
-                How::UngatedAt(_) => r.engine(s, Some(env)),
+                How::Real | How::UngatedAt(_) => r.engine(s, Some(env)),
                 // Member 0's genuine output is handed to member 1 for the same window.
                 How::ReplayFirst if m == 0 => {
                     let o = r.engine(s, Some(env));
@@ -629,7 +627,7 @@ fn pooled_real_gate_refused_signal_absent_from_pooled() {
     for f in &res.folds {
         assert_no_trades(f.oos.as_ref().unwrap());
     }
-    assert!(res.oos_trades.is_empty());
+    assert_eq!(res.oos_trades.len(), 0);
     assert_eq!(
         (res.pooled.trades, res.pooled.r_trades, res.pooled.net_pnl),
         (0, 0, Decimal::ZERO)
