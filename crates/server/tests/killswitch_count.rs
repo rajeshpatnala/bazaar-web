@@ -397,9 +397,9 @@ fn kill_engage_callers_stay_in_actor() {
     let needles = KILL_NEEDLES;
     // The fills test dir holds cfg(test) modules; skipped only if `fills.rs` declares no test
     // module of its own before its first `#[cfg(test)]` (so a new test dir elsewhere fails closed).
-    let fills = std::fs::read_to_string(crates.join("execution/src/fills.rs")).unwrap();
+    let fills_src = std::fs::read_to_string(crates.join("execution/src/fills.rs")).unwrap();
     assert!(
-        !fills
+        !fills_src
             .split("#[cfg(test)]")
             .next()
             .unwrap()
@@ -432,13 +432,11 @@ fn kill_engage_callers_stay_in_actor() {
             code.replacen(".release_if(", "", 1)
         } else if f.ends_with("execution/src/fills/outcomes.rs") {
             // The owner's block release (AC-82), pinned; ac80 guards where it may sit.
-            match outcomes_code_without_block_release(code) {
-                Some(rest) => rest,
-                None => {
-                    bad.push(format!("{} (block release pin)", f.display()));
-                    continue;
-                }
-            }
+            let Some(rest) = outcomes_code_without_block_release(code) else {
+                bad.push(format!("{} (block release pin)", f.display()));
+                continue;
+            };
+            rest
         } else {
             code.to_string()
         };
