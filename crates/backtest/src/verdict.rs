@@ -8,10 +8,13 @@
 //! the required number; reason texts are fixed templates with numbers (and one stock symbol,
 //! stripped of control characters) only. Nothing here panics or divides.
 
+use std::hash::{DefaultHasher, Hasher};
+
 use bazaar_core::backtest_run::{CostBasis, Verdict};
 use rust_decimal::Decimal;
 
 use crate::config::BacktestConfig;
+use crate::engine::stamp::hash_debug;
 use crate::metrics::Metrics;
 use crate::types::Trade;
 use crate::walkforward::pooled::PooledWalkForwardResult;
@@ -25,12 +28,15 @@ fn opt(v: Option<Decimal>) -> String {
     v.map_or_else(|| "n/a".to_owned(), n)
 }
 
-/// A verdict that came out of `build_verdict` (AC-116, RISK-370-3): the field is private and
-/// this module is the only place that fills it, so a `Pass` held in an `Assessed` was earned by
-/// every check above. The walk-forward seal (slice 16b2) takes this, never a bare `Verdict`.
+/// The verdict `build_verdict` gave for the inputs it was handed (AC-116): the fields are
+/// private and only `build_verdict` fills them. It does not prove those inputs came from a gated
+/// run of the draft being sealed: every input is the caller's. The private fingerprint (a digest
+/// of the result, stress figure, basis and config judged) is what lets the 16b2 seal tie it to
+/// its own draft (RISK-370-3, deferred to 16b2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessed {
     verdict: Verdict,
+    fingerprint: Option<u64>,
 }
 
 impl Assessed {
@@ -109,7 +115,24 @@ pub fn build_verdict(
     } else {
         Verdict::Fail { reasons: why }
     };
-    Assessed { verdict }
+    let fingerprint = fingerprint(cfg, result, stress_expectancy_r, basis);
+    Assessed {
+        verdict,
+        fingerprint,
+    }
+}
+
+/// Digest of everything `build_verdict` judged (QUAN-419-1); `None` when formatting fails, which
+/// no seal may accept.
+fn fingerprint(
+    cfg: &BacktestConfig,
+    result: &PooledWalkForwardResult,
+    stress_expectancy_r: Option<Decimal>,
+    basis: CostBasis,
+) -> Option<u64> {
+    let mut h = DefaultHasher::new();
+    hash_debug(&mut h, &(cfg, result, stress_expectancy_r, basis))?;
+    Some(h.finish())
 }
 
 /// A symbol for a reason text: an allowlist of what NSE symbols use, at most 32 characters (SEC-401-1, SEC-401-4).
