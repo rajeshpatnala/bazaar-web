@@ -127,7 +127,7 @@ fn plain() -> BacktestRunInput {
 }
 
 fn refused_naming(input: BacktestRunInput, field: &str) {
-    let err = BacktestRunRecord::new(input, &clock()).expect_err("must be refused");
+    let err = make_record(input, &clock()).expect_err("must be refused");
     assert_eq!(err.field(), field, "wrong rule refused: {err}");
 }
 
@@ -151,7 +151,7 @@ fn many(n: u64) -> (Vec<u64>, Vec<InstrumentRow>) {
 
 #[test]
 fn ac60_valid_record_holds_universe_and_dates() {
-    let r = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let r = make_record(base(), &clock()).unwrap();
     assert_eq!(
         r.universe_source(),
         &UniverseSource::ConfigNamed {
@@ -214,7 +214,7 @@ fn record_refuses_over_cap_members_and_accepts_exactly_the_cap() {
     let mut ok = base();
     ok.universe_members = members;
     ok.instrument_rows = rows;
-    BacktestRunRecord::new(ok, &clock()).expect("exactly the cap is accepted");
+    make_record(ok, &clock()).expect("exactly the cap is accepted");
 
     let (members, rows) = many(cap + 1);
     let mut over = base();
@@ -252,11 +252,11 @@ fn adhoc_universe_may_fail_or_be_a_plain_run() {
     i.verdict = Verdict::Fail {
         reasons: vec!["net after charges is not positive: -1 < 0".into()],
     };
-    BacktestRunRecord::new(i, &clock()).expect("AdHoc + Fail is allowed");
+    make_record(i, &clock()).expect("AdHoc + Fail is allowed");
 
     let mut p = plain();
     p.universe_source = UniverseSource::AdHoc;
-    BacktestRunRecord::new(p, &clock()).expect("AdHoc + plain is allowed");
+    make_record(p, &clock()).expect("AdHoc + plain is allowed");
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn record_refuses_distinct_dates_above_trades() {
     refused_naming(i, "distinct_entry_dates");
     let mut i = base();
     i.pooled.distinct_entry_dates = 24; // equal is fine
-    BacktestRunRecord::new(i, &clock()).expect("dates == trades is allowed");
+    make_record(i, &clock()).expect("dates == trades is allowed");
 }
 
 #[test]
@@ -285,14 +285,14 @@ fn zero_distinct_dates_with_zero_trades_is_accepted_and_errors_never_echo_the_na
         row(309, 0, "0", "0"),
     ];
     i.charges = ChargesRange::NoneLevied;
-    BacktestRunRecord::new(i, &clock()).expect("0 dates with 0 trades");
+    make_record(i, &clock()).expect("0 dates with 0 trades");
 
     let mut bad = base();
     bad.universe = "secret\nname".into();
     bad.universe_source = UniverseSource::ConfigNamed {
         name: "secret\nname".into(),
     };
-    let err = BacktestRunRecord::new(bad, &clock()).unwrap_err();
+    let err = make_record(bad, &clock()).unwrap_err();
     assert!(!err.to_string().contains("secret"), "name echoed: {err}");
 }
 
@@ -307,7 +307,7 @@ fn record_refuses_zero_distinct_dates_when_there_are_trades() {
 
 #[test]
 fn ac61_member_without_trades_has_a_zero_row_and_rows_are_kept() {
-    let r = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let r = make_record(base(), &clock()).unwrap();
     let rows = r.instrument_rows();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2], row(309, 0, "0", "0"));
@@ -365,7 +365,7 @@ fn instrument_row_listed_twice_refused() {
 
 #[test]
 fn ac88_record_keeps_skip_counts() {
-    let r = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let r = make_record(base(), &clock()).unwrap();
     assert_eq!(r.pooled().skipped, 7);
     assert_eq!(r.pooled().order_cap_skips, 3);
 }
@@ -377,12 +377,12 @@ fn order_cap_skips_above_skipped_refused() {
     refused_naming(i, "order_cap_skips");
     let mut i = base();
     i.pooled.order_cap_skips = 7; // equal is fine
-    BacktestRunRecord::new(i, &clock()).expect("cap skips == skipped is allowed");
+    make_record(i, &clock()).expect("cap skips == skipped is allowed");
 }
 
 #[test]
 fn plain_record_keeps_worst_single_stock_drawdown_with_its_token() {
-    let r = BacktestRunRecord::new(plain(), &clock()).unwrap();
+    let r = make_record(plain(), &clock()).unwrap();
     let w = r
         .pooled()
         .worst_drawdown
@@ -418,7 +418,7 @@ fn drawdown_is_none_when_no_trades_and_none_for_walk_forward() {
     i.charges = ChargesRange::NoneLevied;
     refused_naming(i.clone(), "worst_drawdown");
     i.pooled.worst_drawdown = None;
-    BacktestRunRecord::new(i, &clock()).expect("no trades, no drawdown");
+    make_record(i, &clock()).expect("no trades, no drawdown");
 
     // a walk-forward record stores none
     let mut w = base();
@@ -448,11 +448,25 @@ fn plain_run_with_trades_needs_a_worst_drawdown() {
 #[test]
 fn plain_record_with_trades_requires_worst_drawdown() {
     // The read side holds the same rule: a stored row with trades and no drawdown is corrupt.
-    let at = BacktestRunRecord::new(plain(), &clock())
+    let at = make_record(plain(), &clock())
         .unwrap()
         .created_at();
     let mut i = plain();
     i.pooled.worst_drawdown = None;
     let err = BacktestRunRecord::from_stored(i, at).expect_err("must be refused");
     assert_eq!(err.field(), "worst_drawdown");
+}
+
+/// 16b2 (AC-91): a walk-forward record is built only by `new_walk_forward`, a plain one by `new`.
+/// Fixtures keep calling this one name; the constructor follows the input's kind.
+fn make_record(
+    i: bazaar_core::backtest_run::BacktestRunInput,
+    clock: &dyn bazaar_core::clock::Clock,
+) -> Result<bazaar_core::backtest_run::BacktestRunRecord, bazaar_core::backtest_run::RunRecordError>
+{
+    if i.kind == bazaar_core::backtest_run::RunKind::WalkForward {
+        bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward(i, clock)
+    } else {
+        bazaar_core::backtest_run::BacktestRunRecord::new(i, clock)
+    }
 }
