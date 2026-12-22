@@ -567,7 +567,7 @@ async fn ac78_second_refusal_keeps_one_block() {
 }
 
 /// AC-78 (g): a clock stepped back, later successes, a retry and a restart never lower the alarm;
-/// the port has no way to clear it (it has `get` and `raise` and nothing else), and the adapter
+/// the port has no way to clear it (it has `get`, `raise` and `release` and nothing else), and the adapter
 /// never issues an UPDATE or DELETE.
 #[tokio::test]
 async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
@@ -606,11 +606,26 @@ async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
     let body = &ports[at..];
     let end = body.find("\n}\n").expect("end of trait");
     let body = &body[..end];
-    assert_eq!(body.matches("fn ").count(), 2, "only get and raise: {body}");
+    assert_eq!(
+        body.matches("fn ").count(),
+        3,
+        "only get, raise and release: {body}"
+    );
     assert!(
-        body.contains("fn get") && body.contains("fn raise"),
+        body.contains("fn get") && body.contains("fn raise") && body.contains("fn release"),
         "{body}"
     );
+    for banned in [
+        "fn clear",
+        "fn delete",
+        "fn lower",
+        "fn reset",
+        "fn remove",
+        "fn update",
+        "fn unraise",
+    ] {
+        assert!(!body.contains(banned), "{banned} in the trait: {body}");
+    }
     let adapter = include_str!("../../../../store/src/ledger_block.rs").to_uppercase();
     assert!(
         !adapter.contains("DELETE") && !adapter.contains("UPDATE "),

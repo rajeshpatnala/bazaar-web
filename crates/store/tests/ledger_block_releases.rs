@@ -3,7 +3,7 @@
 //!
 //! Names assumed: `LedgerBlockRepo::release(&self, actor, reason, through_id, at_ns, audit: &AuditDraft,
 //! chain: ChainFn)` on `SqliteStore` (tech lead 2026-12-22: the engine builds the draft; a draft of
-//! another kind or other through_id is `InvalidArgument("audit")` before any query); core pub consts
+//! another kind or other `through_id` is `InvalidArgument("audit")` before any query); core pub consts
 //! `LEDGER_BLOCK_RELEASE_ACTOR` (= "owner") and `LEDGER_BLOCK_RELEASE_REASON_MAX` (= 200 chars,
 //! name assumed); a refused reason is `InvalidArgument("reason")`, a refused actor
 //! `InvalidArgument("actor")` (tech lead 2026-12-22); a stale `through_id`, a release with no
@@ -11,13 +11,14 @@
 //! match makes `get` answer `Err(RepoError::Corrupt)`; the audit payload is JSON with a number
 //! `through_id` and a string `reason`, audit actor = the owner constant; table columns `id`, `through_id`,
 //! `actor`, `reason`, `at_ns`, `audit_seq` (the actor stored as given); trigger messages say
-//! "ledger_block_releases is append-only".
+//! "`ledger_block_releases` is append-only".
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use std::path::Path;
 
 use bazaar_core::ports::{
-    AuditDraft, LEDGER_BLOCK_RELEASE_ACTOR, LEDGER_BLOCK_RELEASE_REASON_MAX, LedgerBlockRepo, RepoError,
+    AuditDraft, LEDGER_BLOCK_RELEASE_ACTOR, LEDGER_BLOCK_RELEASE_REASON_MAX, LedgerBlockRepo,
+    RepoError,
 };
 use bazaar_store::SqliteStore;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -117,7 +118,15 @@ async fn owner_release_lowers_block_and_survives_restart() {
     let audit_before = count(&raw, "audit_log").await;
 
     assert_eq!(
-        s.release(OWNER, "checked the books", 2, 5_000, &draft("checked the books", 2), chain).await,
+        s.release(
+            OWNER,
+            "checked the books",
+            2,
+            5_000,
+            &draft("checked the books", 2),
+            chain
+        )
+        .await,
         Ok(())
     );
     assert_eq!(s.get().await, Ok(false), "down once released");
@@ -164,7 +173,9 @@ async fn owner_release_lowers_block_and_survives_restart() {
 async fn raise_after_release_blocks_again() {
     let (_dir, path, s) = fresh().await;
     s.raise(1, "no_position", 10).await.unwrap();
-    s.release(OWNER, "first look", 1, 20, &draft("first look", 1), chain).await.unwrap();
+    s.release(OWNER, "first look", 1, 20, &draft("first look", 1), chain)
+        .await
+        .unwrap();
     assert_eq!(s.get().await, Ok(false));
     s.raise(2, "charges", 30).await.unwrap();
     assert_eq!(
@@ -177,11 +188,14 @@ async fn raise_after_release_blocks_again() {
     assert_eq!(s.get().await, Ok(true), "still up after a restart");
     // The old view (through_id 1) no longer matches the highest raise id (2).
     assert_eq!(
-        s.release(OWNER, "old view", 1, 40, &draft("old view", 1), chain).await,
+        s.release(OWNER, "old view", 1, 40, &draft("old view", 1), chain)
+            .await,
         Err(RepoError::Conflict)
     );
     assert_eq!(s.get().await, Ok(true));
-    s.release(OWNER, "second look", 2, 50, &draft("second look", 2), chain).await.unwrap();
+    s.release(OWNER, "second look", 2, 50, &draft("second look", 2), chain)
+        .await
+        .unwrap();
     assert_eq!(s.get().await, Ok(false));
     // Not "any release lowers it for good": a third raise is up again, with two releases kept.
     s.raise(3, "corrupt", 60).await.unwrap();
@@ -190,7 +204,9 @@ async fn raise_after_release_blocks_again() {
     assert_eq!(count(&raw, "ledger_block_releases").await, 2);
     // The clock stepped back: a raise stamped BEFORE the release's at_ns still blocks;
     // `get` decides by ids, never by time.
-    s.release(OWNER, "third look", 3, 70, &draft("third look", 3), chain).await.unwrap();
+    s.release(OWNER, "third look", 3, 70, &draft("third look", 3), chain)
+        .await
+        .unwrap();
     assert_eq!(s.get().await, Ok(false));
     s.raise(4, "charges", 5).await.unwrap();
     assert_eq!(s.get().await, Ok(true), "older at_ns, higher id: up");
@@ -210,7 +226,8 @@ async fn release_with_stale_through_id_is_refused() {
     let before = world(&raw).await;
     for id in [0, 1, -1] {
         assert_eq!(
-            s.release(OWNER, "nothing", id, 5, &draft("nothing", id), chain).await,
+            s.release(OWNER, "nothing", id, 5, &draft("nothing", id), chain)
+                .await,
             Err(RepoError::Conflict),
             "{id}"
         );
@@ -223,7 +240,8 @@ async fn release_with_stale_through_id_is_refused() {
     let before = world(&raw).await;
     for id in [1, 3, 0, -1, i64::MAX] {
         assert_eq!(
-            s.release(OWNER, "stale", id, 30, &draft("stale", id), chain).await,
+            s.release(OWNER, "stale", id, 30, &draft("stale", id), chain)
+                .await,
             Err(RepoError::Conflict),
             "{id}"
         );
@@ -232,13 +250,20 @@ async fn release_with_stale_through_id_is_refused() {
     }
 
     // A repeat of an applied release (block already down, no raise above) is refused as well.
-    s.release(OWNER, "ok", 2, 40, &draft("ok", 2), chain).await.unwrap();
+    s.release(OWNER, "ok", 2, 40, &draft("ok", 2), chain)
+        .await
+        .unwrap();
     let before = world(&raw).await;
     assert_eq!(
-        s.release(OWNER, "again", 2, 50, &draft("again", 2), chain).await,
+        s.release(OWNER, "again", 2, 50, &draft("again", 2), chain)
+            .await,
         Err(RepoError::Conflict)
     );
-    assert_eq!(world(&raw).await, before, "duplicate release writes nothing");
+    assert_eq!(
+        world(&raw).await,
+        before,
+        "duplicate release writes nothing"
+    );
     assert_eq!(count(&raw, "ledger_block_releases").await, 1);
 }
 
@@ -270,7 +295,8 @@ async fn release_reason_refuses_control_chars() {
     ];
     for reason in bad {
         assert_eq!(
-            s.release(OWNER, reason, 1, 20, &draft(reason, 1), chain).await,
+            s.release(OWNER, reason, 1, 20, &draft(reason, 1), chain)
+                .await,
             Err(RepoError::InvalidArgument("reason")),
             "{reason:?}"
         );
@@ -303,9 +329,13 @@ async fn release_reason_refuses_control_chars() {
 async fn ledger_block_releases_append_only() {
     let (_dir, path, s) = fresh().await;
     s.raise(1, "no_position", 10).await.unwrap();
-    s.release(OWNER, "one", 1, 20, &draft("one", 1), chain).await.unwrap();
+    s.release(OWNER, "one", 1, 20, &draft("one", 1), chain)
+        .await
+        .unwrap();
     s.raise(2, "charges", 30).await.unwrap();
-    s.release(OWNER, "two", 2, 40, &draft("two", 2), chain).await.unwrap();
+    s.release(OWNER, "two", 2, 40, &draft("two", 2), chain)
+        .await
+        .unwrap();
     let raw = raw_pool(&path).await;
     let before = world(&raw).await;
     assert_eq!(before.1.len(), 2);
@@ -354,11 +384,9 @@ async fn release_table_shape_and_block_events_untouched() {
     .await
     .unwrap();
     for must in ["actor", "at_ns", "audit_seq", "reason", "through_id"] {
-        let c = cols
-            .iter()
-            .find(|(n, _)| n == must)
-            .unwrap_or_else(|| panic!("{must}: {cols:?}"));
-        assert_eq!(c.1, 1, "{must} is NOT NULL");
+        let c = cols.iter().find(|(n, _)| n == must);
+        assert!(c.is_some(), "{must}: {cols:?}");
+        assert_eq!(c.map(|c| c.1), Some(1), "{must} is NOT NULL");
     }
     let events_cols: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_table_info('ledger_block_events') ORDER BY cid",
@@ -400,7 +428,18 @@ async fn release_row_and_audit_row_are_all_or_nothing() {
     .await
     .unwrap();
     let before = world(&raw).await;
-    assert!(s.release(OWNER, "will not stick", 1, 20, &draft("will not stick", 1), chain).await.is_err());
+    assert!(
+        s.release(
+            OWNER,
+            "will not stick",
+            1,
+            20,
+            &draft("will not stick", 1),
+            chain
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(
         world(&raw).await,
         before,
@@ -417,7 +456,18 @@ async fn release_row_and_audit_row_are_all_or_nothing() {
     )
     .await
     .unwrap();
-    assert!(s.release(OWNER, "will not stick", 1, 20, &draft("will not stick", 1), chain).await.is_err());
+    assert!(
+        s.release(
+            OWNER,
+            "will not stick",
+            1,
+            20,
+            &draft("will not stick", 1),
+            chain
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(
         world(&raw).await,
         before,
@@ -427,7 +477,16 @@ async fn release_row_and_audit_row_are_all_or_nothing() {
     run(&raw, "DROP TRIGGER t_rel_fail").await.unwrap();
 
     // With both healthy, the same call lands: one release row, one audit row.
-    s.release(OWNER, "now it sticks", 1, 20, &draft("now it sticks", 1), chain).await.unwrap();
+    s.release(
+        OWNER,
+        "now it sticks",
+        1,
+        20,
+        &draft("now it sticks", 1),
+        chain,
+    )
+    .await
+    .unwrap();
     assert_eq!(count(&raw, "ledger_block_releases").await, 1);
     assert_eq!(
         count(&raw, "audit_log").await,
@@ -446,7 +505,15 @@ async fn release_actor_is_owner_only() {
     let before = world(&raw).await;
     for actor in ["engine", "", "Owner", "owner ", "OWNER", "user", "owner\n"] {
         assert_eq!(
-            s.release(actor, "valid reason", 1, 20, &draft("valid reason", 1), chain).await,
+            s.release(
+                actor,
+                "valid reason",
+                1,
+                20,
+                &draft("valid reason", 1),
+                chain
+            )
+            .await,
             Err(RepoError::InvalidArgument("actor")),
             "{actor:?}"
         );
@@ -469,7 +536,18 @@ async fn release_actor_is_owner_only() {
     assert!(err.contains("CHECK constraint failed"), "{err}");
     assert_eq!(world(&raw).await, before);
     // The constant itself passes.
-    assert_eq!(s.release(LEDGER_BLOCK_RELEASE_ACTOR, "ok", 1, 30, &draft("ok", 1), chain).await, Ok(()));
+    assert_eq!(
+        s.release(
+            LEDGER_BLOCK_RELEASE_ACTOR,
+            "ok",
+            1,
+            30,
+            &draft("ok", 1),
+            chain
+        )
+        .await,
+        Ok(())
+    );
 }
 
 /// Raw audit row (the chain is not under test here): `(seq, kind, payload)`.
@@ -516,7 +594,7 @@ async fn forged_release_without_its_audit_row_keeps_block_up() {
         s.raise(1, "no_position", 10).await.unwrap();
         s.raise(2, "charges", 20).await.unwrap();
         let raw = raw_pool(&path).await;
-        let seq = 7;
+        let seq = 1;
         if let Some((kind, payload)) = plant {
             plant_audit(&raw, seq, kind, &payload).await;
         }
@@ -549,7 +627,12 @@ async fn migration_0017_is_unedited_and_its_triggers_still_refuse() {
     let file = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("0017_"))
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("0017_")
+        })
         .expect("0017 file");
     let on_disk = Sha384::digest(std::fs::read(&file).unwrap()).to_vec();
     let sum: Vec<u8> = (0..PINNED_0017.len())
@@ -581,7 +664,10 @@ async fn migration_0017_is_unedited_and_its_triggers_still_refuse() {
          VALUES (1, '9', 'charges', 'engine', 5)",
     ] {
         let err = run(&raw, sql).await.expect_err(sql);
-        assert!(err.contains("ledger_block_events is append-only"), "{sql}: {err}");
+        assert!(
+            err.contains("ledger_block_events is append-only"),
+            "{sql}: {err}"
+        );
         assert_eq!(dump(&raw, "ledger_block_events").await, before, "{sql}");
     }
 }
@@ -599,7 +685,10 @@ async fn raise_between_check_and_insert_gives_conflict() {
     let s = std::sync::Arc::new(s);
     let raw = raw_pool(&path).await;
     let mut conn = raw.acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO ledger_block_events (order_id, rule, actor, at_ns) \
          VALUES ('9', 'charges', 'engine', 30)",
@@ -609,7 +698,10 @@ async fn raise_between_check_and_insert_gives_conflict() {
     .unwrap();
     let task = {
         let s = std::sync::Arc::clone(&s);
-        tokio::spawn(async move { s.release(OWNER, "saw id 2", 2, 40, &draft("saw id 2", 2), chain).await })
+        tokio::spawn(async move {
+            s.release(OWNER, "saw id 2", 2, 40, &draft("saw id 2", 2), chain)
+                .await
+        })
     };
     // Let the release run into the held write lock, then let the raise land.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -644,7 +736,10 @@ fn only_the_block_adapter_names_the_release_table() {
             walk(&src, &mut files);
         }
     }
-    let adapter = crates.join("store/src/ledger_block.rs").canonicalize().unwrap();
+    let adapter = crates
+        .join("store/src/ledger_block.rs")
+        .canonicalize()
+        .unwrap();
     assert!(files.iter().any(|f| f.canonicalize().unwrap() == adapter));
     let code = |src: &str| -> String {
         src.split("#[cfg(test)]")
@@ -665,10 +760,20 @@ fn only_the_block_adapter_names_the_release_table() {
             hits.push(f.display().to_string());
         }
     }
-    assert_eq!(hits, Vec::<String>::new(), "only the adapter names the table");
+    assert_eq!(
+        hits,
+        Vec::<String>::new(),
+        "only the adapter names the table"
+    );
     let adapter_src = code(&std::fs::read_to_string(&adapter).unwrap());
-    assert!(adapter_src.contains("ledger_block_releases"), "the scan reads the adapter");
-    assert!(!adapter_src.contains("200"), "no literal reason bound in the adapter");
+    assert!(
+        adapter_src.contains("ledger_block_releases"),
+        "the scan reads the adapter"
+    );
+    assert!(
+        !adapter_src.contains("200"),
+        "no literal reason bound in the adapter"
+    );
 }
 
 /// Tech lead 2026-12-22: a draft of another kind or another through_id is refused as
@@ -701,7 +806,10 @@ async fn release_refuses_a_mismatched_audit_draft() {
         assert_eq!(world(&raw).await, before, "{name}: nothing written");
     }
     // A matching draft passes.
-    assert_eq!(s.release(OWNER, "ok", 1, 20, &draft("ok", 1), chain).await, Ok(()));
+    assert_eq!(
+        s.release(OWNER, "ok", 1, 20, &draft("ok", 1), chain).await,
+        Ok(())
+    );
 }
 
 #[derive(Clone, Default)]
@@ -739,15 +847,27 @@ async fn release_reason_text_is_never_logged_by_the_store() {
     s.raise(1, "no_position", 10).await.unwrap();
     let bad_ctl = format!("{MARK}\n");
     let long = format!("{MARK}{}", "x".repeat(LEDGER_BLOCK_RELEASE_REASON_MAX));
-    let _ = s.release(OWNER, &bad_ctl, 1, 20, &draft(&bad_ctl, 1), chain).await;
-    let _ = s.release(OWNER, &long, 1, 20, &draft(&long, 1), chain).await;
-    let _ = s.release("engine", MARK, 1, 20, &draft(MARK, 1), chain).await;
+    let _ = s
+        .release(OWNER, &bad_ctl, 1, 20, &draft(&bad_ctl, 1), chain)
+        .await;
+    let _ = s
+        .release(OWNER, &long, 1, 20, &draft(&long, 1), chain)
+        .await;
+    let _ = s
+        .release("engine", MARK, 1, 20, &draft(MARK, 1), chain)
+        .await;
     let _ = s.release(OWNER, MARK, 9, 20, &draft(MARK, 9), chain).await;
     let mut other = draft(MARK, 1);
     other.kind = "x".into();
     let _ = s.release(OWNER, MARK, 1, 20, &other, chain).await;
-    assert_eq!(s.release(OWNER, MARK, 1, 20, &draft(MARK, 1), chain).await, Ok(()));
+    assert_eq!(
+        s.release(OWNER, MARK, 1, 20, &draft(MARK, 1), chain).await,
+        Ok(())
+    );
     let _ = s.release(OWNER, MARK, 1, 30, &draft(MARK, 1), chain).await;
     let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-    assert!(!out.contains("LEAK-MARKER"), "reason text in the log: {out}");
+    assert!(
+        !out.contains("LEAK-MARKER"),
+        "reason text in the log: {out}"
+    );
 }
