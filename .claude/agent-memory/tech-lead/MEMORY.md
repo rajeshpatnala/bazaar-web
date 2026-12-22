@@ -8,6 +8,6 @@
 - [Split keeps reviews](feedback_split_keeps_reviews.md) — land identical hunks in new PRs first; approved PR only clean-merges develop, reviews stay fresh
 - [Helper branches](feedback_helper_branches.md) — helper/draft branches (kitAfter config) break merge-check; archive rename beats rebuild; record line after review voids reviews
 - [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta; safety defers need owner Q
-- [Plan id resolution](feedback_plan_id_resolution.md) — bare `F10` resolves to the main plan; slices in F10-slice10.md need `F10-slice10`
+- [Plan id resolution](feedback_plan_id_resolution.md) — bare `F10` resolves to the main plan; slices in F10-slice10.md need `F10-slice10`; F9 slices 13-17 need `F9E-evidence`
 - [Checklist plan alias](feedback_slice_checklist_plan_alias.md) — --write with LIVE-and-base-webapp wipes B-line answers; use LIVE, add P-rows by hand
 - [Tester sign-off gate](feedback_tester_signoff_gate.md) — tests-*.md needs Verdict SIGN-OFF (tester re-save); no kit add for pre-pr remarks to backlog
