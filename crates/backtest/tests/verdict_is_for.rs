@@ -1,7 +1,8 @@
-//! F9E slice 16b2, AC-117 b/c: `Assessed::is_for(&self, cfg, result, stress, basis) -> bool`.
-//! Names assumed: `Assessed::is_for` (written in the criteria); `Assessed::has_fingerprint(&self)
-//! -> bool` (shared list Q-c, open); `Assessed::without_fingerprint_for_test(self) -> Assessed`
-//! behind the `test-util` feature, yielding only a `None` fingerprint (RG-D4, open).
+//! F9E slice 16b2, AC-117 b/c (settled by the tech lead 2026-12-23):
+//! `Assessed::fingerprint_check(&self, cfg, result, stress, basis) -> FingerprintCheck
+//! { Same, Differs, Missing }`. Names assumed: `FingerprintCheck` in `bazaar_backtest::verdict`;
+//! the no-argument test-util hook `Assessed::missing_fingerprint_for_test() -> Assessed`
+//! (yields only a `None` fingerprint).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
@@ -10,7 +11,7 @@ use std::str::FromStr;
 use bazaar_backtest::BacktestConfig;
 use bazaar_backtest::foldvote::FoldVote;
 use bazaar_backtest::metrics::{Metrics, RunFacts, assess};
-use bazaar_backtest::verdict::{Assessed, build_verdict};
+use bazaar_backtest::verdict::{Assessed, FingerprintCheck, build_verdict};
 use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult;
 use bazaar_backtest::walkforward::{FoldResult, PooledMetrics};
 use bazaar_core::backtest_run::{CostBasis, Verdict};
@@ -84,12 +85,11 @@ fn base() -> (BacktestConfig, PooledWalkForwardResult, Assessed) {
 #[test]
 fn is_for_true_for_the_same_inputs_even_when_rebuilt_separately() {
     let (c, r, a) = base();
-    assert!(a.has_fingerprint());
-    assert!(a.is_for(&c, &r, Some(d(STRESS)), CostBasis::Dated));
+    assert!(same(&a, &c, &r, Some(d(STRESS)), CostBasis::Dated));
     // Equal content, separate values (a recomputed result and config).
     let c2 = cfg();
     let r2 = result(&c2);
-    assert!(a.is_for(&c2, &r2, Some(d(STRESS)), CostBasis::Dated));
+    assert!(same(&a, &c2, &r2, Some(d(STRESS)), CostBasis::Dated));
 }
 
 /// AC-117 b: each single changed input is a refusal. An `is_for` that compares only some inputs
@@ -101,32 +101,32 @@ fn is_for_false_when_any_one_input_differs() {
 
     let mut c_thr = cfg();
     c_thr.evidence.min_expectancy_r += d("0.01");
-    assert!(!a.is_for(&c_thr, &r, s, CostBasis::Dated), "one evidence threshold");
+    assert!(!same(&a, &c_thr, &r, s, CostBasis::Dated), "one evidence threshold");
 
     let mut c_floor = cfg();
     c_floor.walk_forward.min_pooled_oos_trades -= 1;
-    assert!(!a.is_for(&c_floor, &r, s, CostBasis::Dated), "trade floor lowered");
+    assert!(!same(&a, &c_floor, &r, s, CostBasis::Dated), "trade floor lowered");
 
     let mut r_paisa = r.clone();
     r_paisa.pooled.net_pnl += d("0.01");
-    assert!(!a.is_for(&c, &r_paisa, s, CostBasis::Dated), "one paisa of pooled net");
+    assert!(!same(&a, &c, &r_paisa, s, CostBasis::Dated), "one paisa of pooled net");
 
     let mut r_pf = r.clone();
     r_pf.pooled.profit_factor = Some(d("2.0001"));
-    assert!(!a.is_for(&c, &r_pf, s, CostBasis::Dated), "profit factor");
+    assert!(!same(&a, &c, &r_pf, s, CostBasis::Dated), "profit factor");
 
     let mut r_met = r.clone();
     r_met.assessment.meets_pooled_bar = !r.assessment.meets_pooled_bar;
-    assert!(!a.is_for(&c, &r_met, s, CostBasis::Dated), "assessment bar");
+    assert!(!same(&a, &c, &r_met, s, CostBasis::Dated), "assessment bar");
 
-    assert!(!a.is_for(&c, &r, Some(d("0.0501")), CostBasis::Dated), "stress + 0.0001");
-    assert!(!a.is_for(&c, &r, None, CostBasis::Dated), "stress None");
-    assert!(!a.is_for(&c, &r, s, CostBasis::Approximate), "Dated vs Approximate");
+    assert!(!same(&a, &c, &r, Some(d("0.0501")), CostBasis::Dated), "stress + 0.0001");
+    assert!(!same(&a, &c, &r, None, CostBasis::Dated), "stress None");
+    assert!(!same(&a, &c, &r, s, CostBasis::Approximate), "Dated vs Approximate");
 
     // The other direction: Approximate-built is not for a Dated draft either.
     let approx = build_verdict(&c, &r, s, CostBasis::Approximate);
-    assert!(!approx.is_for(&c, &r, s, CostBasis::Dated), "no Approximate-to-Dated laundering");
-    assert!(approx.is_for(&c, &r, s, CostBasis::Approximate), "control");
+    assert!(!same(&approx, &c, &r, s, CostBasis::Dated), "no Approximate-to-Dated laundering");
+    assert!(same(&approx, &c, &r, s, CostBasis::Approximate), "control");
 }
 
 /// AC-117 c: a `None` fingerprint is never "for" anything, `None` against `None` included.
@@ -134,15 +134,12 @@ fn is_for_false_when_any_one_input_differs() {
 fn is_for_needs_both_fingerprints() {
     let (c, r, a) = base();
     let s = Some(d(STRESS));
-    let blank = a.clone().without_fingerprint_for_test();
-    assert!(!blank.has_fingerprint());
-    assert!(!blank.is_for(&c, &r, s, CostBasis::Dated), "Assessed side None");
+    let blank = Assessed::missing_fingerprint_for_test();
+    assert!(!same(&blank, &c, &r, s, CostBasis::Dated), "Assessed side None");
     // Two blanks with the same verdict are different from equal-and-valid: the seal uses is_for,
     // not ==, and is_for is false for both.
-    let other = a.clone().without_fingerprint_for_test();
-    assert!(!other.is_for(&c, &r, s, CostBasis::Dated));
-    // The hook keeps the verdict and nothing else: it cannot choose one.
-    assert_eq!(blank.verdict(), a.verdict());
+    let other = Assessed::missing_fingerprint_for_test();
+    assert!(!same(&other, &c, &r, s, CostBasis::Dated));
 }
 
 /// QUAN-419-3: the raw fingerprint is never exposed.
@@ -157,4 +154,34 @@ fn assessed_never_shows_its_fingerprint() {
         assert!(run < 10, "a run of 10+ digits in {text}");
     }
     assert!(matches!(a.verdict(), Verdict::Pass { .. } | Verdict::Fail { .. }));
+}
+
+fn same(
+    a: &Assessed,
+    c: &BacktestConfig,
+    r: &PooledWalkForwardResult,
+    s: Option<Decimal>,
+    b: CostBasis,
+) -> bool {
+    matches!(a.fingerprint_check(c, r, s, b), FingerprintCheck::Same)
+}
+
+/// AC-117 c: a missing fingerprint is `Missing`, not `Differs`, so the seal can name it.
+#[test]
+fn fingerprint_check_names_missing_apart_from_differs() {
+    let (c, r, a) = base();
+    let s = Some(d(STRESS));
+    let blank = Assessed::missing_fingerprint_for_test();
+    assert!(matches!(
+        blank.fingerprint_check(&c, &r, s, CostBasis::Dated),
+        FingerprintCheck::Missing
+    ));
+    assert!(matches!(
+        a.fingerprint_check(&c, &r, None, CostBasis::Dated),
+        FingerprintCheck::Differs
+    ));
+    assert!(matches!(
+        a.fingerprint_check(&c, &r, s, CostBasis::Dated),
+        FingerprintCheck::Same
+    ));
 }
