@@ -67,6 +67,16 @@ pub struct GateEnv<'a> {
     /// Set only by a walk-forward runner (`issued`): one fresh number per window run, so a
     /// run's gate stamp (AC-115) is bound to that very env. `None` stamps nothing.
     issued: Option<u64>,
+    /// Digest of the gate config the runner was given (`under`): a stamp minted by a policy
+    /// holding any other config does not match (RISK-417-1).
+    config: Option<u64>,
+}
+
+/// Content digest of what a gate judges with: its effective limits and mode.
+fn config_digest(cfg: &GateConfig) -> Option<u64> {
+    let mut h = DefaultHasher::new();
+    hash_debug(&mut h, &(cfg.effective(&Baseline::none()), cfg.mode()))?;
+    Some(h.finish())
 }
 
 /// The next runner-issued env number: process-wide, never reused.
@@ -81,6 +91,7 @@ impl<'a> GateEnv<'a> {
             sector,
             events,
             issued: None,
+            config: None,
         }
     }
 
@@ -93,11 +104,22 @@ impl<'a> GateEnv<'a> {
         }
     }
 
-    /// The hash of the issued number and the env's current inputs (an env changed after issue
-    /// no longer matches); `None` for an env no runner issued.
+    /// This env bound to the runner's gate config (by content, not address).
+    pub(crate) fn under(mut self, cfg: &GateConfig) -> Self {
+        self.config = config_digest(cfg);
+        self
+    }
+
+    /// The hash of the issued number, the runner's config digest and the env's current inputs (an
+    /// env changed after issue no longer matches); `None` for an env no runner issued.
     pub(crate) fn identity(&self) -> Option<u64> {
+        self.identity_with(self.config)
+    }
+
+    fn identity_with(&self, config: Option<u64>) -> Option<u64> {
         let mut h = DefaultHasher::new();
         h.write_u64(self.issued?);
+        config.hash(&mut h);
         std::ptr::from_ref(self.events).hash(&mut h);
         hash_debug(&mut h, &(&self.evidence, &self.sector))?;
         Some(h.finish())
@@ -445,8 +467,16 @@ impl<'a> GatePolicy<'a> {
 }
 
 impl EntryPolicy for GatePolicy<'_> {
-    fn gate_identity(&self, _: Seal) -> Option<u64> {
-        self.env.identity()
+    /// Only for the very spec this policy judges, under the config it holds (RISK-417-1).
+    fn gate_identity(&self, _: Seal, spec: &RunSpec<'_>) -> Option<u64> {
+        let same = std::ptr::eq(
+            std::ptr::from_ref(self.spec).cast::<()>(),
+            std::ptr::from_ref(spec).cast::<()>(),
+        );
+        if !same {
+            return None;
+        }
+        self.env.identity_with(Some(config_digest(self.cfg)?))
     }
 
     fn observe(&mut self, closed: &[Trade]) {

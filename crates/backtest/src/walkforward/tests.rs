@@ -35,6 +35,13 @@ fn cfg() -> BacktestConfig {
     c
 }
 
+/// The shipped `risk.toml`: the config every gated run's policy must hold.
+fn gate() -> bazaar_risk::config::GateConfig {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let text = std::fs::read_to_string(dir.join("risk.toml")).unwrap();
+    bazaar_risk::config::GateConfig::from_toml_str(&text).unwrap()
+}
+
 fn bars(close: &str) -> Vec<Candle> {
     let mut out = Vec::new();
     let mut date = day(2024, 1, 1);
@@ -88,7 +95,7 @@ fn trade(at: DateTime<chrono_tz::Tz>, net: &str, r: &str) -> Trade {
 }
 
 fn out(trades: Vec<Trade>) -> RunOutput {
-    RunOutput::hand_built(trades, Decimal::ZERO)
+    RunOutput::hand_built(trades, d("100000"))
 }
 
 fn charges() -> ChargesConfig {
@@ -593,7 +600,8 @@ fn the_gated_runner_gives_in_sample_runs_selection_only_evidence() {
         )
         .stamped_for_test(&env))
     };
-    let (res, _) = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run).unwrap();
+    let (res, _) =
+        walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run).unwrap();
     assert_eq!(res.folds.len(), 5);
     // The check is not vacuous: in-sample runs happened.
     assert!(seen.iter().any(|(w, _)| *w == Window::InSample));
@@ -652,7 +660,7 @@ fn gated_range(with_sell_candidate: bool) -> ChargesEvidence {
         }
         .stamped_for_test(&env))
     };
-    walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run)
+    walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run)
         .unwrap()
         .1
 }
@@ -681,8 +689,16 @@ fn a_gated_run_with_no_trades_levies_no_charges() {
     let mut run = |_: Window, _: usize, _: &WindowBars<'_>, env: GateEnv<'_>| {
         Ok(out(vec![]).stamped_for_test(&env))
     };
-    let (_, used) =
-        walk_forward_gated(&cfg(), &bs, &params(&ch, &ps), "IT", &quiet, &mut run).unwrap();
+    let (_, used) = walk_forward_gated(
+        &cfg(),
+        &gate(),
+        &bs,
+        &params(&ch, &ps),
+        "IT",
+        &quiet,
+        &mut run,
+    )
+    .unwrap();
     assert_eq!(
         used,
         ChargesEvidence::for_test(ChargesUsed::NoneLevied, HistoryPolicy::Strict)
@@ -788,7 +804,8 @@ fn the_oos_gate_env_evidence_is_the_evidence_given_to_the_closure() {
         seen.borrow_mut().push((win, env.evidence));
         Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
     };
-    let (res, _) = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run).unwrap();
+    let (res, _) =
+        walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run).unwrap();
     let seen = seen.into_inner();
     let oos: Vec<&EvidenceInputs> = seen
         .iter()
@@ -824,14 +841,14 @@ fn the_gated_runner_refuses_charges_from_another_cost_model() {
     let mut ok = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
     };
-    assert!(walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut ok).is_ok());
+    assert!(walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut ok).is_ok());
     // Stamped after the edit, so only the charges check can refuse it.
     let mut tampered = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         let mut o = costed(&cost, winner_loser(s, "50"));
         o.trades[0].exit.charges.stt += d("1");
         Ok(o.stamped_for_test(&env))
     };
-    let r = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut tampered);
+    let r = walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut tampered);
     assert!(matches!(r, Err(BacktestError::Invalid(m)) if m.contains("recorded charges differ")));
 }
 
@@ -868,7 +885,7 @@ fn the_gated_runner_refuses_a_stamped_output_edited_or_its_env_changed() {
             }
             Ok(copy)
         };
-        let r = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run);
+        let r = walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run);
         match i {
             0 => assert!(r.is_ok(), "an unedited clone passes"),
             _ => assert!(

@@ -290,7 +290,7 @@ fn walk(
             if e.skip && window == Window::OutOfSample {
                 oos_skips.push((skip.signal_date, skip.fill_date));
             }
-            let mut out = RunOutput::hand_built(trades, Decimal::ZERO);
+            let mut out = RunOutput::hand_built(trades, d("500000"));
             out.skipped = u32::from(e.skip) + e.capped;
             out.order_cap_skips = e.capped;
             out.lot_skips = lot_skips;
@@ -939,7 +939,7 @@ fn scripted_gated(
             let _asked: Vec<_> = asked
                 .map(|t| (env.events)(t.entry.leg.trade_date))
                 .collect();
-            let out = RunOutput::hand_built(trades, Decimal::ZERO);
+            let out = RunOutput::hand_built(trades, d(capital));
             Ok(if gated.1 {
                 out.stamped_for_test(&env)
             } else {

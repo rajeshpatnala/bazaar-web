@@ -66,9 +66,9 @@ pub trait EntryPolicy {
 
     /// The identity of the runner-issued gate env this policy judges with (AC-115). Only
     /// `GatePolicy` answers: the argument cannot be named outside this crate, so no other policy
-    /// can override (or forward) it.
+    /// can override (or forward) it. `spec` is the spec `run` was given.
     #[doc(hidden)]
-    fn gate_identity(&self, _: stamp::Seal) -> Option<u64> {
+    fn gate_identity(&self, _: stamp::Seal, _spec: &RunSpec<'_>) -> Option<u64> {
         None
     }
 }
@@ -256,7 +256,7 @@ pub fn run(
         capital: spec.capital,
         gate: None,
     }
-    .mint(policy.gate_identity(stamp::Seal)))
+    .mint(policy.gate_identity(stamp::Seal, spec)))
 }
 
 #[cfg(test)]

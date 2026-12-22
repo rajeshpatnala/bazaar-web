@@ -264,6 +264,7 @@ impl Assembly {
         let counted = counting(&asked, events);
         let gated = walk_forward_gated(
             &self.config,
+            &self.gate,
             &inputs.bars,
             &p,
             sector,

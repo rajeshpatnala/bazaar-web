@@ -296,6 +296,7 @@ struct Env {
     history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
+    gate: GateConfig,
     limits: EffectiveLimits,
     capital: Decimal,
     start: NaiveDate,
@@ -312,6 +313,7 @@ fn env() -> Env {
         history: history_of(instrument()),
         cfg: BacktestConfig::load(&dir).unwrap(),
         charges: charges(),
+        gate: GateConfig::from_toml_str(&risk).unwrap(),
         limits: GateConfig::from_toml_str(&risk)
             .unwrap()
             .effective(&Baseline::none()),
@@ -1127,7 +1129,7 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
         Ok(out.stamped_for_test(&env))
     };
     let (result, charges) =
-        walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure).unwrap();
+        walk_forward_gated(&e.cfg, &e.gate, &all, &p, "IT", &quiet_events, &mut closure).unwrap();
     WfCapture {
         result,
         charges,
@@ -1276,7 +1278,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
             let reg = close_trend(b.with_history());
             run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
         };
-        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        let out = walk_forward_gated(&e.cfg, &gate, &all, &p, "IT", &quiet_events, &mut closure);
         if mode == Paper {
             assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
         } else {
@@ -1331,7 +1333,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_instrument_b
             let reg = close_trend(b.with_history());
             run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
         };
-        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        let out = walk_forward_gated(&e.cfg, &gate, &all, &p, "IT", &quiet_events, &mut closure);
         if mode == Paper {
             assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
         } else {

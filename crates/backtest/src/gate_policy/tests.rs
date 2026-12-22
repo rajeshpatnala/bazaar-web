@@ -265,7 +265,7 @@ fn a_clean_entry_passes_the_real_gate_and_trades() {
 fn only_a_runner_issued_env_stamps_the_output() {
     let r = rig(&[FLAT, FLAT, FLAT, FLAT, FLAT, FLAT]);
     let spec = r.spec();
-    let issued = || GateEnv::issued(good_evidence(), "IT".into(), &quiet);
+    let issued = || GateEnv::issued(good_evidence(), "IT".into(), &quiet).under(&r.gate);
     let (a, b) = (issued(), issued());
     let (id_a, id_b) = (a.identity(), b.identity());
     assert!(id_a.is_some() && id_a != id_b);

@@ -182,6 +182,62 @@ impl Rig {
             None => run(&spec, &mut strat, &regimes, &mut ApproveAll).unwrap(),
         }
     }
+
+    /// A real gated run with the runner's env that is wrong in one way (`how`): the policy judged
+    /// another spec, holds another gate config, the run used another capital, or it ran on the
+    /// whole series instead of the window it was given.
+    fn engine_as(&self, s: &WindowBars<'_>, env: GateEnv<'_>, how: How) -> RunOutput {
+        let h = self.history();
+        let risk = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
+        let other = GateConfig::from_toml_str(&risk.replacen(
+            "max_open_positions = 3 ",
+            "max_open_positions = 2 ",
+            1,
+        ))
+        .unwrap();
+        let (gate, limits) = if how == How::OtherConfig {
+            (&other, other.effective(&Baseline::none()))
+        } else {
+            (&self.gate, self.limits.clone())
+        };
+        let s = if how == How::OtherWindow {
+            WindowBars::new(&self.bars, 0)
+        } else {
+            *s
+        };
+        let capital = d(if how == How::OtherCapital {
+            "50000"
+        } else {
+            "100000"
+        });
+        let spec = |slip: &str| RunSpec {
+            bars: s.with_history(),
+            history: &h,
+            calendar: &self.cal,
+            config: &self.cfg,
+            cost: self.cost(),
+            limits: &limits,
+            product: Product::Delivery,
+            capital,
+            slippage_multiplier: d(slip),
+            warmup: s.warmup(),
+            kind: InstrumentKind::CashNonFno,
+        };
+        let (judged, ran) = (
+            spec("1"),
+            spec(if how == How::OtherSpec { "3" } else { "1" }),
+        );
+        let regimes = Regimes(
+            s.with_history()
+                .iter()
+                .map(|b| RegimeState::unknown(b.close_time(), Fact::new("t", "n/a", "fixture")))
+                .collect(),
+        );
+        let mut strat = Fire::at(s.warmup() + 1, s.warmup() + 17);
+        let mut policy = GatePolicy::new(&judged, gate, env).unwrap();
+        let used = if how == How::OtherSpec { &ran } else { &judged };
+        run(used, &mut strat, &regimes, &mut policy).unwrap()
+    }
 }
 
 struct Regimes(Vec<RegimeState>);
@@ -303,6 +359,11 @@ enum How {
     ReplayFirst,
     /// Only the call numbered `n` (0-based) is ungated; all others real.
     UngatedAt(usize),
+    /// Real gate with the runner's env, wrong in one way (`Rig::engine_as`).
+    OtherSpec,
+    OtherConfig,
+    OtherCapital,
+    OtherWindow,
 }
 
 type SingleOut = Result<
@@ -318,6 +379,7 @@ fn single(r: &Rig, how: How, events: &dyn Fn(NaiveDate) -> EventFlags) -> Single
         (RefCell::new(None), RefCell::new(0));
     walk_forward_gated(
         &r.cfg,
+        &r.gate,
         &r.bars,
         &r.params(),
         "IT",
@@ -332,6 +394,9 @@ fn single(r: &Rig, how: How, events: &dyn Fn(NaiveDate) -> EventFlags) -> Single
                 How::Ungated => r.engine(s, None),
                 How::UngatedAt(k) if k == n => r.engine(s, None),
                 How::Real | How::UngatedAt(_) => r.engine(s, Some(env)),
+                How::OtherSpec | How::OtherConfig | How::OtherCapital | How::OtherWindow => {
+                    r.engine_as(s, env, how)
+                }
                 How::ReplayFirst => {
                     let seen = first.borrow().clone();
                     seen.unwrap_or_else(|| {
@@ -359,6 +424,12 @@ fn assert_no_trades(m: &Metrics) {
         (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO)
     );
     assert_eq!((m.profit_factor, m.expectancy_r), (None, None));
+    // RISK-417-3: every money field, drawdown included.
+    assert_eq!((m.win_rate, m.no_r_trades), (Decimal::ZERO, 0));
+    assert_eq!(
+        (m.drawdown.max_abs, m.drawdown.max_pct),
+        (Decimal::ZERO, Decimal::ZERO)
+    );
 }
 
 // ---- single runner ----
@@ -381,6 +452,61 @@ fn walk_forward_unstamped_run_refused() {
     assert_refused(single(&r, How::Ungated, &quiet), "every run ungated");
 }
 
+// ---- fix round PR 417: a genuine stamp for the wrong run (QUAN-417-1/2, RISK-417-1) ----
+
+#[test]
+fn walk_forward_stamp_under_policy_of_another_spec_refused() {
+    let r = rig();
+    assert_refused(
+        single(&r, How::OtherSpec, &quiet),
+        "policy judged spec A, run on B",
+    );
+    assert_refused(
+        pooled(&r, How::OtherSpec, &quiet),
+        "pooled: policy of spec A",
+    );
+}
+
+#[test]
+fn walk_forward_stamp_under_another_gate_config_refused() {
+    let r = rig();
+    assert_refused(
+        single(&r, How::OtherConfig, &quiet),
+        "gate config not the caller's",
+    );
+    assert_refused(
+        pooled(&r, How::OtherConfig, &quiet),
+        "pooled: other gate config",
+    );
+}
+
+#[test]
+fn walk_forward_stamp_with_other_capital_refused() {
+    let r = rig();
+    assert_refused(
+        single(&r, How::OtherCapital, &quiet),
+        "run at 50000, runner 100000",
+    );
+    assert_refused(
+        pooled(&r, How::OtherCapital, &quiet),
+        "pooled: other capital",
+    );
+}
+
+#[test]
+fn walk_forward_refuses_a_stamped_run_at_another_capital_or_window() {
+    let r = rig();
+    assert_refused(single(&r, How::OtherCapital, &quiet), "other capital");
+    assert_refused(
+        single(&r, How::OtherWindow, &quiet),
+        "trades outside the window",
+    );
+    assert_refused(
+        pooled(&r, How::OtherWindow, &quiet),
+        "pooled: outside the window",
+    );
+}
+
 /// Half right: one unstamped run among many stamped ones (first, a middle one, the last) still
 /// refuses the whole walk-forward, no draft.
 #[test]
@@ -390,6 +516,7 @@ fn walk_forward_one_unstamped_run_among_stamped_refuses_whole() {
         let mut n = 0;
         walk_forward_gated(
             &r.cfg,
+            &r.gate,
             &r.bars,
             &r.params(),
             "IT",
@@ -429,6 +556,7 @@ fn walk_forward_stamp_from_another_sector_env_refused() {
     // First walk-forward (sector ENERGY) leaves one stamped output behind.
     walk_forward_gated(
         &r.cfg,
+        &r.gate,
         &r.bars,
         &r.params(),
         "ENERGY",
@@ -444,6 +572,7 @@ fn walk_forward_stamp_from_another_sector_env_refused() {
     // Second walk-forward (sector IT) returns it for its first window: same window, other env.
     let got = walk_forward_gated(
         &r.cfg,
+        &r.gate,
         &r.bars,
         &r.params(),
         "IT",
@@ -463,6 +592,7 @@ fn walk_forward_real_gate_refused_signal_absent_from_pooled() {
     let would: RefCell<Vec<usize>> = RefCell::new(Vec::new());
     let (res, _) = walk_forward_gated(
         &r.cfg,
+        &r.gate,
         &r.bars,
         &r.params(),
         "IT",
@@ -549,6 +679,7 @@ fn pooled(
         (RefCell::new(None), RefCell::new(0));
     walk_forward_pooled_gated(
         &r.cfg,
+        &r.gate,
         &ms,
         &r.params(),
         events,
@@ -562,6 +693,9 @@ fn pooled(
                 How::Ungated => r.engine(s, None),
                 How::UngatedAt(k) if k == n => r.engine(s, None),
                 How::Real | How::UngatedAt(_) => r.engine(s, Some(env)),
+                How::OtherSpec | How::OtherConfig | How::OtherCapital | How::OtherWindow => {
+                    r.engine_as(s, env, how)
+                }
                 // Member 0's genuine output is handed to member 1 for the same window.
                 How::ReplayFirst if m == 0 => {
                     let o = r.engine(s, Some(env));
@@ -614,14 +748,20 @@ fn pooled_real_gate_refused_signal_absent_from_pooled() {
     let r = rig();
     let ms = members(&r.bars);
     let would: RefCell<Vec<usize>> = RefCell::new(Vec::new());
-    let (res, _) =
-        walk_forward_pooled_gated(&r.cfg, &ms, &r.params(), &quiet, &mut |_, w, _, s, env| {
+    let (res, _) = walk_forward_pooled_gated(
+        &r.cfg,
+        &r.gate,
+        &ms,
+        &r.params(),
+        &quiet,
+        &mut |_, w, _, s, env| {
             if w == Window::OutOfSample {
                 would.borrow_mut().push(r.engine(s, None).trades.len());
             }
             Ok(r.engine(s, Some(env)))
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert!(res.folds.iter().all(|f| f.is.trades > 0 && f.oos.is_some()));
     assert!(!would.borrow().is_empty() && would.borrow().iter().all(|n| *n > 0));
     for f in &res.folds {

@@ -26,6 +26,7 @@ use std::ops::Range;
 
 use bazaar_core::backtest_run;
 use bazaar_core::candle::Candle;
+use bazaar_risk::config::GateConfig;
 use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs, InstrumentBasis};
 use bazaar_risk::types::Tri;
 use chrono::{Days, Months, NaiveDate};
@@ -283,13 +284,26 @@ pub(crate) fn window_env(
 /// The refusal of a window run the engine did not stamp under its runner-issued env (AC-115).
 pub(crate) const NOT_GATED: &str = "window run not gated";
 
-/// `out` when the engine stamped exactly it under the env whose identity is `id`.
+/// `out` when the engine stamped exactly it under the env whose identity is `id`, at the
+/// runner's `capital`, with every trade inside the `window` bars it was given (QUAN-417-1).
 ///
 /// # Errors
 /// `Invalid(NOT_GATED)` otherwise: hand-built, edited after the run, run under another policy,
-/// or under another window's or member's env.
-pub(crate) fn gated(id: Option<u64>, out: RunOutput) -> Result<RunOutput, BacktestError> {
-    if out.stamped_for(id) {
+/// spec or gate config, under another window's or member's env, at another capital, or on
+/// other bars than the window's.
+pub(crate) fn gated(
+    id: Option<u64>,
+    capital: Decimal,
+    window: &[Candle],
+    out: RunOutput,
+) -> Result<RunOutput, BacktestError> {
+    let day = |b: &Candle| trade_date(b.close_time());
+    let (first, last) = (window.first().map(day), window.last().map(day));
+    let inside = out.trades.iter().all(|t| {
+        first.is_some_and(|f| t.entry.leg.trade_date >= f)
+            && last.is_some_and(|l| t.exit.leg.trade_date <= l)
+    });
+    if out.stamped_for(id) && out.capital == capital && inside {
         Ok(out)
     } else {
         Err(BacktestError::Invalid(NOT_GATED.into()))
@@ -528,7 +542,8 @@ pub type GatedRun<'a> =
 /// [`walk_forward`] with the gate environments built here (via `window_env`) and the charged legs
 /// of EVERY run collected: IS runs of all candidates and the OOS runs. The returned
 /// [`ChargesEvidence`] is the verified range (and the cost model's history policy) over all of them, so a rate set only an IS run used still
-/// counts (QUAN-93-3). A run with no legs says no charges were levied.
+/// counts (QUAN-93-3). A run with no legs says no charges were levied. Every run's `GatePolicy`
+/// must hold a config equal to `gate` and judge the very spec it runs, at `p.capital`.
 ///
 /// # Errors
 /// As [`walk_forward`], plus a missing rate, GST or DP table for any leg, and `Invalid` when a
@@ -537,6 +552,7 @@ pub type GatedRun<'a> =
 /// rechecked: a closure engine built from a cost model with a different `[dp]` table passes.
 pub fn walk_forward_gated(
     cfg: &BacktestConfig,
+    gate: &GateConfig,
     bars: &[Candle],
     p: &WfParams<'_>,
     sector: &str,
@@ -548,9 +564,9 @@ pub fn walk_forward_gated(
     let basis = run_cost_basis(&p.cost);
     let instr = p.instrument_basis.into();
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
-        let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?;
+        let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?.under(gate);
         let id = env.identity();
-        let out = gated(id, run(w, c, b, env)?)?;
+        let out = gated(id, p.capital, b, run(w, c, b, env)?)?;
         range = merge_range(range, checked_range(&p.cost, &out)?);
         Ok(out)
     })?;
