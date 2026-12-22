@@ -834,11 +834,17 @@ fn fns(t: &[Tok]) -> Vec<FnInfo> {
         let Some(b) = (close..t.len()).find(|&k| is(t, k, "{") || is(t, k, ";")) else {
             continue;
         };
-        let body = if is(t, b, "{") { (b, skip_group(t, b)) } else { (b, b) };
+        let body = if is(t, b, "{") {
+            (b, skip_group(t, b))
+        } else {
+            (b, b)
+        };
         let mut sig: Vec<Tok> = t[i + 1..b].to_vec();
         // Drop the return type: from `->` up to a `where` (or the end).
         if let Some(arrow) = (0..sig.len()).find(|&k| sig[k].0 == "-" && is(&sig, k + 1, ">")) {
-            let stop = (arrow..sig.len()).find(|&k| sig[k].0 == "where").unwrap_or(sig.len());
+            let stop = (arrow..sig.len())
+                .find(|&k| sig[k].0 == "where")
+                .unwrap_or(sig.len());
             sig.drain(arrow..stop);
         }
         out.push(FnInfo {
@@ -867,7 +873,10 @@ fn seal_check(files: &[(String, String)]) -> Result<(), String> {
             // Any `Verdict` in the generics, parameters or where clause: a bare `Verdict`,
             // `&Verdict`, or an `Into<Verdict>` bound.
             if has("Verdict") {
-                return Err(format!("{path}:{}: fn {} takes a bare Verdict", f.line, f.name));
+                return Err(format!(
+                    "{path}:{}: fn {} takes a bare Verdict",
+                    f.line, f.name
+                ));
             }
             if !f.name.contains("seal") {
                 continue;
@@ -876,8 +885,8 @@ fn seal_check(files: &[(String, String)]) -> Result<(), String> {
                 seals += 1;
             }
             // The draft is taken by value: one walk-forward, one record.
-            let draft_by_ref = (1..f.sig.len())
-                .any(|k| f.sig[k].0 == "WalkForwardDraft" && f.sig[k - 1].0 == "&");
+            let draft_by_ref =
+                (1..f.sig.len()).any(|k| f.sig[k].0 == "WalkForwardDraft" && f.sig[k - 1].0 == "&");
             if draft_by_ref {
                 return Err(format!(
                     "{path}:{}: fn {} takes &WalkForwardDraft: draft by value",
@@ -900,12 +909,17 @@ fn seal_check(files: &[(String, String)]) -> Result<(), String> {
                 }
             }
             if !has("Assessed") {
-                return Err(format!("{path}:{}: fn {} must take Assessed", f.line, f.name));
+                return Err(format!(
+                    "{path}:{}: fn {} must take Assessed",
+                    f.line, f.name
+                ));
             }
         }
     }
     if seals == 0 {
-        return Err(format!("{RECORD}: no fn whose name contains `seal` (CR-419-1)"));
+        return Err(format!(
+            "{RECORD}: no fn whose name contains `seal` (CR-419-1)"
+        ));
     }
     Ok(())
 }
@@ -913,7 +927,10 @@ fn seal_check(files: &[(String, String)]) -> Result<(), String> {
 #[test]
 fn seal_takes_assessed_never_a_bare_verdict() {
     let files = cli_backtest_files();
-    assert!(!files.is_empty(), "crates/cli/src/backtest not found (fails closed)");
+    assert!(
+        !files.is_empty(),
+        "crates/cli/src/backtest not found (fails closed)"
+    );
     if let Err(e) = seal_check(&files) {
         panic!("{e}");
     }
@@ -923,21 +940,81 @@ fn seal_takes_assessed_never_a_bare_verdict() {
 fn seal_scan_refuses_each_planted_form_naming_the_file() {
     let ok = "pub fn seal(d: WalkForwardDraft, a: &Assessed, c: &dyn Clock) {}";
     let cases: [(&str, &str, &str); 15] = [
-        ("config ref", "pub fn seal(d: WalkForwardDraft, a: &Assessed, cfg: &BacktestConfig, c: &dyn Clock) {}", "BacktestConfig"),
-        ("config value", "pub fn seal(d: WalkForwardDraft, a: &Assessed, cfg: BacktestConfig) {}", "BacktestConfig"),
-        ("generic Into Verdict", "pub fn seal<V: Into<Verdict>>(d: WalkForwardDraft, a: &Assessed, v: V) {}", "bare Verdict"),
-        ("where clause Verdict", "pub fn seal<V>(d: WalkForwardDraft, a: &Assessed, v: V) where V: Into<Verdict> {}", "bare Verdict"),
-        ("draft by reference", "pub fn seal(d: &WalkForwardDraft, a: &Assessed, c: &dyn Clock) {}", "draft by value"),
-        ("raw fingerprint", "pub fn seal(d: WalkForwardDraft, a: &Assessed, f: u64) {}", "u64"),
-        ("bare Decimal", "pub fn seal(d: WalkForwardDraft, a: &Assessed, s: Decimal) {}", "Decimal"),
-        ("no seal fn", "pub fn plain_record(x: u32) {}", "no fn whose name contains `seal`"),
-        ("bare Verdict", "pub fn seal(d: WalkForwardDraft, v: Verdict) {}", "bare Verdict"),
-        ("ref Verdict", "pub fn seal_with(d: WalkForwardDraft, v: &Verdict) {}", "bare Verdict"),
-        ("stress figure", "pub fn seal(d: WalkForwardDraft, a: &Assessed, s: Option<Decimal>) {}", "Decimal"),
-        ("result", "pub fn seal(d: WalkForwardDraft, a: &Assessed, r: PooledWalkForwardResult) {}", "PooledWalkForwardResult"),
-        ("basis", "pub fn seal(d: WalkForwardDraft, a: &Assessed, b: CostBasis) {}", "CostBasis"),
-        ("no Assessed", "pub fn seal(d: WalkForwardDraft) {}", "must take Assessed"),
-        ("bare verdict in another fn", "pub fn seal(d: WalkForwardDraft, a: &Assessed) {}\npub fn other(v: Verdict) {}", "bare Verdict"),
+        (
+            "config ref",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, cfg: &BacktestConfig, c: &dyn Clock) {}",
+            "BacktestConfig",
+        ),
+        (
+            "config value",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, cfg: BacktestConfig) {}",
+            "BacktestConfig",
+        ),
+        (
+            "generic Into Verdict",
+            "pub fn seal<V: Into<Verdict>>(d: WalkForwardDraft, a: &Assessed, v: V) {}",
+            "bare Verdict",
+        ),
+        (
+            "where clause Verdict",
+            "pub fn seal<V>(d: WalkForwardDraft, a: &Assessed, v: V) where V: Into<Verdict> {}",
+            "bare Verdict",
+        ),
+        (
+            "draft by reference",
+            "pub fn seal(d: &WalkForwardDraft, a: &Assessed, c: &dyn Clock) {}",
+            "draft by value",
+        ),
+        (
+            "raw fingerprint",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, f: u64) {}",
+            "u64",
+        ),
+        (
+            "bare Decimal",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, s: Decimal) {}",
+            "Decimal",
+        ),
+        (
+            "no seal fn",
+            "pub fn plain_record(x: u32) {}",
+            "no fn whose name contains `seal`",
+        ),
+        (
+            "bare Verdict",
+            "pub fn seal(d: WalkForwardDraft, v: Verdict) {}",
+            "bare Verdict",
+        ),
+        (
+            "ref Verdict",
+            "pub fn seal_with(d: WalkForwardDraft, v: &Verdict) {}",
+            "bare Verdict",
+        ),
+        (
+            "stress figure",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, s: Option<Decimal>) {}",
+            "Decimal",
+        ),
+        (
+            "result",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, r: PooledWalkForwardResult) {}",
+            "PooledWalkForwardResult",
+        ),
+        (
+            "basis",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed, b: CostBasis) {}",
+            "CostBasis",
+        ),
+        (
+            "no Assessed",
+            "pub fn seal(d: WalkForwardDraft) {}",
+            "must take Assessed",
+        ),
+        (
+            "bare verdict in another fn",
+            "pub fn seal(d: WalkForwardDraft, a: &Assessed) {}\npub fn other(v: Verdict) {}",
+            "bare Verdict",
+        ),
     ];
     for (name, src, want) in cases {
         let err = seal_check(&[(RECORD.to_owned(), src.to_owned())])
@@ -951,7 +1028,8 @@ fn seal_scan_refuses_each_planted_form_naming_the_file() {
     // Controls: the right shape passes (a return type may name a Verdict-free Result); test
     // code is not scanned.
     assert_eq!(seal_check(&[(RECORD.to_owned(), ok.to_owned())]), Ok(()));
-    let ret = "pub fn seal(d: WalkForwardDraft, a: &Assessed, c: &dyn Clock) -> Result<R, SealError> {}";
+    let ret =
+        "pub fn seal(d: WalkForwardDraft, a: &Assessed, c: &dyn Clock) -> Result<R, SealError> {}";
     assert_eq!(seal_check(&[(RECORD.to_owned(), ret.to_owned())]), Ok(()));
     let with_test = format!("{ok}\n#[cfg(test)]\nmod t {{ fn seal(v: Verdict) {{}} }}");
     assert_eq!(seal_check(&[(RECORD.to_owned(), with_test)]), Ok(()));
@@ -990,7 +1068,9 @@ fn new_walk_forward_check(files: &[(String, String)]) -> Result<(), String> {
     }
     for (path, line, name, takes) in &found {
         if path != RECORD {
-            return Err(format!("{path}:{line}: new_walk_forward called outside the seal"));
+            return Err(format!(
+                "{path}:{line}: new_walk_forward called outside the seal"
+            ));
         }
         if name.as_deref() != Some("seal") || !takes {
             return Err(format!(
@@ -1010,7 +1090,10 @@ fn new_walk_forward_check(files: &[(String, String)]) -> Result<(), String> {
 #[test]
 fn walk_forward_record_needs_assessed() {
     let files = workspace();
-    assert!(files.iter().any(|f| f.0 == RECORD), "record.rs not found (fails closed)");
+    assert!(
+        files.iter().any(|f| f.0 == RECORD),
+        "record.rs not found (fails closed)"
+    );
     if let Err(e) = new_walk_forward_check(&files) {
         panic!("{e}");
     }
@@ -1023,37 +1106,72 @@ fn walk_forward_scan_refuses_each_planted_form_naming_the_file() {
     let bad: [(&str, Vec<(String, String)>, &str); 7] = [
         (
             "second caller in another cli file",
-            vec![at(RECORD, seal), at("crates/cli/src/backtest/other.rs", "fn go() { BacktestRunRecord::new_walk_forward(i, c); }")],
+            vec![
+                at(RECORD, seal),
+                at(
+                    "crates/cli/src/backtest/other.rs",
+                    "fn go() { BacktestRunRecord::new_walk_forward(i, c); }",
+                ),
+            ],
             "other.rs",
         ),
         (
             "caller inside plain_record",
-            vec![at(RECORD, &format!("{seal}\nfn plain_record() {{ BacktestRunRecord::new_walk_forward(i, c); }}"))],
+            vec![at(
+                RECORD,
+                &format!(
+                    "{seal}\nfn plain_record() {{ BacktestRunRecord::new_walk_forward(i, c); }}"
+                ),
+            )],
             "plain_record",
         ),
         (
             "alias form",
-            vec![at(RECORD, seal), at("crates/server/src/x.rs", "type R = BacktestRunRecord;\nfn f() { R::new_walk_forward(i, c); }")],
+            vec![
+                at(RECORD, seal),
+                at(
+                    "crates/server/src/x.rs",
+                    "type R = BacktestRunRecord;\nfn f() { R::new_walk_forward(i, c); }",
+                ),
+            ],
             "crates/server/src/x.rs",
         ),
         (
             "fn-pointer form",
-            vec![at(RECORD, seal), at("crates/cli/src/y.rs", "fn f() { let g = BacktestRunRecord::new_walk_forward; g(i, c); }")],
+            vec![
+                at(RECORD, seal),
+                at(
+                    "crates/cli/src/y.rs",
+                    "fn f() { let g = BacktestRunRecord::new_walk_forward; g(i, c); }",
+                ),
+            ],
             "crates/cli/src/y.rs",
         ),
         (
             "use-as form",
-            vec![at(RECORD, seal), at("crates/cli/src/z.rs", "use bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward as nwf;")],
+            vec![
+                at(RECORD, seal),
+                at(
+                    "crates/cli/src/z.rs",
+                    "use bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward as nwf;",
+                ),
+            ],
             "crates/cli/src/z.rs",
         ),
         (
             "a seal that takes no Assessed",
-            vec![at(RECORD, "pub fn seal(d: WalkForwardDraft) { BacktestRunRecord::new_walk_forward(i, c); }")],
+            vec![at(
+                RECORD,
+                "pub fn seal(d: WalkForwardDraft) { BacktestRunRecord::new_walk_forward(i, c); }",
+            )],
             "Assessed",
         ),
         (
             "zero callers",
-            vec![at(RECORD, "pub fn seal(d: WalkForwardDraft, a: &Assessed) {}")],
+            vec![at(
+                RECORD,
+                "pub fn seal(d: WalkForwardDraft, a: &Assessed) {}",
+            )],
             "no caller",
         ),
     ];
@@ -1062,13 +1180,26 @@ fn walk_forward_scan_refuses_each_planted_form_naming_the_file() {
         assert!(err.contains(want), "{name}: {err}");
     }
     let two = "pub fn seal(d: WalkForwardDraft, a: &Assessed) { R::new_walk_forward(i, c); R::new_walk_forward(j, c); }";
-    assert!(new_walk_forward_check(&[at(RECORD, two)]).unwrap_err().contains("exactly one"));
+    assert!(
+        new_walk_forward_check(&[at(RECORD, two)])
+            .unwrap_err()
+            .contains("exactly one")
+    );
     // Controls: the one allowed site; the definition, test files and test modules are not callers.
     let ok = vec![
         at(RECORD, seal),
-        at("crates/core/src/backtest_run.rs", "impl BacktestRunRecord { pub fn new_walk_forward(i: u8) {} }"),
-        at("crates/cli/tests/t.rs", "fn t() { BacktestRunRecord::new_walk_forward(i, c); }"),
-        at("crates/cli/src/a.rs", "#[cfg(test)]\nmod t { fn t() { BacktestRunRecord::new_walk_forward(i, c); } }"),
+        at(
+            "crates/core/src/backtest_run.rs",
+            "impl BacktestRunRecord { pub fn new_walk_forward(i: u8) {} }",
+        ),
+        at(
+            "crates/cli/tests/t.rs",
+            "fn t() { BacktestRunRecord::new_walk_forward(i, c); }",
+        ),
+        at(
+            "crates/cli/src/a.rs",
+            "#[cfg(test)]\nmod t { fn t() { BacktestRunRecord::new_walk_forward(i, c); } }",
+        ),
     ];
     assert_eq!(new_walk_forward_check(&ok), Ok(()));
 }
@@ -1093,14 +1224,18 @@ fn from_stored_check(files: &[(String, String)]) -> Result<(), String> {
             continue;
         }
         if !OK.contains(&path.as_str()) {
-            return Err(format!("{path}: from_stored outside the store decoder (allow-list)"));
+            return Err(format!(
+                "{path}: from_stored outside the store decoder (allow-list)"
+            ));
         }
         if path == OK[0] {
             store_calls += 1;
         }
     }
     if store_calls == 0 {
-        return Err("store/src/backtest_runs.rs no longer calls from_stored (fails closed)".to_owned());
+        return Err(
+            "store/src/backtest_runs.rs no longer calls from_stored (fails closed)".to_owned(),
+        );
     }
     Ok(())
 }
@@ -1115,30 +1250,61 @@ fn from_stored_only_in_the_store_decoder() {
 #[test]
 fn from_stored_scan_refuses_planted_callers_naming_the_file() {
     let at = |path: &str, text: &str| (path.to_owned(), text.to_owned());
-    let store = at("crates/store/src/backtest_runs.rs", "fn d() { BacktestRunRecord::from_stored(i, t); }");
-    for path in ["crates/cli/src/backtest/record.rs", "crates/backtest/src/verdict.rs", "crates/server/src/r.rs"] {
-        let err = from_stored_check(&[store.clone(), at(path, "fn f() { BacktestRunRecord::from_stored(i, t); }")])
-            .expect_err(path);
+    let store = at(
+        "crates/store/src/backtest_runs.rs",
+        "fn d() { BacktestRunRecord::from_stored(i, t); }",
+    );
+    for path in [
+        "crates/cli/src/backtest/record.rs",
+        "crates/backtest/src/verdict.rs",
+        "crates/server/src/r.rs",
+    ] {
+        let err = from_stored_check(&[
+            store.clone(),
+            at(path, "fn f() { BacktestRunRecord::from_stored(i, t); }"),
+        ])
+        .expect_err(path);
         assert!(err.contains(path), "{err}");
     }
     // The cross-file alias: file B never names the record type.
-    let a = at("crates/cli/src/a.rs", "pub type Rec = bazaar_core::backtest_run::BacktestRunRecord;");
-    let b = at("crates/cli/src/b.rs", "use crate::a::Rec;\nfn f() { Rec::from_stored(i, t); }");
+    let a = at(
+        "crates/cli/src/a.rs",
+        "pub type Rec = bazaar_core::backtest_run::BacktestRunRecord;",
+    );
+    let b = at(
+        "crates/cli/src/b.rs",
+        "use crate::a::Rec;\nfn f() { Rec::from_stored(i, t); }",
+    );
     let err = from_stored_check(&[store.clone(), a, b]).expect_err("cross-file alias");
     assert!(err.contains("b.rs"), "{err}");
     // A glob import, a `use .. as`, and a fn-pointer form.
     for (n, src) in [
-        ("glob", "use bazaar_core::backtest_run::*;\nfn f() { BacktestRunRecord::from_stored(i, t); }"),
-        ("as", "use bazaar_core::backtest_run::BacktestRunRecord as R;\nfn f() { R::from_stored(i, t); }"),
-        ("fn pointer", "fn f() { let g = Rec::from_stored; g(i, t); }"),
+        (
+            "glob",
+            "use bazaar_core::backtest_run::*;\nfn f() { BacktestRunRecord::from_stored(i, t); }",
+        ),
+        (
+            "as",
+            "use bazaar_core::backtest_run::BacktestRunRecord as R;\nfn f() { R::from_stored(i, t); }",
+        ),
+        (
+            "fn pointer",
+            "fn f() { let g = Rec::from_stored; g(i, t); }",
+        ),
     ] {
         let p = format!("crates/cli/src/{n}.rs");
         let err = from_stored_check(&[store.clone(), at(&p, src)]).expect_err(n);
         assert!(err.contains(&p), "{n}: {err}");
     }
     // Controls: the snapshot decoder and test code pass; a missing store caller fails closed.
-    let snap = at("crates/store/src/recommendation_snapshots.rs", "fn f() { RecommendationSnapshot::from_stored(a, b); }");
-    let test = at("crates/cli/tests/t.rs", "fn f() { BacktestRunRecord::from_stored(i, t); }");
+    let snap = at(
+        "crates/store/src/recommendation_snapshots.rs",
+        "fn f() { RecommendationSnapshot::from_stored(a, b); }",
+    );
+    let test = at(
+        "crates/cli/tests/t.rs",
+        "fn f() { BacktestRunRecord::from_stored(i, t); }",
+    );
     assert_eq!(from_stored_check(&[store, snap, test]), Ok(()));
     assert!(from_stored_check(&[at("crates/cli/src/a.rs", "fn f() {}")]).is_err());
 }
@@ -1153,7 +1319,10 @@ fn assessed_shape_check(path: &str, text: &str) -> Result<(), String> {
     let Some(at) = (0..t.len()).find(|&i| is(&t, i, "struct") && is(&t, i + 1, "Assessed")) else {
         return Err(format!("{path}: no struct Assessed"));
     };
-    let start = (0..at).rev().find(|&k| matches!(t[k].0.as_str(), "}" | ";")).map_or(0, |k| k + 1);
+    let start = (0..at)
+        .rev()
+        .find(|&k| matches!(t[k].0.as_str(), "}" | ";"))
+        .map_or(0, |k| k + 1);
     for bad in ["Clone", "Default", "Serialize", "Deserialize", "Copy"] {
         if t[start..at].iter().any(|x| x.0 == bad) {
             return Err(format!("{path}: Assessed derives {bad}"));
@@ -1167,16 +1336,35 @@ fn assessed_shape_check(path: &str, text: &str) -> Result<(), String> {
                 && i > 1
                 && is(&t, i - 1, ">")
         });
-        if returns_assessed && !matches!(f.name.as_str(), "build_verdict" | "missing_fingerprint_for_test") {
-            return Err(format!("{path}:{}: fn {} builds an Assessed", f.line, f.name));
+        if returns_assessed
+            && !matches!(
+                f.name.as_str(),
+                "build_verdict" | "missing_fingerprint_for_test"
+            )
+        {
+            return Err(format!(
+                "{path}:{}: fn {} builds an Assessed",
+                f.line, f.name
+            ));
         }
-        if f.name == "missing_fingerprint_for_test" && f.params.iter().any(|x| !matches!(x.0.as_str(), "(" | ")")) {
-            return Err(format!("{path}:{}: the test hook takes an argument", f.line));
+        if f.name == "missing_fingerprint_for_test"
+            && f.params.iter().any(|x| !matches!(x.0.as_str(), "(" | ")"))
+        {
+            return Err(format!(
+                "{path}:{}: the test hook takes an argument",
+                f.line
+            ));
         }
         let pub_fn = f.line > 0 && t.iter().any(|x| x.1 == f.line && x.0 == "pub");
-        let takes_secret = f.sig.iter().any(|x| matches!(x.0.as_str(), "u64" | "Verdict"));
+        let takes_secret = f
+            .sig
+            .iter()
+            .any(|x| matches!(x.0.as_str(), "u64" | "Verdict"));
         if pub_fn && takes_secret && f.name != "build_verdict" {
-            return Err(format!("{path}:{}: pub fn {} takes a u64 or a Verdict", f.line, f.name));
+            return Err(format!(
+                "{path}:{}: pub fn {} takes a u64 or a Verdict",
+                f.line, f.name
+            ));
         }
     }
     Ok(())
@@ -1185,20 +1373,35 @@ fn assessed_shape_check(path: &str, text: &str) -> Result<(), String> {
 #[test]
 fn assessed_has_no_public_way_to_choose_a_fingerprint_or_verdict() {
     let text = std::fs::read_to_string(root().join("crates/backtest/src/verdict.rs")).unwrap();
-    assert_eq!(assessed_shape_check("crates/backtest/src/verdict.rs", &text), Ok(()));
+    assert_eq!(
+        assessed_shape_check("crates/backtest/src/verdict.rs", &text),
+        Ok(())
+    );
     // The hook exists, behind the test-util feature, with no parameters.
-    assert!(text.contains("missing_fingerprint_for_test"), "the no-argument hook is gone");
+    assert!(
+        text.contains("missing_fingerprint_for_test"),
+        "the no-argument hook is gone"
+    );
     let hook = text.find("fn missing_fingerprint_for_test").unwrap();
-    assert!(text[..hook].rsplit("\n\n").next().unwrap_or("").contains("test-util")
-        || text[hook.saturating_sub(200)..hook].contains("test-util"),
-        "the hook is not behind cfg(feature = \"test-util\")");
+    assert!(
+        text[..hook]
+            .rsplit("\n\n")
+            .next()
+            .unwrap_or("")
+            .contains("test-util")
+            || text[hook.saturating_sub(200)..hook].contains("test-util"),
+        "the hook is not behind cfg(feature = \"test-util\")"
+    );
 }
 
 #[test]
 fn assessed_shape_scan_refuses_each_planted_form_naming_the_file() {
     let base = "pub struct Assessed { v: Verdict }\npub fn build_verdict() -> Assessed { A }\n";
     let p = "crates/backtest/src/verdict.rs";
-    assert_eq!(assessed_shape_check(p, &format!("#[derive(Debug)]\n{base}")), Ok(()));
+    assert_eq!(
+        assessed_shape_check(p, &format!("#[derive(Debug)]\n{base}")),
+        Ok(())
+    );
     for bad in [
         "#[derive(Clone)]\n",
         "#[derive(Default)]\n",
@@ -1219,7 +1422,10 @@ fn assessed_shape_scan_refuses_each_planted_form_naming_the_file() {
         assert!(err.contains("verdict.rs"), "{err}");
     }
     assert_eq!(
-        assessed_shape_check(p, &format!("{base}pub fn missing_fingerprint_for_test() -> Assessed {{ A }}")),
+        assessed_shape_check(
+            p,
+            &format!("{base}pub fn missing_fingerprint_for_test() -> Assessed {{ A }}")
+        ),
         Ok(())
     );
 }
@@ -1233,29 +1439,50 @@ fn fingerprint_never_leaves_the_process() {
     for dir in ["crates/store", "crates/server"] {
         files.extend(files_under(&root().join(dir)));
     }
-    assert!(!files.is_empty(), "no store, server or migration files found (fails closed)");
+    assert!(
+        !files.is_empty(),
+        "no store, server or migration files found (fails closed)"
+    );
     for (path, text) in &files {
         if is_test_code(path) {
             continue;
         }
-        assert!(!text.to_lowercase().contains("fingerprint"), "{path}: names a fingerprint");
-        assert!(!tokens(text).iter().any(|x| x.0 == "Assessed"), "{path}: names Assessed");
+        assert!(
+            !text.to_lowercase().contains("fingerprint"),
+            "{path}: names a fingerprint"
+        );
+        assert!(
+            !tokens(text).iter().any(|x| x.0 == "Assessed"),
+            "{path}: names Assessed"
+        );
     }
     let mig = root().join("crates/store/migrations");
-    let sql: Vec<_> = std::fs::read_dir(&mig).expect("crates/store/migrations").collect();
+    let sql: Vec<_> = std::fs::read_dir(&mig)
+        .expect("crates/store/migrations")
+        .collect();
     assert!(!sql.is_empty(), "no migrations found (fails closed)");
     for e in sql {
         let p = e.unwrap().path();
         let text = std::fs::read_to_string(&p).unwrap_or_default();
-        assert!(!text.to_lowercase().contains("fingerprint"), "{}: names a fingerprint", p.display());
+        assert!(
+            !text.to_lowercase().contains("fingerprint"),
+            "{}: names a fingerprint",
+            p.display()
+        );
     }
     for (path, text) in files_under(&root().join("crates/cli/src")) {
         if is_test_code(&path) || path == RECORD || path.ends_with("crates/cli/src/backtest.rs") {
             continue;
         }
         let t = without_test_modules(&tokens(&text));
-        assert!(!t.iter().any(|x| x.0 == "Assessed"), "{path}: names Assessed outside the seal");
-        assert!(!text.to_lowercase().contains("fingerprint"), "{path}: names a fingerprint");
+        assert!(
+            !t.iter().any(|x| x.0 == "Assessed"),
+            "{path}: names Assessed outside the seal"
+        );
+        assert!(
+            !text.to_lowercase().contains("fingerprint"),
+            "{path}: names a fingerprint"
+        );
     }
 }
 
@@ -1267,12 +1494,21 @@ fn walk_forward_draft_is_not_clone() {
     let at = (0..t.len())
         .find(|&i| is(&t, i, "struct") && is(&t, i + 1, "WalkForwardDraft"))
         .expect("struct WalkForwardDraft");
-    let start = (0..at).rev().find(|&k| matches!(t[k].0.as_str(), "}" | ";")).map_or(0, |k| k + 1);
+    let start = (0..at)
+        .rev()
+        .find(|&k| matches!(t[k].0.as_str(), "}" | ";"))
+        .map_or(0, |k| k + 1);
     for bad in ["Clone", "Copy", "Default"] {
-        assert!(!t[start..at].iter().any(|x| x.0 == bad), "WalkForwardDraft derives {bad}");
+        assert!(
+            !t[start..at].iter().any(|x| x.0 == bad),
+            "WalkForwardDraft derives {bad}"
+        );
     }
     assert!(
-        !(0..t.len()).any(|i| is(&t, i, "impl") && is(&t, i + 1, "Clone") && is(&t, i + 2, "for") && is(&t, i + 3, "WalkForwardDraft")),
+        !(0..t.len()).any(|i| is(&t, i, "impl")
+            && is(&t, i + 1, "Clone")
+            && is(&t, i + 2, "for")
+            && is(&t, i + 3, "WalkForwardDraft")),
         "impl Clone for WalkForwardDraft"
     );
 }

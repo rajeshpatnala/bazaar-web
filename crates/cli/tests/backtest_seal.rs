@@ -223,7 +223,12 @@ fn shipped() -> BacktestConfig {
 
 /// The assessment of exactly this draft under `cfg`.
 fn assess_of(cfg: &BacktestConfig, d: &WalkForwardDraft) -> Assessed {
-    build_verdict(cfg, d.pooled_result(), d.stress_expectancy_r(), d.cost_basis())
+    build_verdict(
+        cfg,
+        d.pooled_result(),
+        d.stress_expectancy_r(),
+        d.cost_basis(),
+    )
 }
 
 fn sealed(d: WalkForwardDraft, a: &Assessed) -> Result<BacktestRunRecord, SealError> {
@@ -232,7 +237,10 @@ fn sealed(d: WalkForwardDraft, a: &Assessed) -> Result<BacktestRunRecord, SealEr
 
 fn refused(r: Result<BacktestRunRecord, SealError>) -> SealError {
     match r {
-        Ok(rec) => panic!("expected a refusal, got a record with verdict {:?}", rec.verdict()),
+        Ok(rec) => panic!(
+            "expected a refusal, got a record with verdict {:?}",
+            rec.verdict()
+        ),
         Err(e) => e,
     }
 }
@@ -257,13 +265,21 @@ async fn seal_assesses_its_own_draft() {
     let p_rec = sealed(p, &p_expect).expect("the passing draft seals");
     assert_eq!(p_rec.verdict(), p_expect.verdict());
     assert_eq!(p_rec.verdict(), &Verdict::Pass { basis: p_basis });
-    assert_eq!(p_rec.cost_basis(), p_basis, "Pass basis == the record's cost basis");
+    assert_eq!(
+        p_rec.cost_basis(),
+        p_basis,
+        "Pass basis == the record's cost basis"
+    );
 
     let f = draft(&x, false);
     let f_expect = assess_of(&cfg, &f);
     let reasons = fail_reasons(f_expect.verdict());
     let f_rec = sealed(f, &f_expect).expect("a failing draft seals too: failed trials count");
-    assert_eq!(fail_reasons(f_rec.verdict()), reasons, "every reason, in order");
+    assert_eq!(
+        fail_reasons(f_rec.verdict()),
+        reasons,
+        "every reason, in order"
+    );
     assert!(
         reasons.iter().any(|r| r.starts_with("trades ")),
         "the fixture fails the pooled trade floor: {reasons:?}"
@@ -310,7 +326,11 @@ async fn walk_forward_draft_seals_only_with_a_built_verdict() {
         p.trials(),
     );
     let rec = sealed(p, &a).unwrap();
-    assert_eq!(rec.created_at(), clock_2030().now_ist(), "from the injected Clock");
+    assert_eq!(
+        rec.created_at(),
+        clock_2030().now_ist(),
+        "from the injected Clock"
+    );
     assert_eq!(rec.kind(), RunKind::WalkForward);
     assert_eq!(rec.params_sha256(), params);
     assert_eq!(rec.charges_config_sha256(), c_sha);
@@ -346,13 +366,21 @@ async fn seal_refuses_assessed_from_another_run() {
     let mut r = p.pooled_result().clone();
     r.assessment.meets_pooled_bar = !r.assessment.meets_pooled_bar;
     let forged = build_verdict(&cfg, &r, p.stress_expectancy_r(), p.cost_basis());
-    assert!(matches!(refused(sealed(p, &forged)), SealError::AssessedNotForThisDraft));
+    assert!(matches!(
+        refused(sealed(p, &forged)),
+        SealError::AssessedNotForThisDraft
+    ));
 
     // (ii) only the stress figure differs.
     let p = draft(&x, true);
-    let s = p.stress_expectancy_r().map_or(d("0.0001"), |v| v + d("0.0001"));
+    let s = p
+        .stress_expectancy_r()
+        .map_or(d("0.0001"), |v| v + d("0.0001"));
     let forged = build_verdict(&cfg, p.pooled_result(), Some(s), p.cost_basis());
-    assert!(matches!(refused(sealed(p, &forged)), SealError::AssessedNotForThisDraft));
+    assert!(matches!(
+        refused(sealed(p, &forged)),
+        SealError::AssessedNotForThisDraft
+    ));
 
     // (iii) only the basis differs: no Approximate-to-Dated laundering.
     let p = draft(&x, true);
@@ -363,7 +391,10 @@ async fn seal_refuses_assessed_from_another_run() {
         p.stress_expectancy_r(),
         CostBasis::Approximate,
     );
-    assert!(matches!(refused(sealed(p, &forged)), SealError::AssessedNotForThisDraft));
+    assert!(matches!(
+        refused(sealed(p, &forged)),
+        SealError::AssessedNotForThisDraft
+    ));
 
     // Control: its own Assessed seals.
     let p = draft(&x, true);
@@ -396,10 +427,16 @@ async fn seal_refuses_a_loosened_config() {
     // profit-factor floor (a fingerprint over only some of them fails one case).
     type Loosen = fn(&mut BacktestConfig);
     let each: [(&str, Loosen); 4] = [
-        ("min_pooled_oos_trades", |c| c.walk_forward.min_pooled_oos_trades -= 1),
+        ("min_pooled_oos_trades", |c| {
+            c.walk_forward.min_pooled_oos_trades -= 1
+        }),
         ("min_folds", |c| c.walk_forward.min_folds -= 1),
-        ("min_expectancy_r", |c| c.evidence.min_expectancy_r -= d("0.01")),
-        ("min_profit_factor", |c| c.evidence.min_profit_factor -= d("0.01")),
+        ("min_expectancy_r", |c| {
+            c.evidence.min_expectancy_r -= d("0.01")
+        }),
+        ("min_profit_factor", |c| {
+            c.evidence.min_profit_factor -= d("0.01")
+        }),
     ];
     for (name, loosen) in each {
         let mut c = shipped();
@@ -427,8 +464,14 @@ async fn seal_refuses_assessed_with_no_fingerprint() {
     let cfg = shipped();
     let f = draft(&x, false);
     let blank = Assessed::missing_fingerprint_for_test();
-    assert!(matches!(blank.verdict(), Verdict::Fail { .. }), "the hook is a fixed Fail");
-    assert!(matches!(refused(sealed(f, &blank)), SealError::NoFingerprint));
+    assert!(
+        matches!(blank.verdict(), Verdict::Fail { .. }),
+        "the hook is a fixed Fail"
+    );
+    assert!(matches!(
+        refused(sealed(f, &blank)),
+        SealError::NoFingerprint
+    ));
 
     // Even an Assessed that equals the draft's own in every public way is refused once its
     // fingerprint is gone: the seal never uses `==`.

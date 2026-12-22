@@ -167,8 +167,23 @@ fn assessed_fingerprint_differs_for_another_result() {
 #[test]
 fn fingerprint_state_over_all_combinations() {
     assert_eq!(fingerprint_state(Some(7), Some(7)), FingerprintCheck::Same);
-    assert_eq!(fingerprint_state(Some(7), Some(8)), FingerprintCheck::Differs);
-    assert_eq!(fingerprint_state(Some(7), None), FingerprintCheck::Missing, "draft side None");
-    assert_eq!(fingerprint_state(None, Some(7)), FingerprintCheck::Missing, "assessed side None");
-    assert_eq!(fingerprint_state(None, None), FingerprintCheck::Missing, "None vs None is never Same");
+    assert_eq!(
+        fingerprint_state(Some(7), Some(8)),
+        FingerprintCheck::Differs
+    );
+    assert_eq!(
+        fingerprint_state(Some(7), None),
+        FingerprintCheck::Missing,
+        "draft side None"
+    );
+    assert_eq!(
+        fingerprint_state(None, Some(7)),
+        FingerprintCheck::Missing,
+        "assessed side None"
+    );
+    assert_eq!(
+        fingerprint_state(None, None),
+        FingerprintCheck::Missing,
+        "None vs None is never Same"
+    );
 }
