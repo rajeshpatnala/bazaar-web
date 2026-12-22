@@ -7,8 +7,8 @@
 //!
 //! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, RG-280-1);
 //! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`. The seal takes
-//! the `Assessed` that `bazaar_backtest::verdict::build_verdict` returns, never a bare `Verdict`,
-//! so a `Pass` on a walk-forward record only comes from the assessment (AC-116, RISK-370-3).
+//! the `Assessed` that `bazaar_backtest::verdict::build_verdict` returns, never a bare `Verdict`
+//! (AC-116). Until 16b2 a bare `Verdict` can still reach `BacktestRunRecord::new` (RISK-419-2).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};

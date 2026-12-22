@@ -288,9 +288,10 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     {
         let p = e.unwrap().path();
         if p.is_dir() {
-            if p.file_name()
-                .is_some_and(|n| n == "target" || n == "node_modules")
-            {
+            // Build output, packages and dot-dirs (`.git`, other agents' `.claude/worktrees`).
+            if p.file_name().is_some_and(|n| {
+                n == "target" || n == "node_modules" || n.to_string_lossy().starts_with('.')
+            }) {
                 continue;
             }
             collect(&p, out);
@@ -301,14 +302,18 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn workspace() -> Vec<(String, String)> {
-    let r = root();
+    files_under(&root())
+}
+
+/// Every `.rs` under `r` (the workspace root, not only `crates/`: SEC-419-2), path relative.
+fn files_under(r: &Path) -> Vec<(String, String)> {
     let mut paths = Vec::new();
-    collect(&r.join("crates"), &mut paths);
+    collect(r, &mut paths);
     paths
         .into_iter()
         .map(|p| {
             let rel = p
-                .strip_prefix(&r)
+                .strip_prefix(r)
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -340,6 +345,86 @@ fn pass_verdict_only_from_assessment() {
     }
     if let Err(e) = scan(&files) {
         panic!("Verdict::Pass outside the allow-list (only build_verdict mints a Pass):\n{e}");
+    }
+}
+
+/// SEC-419-2: the scan starts at the workspace root (a root `build.rs` or `xtask/` is seen) and
+/// skips only build output, packages and dot-dirs.
+#[test]
+fn pass_scan_covers_the_workspace_root() {
+    let r = std::env::temp_dir().join(format!("verdict_scan_root_{}", std::process::id()));
+    for f in [
+        "build.rs",
+        "xtask/src/main.rs",
+        "target/x.rs",
+        ".claude/w/x.rs",
+    ] {
+        std::fs::create_dir_all(r.join(f).parent().unwrap()).unwrap();
+        std::fs::write(r.join(f), "fn f() { Verdict::Pass { basis: B }; }").unwrap();
+    }
+    let files = files_under(&r);
+    std::fs::remove_dir_all(&r).unwrap();
+    let mut seen: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+    seen.sort_unstable();
+    assert_eq!(seen, ["build.rs", "xtask/src/main.rs"]);
+    let e = scan(&files).unwrap_err();
+    assert!(
+        e.contains("build.rs:1") && e.contains("xtask/src/main.rs:1"),
+        "{e}"
+    );
+}
+
+/// Each `Verdict::Pass` in a file as (enclosing fn, shape): `read` is a match arm (`=>` after the
+/// braces) or exactly `{ .. }` before `)` (a `matches!` pattern); anything else is `build`.
+fn pass_shapes(src: &str) -> Vec<(String, &'static str)> {
+    let t = without_test_modules(&tokens(src));
+    (0..t.len())
+        .filter(|&i| is(&t, i, "Verdict") && path_sep(&t, i + 1) && is(&t, i + 3, "Pass"))
+        .map(|i| {
+            let f = (0..i).rev().find(|&k| is(&t, k, "fn"));
+            let f = f.map_or_else(String::new, |k| t[k + 1].0.clone());
+            let end = if is(&t, i + 4, "{") {
+                skip_group(&t, i + 4)
+            } else {
+                i + 4
+            };
+            let group: Vec<&str> = t[i + 4..end].iter().map(|x| x.0.as_str()).collect();
+            let arm = is(&t, end, "=") && is(&t, end + 1, ">");
+            let read = arm || (group == ["{", ".", ".", "}"] && is(&t, end, ")"));
+            (f, if read { "read" } else { "build" })
+        })
+        .collect()
+}
+
+/// SEC-419-1, CR-419-3: each allowed production file keeps exactly its known sites, by token
+/// (test modules dropped, so an early `cfg(test)` item hides nothing after it).
+#[test]
+fn allowed_files_keep_exactly_their_pinned_pass_sites() {
+    let seeded = "fn a() { matches!(v, Verdict::Pass { .. }) } fn b() { f(Verdict::Pass { ..v }) }";
+    let shapes = pass_shapes(seeded);
+    assert_eq!(shapes, [("a".into(), "read"), ("b".into(), "build")]);
+    let pins: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "crates/backtest/src/verdict.rs",
+            &[("build_verdict", "build")],
+        ),
+        (
+            "crates/store/src/backtest_runs.rs",
+            &[("write_verdict_in_tx", "read"), ("decode", "build")],
+        ),
+        (
+            "crates/core/src/backtest_run.rs",
+            &[("check_universe", "read"), ("from_stored", "read")],
+        ),
+    ];
+    let files = workspace();
+    for (path, want) in pins {
+        let text = &files.iter().find(|f| f.0 == path).expect(path).1;
+        let got = pass_shapes(text);
+        let got: Vec<(&str, &str)> = got.iter().map(|(f, s)| (f.as_str(), *s)).collect();
+        assert_eq!(got, want, "{path}: Verdict::Pass sites changed");
+        let n = sites(path, text).len();
+        assert_eq!(n, want.len(), "{path}: an alias or import form names Pass");
     }
 }
 
