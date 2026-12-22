@@ -60,7 +60,11 @@ impl FillLedger for Led {
             if let Some(r) = s.refuse_qty {
                 return Err(LedgerFault::Refused(r));
             }
-            Ok(s.lines.iter().filter(|l| l.ref_id == ref_id).map(|l| l.qty).sum())
+            Ok(s.lines
+                .iter()
+                .filter(|l| l.ref_id == ref_id)
+                .map(|l| l.qty)
+                .sum())
         })
     }
     fn book(&self, line: FillLine) -> LedgerFut<'_, ()> {
@@ -97,6 +101,8 @@ struct Block {
     get_mode: Mutex<Mode>,
     raise_mode: Mutex<Mode>,
     gets: AtomicU32,
+    /// (actor, reason, through_id, at_ns) of every `release` call (RG T11: none from apply/retry/open).
+    releases: Mutex<Vec<(String, String, i64, i64)>>,
     log: Log,
 }
 
@@ -121,6 +127,19 @@ impl LedgerBlockRepo for Block {
             Mode::Ok => {}
         }
         lk(&self.events).push((order_id, rule.to_owned(), at_ns));
+        Ok(())
+    }
+    async fn release(
+        &self,
+        actor: &str,
+        reason: &str,
+        through_id: i64,
+        at_ns: i64,
+        _: &AuditDraft,
+        _: ChainFn,
+    ) -> Result<(), RepoError> {
+        lk(&self.log).push("block.release".into());
+        lk(&self.releases).push((actor.into(), reason.into(), through_id, at_ns));
         Ok(())
     }
 }
@@ -194,6 +213,7 @@ fn world() -> World {
             get_mode: Mutex::new(Mode::Ok),
             raise_mode: Mutex::new(Mode::Ok),
             gets: AtomicU32::new(0),
+            releases: Mutex::default(),
             log: log.clone(),
         }),
         log,
@@ -222,7 +242,9 @@ impl World {
         Outcomes::open(self.ledger.clone(), max, IO, self.block.clone()).await
     }
     fn row(&self, id: u128) -> Option<(u32, String)> {
-        lk(&self.repo.rows).get(&id).map(|(v, s, _)| (*v, s.clone()))
+        lk(&self.repo.rows)
+            .get(&id)
+            .map(|(v, s, _)| (*v, s.clone()))
     }
     fn lines(&self) -> Vec<FillLine> {
         lk(&self.ledger.st).lines.clone()
@@ -232,6 +254,9 @@ impl World {
     }
     fn refuse_book(&self, r: Option<LedgerRefusal>) {
         lk(&self.ledger.st).refuse_book = r;
+    }
+    fn release_calls(&self) -> Vec<(String, String, i64, i64)> {
+        lk(&self.block.releases).clone()
     }
     fn calls(&self) -> Vec<String> {
         lk(&self.log).clone()
@@ -345,7 +370,12 @@ async fn ac78_block_is_written_on_every_refusal_path() {
     );
     assert_eq!(w.events().len(), 1);
     assert_eq!(w.events()[0].1, LedgerRefusal::Corrupt.code());
-    assert!(w.open(4).await.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert!(
+        w.open(4)
+            .await
+            .alarm_codes()
+            .contains(&ALARM_LEDGER_REFUSED)
+    );
 
     // Held after Unavailable, the ledger then refuses on retry.
     let w = world();
@@ -378,7 +408,12 @@ async fn ac78_block_is_written_on_every_refusal_path() {
         w.events(),
         vec![(2, LedgerRefusal::InvalidFill.code().to_owned(), ns(at))]
     );
-    assert!(w.open(4).await.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
+    assert!(
+        w.open(4)
+            .await
+            .alarm_codes()
+            .contains(&ALARM_LEDGER_REFUSED)
+    );
 }
 
 /// AC-78 (b): `open` reads the block before anything else (no ledger call, no row read first), and
@@ -405,7 +440,10 @@ async fn ac78_outcomes_open_reads_block_first() {
 
     // Source scan (L6): no constructor but `open` builds the engine.
     let src = include_str!("../outcomes.rs");
-    assert!(src.contains("async fn open"), "Outcomes::open must be async");
+    assert!(
+        src.contains("async fn open"),
+        "Outcomes::open must be async"
+    );
     assert!(
         !src.contains("fn new("),
         "the unchecked constructor must be gone"
@@ -567,7 +605,8 @@ async fn ac78_second_refusal_keeps_one_block() {
 }
 
 /// AC-78 (g): a clock stepped back, later successes, a retry and a restart never lower the alarm;
-/// the port has no way to clear it (it has `get` and `raise` and nothing else), and the adapter
+/// the port has no way to clear it except the owner's `release` (it has `get`, `raise` and
+/// `release` and nothing else), and the adapter
 /// never issues an UPDATE or DELETE.
 #[tokio::test]
 async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
@@ -597,6 +636,17 @@ async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
     );
     assert!(again.alarm_codes().contains(&ALARM_LEDGER_REFUSED));
     assert_eq!(w.events().len(), 1, "no event lowers or replaces the block");
+    // RG T11: apply, retry and open never call the port's `release` themselves (only the owner's
+    // release does); a stray automatic release would pass a restart and drop the stop.
+    assert!(
+        w.release_calls().is_empty(),
+        "release called: {:?}",
+        w.release_calls()
+    );
+    assert!(
+        !w.calls().iter().any(|c| c == "block.release"),
+        "block.release in the call log"
+    );
 
     // Source scans: no clear path in the port, none in the adapter.
     let ports = include_str!("../../../../core/src/ports.rs");
@@ -606,11 +656,26 @@ async fn ac78_ledger_block_not_lowered_by_clock_or_restart() {
     let body = &ports[at..];
     let end = body.find("\n}\n").expect("end of trait");
     let body = &body[..end];
-    assert_eq!(body.matches("fn ").count(), 2, "only get and raise: {body}");
+    assert_eq!(
+        body.matches("fn ").count(),
+        3,
+        "only get, raise and release: {body}"
+    );
     assert!(
-        body.contains("fn get") && body.contains("fn raise"),
+        body.contains("fn get") && body.contains("fn raise") && body.contains("fn release"),
         "{body}"
     );
+    for banned in [
+        "fn clear",
+        "fn delete",
+        "fn lower",
+        "fn reset",
+        "fn remove",
+        "fn update",
+        "fn unraise",
+    ] {
+        assert!(!body.contains(banned), "{banned} in the trait: {body}");
+    }
     let adapter = include_str!("../../../../store/src/ledger_block.rs").to_uppercase();
     assert!(
         !adapter.contains("DELETE") && !adapter.contains("UPDATE "),
