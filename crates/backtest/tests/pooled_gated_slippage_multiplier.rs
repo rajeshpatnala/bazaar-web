@@ -271,8 +271,6 @@ fn costed(cost: &CostModel<'_>, mut o: RunOutput) -> RunOutput {
     o
 }
 
-
-
 fn approx_run(
     p: &WfParams<'_>,
     members: &[PooledInstrument<'_>],

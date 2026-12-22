@@ -152,8 +152,6 @@ fn trade(cost: &CostModel<'_>, bars: &[Candle], net_pnl: &str, r: &str) -> Trade
 const A: NaiveDate = NaiveDate::from_ymd_opt(2021, 1, 4).unwrap();
 const B: NaiveDate = NaiveDate::from_ymd_opt(2026, 3, 30).unwrap();
 
-
-
 fn tbl() -> toml::Table {
     table_with_n("1.5")
 }
@@ -221,7 +219,9 @@ fn scripted_pass(
                 oos_seen += 1;
             }
             let rows: Vec<(&str, &str)> = match window {
-                Window::InSample if c == 0 && miss != Some(k) => vec![("100", "1"), ("-5", "-0.05")],
+                Window::InSample if c == 0 && miss != Some(k) => {
+                    vec![("100", "1"), ("-5", "-0.05")]
+                }
                 Window::InSample => vec![("-5", "-0.05")],
                 Window::OutOfSample if is_stress => stress(k),
                 Window::OutOfSample => base(k),
@@ -285,17 +285,28 @@ async fn walk_forward_stress_figure_is_pooled_oos_at_the_config_multiplier() {
     assert_eq!(got.draft().pooled().trades, 4);
     assert_eq!(got.draft().folds().len(), 4);
     // 4 folds x 2 candidates in sample, then 4 OOS base runs, then exactly 4 OOS stress runs.
-    let is = calls.runs.iter().filter(|r| r.0 == Window::InSample).count();
+    let is = calls
+        .runs
+        .iter()
+        .filter(|r| r.0 == Window::InSample)
+        .count();
     let oos: Vec<_> = calls
         .runs
         .iter()
         .filter(|r| r.0 == Window::OutOfSample)
         .collect();
-    assert_eq!(is, 8, "no in-sample run in the stress pass (no re-selection)");
+    assert_eq!(
+        is, 8,
+        "no in-sample run in the stress pass (no re-selection)"
+    );
     assert_eq!(oos.len(), 8);
     // Every stress run uses the set the base pass chose for that fold (candidate 0, n=1.5).
     for r in &oos[4..] {
-        assert_eq!((r.1, r.2.as_str()), (0, "n=1.5"), "stress re-selected a set");
+        assert_eq!(
+            (r.1, r.2.as_str()),
+            (0, "n=1.5"),
+            "stress re-selected a set"
+        );
     }
 }
 
@@ -303,7 +314,15 @@ async fn walk_forward_stress_figure_is_pooled_oos_at_the_config_multiplier() {
 #[tokio::test]
 async fn walk_forward_stress_pass_keeps_a_skipped_fold_skipped() {
     let (w, a, folds) = long_world(&[]).await;
-    let (got, calls) = scripted_pass(&w, &a, &folds, Some(1), base_rows, stress_rows, win_stamp(&w));
+    let (got, calls) = scripted_pass(
+        &w,
+        &a,
+        &folds,
+        Some(1),
+        base_rows,
+        stress_rows,
+        win_stamp(&w),
+    );
     let got = done(got);
     let oos = calls
         .runs
@@ -398,7 +417,14 @@ async fn walk_forward_stress_windows_are_gated() {
         "{e:?}"
     );
     // The base pass ran in full before the stress pass was reached.
-    assert!(calls.runs.iter().filter(|r| r.0 == Window::OutOfSample).count() >= 5);
+    assert!(
+        calls
+            .runs
+            .iter()
+            .filter(|r| r.0 == Window::OutOfSample)
+            .count()
+            >= 5
+    );
 }
 
 /// A stress run that fails with its own error fails the walk-forward with that error (no draft
@@ -426,7 +452,10 @@ async fn walk_forward_stress_pass_failure_builds_no_draft() {
         &events,
         &mut |window, _c, _set, bars, env| {
             let trades = if window == Window::InSample {
-                vec![trade(&cost, bars, "100", "1"), trade(&cost, bars, "-5", "-0.05")]
+                vec![
+                    trade(&cost, bars, "100", "1"),
+                    trade(&cost, bars, "-5", "-0.05"),
+                ]
             } else {
                 oos += 1;
                 if oos == 6 {
