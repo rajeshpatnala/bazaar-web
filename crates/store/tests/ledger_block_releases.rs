@@ -3,21 +3,27 @@
 //!
 //! Names assumed: `LedgerBlockRepo::release(&self, actor: &str, reason: &str, through_id: i64,
 //! at_ns: i64) -> Result<(), RepoError>` on `SqliteStore` (the store builds the audit row of kind
-//! `ledger_block_released` itself; the port has no chain argument); a refused reason is
-//! `RepoError::Other` (as a refused rule in `raise`); a stale `through_id`, a release with no
-//! raise and a repeat release are `RepoError::Conflict`; table columns `id`, `through_id`,
+//! `ledger_block_released` itself; the port has no chain argument); core pub consts
+//! `LEDGER_BLOCK_RELEASE_ACTOR` (= "owner") and `LEDGER_BLOCK_RELEASE_REASON_MAX` (= 200 chars,
+//! name assumed); a refused reason is `InvalidArgument("reason")`, a refused actor
+//! `InvalidArgument("actor")` (tech lead 2026-12-22); a stale `through_id`, a release with no
+//! raise and a repeat release are `RepoError::Conflict`; a release row whose audit row does not
+//! match makes `get` answer `Err(RepoError::Corrupt)`; the audit payload is JSON with a number
+//! `through_id` and a string `reason`, audit actor = the owner constant; table columns `id`, `through_id`,
 //! `actor`, `reason`, `at_ns`, `audit_seq` (the actor stored as given); trigger messages say
 //! "ledger_block_releases is append-only".
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use std::path::Path;
 
-use bazaar_core::ports::{LedgerBlockRepo, RepoError};
+use bazaar_core::ports::{
+    LEDGER_BLOCK_RELEASE_ACTOR, LEDGER_BLOCK_RELEASE_REASON_MAX, LedgerBlockRepo, RepoError,
+};
 use bazaar_store::SqliteStore;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{AssertSqlSafe, SqlitePool};
 
-const OWNER: &str = "owner";
+const OWNER: &str = LEDGER_BLOCK_RELEASE_ACTOR;
 
 async fn raw_pool(path: &Path) -> SqlitePool {
     let opts = SqliteConnectOptions::new().filename(path);
@@ -119,12 +125,17 @@ async fn owner_release_lowers_block_and_survives_restart() {
         audit_before + 1,
         "one audit row"
     );
-    let kind: String = sqlx::query_scalar("SELECT kind FROM audit_log WHERE seq = ?")
-        .bind(audit_seq)
-        .fetch_one(&raw)
-        .await
-        .unwrap();
+    let (kind, audit_actor, payload): (String, String, String) =
+        sqlx::query_as("SELECT kind, actor, payload FROM audit_log WHERE seq = ?")
+            .bind(audit_seq)
+            .fetch_one(&raw)
+            .await
+            .unwrap();
     assert_eq!(kind, "ledger_block_released");
+    assert_eq!(audit_actor, OWNER);
+    let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(p["through_id"], serde_json::json!(through_id), "{payload}");
+    assert_eq!(p["reason"], serde_json::json!(reason), "{payload}");
     // No raise row was touched, none added.
     assert_eq!(dump(&raw, "ledger_block_events").await, events);
 }
@@ -159,6 +170,15 @@ async fn raise_after_release_blocks_again() {
     assert_eq!(s.get().await, Ok(true));
     let raw = raw_pool(&path).await;
     assert_eq!(count(&raw, "ledger_block_releases").await, 2);
+    // The clock stepped back: a raise stamped BEFORE the release's at_ns still blocks;
+    // `get` decides by ids, never by time.
+    s.release(OWNER, "third look", 3, 70).await.unwrap();
+    assert_eq!(s.get().await, Ok(false));
+    s.raise(4, "charges", 5).await.unwrap();
+    assert_eq!(s.get().await, Ok(true), "older at_ns, higher id: up");
+    drop(s);
+    let s = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(s.get().await, Ok(true), "up after a re-open too");
 }
 
 /// AC-82: only the exact current highest raise id releases; every other view, a release with no
@@ -213,10 +233,13 @@ async fn release_reason_refuses_control_chars() {
     s.raise(1, "no_position", 10).await.unwrap();
     let raw = raw_pool(&path).await;
     let before = world(&raw).await;
-    let too_long = "x".repeat(201);
+    assert_eq!(LEDGER_BLOCK_RELEASE_REASON_MAX, 200);
+    let too_long = "x".repeat(LEDGER_BLOCK_RELEASE_REASON_MAX + 1);
+    let too_long_wide = "\u{20b9}".repeat(LEDGER_BLOCK_RELEASE_REASON_MAX + 1);
     let bad: Vec<&str> = vec![
         "",
         &too_long,
+        &too_long_wide,
         "a\nb",
         "a\rb",
         "a\tb",
@@ -230,7 +253,7 @@ async fn release_reason_refuses_control_chars() {
     for reason in bad {
         assert_eq!(
             s.release(OWNER, reason, 1, 20).await,
-            Err(RepoError::Other),
+            Err(RepoError::InvalidArgument("reason")),
             "{reason:?}"
         );
         assert_eq!(world(&raw).await, before, "{reason:?}: nothing written");
@@ -239,8 +262,9 @@ async fn release_reason_refuses_control_chars() {
     // Boundaries pass, each on its own store (a pass lowers the block).
     for ok in [
         "x".to_owned(),
-        "x".repeat(200),
-        "é".repeat(200),
+        "x".repeat(LEDGER_BLOCK_RELEASE_REASON_MAX),
+        "\u{20b9}".repeat(LEDGER_BLOCK_RELEASE_REASON_MAX),
+        "é".repeat(LEDGER_BLOCK_RELEASE_REASON_MAX),
         "reason with spaces".to_owned(),
     ] {
         let (_d, _p, s) = fresh().await;
@@ -286,6 +310,7 @@ async fn ledger_block_releases_append_only() {
     let replace = "INSERT OR REPLACE INTO ledger_block_releases \
          (id, through_id, actor, reason, at_ns, audit_seq) VALUES (1, 9, 'owner', 'x', 1, 1)";
     let _ = run(&raw, replace).await;
+    let _ = run(&raw, &replace.replace("INSERT OR REPLACE", "REPLACE")).await;
     assert_eq!(
         world(&raw).await,
         before,
@@ -390,4 +415,232 @@ async fn release_row_and_audit_row_are_all_or_nothing() {
         count(&raw, "audit_log").await,
         i64::try_from(before.2.len()).unwrap() + 1
     );
+}
+
+/// AC-82 (Q1 ruling, C5): only the fixed owner constant may release. Another actor, an empty one
+/// and a differently cased one each give `InvalidArgument("actor")` with nothing written, even
+/// when the `through_id` is current; the 0018 CHECK refuses a raw row with actor `engine`.
+#[tokio::test]
+async fn release_actor_is_owner_only() {
+    let (_dir, path, s) = fresh().await;
+    s.raise(1, "no_position", 10).await.unwrap();
+    let raw = raw_pool(&path).await;
+    let before = world(&raw).await;
+    for actor in ["engine", "", "Owner", "owner ", "OWNER", "user", "owner\n"] {
+        assert_eq!(
+            s.release(actor, "valid reason", 1, 20).await,
+            Err(RepoError::InvalidArgument("actor")),
+            "{actor:?}"
+        );
+        assert_eq!(world(&raw).await, before, "{actor:?}: nothing written");
+    }
+    assert_eq!(s.get().await, Ok(true));
+    // A bad reason and a bad actor together: the actor is named first (both are refused).
+    assert!(matches!(
+        s.release("engine", "", 1, 20).await,
+        Err(RepoError::InvalidArgument(_))
+    ));
+    // The table's own CHECK, below the adapter.
+    let err = run(
+        &raw,
+        "INSERT INTO ledger_block_releases (through_id, actor, reason, at_ns, audit_seq) \
+         VALUES (1, 'engine', 'x', 1, 1)",
+    )
+    .await
+    .expect_err("actor engine");
+    assert!(err.contains("CHECK constraint failed"), "{err}");
+    assert_eq!(world(&raw).await, before);
+    // The constant itself passes.
+    assert_eq!(s.release(LEDGER_BLOCK_RELEASE_ACTOR, "ok", 1, 30).await, Ok(()));
+}
+
+/// Raw audit row (the chain is not under test here): `(seq, kind, payload)`.
+async fn plant_audit(pool: &SqlitePool, seq: i64, kind: &str, payload: &str) {
+    sqlx::query(
+        "INSERT INTO audit_log (seq, ts_ist, actor, kind, payload, prev_hash, hash) \
+         VALUES (?, 't', 'owner', ?, ?, zeroblob(32), zeroblob(32))",
+    )
+    .bind(seq)
+    .bind(kind)
+    .bind(payload)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// AC-82 (Q3): `get` never says down for a release row without a matching audit row. Raises 1
+/// and 2; a raw release through 2 whose `audit_seq` names (a) no row, (b) a row of another kind,
+/// (c) a `ledger_block_released` row whose payload `through_id` is 1, each answer exactly
+/// `Err(Corrupt)`. The control (matching kind and through_id) answers down, so the setup is not
+/// vacuous.
+#[tokio::test]
+async fn forged_release_without_its_audit_row_keeps_block_up() {
+    let released = |through: i64| format!("{{\"through_id\":{through},\"reason\":\"forged\"}}");
+    for (name, plant, want) in [
+        ("no audit row", None, Err(RepoError::Corrupt)),
+        (
+            "other kind",
+            Some(("kill_switch_released", released(2))),
+            Err(RepoError::Corrupt),
+        ),
+        (
+            "other through_id",
+            Some(("ledger_block_released", released(1))),
+            Err(RepoError::Corrupt),
+        ),
+        (
+            "control: matching row",
+            Some(("ledger_block_released", released(2))),
+            Ok(false),
+        ),
+    ] {
+        let (_dir, path, s) = fresh().await;
+        s.raise(1, "no_position", 10).await.unwrap();
+        s.raise(2, "charges", 20).await.unwrap();
+        let raw = raw_pool(&path).await;
+        let seq = 7;
+        if let Some((kind, payload)) = plant {
+            plant_audit(&raw, seq, kind, &payload).await;
+        }
+        run(
+            &raw,
+            &format!(
+                "INSERT INTO ledger_block_releases (through_id, actor, reason, at_ns, audit_seq) \
+                 VALUES (2, 'owner', 'forged', 30, {seq})"
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(s.get().await, want, "{name}");
+        drop(s);
+        let s = SqliteStore::open(&path).await.unwrap();
+        assert_eq!(s.get().await, want, "{name}: after a re-open");
+    }
+}
+
+/// AC-82 (0017 never edited, C6): the applied checksum of version 17 equals the checksum of the
+/// 0017 file; its three triggers still refuse UPDATE, DELETE and a plain `REPLACE INTO` on a used
+/// key by name after 0018 is applied, and the rows stay as they were.
+#[tokio::test]
+async fn migration_0017_is_unedited_and_its_triggers_still_refuse() {
+    use sha2::{Digest, Sha384};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("0017_"))
+        .expect("0017 file");
+    let sum = Sha384::digest(std::fs::read(&file).unwrap()).to_vec();
+    let (_d, path, s) = fresh().await;
+    s.raise(1, "no_position", 10).await.unwrap();
+    s.raise(2, "charges", 20).await.unwrap();
+    let raw = raw_pool(&path).await;
+    let applied: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = 17")
+            .fetch_one(&raw)
+            .await
+            .unwrap();
+    assert_eq!(applied, sum, "0017 was edited");
+    let eighteen: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version = 18")
+            .fetch_one(&raw)
+            .await
+            .unwrap();
+    assert_eq!(eighteen, 1, "0018 applied");
+    let before = dump(&raw, "ledger_block_events").await;
+    for sql in [
+        "UPDATE ledger_block_events SET rule = 'edited'",
+        "DELETE FROM ledger_block_events",
+        "REPLACE INTO ledger_block_events (id, order_id, rule, actor, at_ns) \
+         VALUES (1, '9', 'charges', 'engine', 5)",
+    ] {
+        let err = run(&raw, sql).await.expect_err(sql);
+        assert!(err.contains("ledger_block_events is append-only"), "{sql}: {err}");
+        assert_eq!(dump(&raw, "ledger_block_events").await, before, "{sql}");
+    }
+}
+
+/// AC-82 (Q4, C1): a raise that lands after the owner's view but before the release's check is
+/// never released unseen. A raw connection holds the write lock with a new raise (id 3) while a
+/// release naming id 2 is in flight; once the raw side commits, the release answers `Conflict`,
+/// writes nothing and the block stays up. A read-then-write over two connections would pass
+/// this check only by luck of timing: it would release id 3 unseen.
+#[tokio::test]
+async fn raise_between_check_and_insert_gives_conflict() {
+    let (_dir, path, s) = fresh().await;
+    s.raise(1, "no_position", 10).await.unwrap();
+    s.raise(2, "charges", 20).await.unwrap();
+    let s = std::sync::Arc::new(s);
+    let raw = raw_pool(&path).await;
+    let mut conn = raw.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO ledger_block_events (order_id, rule, actor, at_ns) \
+         VALUES ('9', 'charges', 'engine', 30)",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let task = {
+        let s = std::sync::Arc::clone(&s);
+        tokio::spawn(async move { s.release(OWNER, "saw id 2", 2, 40).await })
+    };
+    // Let the release run into the held write lock, then let the raise land.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sqlx::query("COMMIT").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    assert_eq!(task.await.unwrap(), Err(RepoError::Conflict));
+    assert_eq!(count(&raw, "ledger_block_releases").await, 0);
+    assert_eq!(s.get().await, Ok(true), "raise 3 was never released");
+}
+
+/// AC-82 (T10): only `store/src/ledger_block.rs` writes or reads `ledger_block_releases` in SQL;
+/// no other production source of any crate names the table (the migration registration names the
+/// `.sql` file only), and the store adapter has no literal reason bound (the core constant is the
+/// one source, L10).
+#[test]
+fn only_the_block_adapter_names_the_release_table() {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for c in std::fs::read_dir(&crates).unwrap() {
+        let src = c.unwrap().path().join("src");
+        if src.is_dir() {
+            walk(&src, &mut files);
+        }
+    }
+    let adapter = crates.join("store/src/ledger_block.rs").canonicalize().unwrap();
+    assert!(files.iter().any(|f| f.canonicalize().unwrap() == adapter));
+    let code = |src: &str| -> String {
+        src.split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .lines()
+            .map(|l| l.split("//").next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut hits = Vec::new();
+    for f in &files {
+        let src = std::fs::read_to_string(f).unwrap();
+        let named = code(&src)
+            .lines()
+            .any(|l| l.contains("ledger_block_releases") && !l.contains(".sql"));
+        if named && f.canonicalize().unwrap() != adapter {
+            hits.push(f.display().to_string());
+        }
+    }
+    assert_eq!(hits, Vec::<String>::new(), "only the adapter names the table");
+    let adapter_src = code(&std::fs::read_to_string(&adapter).unwrap());
+    assert!(adapter_src.contains("ledger_block_releases"), "the scan reads the adapter");
+    assert!(!adapter_src.contains("200"), "no literal reason bound in the adapter");
 }

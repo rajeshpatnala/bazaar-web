@@ -5,12 +5,12 @@
 //! The developer adds `mod ledger_block_release;` beside `mod ledger_block_unsaved;` in the
 //! `fills.rs` test module.
 //!
-//! Names assumed: `Outcomes::release(&mut self, actor: &str, reason: &str, through_id: i64,
-//! now: DateTime<Tz>) -> Result<(), OutcomeError>` (time from the caller's `Clock`, as `apply`);
+//! Names assumed: `Outcomes::release(&mut self, reason: &str, through_id: i64,
+//! now: DateTime<Tz>) -> Result<(), OutcomeError>` (time from the caller's `Clock`, as `apply`;
+//! the engine always passes `bazaar_core::ports::LEDGER_BLOCK_RELEASE_ACTOR`);
 //! `LedgerBlockRepo::release(&self, actor: &str, reason: &str, through_id: i64, at_ns: i64) ->
-//! Result<(), RepoError>`; `OutcomeError::ReleaseRefused { reason }` is matched by its variant
-//! only (the type of `reason` is not written in the AC); a store `Conflict`, an `Err` and a
-//! write past `io` all answer `ReleaseRefused` with the alarm left up. Real time, as in
+//! Result<(), RepoError>`; `crate::fills::ReleaseRefusal` with `BlockUnsaved`, `BlockUnreadable`,
+//! `StaleView`, `BadInput(&'static str)`, `StoreFailed` (tech lead 2026-12-22). Real time, as in
 //! `ledger_block_unsaved`.
 
 use std::sync::Mutex;
@@ -20,7 +20,10 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as Span};
 use chrono_tz::Tz;
 
+use bazaar_core::ports::LEDGER_BLOCK_RELEASE_ACTOR;
+
 use super::*;
+use crate::fills::ReleaseRefusal;
 use crate::fills::outcomes::Outcomes;
 use crate::pipeline::fakes::{intent, start as t0};
 
@@ -59,6 +62,7 @@ struct Store {
     hang_release: AtomicBool,
     fail_release: AtomicBool,
     conflict_release: AtomicBool,
+    invalid_release: AtomicBool,
     raised: Mutex<Vec<(u128, String, i64)>>,
     release_calls: Mutex<Vec<Rel>>,
     released: Mutex<Vec<Rel>>,
@@ -98,6 +102,9 @@ impl LedgerBlockRepo for Store {
         if self.conflict_release.load(SeqCst) {
             return Err(RepoError::Conflict);
         }
+        if self.invalid_release.load(SeqCst) {
+            return Err(RepoError::InvalidArgument("reason"));
+        }
         self.released.lock().unwrap().push(call);
         Ok(())
     }
@@ -136,8 +143,8 @@ fn ns(secs: i64) -> i64 {
     at(secs).timestamp_nanos_opt().unwrap()
 }
 
-fn is_refused(r: &Result<(), OutcomeError>) -> bool {
-    matches!(r, Err(OutcomeError::ReleaseRefused { .. }))
+fn refused(why: ReleaseRefusal) -> Result<(), OutcomeError> {
+    Err(OutcomeError::ReleaseRefused { reason: why })
 }
 
 /// Opens over an empty block store, then order 1 is refused (its fill) so the block is up and
@@ -153,34 +160,46 @@ async fn blocked() -> (MemOrders, Arc<Store>, Outcomes) {
     (orders, store, o)
 }
 
-/// The alarm is lowered only after the store confirms: success lowers it and buys unblock; an
-/// `Err`, a `Conflict` and a write past `io` each leave it up, buys blocked, nothing saved.
+/// The alarm is lowered only after the store confirms: success lowers it and buys unblock; a
+/// store `Conflict`, a bad-input answer, an `Err` and a write past `io` each leave it up, buys
+/// blocked, nothing saved, and answer their own exact variant.
 #[tokio::test]
 async fn release_lowers_alarm_only_after_the_store_confirms() {
     let (_orders, store, mut o) = blocked().await;
-    for (name, set) in [
-        ("hang", &store.hang_release),
-        ("fail", &store.fail_release),
-        ("conflict", &store.conflict_release),
+    for (name, set, want) in [
+        ("hang", &store.hang_release, ReleaseRefusal::StoreFailed),
+        ("fail", &store.fail_release, ReleaseRefusal::StoreFailed),
+        ("conflict", &store.conflict_release, ReleaseRefusal::StaleView),
+        (
+            "invalid",
+            &store.invalid_release,
+            ReleaseRefusal::BadInput("reason"),
+        ),
     ] {
         set.store(true, SeqCst);
-        let got = o.release("owner", "stale view", 1, at(50)).await;
-        assert!(is_refused(&got), "{name}: {got:?}");
+        let got = o.release("stale view", 1, at(50)).await;
+        assert_eq!(got, refused(want), "{name}");
         assert_eq!(o.alarm_codes(), vec![ALARM_LEDGER_REFUSED], "{name}");
         assert!(o.buys_blocked(), "{name}");
         assert!(store.released.lock().unwrap().is_empty(), "{name}");
         set.store(false, SeqCst);
     }
-    // Healthy store: the call carries the caller's values and the Clock's ns, then it lowers.
-    assert_eq!(o.release("owner", "all checked", 1, at(60)).await, Ok(()));
-    let want: Rel = ("owner".into(), "all checked".into(), 1, ns(60));
+    // Healthy store: the call carries the owner constant, the owner's values and the Clock's ns,
+    // then it lowers.
+    assert_eq!(o.release("all checked", 1, at(60)).await, Ok(()));
+    let want: Rel = (
+        LEDGER_BLOCK_RELEASE_ACTOR.into(),
+        "all checked".into(),
+        1,
+        ns(60),
+    );
     assert_eq!(*store.released.lock().unwrap(), vec![want]);
+    assert_eq!(LEDGER_BLOCK_RELEASE_ACTOR, "owner");
     assert_eq!(o.alarm_codes(), Vec::<&str>::new());
     assert!(!o.buys_blocked());
 }
 
-/// A release lowers `ALARM_LEDGER_REFUSED` and nothing else: another sticky alarm and the pending
-/// alarm stay up.
+/// A release lowers `ALARM_LEDGER_REFUSED` and nothing else: another sticky alarm stays up.
 #[tokio::test]
 async fn release_lowers_no_other_alarm() {
     let (orders, _store, mut o) = blocked().await;
@@ -188,14 +207,18 @@ async fn release_lowers_no_other_alarm() {
     let _ = o.apply(&orders, fill(77, 1), at(2)).await;
     let before = o.alarm_codes();
     assert!(before.contains(&ALARM_OUTCOME_NO_ORDER_ROW), "{before:?}");
-    assert_eq!(o.release("owner", "seen", 1, at(3)).await, Ok(()));
-    let want: Vec<&str> = before.into_iter().filter(|c| *c != ALARM_LEDGER_REFUSED).collect();
+    assert_eq!(o.release("seen", 1, at(3)).await, Ok(()));
+    let want: Vec<&str> = before
+        .into_iter()
+        .filter(|c| *c != ALARM_LEDGER_REFUSED)
+        .collect();
     assert_eq!(o.alarm_codes(), want);
     assert!(want.contains(&ALARM_OUTCOME_NO_ORDER_ROW));
 }
 
 /// P24: while a refusal's block write is unsaved, or the block could not be read, the release is
-/// refused before any store call; both alarms stay up and buys stay blocked.
+/// refused before any store call with its exact variant; both alarms stay up, buys stay blocked;
+/// with both up, `BlockUnsaved` wins.
 #[tokio::test]
 async fn release_refused_while_block_unsaved_or_unreadable() {
     // Unsaved: the raise of order 1 hangs past io.
@@ -206,8 +229,8 @@ async fn release_refused_while_block_unsaved_or_unreadable() {
     let _ = o.apply(&orders, fill(1, 2), at(1)).await;
     let both = vec![ALARM_LEDGER_BLOCK_UNSAVED, ALARM_LEDGER_REFUSED];
     assert_eq!(o.alarm_codes(), both);
-    let got = o.release("owner", "too early", 1, at(2)).await;
-    assert!(is_refused(&got), "{got:?}");
+    let got = o.release("too early", 1, at(2)).await;
+    assert_eq!(got, refused(ReleaseRefusal::BlockUnsaved));
     assert!(store.release_calls.lock().unwrap().is_empty(), "no store call");
     assert_eq!(o.alarm_codes(), both);
     assert!(o.buys_blocked());
@@ -215,19 +238,33 @@ async fn release_refused_while_block_unsaved_or_unreadable() {
     store.hang_raise.store(false, SeqCst);
     assert_eq!(o.retry(&orders, t0() + Span::hours(1)).await, []);
     assert_eq!(o.alarm_codes(), vec![ALARM_LEDGER_REFUSED]);
-    assert_eq!(o.release("owner", "now saved", 1, at(3)).await, Ok(()));
+    assert_eq!(o.release("now saved", 1, at(3)).await, Ok(()));
 
     // Unreadable: the block could not be read at open.
-    let store = Arc::<Store>::default();
+    let (orders, store) = (MemOrders::default(), Arc::<Store>::default());
     store.unreadable.store(true, SeqCst);
     let mut o = Outcomes::open(Arc::<Led>::default(), 4, IO, store.clone()).await;
     let both = vec![ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_REFUSED];
     assert_eq!(o.alarm_codes(), both);
-    let got = o.release("owner", "cannot read", 1, at(2)).await;
-    assert!(is_refused(&got), "{got:?}");
+    let got = o.release("cannot read", 1, at(2)).await;
+    assert_eq!(got, refused(ReleaseRefusal::BlockUnreadable));
     assert!(store.release_calls.lock().unwrap().is_empty(), "no store call");
     assert_eq!(o.alarm_codes(), both);
     assert!(o.buys_blocked());
+
+    // Both up: unreadable at open, then a refusal whose raise hangs.
+    store.hang_raise.store(true, SeqCst);
+    sent(&orders, 1).await;
+    let _ = o.apply(&orders, fill(1, 2), at(3)).await;
+    let all = o.alarm_codes();
+    assert!(all.contains(&ALARM_LEDGER_BLOCK_UNSAVED), "{all:?}");
+    assert!(all.contains(&ALARM_LEDGER_BLOCK_UNREADABLE), "{all:?}");
+    assert_eq!(
+        o.release("both", 1, at(4)).await,
+        refused(ReleaseRefusal::BlockUnsaved)
+    );
+    assert!(store.release_calls.lock().unwrap().is_empty(), "no store call");
+    assert_eq!(o.alarm_codes(), all);
 }
 
 /// A refusal after the release raises the block again (the engine has one path down, not a
@@ -235,26 +272,76 @@ async fn release_refused_while_block_unsaved_or_unreadable() {
 #[tokio::test]
 async fn refusal_after_release_blocks_buys_again() {
     let (orders, store, mut o) = blocked().await;
-    assert_eq!(o.release("owner", "ok", 1, at(5)).await, Ok(()));
+    assert_eq!(o.release("ok", 1, at(5)).await, Ok(()));
     assert!(!o.buys_blocked());
     sent(&orders, 2).await;
-    let refused = Err(OutcomeError::LedgerRefused { rule: LedgerRefusal::NoPosition });
-    assert_eq!(o.apply(&orders, fill(2, 2), at(6)).await, refused);
+    let refused_fill = Err(OutcomeError::LedgerRefused {
+        rule: LedgerRefusal::NoPosition,
+    });
+    assert_eq!(o.apply(&orders, fill(2, 2), at(6)).await, refused_fill);
     assert_eq!(o.alarm_codes(), vec![ALARM_LEDGER_REFUSED]);
     assert!(o.buys_blocked());
     assert_eq!(store.raised.lock().unwrap().len(), 2, "both raises stored");
 }
 
-/// A release over a store that holds no block (the engine thinks it is down) is not sent as a
-/// lowering: no store row, no change in alarms.
+/// A release over a store that holds no block answers the store's `Conflict` as `StaleView`; no
+/// row, no change in alarms.
 #[tokio::test]
 async fn release_with_no_block_up_changes_nothing() {
-    let (_orders, store) = (MemOrders::default(), Arc::<Store>::default());
+    let store = Arc::<Store>::default();
     store.conflict_release.store(true, SeqCst);
     let mut o = Outcomes::open(Arc::<Led>::default(), 4, IO, store.clone()).await;
     assert_eq!(o.alarm_codes(), Vec::<&str>::new());
-    let got = o.release("owner", "nothing to release", 1, at(1)).await;
-    assert!(is_refused(&got), "{got:?}");
+    let got = o.release("nothing to release", 1, at(1)).await;
+    assert_eq!(got, refused(ReleaseRefusal::StaleView));
     assert!(store.released.lock().unwrap().is_empty());
     assert_eq!(o.alarm_codes(), Vec::<&str>::new());
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+/// AC-82 (security): the owner's reason text reaches no tracing line, for a release the store
+/// accepts and for every refusal; the output is captured at TRACE level.
+#[tokio::test]
+async fn release_reason_text_is_never_logged() {
+    const MARK: &str = "LEAK-MARKER-5a3c-9d2e";
+    let buf = LogBuf::default();
+    let sub = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _g = tracing::subscriber::set_default(sub);
+    let (_orders, store, mut o) = blocked().await;
+    for set in [
+        &store.hang_release,
+        &store.fail_release,
+        &store.conflict_release,
+        &store.invalid_release,
+    ] {
+        set.store(true, SeqCst);
+        let _ = o.release(MARK, 1, at(50)).await;
+        set.store(false, SeqCst);
+    }
+    assert_eq!(o.release(MARK, 1, at(60)).await, Ok(()), "accepted");
+    let _ = o.release(MARK, 1, at(61)).await;
+    let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(!out.contains(MARK), "reason text in the log: {out}");
+    assert!(!out.contains("LEAK-MARKER"), "reason text in the log: {out}");
 }

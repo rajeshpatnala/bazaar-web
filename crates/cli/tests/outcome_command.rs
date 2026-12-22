@@ -946,6 +946,27 @@ fn lowering_hits(src: &str) -> Vec<&'static str> {
 /// The one permitted lowering, as `code_lines` writes it (spaces removed).
 const RELEASE_LOWERING: &str = "self.alarms.remove(ALARM_LEDGER_REFUSED)";
 
+/// True when `code` (as `code_lines` writes it) has exactly one lowering line and it sits inside
+/// `fn release`, before the next fn item.
+fn lowering_position_ok(code: &str) -> bool {
+    if code.matches(RELEASE_LOWERING).count() != 1 {
+        return false;
+    }
+    let at = code.find(RELEASE_LOWERING).unwrap();
+    let Some(fn_at) = code.find("fnrelease(") else {
+        return false;
+    };
+    if fn_at >= at {
+        return false;
+    }
+    let next = ["\npub(crate)", "\nfn", "\nasyncfn", "\npubfn"]
+        .iter()
+        .filter_map(|m| code[fn_at..].find(m))
+        .min()
+        .map_or(code.len(), |i| fn_at + i);
+    at < next
+}
+
 /// AC-80 (a) narrowed by AC-82: the only lowering path of an alarm is the owner's release, which
 /// removes `ALARM_LEDGER_REFUSED` inside `fn release`; any other lowering, or a second use of the
 /// allowed line, fails. The scan cannot pass vacuously.
@@ -957,20 +978,25 @@ fn ac80_alarms_lowered_only_by_release_event() {
         code.contains("self.alarms.insert"),
         "the scan reads the engine"
     );
-    assert_eq!(
-        code.matches(RELEASE_LOWERING).count(),
-        1,
-        "exactly one lowering line"
+    assert!(lowering_position_ok(&code), "the real engine passes the scan");
+    // Mutated copies must fail the scan (the check is not vacuous).
+    let moved = code.replacen(RELEASE_LOWERING, "ok", 1)
+        + "\nfnsomething_else(){"
+        + RELEASE_LOWERING
+        + ";}";
+    assert!(
+        !lowering_position_ok(&moved),
+        "the allowed remove moved into another fn must fail"
     );
-    let at = code.find(RELEASE_LOWERING).unwrap();
-    let fn_at = code.find("fnrelease(").expect("fn release exists");
-    assert!(fn_at < at, "the lowering comes after the start of fn release");
-    let next = ["\npub(crate)", "\nfn", "\nasyncfn", "\npubfn"]
-        .iter()
-        .filter_map(|m| code[fn_at..].find(m))
-        .min()
-        .map_or(code.len(), |i| fn_at + i);
-    assert!(at < next, "the lowering sits inside fn release, not a later fn");
+    let doubled = format!("{code}\n{RELEASE_LOWERING};");
+    assert!(
+        !lowering_position_ok(&doubled),
+        "a second identical remove must fail"
+    );
+    assert!(
+        !lowering_position_ok(&code.replacen(RELEASE_LOWERING, "ok", 1)),
+        "no remove at all must fail"
+    );
     // Everything else is still a hit; the allowed line alone is not.
     assert_eq!(
         lowering_hits(&src.replace(RELEASE_LOWERING, "ok")),
