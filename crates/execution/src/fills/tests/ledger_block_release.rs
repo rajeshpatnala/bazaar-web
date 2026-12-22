@@ -8,8 +8,8 @@
 //! Names assumed: `Outcomes::release(&mut self, reason: &str, through_id: i64,
 //! now: DateTime<Tz>) -> Result<(), OutcomeError>` (time from the caller's `Clock`, as `apply`;
 //! the engine always passes `bazaar_core::ports::LEDGER_BLOCK_RELEASE_ACTOR`);
-//! `LedgerBlockRepo::release(&self, actor: &str, reason: &str, through_id: i64, at_ns: i64) ->
-//! Result<(), RepoError>`; `crate::fills::ReleaseRefusal` with `BlockUnsaved`, `BlockUnreadable`,
+//! `LedgerBlockRepo::release(&self, actor, reason, through_id, at_ns, audit: &AuditDraft,
+//! chain: ChainFn)` (the engine builds the draft and passes `crate::audit::chain_hash`); `crate::fills::ReleaseRefusal` with `BlockUnsaved`, `BlockUnreadable`,
 //! `StaleView`, `BadInput(&'static str)`, `StoreFailed` (tech lead 2026-12-22). Real time, as in
 //! `ledger_block_unsaved`.
 
@@ -20,7 +20,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as Span};
 use chrono_tz::Tz;
 
-use bazaar_core::ports::LEDGER_BLOCK_RELEASE_ACTOR;
+use bazaar_core::ports::{ChainFn, LEDGER_BLOCK_RELEASE_ACTOR};
 
 use super::*;
 use crate::fills::ReleaseRefusal;
@@ -63,6 +63,8 @@ struct Store {
     fail_release: AtomicBool,
     conflict_release: AtomicBool,
     invalid_release: AtomicBool,
+    invalid_audit: AtomicBool,
+    drafts: Mutex<Vec<(AuditDraft, bool)>>,
     raised: Mutex<Vec<(u128, String, i64)>>,
     release_calls: Mutex<Vec<Rel>>,
     released: Mutex<Vec<Rel>>,
@@ -90,7 +92,11 @@ impl LedgerBlockRepo for Store {
         reason: &str,
         through_id: i64,
         at_ns: i64,
+        audit: &AuditDraft,
+        chain: ChainFn,
     ) -> Result<(), RepoError> {
+        let production = chain as usize == crate::audit::chain_hash as ChainFn as usize;
+        self.drafts.lock().unwrap().push((audit.clone(), production));
         let call: Rel = (actor.to_owned(), reason.to_owned(), through_id, at_ns);
         self.release_calls.lock().unwrap().push(call.clone());
         if self.hang_release.load(SeqCst) {
@@ -101,6 +107,9 @@ impl LedgerBlockRepo for Store {
         }
         if self.conflict_release.load(SeqCst) {
             return Err(RepoError::Conflict);
+        }
+        if self.invalid_audit.load(SeqCst) {
+            return Err(RepoError::InvalidArgument("audit"));
         }
         if self.invalid_release.load(SeqCst) {
             return Err(RepoError::InvalidArgument("reason"));
@@ -174,6 +183,11 @@ async fn release_lowers_alarm_only_after_the_store_confirms() {
             "invalid",
             &store.invalid_release,
             ReleaseRefusal::BadInput("reason"),
+        ),
+        (
+            "audit",
+            &store.invalid_audit,
+            ReleaseRefusal::BadInput("audit"),
         ),
     ] {
         set.store(true, SeqCst);
@@ -334,6 +348,7 @@ async fn release_reason_text_is_never_logged() {
         &store.fail_release,
         &store.conflict_release,
         &store.invalid_release,
+        &store.invalid_audit,
     ] {
         set.store(true, SeqCst);
         let _ = o.release(MARK, 1, at(50)).await;
@@ -344,4 +359,24 @@ async fn release_reason_text_is_never_logged() {
     let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
     assert!(!out.contains(MARK), "reason text in the log: {out}");
     assert!(!out.contains("LEAK-MARKER"), "reason text in the log: {out}");
+}
+
+/// AC-82 (tech lead 2026-12-22): the engine, not the caller, builds the audit draft: kind
+/// `ledger_block_released`, the owner as actor, payload `through_id` + the validated reason, a
+/// valid IST timestamp from the Clock; and it passes the production `chain_hash`.
+#[tokio::test]
+async fn release_builds_the_audit_draft_and_passes_the_production_chain() {
+    let (_orders, store, mut o) = blocked().await;
+    assert_eq!(o.release("all checked", 1, at(60)).await, Ok(()));
+    let drafts = store.drafts.lock().unwrap().clone();
+    assert_eq!(drafts.len(), 1);
+    let (d, production) = &drafts[0];
+    assert!(*production, "the engine passes crate::audit::chain_hash");
+    assert_eq!(d.kind, "ledger_block_released");
+    assert_eq!(d.actor, LEDGER_BLOCK_RELEASE_ACTOR);
+    assert_eq!(d.ts_ist_rfc3339, at(60).to_rfc3339());
+    let v: serde_json::Value = serde_json::from_str(&d.payload).unwrap();
+    assert_eq!(v["through_id"], 1);
+    assert_eq!(v["reason"], "all checked");
+    assert_eq!(v.as_object().unwrap().len(), 2, "no other payload keys");
 }
