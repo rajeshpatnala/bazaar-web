@@ -344,4 +344,16 @@ mod tests {
         let d = outcome_dto(Outcome::ExecFailed(ExecError::InvalidInput("raw text")));
         assert_eq!(d.detail.as_deref(), Some("execution"));
     }
+
+    /// AC-77: a buy refused at send by the ledger block reads `ledger_refused` on the wire.
+    #[test]
+    fn ledger_blocked_send_reads_ledger_refused() {
+        let g = outcome_dto(Outcome::GuardBlocked(ExecError::LedgerBlocked));
+        assert_eq!(
+            (g.outcome, g.detail.as_deref()),
+            (OutcomeKind::GuardBlocked, Some("ledger_refused"))
+        );
+        let f = outcome_dto(Outcome::ExecFailed(ExecError::LedgerBlocked));
+        assert_eq!(f.detail.as_deref(), Some("ledger_refused"));
+    }
 }

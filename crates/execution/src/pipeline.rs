@@ -27,7 +27,10 @@ use crate::fills::{FillHandler, FillLedger, OrderOutcome, OutcomeError, OutcomeR
 use crate::guarded::GuardedExecutor;
 use crate::killswitch::{EngageCounter, ReleaseError};
 use crate::state::{ExecEvent, OrderState};
-use crate::types::{IntentId, OrderIntent};
+use crate::types::{IntentId, OrderIntent, Side};
+
+/// Audit reason of a buy refused by the ledger block (AC-77).
+const LEDGER: Option<&str> = Some("ledger_refused");
 
 /// Longest `actor` / `reason` / typed phrase accepted at the handle edge (SEC-100-4).
 pub const MAX_TEXT: usize = 500;
@@ -540,6 +543,13 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         tokio::time::timeout(self.io_timeout, f).await.ok()
     }
 
+    /// AC-77: a buy (even one flagged reduce-only) is refused while `ALARM_LEDGER_REFUSED` is up;
+    /// sells pass. Read at submit and at send. No outcome engine (tests only) is not blocked;
+    /// production must call `with_outcomes` (`every_production_pipeline_wires_outcomes`).
+    fn ledger_blocks(&self, intent: &OrderIntent) -> bool {
+        intent.side == Side::Buy && self.outcomes.as_ref().is_some_and(Outcomes::buys_blocked)
+    }
+
     /// Insert, gate and queue one intent.
     pub(crate) async fn submit(&mut self, intent: OrderIntent) -> Outcome {
         self.try_submit(intent).await.unwrap_or_else(Outcome::Error)
@@ -569,6 +579,22 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             version: 0,
             state: OrderState::Proposed,
         };
+        // The state machine has no `Proposed -> GuardBlocked` edge, so a refusal at submit is
+        // recorded as `GateBlocked`; the audit reason (`ledger_refused`) names the rule.
+        if self.ledger_blocks(&intent) {
+            track
+                .advance_why(
+                    &*self.orders,
+                    ExecEvent::GateBlocked,
+                    now,
+                    "pipeline",
+                    LEDGER,
+                )
+                .await?;
+            let out = Outcome::GuardBlocked(ExecError::LedgerBlocked);
+            self.queue.finish(id, out.clone());
+            return Ok(out);
+        }
         // No quote, or a late one, blocks explicitly: the gate never sees `None` (SEC-109-3).
         let blocked = match self.bounded(self.quotes.quote(&intent.symbol)).await {
             Some(Ok(q)) => self.run_gate(&intent, Some(q)).await,
@@ -669,6 +695,23 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         self.send_approved(p, now, "pipeline", None).await
     }
 
+    /// AC-77: an approved buy is refused at the send while the ledger block is up; its row ends
+    /// `blocked` with the audit reason `ledger_refused`.
+    async fn ledger_refusal(
+        &self,
+        p: &mut Pending,
+        now: DateTime<Tz>,
+        actor: &str,
+    ) -> Result<Option<Outcome>, ExecError> {
+        if !self.ledger_blocks(&p.intent) {
+            return Ok(None);
+        }
+        p.track
+            .advance_why(&*self.orders, ExecEvent::GuardBlocked, now, actor, LEDGER)
+            .await?;
+        Ok(Some(Outcome::GuardBlocked(ExecError::LedgerBlocked)))
+    }
+
     /// Pre-send guards, then `Send` and the executor call, for an order already `Approved`.
     async fn send_approved(
         &self,
@@ -678,6 +721,9 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         reason: Option<&str>,
     ) -> Result<Outcome, ExecError> {
         let o = &*self.orders;
+        if let Some(out) = self.ledger_refusal(p, now, actor).await? {
+            return Ok(out);
+        }
         if let Err(e) = self.exec.peek(&p.intent, now).await {
             p.track
                 .advance_why(o, ExecEvent::GuardBlocked, now, actor, reason)
@@ -915,6 +961,11 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                 .advance_why(o, ExecEvent::GuardBlocked, now, BY, Some(&why))
                 .await?;
             return Ok(Outcome::GateBlocked(expired.into()));
+        }
+        // An expired order keeps its reason; the ledger block is read before the gate re-run, so
+        // that never names another rule (AC-77).
+        if let Some(out) = self.ledger_refusal(p, now, BY).await? {
+            return Ok(out);
         }
         let gate = self.regate(&p.intent).await;
         let now = self.clock.now_ist();
@@ -1567,6 +1618,38 @@ mod tests {
             assert_eq!(a.len(), 1, "{why}");
             assert_eq!(a[0].0, "system");
             assert!(a[0].1.contains(why), "{why}: {}", a[0].1);
+        }
+    }
+
+    /// AC-77: a resumed buy is refused while the ledger block is up (before the gate re-run);
+    /// one past its TTL keeps its expiry reason.
+    #[tokio::test]
+    async fn resume_while_ledger_blocked_names_the_block_unless_expired() {
+        struct Up;
+        #[allow(clippy::unused_async_trait_impl)] // nothing to await
+        impl bazaar_core::ports::LedgerBlockRepo for Up {
+            async fn get(&self) -> Result<bool, RepoError> {
+                Ok(true)
+            }
+            async fn raise(&self, _: u128, _: &str, _: i64) -> Result<(), RepoError> {
+                Ok(())
+            }
+        }
+        for (late, why) in [(0, "ledger_refused"), (300, "approval expired")] {
+            let mut r = rig(10, 0).await;
+            let led = Arc::new(crate::fills::NoLedger);
+            r.pipe = r
+                .pipe
+                .with_outcomes(led, 4, Arc::new(Up), r.repo.clone())
+                .await
+                .unwrap();
+            seed(&r, 1, "approved", intent(1, false).to_payload()).await;
+            *r.clock.0.lock().unwrap() += chrono::Duration::seconds(late);
+            assert_eq!(r.pipe.reload().await.unwrap().blocked, 1);
+            assert_eq!((state_of(&r, 1), ids(&r)), ("blocked".into(), vec![]));
+            assert!(r.gate.thread.lock().unwrap().is_none(), "no gate re-run");
+            let a = audits(&r, 1);
+            assert!(a.len() == 1 && a[0].1.contains(why), "{why}: {a:?}");
         }
     }
 
