@@ -288,9 +288,10 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     {
         let p = e.unwrap().path();
         if p.is_dir() {
-            // Build output, packages and dot-dirs (`.git`, other agents' `.claude/worktrees`).
+            // Build output, packages, `.git` and other agents' `.claude/worktrees` only: any other
+            // dot-dir may hold a workspace member (RISK-419-6).
             if p.file_name().is_some_and(|n| {
-                n == "target" || n == "node_modules" || n.to_string_lossy().starts_with('.')
+                n == "target" || n == "node_modules" || n == ".git" || n == ".claude"
             }) {
                 continue;
             }
@@ -349,14 +350,18 @@ fn pass_verdict_only_from_assessment() {
 }
 
 /// SEC-419-2: the scan starts at the workspace root (a root `build.rs` or `xtask/` is seen) and
-/// skips only build output, packages and dot-dirs.
+/// skips only build output, packages, `.git` and `.claude`. RISK-419-6: a member under another
+/// dot-dir (`.tools/xcrate/`) compiles, so it is scanned too.
 #[test]
 fn pass_scan_covers_the_workspace_root() {
     let r = std::env::temp_dir().join(format!("verdict_scan_root_{}", std::process::id()));
     for f in [
         "build.rs",
         "xtask/src/main.rs",
+        ".tools/xcrate/src/lib.rs",
         "target/x.rs",
+        "node_modules/p/x.rs",
+        ".git/x.rs",
         ".claude/w/x.rs",
     ] {
         std::fs::create_dir_all(r.join(f).parent().unwrap()).unwrap();
@@ -366,10 +371,15 @@ fn pass_scan_covers_the_workspace_root() {
     std::fs::remove_dir_all(&r).unwrap();
     let mut seen: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
     seen.sort_unstable();
-    assert_eq!(seen, ["build.rs", "xtask/src/main.rs"]);
+    assert_eq!(
+        seen,
+        [".tools/xcrate/src/lib.rs", "build.rs", "xtask/src/main.rs"]
+    );
     let e = scan(&files).unwrap_err();
     assert!(
-        e.contains("build.rs:1") && e.contains("xtask/src/main.rs:1"),
+        e.contains("build.rs:1")
+            && e.contains("xtask/src/main.rs:1")
+            && e.contains(".tools/xcrate/src/lib.rs:1"),
         "{e}"
     );
 }

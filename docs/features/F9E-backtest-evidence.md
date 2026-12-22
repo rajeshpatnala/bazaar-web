@@ -78,3 +78,8 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 - CR-396-4: defer: slice 15b2
 - CR-396-6: defer: backlog
 - RISK-396-12: defer: backlog
+- CR-419-1 defer: slice 16b2 (seal_takes_assessed_never_a_bare_verdict)
+- QUAN-419-1 defer: slice 16b2 (seal_refuses_assessed_from_another_run)
+- RISK-419-1 defer: slice 16b2 (seal_assesses_its_own_draft)
+- RISK-419-2 defer: slice 16b2 (walk_forward_record_needs_assessed)
+- RISK-419-5 defer: slice 16b2 (seal_refuses_assessed_with_no_fingerprint)
