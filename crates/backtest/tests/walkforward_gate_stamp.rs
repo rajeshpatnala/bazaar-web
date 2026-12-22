@@ -189,12 +189,13 @@ impl Rig {
     fn engine_as(&self, s: &WindowBars<'_>, env: GateEnv<'_>, how: How) -> RunOutput {
         let h = self.history();
         let risk = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
-        let other = GateConfig::from_toml_str(&risk.replacen(
-            "max_open_positions = 3 ",
-            "max_open_positions = 2 ",
-            1,
-        ))
-        .unwrap();
+        // A looser config, the dangerous direction: G04a allows 4 open positions, with its
+        // `[hard_limits]` ceiling raised in the same text. Both lines must match, or the test fails.
+        let loose = "max_open_positions = 3 ";
+        assert_eq!(risk.matches(loose).count(), 2, "value and ceiling");
+        let other =
+            GateConfig::from_toml_str(&risk.replace(loose, "max_open_positions = 4 ")).unwrap();
+        assert_eq!(other.effective(&Baseline::none()).max_open_positions, 4);
         let (gate, limits) = if how == How::OtherConfig {
             (&other, other.effective(&Baseline::none()))
         } else {
@@ -495,8 +496,8 @@ fn walk_forward_stamp_with_other_capital_refused() {
 
 #[test]
 fn walk_forward_refuses_a_stamped_run_at_another_capital_or_window() {
+    // Other capital: `walk_forward_stamp_with_other_capital_refused`, single and pooled.
     let r = rig();
-    assert_refused(single(&r, How::OtherCapital, &quiet), "other capital");
     assert_refused(
         single(&r, How::OtherWindow, &quiet),
         "trades outside the window",
