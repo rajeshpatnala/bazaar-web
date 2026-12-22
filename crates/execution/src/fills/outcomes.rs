@@ -9,7 +9,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bazaar_core::ports::{AuditDraft, AuditRepo, LedgerBlockRepo, OrderRepo, RepoError};
+use bazaar_core::ports::{
+    AuditDraft, AuditRepo, LEDGER_BLOCK_RELEASE_ACTOR, LEDGER_BLOCK_RELEASED_KIND, LedgerBlockRepo,
+    OrderRepo, RepoError,
+};
 use chrono::DateTime;
 use chrono_tz::Tz;
 use tokio::time::timeout;
@@ -20,6 +23,7 @@ use super::{
     ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW,
     ALARM_OUTCOME_UNLIKE_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger,
     FillLine, LedgerFault, LedgerRefusal, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
+    ReleaseRefusal,
 };
 use crate::approval::Track;
 use crate::audit::chain_hash;
@@ -35,6 +39,19 @@ type RaiseFn = Box<
         + Sync,
 >;
 
+/// Writes the owner's release (reason, through id, ns, its audit draft):
+/// `LedgerBlockRepo::release` as `LEDGER_BLOCK_RELEASE_ACTOR` with `chain_hash`, behind a box.
+type ReleaseFn = Box<
+    dyn Fn(
+            String,
+            i64,
+            i64,
+            AuditDraft,
+        ) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Appends one audit row: `AuditRepo::append` (with `chain_hash`) behind a box.
 type AuditFn = Box<
     dyn Fn(AuditDraft) -> Pin<Box<dyn Future<Output = Result<(), RepoError>> + Send>> + Send + Sync,
@@ -42,7 +59,7 @@ type AuditFn = Box<
 
 /// Outcome engine. Alarms other than `ALARM_ORDER_ROW_PENDING` and a derived
 /// `ALARM_LEDGER_BLOCK_UNSAVED` stay up once raised: the engine has no clear path
-/// (`ALARM_LEDGER_REFUSED` is cleared only by the owner's rule, slice 5a3).
+/// (`ALARM_LEDGER_REFUSED` is lowered only by the owner's release, once the store has saved it).
 pub(crate) struct Outcomes {
     ledger: Arc<dyn FillLedger>,
     /// Held-set bound, from `execution.pending_outcomes_max`.
@@ -51,6 +68,8 @@ pub(crate) struct Outcomes {
     io: Duration,
     /// The durable ledger-refused block; every refusal is written here before it is answered.
     raise: RaiseFn,
+    /// The owner's release of that block (AC-82).
+    release: ReleaseFn,
     /// Writer of `outcome_refused` rows; `None` (never set) fails closed in `audit_refusal`.
     audit: Option<AuditFn>,
     /// Held outcomes in arrival order, each with its own `send_epoch`.
@@ -78,15 +97,26 @@ impl Outcomes {
             Ok(Ok(true)) => BTreeSet::from([ALARM_LEDGER_REFUSED]),
             _ => BTreeSet::from([ALARM_LEDGER_REFUSED, ALARM_LEDGER_BLOCK_UNREADABLE]),
         };
+        let up = Arc::clone(&block);
         let raise: RaiseFn = Box::new(move |id, rule, at_ns| {
-            let block = Arc::clone(&block);
+            let block = Arc::clone(&up);
             Box::pin(async move { block.raise(id, rule, at_ns).await })
+        });
+        let release: ReleaseFn = Box::new(move |reason, through_id, at_ns, draft| {
+            let block = Arc::clone(&block);
+            Box::pin(async move {
+                let actor = LEDGER_BLOCK_RELEASE_ACTOR;
+                block
+                    .release(actor, &reason, through_id, at_ns, &draft, chain_hash)
+                    .await
+            })
         });
         Self {
             ledger,
             max,
             io,
             raise,
+            release,
             audit: None,
             held: VecDeque::new(),
             marks: VecDeque::new(),
@@ -131,6 +161,48 @@ impl Outcomes {
         let unsaved = (!self.unsaved.is_empty()).then_some(ALARM_LEDGER_BLOCK_UNSAVED);
         let all: BTreeSet<_> = self.alarms.iter().copied().chain(unsaved).collect();
         all.into_iter().chain(pending).collect()
+    }
+
+    /// AC-82: the owner's release of the ledger-refused block, through the newest raise id the
+    /// owner saw. Refused before any store call while a raise is unsaved or the block was
+    /// unreadable; `ALARM_LEDGER_REFUSED` is lowered only once the store saved the release and
+    /// its audit row under `io`. The reason's text is never logged.
+    pub(crate) async fn release(
+        &mut self,
+        reason: &str,
+        through_id: i64,
+        now: DateTime<Tz>,
+    ) -> Result<(), OutcomeError> {
+        let refused = |why| Err(OutcomeError::ReleaseRefused { reason: why });
+        let up = self.alarm_codes();
+        if up.contains(&ALARM_LEDGER_BLOCK_UNSAVED) {
+            return refused(ReleaseRefusal::BlockUnsaved);
+        }
+        if up.contains(&ALARM_LEDGER_BLOCK_UNREADABLE) {
+            return refused(ReleaseRefusal::BlockUnreadable);
+        }
+        let Some(at_ns) = now.timestamp_nanos_opt() else {
+            return refused(ReleaseRefusal::StoreFailed);
+        };
+        let draft = AuditDraft {
+            ts_ist_rfc3339: now.to_rfc3339(),
+            actor: LEDGER_BLOCK_RELEASE_ACTOR.into(),
+            kind: LEDGER_BLOCK_RELEASED_KIND.into(),
+            payload: serde_json::json!({ "through_id": through_id, "reason": reason }).to_string(),
+        };
+        let write = (self.release)(reason.to_owned(), through_id, at_ns, draft);
+        let why = match timeout(self.io, write).await {
+            Ok(Ok(())) => {
+                self.alarms.remove(ALARM_LEDGER_REFUSED);
+                tracing::info!(through_id, "ledger block released by the owner");
+                return Ok(());
+            }
+            Ok(Err(RepoError::Conflict)) => ReleaseRefusal::StaleView,
+            Ok(Err(RepoError::InvalidArgument(field))) => ReleaseRefusal::BadInput(field),
+            Ok(Err(_)) | Err(_) => ReleaseRefusal::StoreFailed,
+        };
+        tracing::warn!(through_id, ?why, "ledger block release refused");
+        refused(why)
     }
 
     /// AC-77: new buys are refused while `ALARM_LEDGER_REFUSED` is up (the only alarm read).
@@ -447,6 +519,7 @@ impl Outcomes {
 /// | `OutcomeUnlikeRow` | `outcome_unlike_row` |
 /// | `FillOnTerminalRow` | `fill_on_terminal_row` |
 /// | `LedgerRefused { rule }` | `ledger_refused:<LedgerRefusal::code()>`, e.g. `ledger_refused:no_position` |
+/// | `ReleaseRefused` | `release_refused` (an owner action, not an outcome) |
 fn rule_code(e: &OutcomeError) -> String {
     let code = match e {
         OutcomeError::NotSent { .. } => "not_sent",
@@ -455,6 +528,7 @@ fn rule_code(e: &OutcomeError) -> String {
         OutcomeError::SyntheticIdHasRow { .. } => ALARM_SYNTHETIC_ID_HAS_ROW,
         OutcomeError::OutcomeUnlikeRow { .. } => ALARM_OUTCOME_UNLIKE_ROW,
         OutcomeError::FillOnTerminalRow { .. } => ALARM_FILL_ON_TERMINAL_ROW,
+        OutcomeError::ReleaseRefused { .. } => "release_refused",
         OutcomeError::LedgerRefused { rule } => {
             return format!("{ALARM_LEDGER_REFUSED}:{}", rule.code());
         }

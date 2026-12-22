@@ -100,6 +100,23 @@ pub enum OutcomeError {
     SyntheticIdHasRow { id: u128 },
     #[error("paper ledger refused the fill ({rule:?}); never retried")]
     LedgerRefused { rule: LedgerRefusal },
+    #[error("owner release of the ledger block refused ({reason:?}); the block stays up")]
+    ReleaseRefused { reason: ReleaseRefusal },
+}
+
+/// Why the owner's release of the ledger-refused block was refused (AC-82); the block stays up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseRefusal {
+    /// A block raise is not saved yet: the owner cannot have seen it.
+    BlockUnsaved,
+    /// The stored block could not be read at start: what it holds is unknown.
+    BlockUnreadable,
+    /// A raise newer than the owner's view, no raise, or one already released.
+    StaleView,
+    /// The store refused this input field (`reason`, `actor` or `audit`).
+    BadInput(&'static str),
+    /// The store failed or did not answer within the io timeout.
+    StoreFailed,
 }
 
 /// One trade line to book: this fill's own quantity, never the running total.
@@ -283,6 +300,10 @@ mod tests {
     #[rustfmt::skip]
     mod ledger_block;
     mod ledger_block_dev;
+    // Signed 5a3c file, kept as signed; each lint it trips is named.
+    #[expect(clippy::doc_markdown, reason = "signed file: through_id in docs")]
+    #[rustfmt::skip]
+    mod ledger_block_release;
     mod ledger_block_unsaved;
     mod ledger_over;
     mod no_ledger;

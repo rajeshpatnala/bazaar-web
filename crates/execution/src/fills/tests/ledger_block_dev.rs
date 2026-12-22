@@ -7,6 +7,7 @@ use std::time::Duration;
 use chrono::TimeZone;
 
 use super::*;
+use crate::fills::ReleaseRefusal;
 use crate::fills::outcomes::Outcomes;
 use crate::types::{OrderIntent, OrderKind};
 
@@ -35,6 +36,60 @@ impl LedgerBlockRepo for Counting {
         self.0.fetch_add(1, SeqCst);
         Ok(())
     }
+    async fn release(
+        &self,
+        _: &str,
+        _: &str,
+        _: i64,
+        _: i64,
+        _: &AuditDraft,
+        _: bazaar_core::ports::ChainFn,
+    ) -> Result<(), RepoError> {
+        self.0.fetch_add(1, SeqCst);
+        Ok(())
+    }
+}
+
+fn release_refused(why: ReleaseRefusal) -> Result<(), OutcomeError> {
+    Err(OutcomeError::ReleaseRefused { reason: why })
+}
+
+/// AC-82: a release at a time with no nanosecond form is never written with a made-up time.
+#[tokio::test]
+async fn release_at_a_time_without_ns_is_refused_before_the_store() {
+    let now = chrono_tz::Asia::Kolkata
+        .with_ymd_and_hms(2300, 1, 1, 10, 0, 0)
+        .unwrap();
+    let block = Arc::new(Counting::default());
+    let io = Duration::from_millis(50);
+    let mut o = Outcomes::open(Arc::new(Refuses), 4, io, block.clone()).await;
+    let got = o.release("seen", 1, now).await;
+    assert_eq!(got, release_refused(ReleaseRefusal::StoreFailed));
+    assert_eq!(block.0.load(SeqCst), 0, "no release with a made-up time");
+}
+
+/// The handle only sends; without an engine it answers `NoOutcomes`. A block store that never
+/// implemented `release` fails closed through the trait's default: `StoreFailed`, block kept.
+#[tokio::test]
+async fn release_command_goes_through_the_actor_and_fails_closed() {
+    use crate::pipeline::PipelineError;
+    use crate::pipeline::fakes::rig;
+    let r = rig(100, 0).await;
+    let h = r.pipe.spawn();
+    let got = h.release_ledger_block("seen".into(), 1).await;
+    assert_eq!(got, Err(PipelineError::NoOutcomes));
+    let r = rig(100, 0).await;
+    let (repo, rec) = (r.repo.clone(), r.rec.clone());
+    let pipe = r
+        .pipe
+        .with_outcomes(Arc::new(Refuses), 3, Arc::new(EmptyBlock), repo);
+    let h = pipe.await.unwrap().spawn();
+    let got = h.release_ledger_block("seen".into(), 1).await;
+    assert_eq!(got, Ok(release_refused(ReleaseRefusal::StoreFailed)));
+    assert!(
+        rec.placed().is_empty(),
+        "a release never reaches the executor"
+    );
 }
 
 #[tokio::test]
