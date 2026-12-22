@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use bazaar_cli::compose::{BuiltPipeline, ComposeError, Ports, UnknownCost, build_pipeline};
 use bazaar_cli::costs::{F9Charges, GateCost};
+use bazaar_cli::data_lock::{LockedStore, OpenLockedError, open_locked_store};
 use bazaar_cli::specs::{HeldSymbols, InstrumentSnapshot};
 use bazaar_core::calendar::{CalendarError, MarketCalendar};
 use bazaar_core::clock::Clock;
@@ -235,6 +236,10 @@ pub type Built<Q, B> = BuiltPipeline<SharedPaper, LedgerPnl, GuardedQuotes<Q>, B
 pub enum StartError {
     #[error("store: {0}")]
     Store(#[from] RepoError),
+    /// The data folder is in use by another process, or could not be locked (AC-35). Nothing was
+    /// opened or written.
+    #[error("{0}")]
+    Lock(#[from] bazaar_cli::data_lock::LockError),
     #[error("config: {0}")]
     Config(String),
     #[error("paper setup: {0}")]
@@ -261,6 +266,16 @@ pub struct Runtime {
     pub pending: Arc<dyn PendingRead>,
     /// How long decision replies are kept: `[hard_limits] max_approval_ttl_secs`.
     pub replay_retention_secs: u32,
+    /// The data-folder lock (AC-35). `main` takes it out with [`Runtime::take_lock`] and drops it
+    /// only after the tokio runtime is gone, so no pipeline task can write after it is freed.
+    lock: Option<bazaar_cli::data_lock::DataDirLock>,
+}
+
+impl Runtime {
+    /// Hand the data-folder lock to the caller (once); until then it lives as long as `self`.
+    pub fn take_lock(&mut self) -> Option<bazaar_cli::data_lock::DataDirLock> {
+        self.lock.take()
+    }
 }
 
 impl std::fmt::Debug for Runtime {
@@ -410,7 +425,12 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
     quotes: Q,
     base: B,
 ) -> Result<Runtime, StartError> {
-    let store = bazaar_cli::compose::open_store(db).await?;
+    // The lock first, before the store opens: a second server is refused before any restore or
+    // reconcile writes. Any lock error also refuses.
+    let LockedStore { store, lock } = open_locked_store(db).await.map_err(|e| match e {
+        OpenLockedError::Lock(l) => StartError::Lock(l),
+        OpenLockedError::Store(r) => StartError::Store(r),
+    })?;
     let risk: RiskConfig = parse_str(risk_toml).map_err(|e| StartError::Config(e.to_string()))?;
     let pending = Arc::new(StorePending {
         store: store.clone(),
@@ -449,6 +469,7 @@ async fn open_with<Q: QuoteSource + 'static, B: GateContext + 'static>(
         store,
         pending,
         replay_retention_secs: replays.retention_secs,
+        lock: Some(lock),
     })
 }
 
@@ -818,6 +839,64 @@ mod tests {
             !src[serve..shut].contains("?;"),
             "no early `?` before shutdown"
         );
+    }
+
+    /// RISK-414-6: `main` declares `lock` before `tokio_rt`, so a panic in `serve` drops the
+    /// runtime first and the data-folder lock last.
+    #[test]
+    fn main_declares_lock_before_runtime() {
+        let flat: String = include_str!("main.rs").split_whitespace().collect();
+        let lock_decl = flat.find("letmutlock=None;").unwrap();
+        let rt_decl = flat.find("lettokio_rt=").unwrap();
+        assert!(lock_decl < rt_decl, "declare `lock` before `tokio_rt`");
+    }
+
+    /// AC-35: the data-folder lock is held through the final checkpoint flush and freed only when
+    /// the runtime is dropped, which `main` does after `shutdown` (it never drops or moves `rt`
+    /// earlier).
+    #[tokio::test]
+    async fn lock_held_until_after_final_anchor_flush() {
+        use bazaar_cli::data_lock::{DataDirLock, LockError};
+        let e = env(&["TESTEQ"]).await;
+        let dir = e.db.parent().unwrap().to_path_buf();
+        let rt = e.open().await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut task = tokio::spawn(async {});
+        let during = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = during.clone();
+        let store = rt.store.clone();
+        let flush_dir = dir.clone();
+        let served = shutdown(Ok(()), &cancel, &mut task, STOP_WAIT, async move {
+            *seen.lock().unwrap() = Some(DataDirLock::acquire(&flush_dir).err());
+            store.anchor_flush().await.unwrap();
+        })
+        .await;
+        served.unwrap();
+        assert_eq!(
+            *during.lock().unwrap(),
+            Some(Some(LockError::Held)),
+            "lock not held during the flush"
+        );
+        // Still held after shutdown returns, while the runtime is alive.
+        assert_eq!(DataDirLock::acquire(&dir).err(), Some(LockError::Held));
+        drop(rt);
+        assert!(DataDirLock::acquire(&dir).is_ok());
+        // main.rs keeps `rt` alive across the flush: it is never dropped or moved before it.
+        let src = include_str!("main.rs");
+        assert!(
+            !src.contains("drop(rt)"),
+            "rt must live to the end of serve"
+        );
+        // RISK-414-2: `main` holds the lock outside the tokio runtime and frees it only after
+        // the runtime (and every task on it) is dropped.
+        let flat: String = src.split_whitespace().collect();
+        let take = flat.find("rt.take_lock()").unwrap();
+        let flush = flat.find("rt.store.anchor_flush()").unwrap();
+        assert!(take < flush, "the lock is handed out right after start");
+        let block = flat.find("block_on(serve(").unwrap();
+        let rt_drop = flat.find("drop(tokio_rt)").unwrap();
+        let lock_drop = flat.find("drop(lock)").unwrap();
+        assert!(block < rt_drop && rt_drop < lock_drop);
     }
 
     #[tokio::test]

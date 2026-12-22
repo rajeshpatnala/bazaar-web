@@ -264,6 +264,11 @@ Fix round (PR 133): `reload` is idempotent (ids already queued or finished are s
 - A raise that reached the store but timed out is written again on the next pass, so it may be stored twice (RISK-412-6): the insert names no key, so the repeat gets a new autoincrement id and is never refused (store test `a_repeated_raise_is_stored_again_under_a_new_key`); the AC-80 b release view de-duplicates on (order_id, rule, at_ns) for display; rows are never deleted.
 - PR 411 fix (RISK-411-1): `with_outcomes` returns `Result`; a `max` outside `PENDING_OUTCOMES_MAX_RANGE` is `PipelineError::PendingBoundInvalid` and compose fails with `ComposeError::Outcomes` (never clamped).
 
+## BZ-F10-S10 slice 7 (data-folder lock; AC-35)
+
+- One process at a time uses the data folder: `cli::data_lock` takes an exclusive `flock` on `.bazaar.lock` in the canonical data dir BEFORE the store opens. The server (`main` takes it out of `Runtime` with `take_lock` and drops it after the tokio runtime, so after the final `anchor_flush` and every task), `fetch-candles`, `audit-anchor` adopt/status, `import-instruments` and `check-connections` take it; `backtest` stays unlocked (read-only). Held gives `data_dir_locked`; any other lock error gives `data_dir_lock_unavailable` and refuses (never runs unlocked). The lock file is never deleted.
+- Tests: `lock_held_until_after_final_anchor_flush`, `lock_error_refuses_start_and_never_runs_unlocked`, plus the signed scan `every_store_open_takes_the_data_dir_lock`.
+
 ## Deferred
 - CR-411-2 (PR 411, retry pass holds the actor): defer: slice 5b (kill_engage_is_not_starved_by_a_long_retry)
 - RISK-411-3 (PR 411, kill engage waits behind a long retry): defer: slice 5b (kill_engage_is_not_starved_by_a_long_retry)

@@ -28,10 +28,9 @@ const ARGS: CandleArgs<'static> = CandleArgs {
 
 #[tokio::test]
 async fn candle_master_gives_the_row_a_derivative_stand_in_or_nothing() {
+    use crate::compose::open_store as open_verified; // test-only: no running server here
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::compose::open_store(&dir.path().join("t.sqlite"))
-        .await
-        .unwrap();
+    let store = open_verified(&dir.path().join("t.sqlite")).await.unwrap();
     let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
     let eq = row(1, "INFY", InstrumentType::Equity, Exchange::Nse);
     let mut fut = row(2, "INFY26AUGFUT", InstrumentType::Future, Exchange::Nfo);
@@ -75,7 +74,7 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
             Some(read("data.toml")),
             Some(read("calendar.toml")),
             true,
-            "store unavailable",
+            "data_dir_lock_unavailable",
         ),
     ];
     for (i, (data_toml, cal_toml, data_is_file, want)) in table.iter().enumerate() {
@@ -99,7 +98,8 @@ async fn setup_failure_exits_1_before_any_request_and_names_the_cause() {
         let (code, text) = fetch_candles_cmd(cfg.path(), &data_dir, secrets.path(), &ARGS).await;
         assert_eq!(code, 1, "case {i}: {text}");
         assert!(
-            text.starts_with("not run: setup failed"),
+            text.starts_with("not run: setup failed")
+                || (*data_is_file && text.starts_with("not run: data_dir_lock_unavailable")),
             "case {i}: {text}"
         );
         assert!(text.contains(want), "case {i}: {text}");

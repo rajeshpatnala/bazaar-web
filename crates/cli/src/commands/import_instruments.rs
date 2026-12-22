@@ -10,6 +10,7 @@ use bazaar_data::instruments::{ParseError, ParseLimits, parse_instruments};
 use bazaar_store::SqliteStore;
 
 use super::{CommandError, DB_FILE, ensure_data_dir, repo_label};
+use crate::data_lock::DataDirLock;
 
 /// Outcome of one import, for printing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,8 @@ pub async fn import_instruments(
         return Err(CommandError::Parse);
     }
     ensure_data_dir(data_dir)?;
+    // Held to the end of this function: no import beside a running server (AC-35).
+    let _lock = DataDirLock::acquire(data_dir)?;
     let store = SqliteStore::open(&data_dir.join(DB_FILE))
         .await
         .map_err(repo_label)?;

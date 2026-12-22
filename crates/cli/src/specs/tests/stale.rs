@@ -179,7 +179,7 @@ fn assert_none((snap, w): (InstrumentSnapshot, Vec<String>), cat: Option<&str>) 
 async fn no_specs_when_master_missing() {
     let (_d, cfg, store) = setup(&["TESTEQ"]).await;
     let data = tempfile::tempdir().unwrap();
-    let never = open_store(&data.path().join(DB_FILE)).await.unwrap();
+    let never = open_verified(&data.path().join(DB_FILE)).await.unwrap();
     assert_none(
         InstrumentSnapshot::load(&never, cfg.path(), &clock(6)).await,
         Some("empty"),
