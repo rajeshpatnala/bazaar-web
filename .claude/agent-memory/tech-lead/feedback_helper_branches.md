@@ -20,6 +20,11 @@ On PR 396 (2026-12-18) these went wrong:
   open PR, and refs whose prefix isn't a commit type (`keep/`, `archive/`). Rebase voids every review (own_changes_since).
   Only route: owner OK to rename into `archive/` (precedent Q324), question in `.agents/q401.txt`.
 
+- PR 413 (2026-12-21): "carries feat/F10-slice10-s5a3b-refuse-buys-ledger-block" came from a LOCAL draft (no PR) whose
+  .git/config still had `kitAfter` (started early on 5a3b1, merged as #412); stacked_on(draft) makes early_checks treat
+  it as another slice, not a skippable draft. Cheapest route: rename the draft to `archive/...` (`git branch -m`, config
+  moves with it): PR branch untouched, reviews stay fresh, no force-push. A rebuild + force-push voids every review.
+
 **Why:** each of these cost a merge-check round.
 **How to apply:** fix rounds commit straight onto the PR branch. Put the record line in before the last review round.
 Related: [[split-keeps-reviews]], [[verdict-gate]].

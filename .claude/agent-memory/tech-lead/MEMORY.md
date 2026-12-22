@@ -6,6 +6,8 @@
 - [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines make pending slice checklists fail slice-ready; fixing them voids plan OK
 - [Split arithmetic](feedback_split_arithmetic.md) — pre-pr count = prod full + tests/fixtures half; inline cfg(test) full; Cargo.toml/cli = 300 cap
 - [Split keeps reviews](feedback_split_keeps_reviews.md) — land identical hunks in new PRs first; approved PR only clean-merges develop, reviews stay fresh
-- [Helper branches](feedback_helper_branches.md) — fix/pre-pr helper branches break merge-check; a record line after review voids all reviews
+- [Helper branches](feedback_helper_branches.md) — helper/draft branches (kitAfter config) break merge-check; archive rename beats rebuild; record line after review voids reviews
 - [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta; safety defers need owner Q
+- [Plan id resolution](feedback_plan_id_resolution.md) — bare `F10` resolves to the main plan; slices in F10-slice10.md need `F10-slice10`
+- [Checklist plan alias](feedback_slice_checklist_plan_alias.md) — --write with LIVE-and-base-webapp wipes B-line answers; use LIVE, add P-rows by hand
 - [Tester sign-off gate](feedback_tester_signoff_gate.md) — tests-*.md needs Verdict SIGN-OFF (tester re-save); no kit add for pre-pr remarks to backlog

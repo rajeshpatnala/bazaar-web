@@ -24,3 +24,4 @@
 - [Settings change goes in next PR](project_settings_pr_pending.md) — owner_answer_proof off + checklists sit uncommitted on develop; include in next PR (2026-12-15)
 - [Daily plan table](feedback_daily_plan_table.md) — save a dated plan table in board.md each day: planned, finished, status (owner, 2026-12-18)
 - [Offline defaults](feedback_offline_defaults.md) — offline: never ask to /clear, park money/risk questions, recommended only on routine choices (2026-12-20)
+- [Terse, just continue](feedback_terse_just_continue.md) — no explanations, only approval asks; keep developing (owner, permanent, 2026-12-20)
