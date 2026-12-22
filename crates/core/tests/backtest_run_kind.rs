@@ -173,8 +173,9 @@ fn new_walk_forward_still_runs_every_14a_rule() {
     assert_eq!(err.field(), "verdict", "{err}");
 
     // NotAssessed is no walk-forward verdict.
-    let err = BacktestRunRecord::new_walk_forward(walk_forward_input(Verdict::NotAssessed), &clock())
-        .expect_err("NotAssessed");
+    let err =
+        BacktestRunRecord::new_walk_forward(walk_forward_input(Verdict::NotAssessed), &clock())
+            .expect_err("NotAssessed");
     assert_eq!(err.field(), "verdict", "{err}");
 
     // Pooled trades must equal the fold sum.

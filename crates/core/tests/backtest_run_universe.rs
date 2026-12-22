@@ -448,9 +448,7 @@ fn plain_run_with_trades_needs_a_worst_drawdown() {
 #[test]
 fn plain_record_with_trades_requires_worst_drawdown() {
     // The read side holds the same rule: a stored row with trades and no drawdown is corrupt.
-    let at = make_record(plain(), &clock())
-        .unwrap()
-        .created_at();
+    let at = make_record(plain(), &clock()).unwrap().created_at();
     let mut i = plain();
     i.pooled.worst_drawdown = None;
     let err = BacktestRunRecord::from_stored(i, at).expect_err("must be refused");
