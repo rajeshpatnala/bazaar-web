@@ -567,7 +567,7 @@ async fn plant_audit(pool: &SqlitePool, seq: i64, kind: &str, payload: &str) {
 /// AC-82 (Q3): `get` never says down for a release row without a matching audit row. Raises 1
 /// and 2; a raw release through 2 whose `audit_seq` names (a) no row, (b) a row of another kind,
 /// (c) a `ledger_block_released` row whose payload `through_id` is 1, each answer exactly
-/// `Err(Corrupt)`. The control (matching kind and through_id) answers down, so the setup is not
+/// `Err(Corrupt)`. The control (matching kind and `through_id`) answers down, so the setup is not
 /// vacuous.
 #[tokio::test]
 async fn forged_release_without_its_audit_row_keeps_block_up() {
@@ -776,7 +776,7 @@ fn only_the_block_adapter_names_the_release_table() {
     );
 }
 
-/// Tech lead 2026-12-22: a draft of another kind or another through_id is refused as
+/// Tech lead 2026-12-22: a draft of another kind or another `through_id` is refused as
 /// `InvalidArgument("audit")` before any query: nothing written, the block stays up.
 #[tokio::test]
 async fn release_refuses_a_mismatched_audit_draft() {
