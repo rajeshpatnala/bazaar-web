@@ -300,7 +300,7 @@ async fn backtest_cmd_second_run_stores_a_second_record() {
     assert!(runs[0].run_id < runs[1].run_id);
 }
 
-/// AC-64: `--symbols` is AdHoc and NotAssessed whatever the list is (one stock, two, any order).
+/// AC-64: `--symbols` is `AdHoc` and `NotAssessed` whatever the list is (one stock, two, any order).
 #[tokio::test]
 async fn adhoc_symbol_list_run_is_not_assessed() {
     for list in ["TCS", "TCS,INFY", "INFY,TCS"] {
@@ -338,7 +338,7 @@ async fn backtest_cmd_unresolvable_symbol_writes_nothing() {
     }
 }
 
-/// AC-64: every stored run is CurrentMembers and the report labels it; no flag can pick
+/// AC-64: every stored run is `CurrentMembers` and the report labels it; no flag can pick
 /// point-in-time (an unknown flag is refused and stores nothing).
 #[tokio::test]
 async fn record_carries_universe_basis_and_report_labels_it() {
