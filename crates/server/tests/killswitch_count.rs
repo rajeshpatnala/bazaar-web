@@ -353,6 +353,22 @@ async fn release_never_runs_after_newer_engage() {
     }
 }
 
+/// The kill-switch needles (AC-431).
+const KILL_NEEDLES: [&str; 4] = [".engage(", "release_if(", ".release(", "latch_flag("];
+
+/// The one block release the owner's release path makes (AC-82), as rustfmt writes it.
+const BLOCK_RELEASE_CALL: &str = "self.block.release(\n            LEDGER_BLOCK_RELEASE_ACTOR,";
+
+/// Text of `outcomes.rs` before its test module, with the one pinned block release removed.
+/// `None` when a pin fails: not exactly one such call, not exactly one `.release(`, or the
+/// `block: Box<dyn BlockRelease>` field is gone.
+fn outcomes_code_without_block_release(code: &str) -> Option<String> {
+    let pinned = code.matches(BLOCK_RELEASE_CALL).count() == 1
+        && code.matches(".release(").count() == 1
+        && code.contains("block: Box<dyn BlockRelease>");
+    pinned.then(|| code.replacen(BLOCK_RELEASE_CALL, "", 1))
+}
+
 /// AC-431: every `.engage(` and `release_if(` caller in library source stays inside the pipeline
 /// actor files, so the actor serialises them. A new caller elsewhere fails this test.
 #[test]
@@ -378,9 +394,26 @@ fn kill_engage_callers_stay_in_actor() {
     // killswitch.rs defines them; pipeline.rs is the actor; guarded.rs is reached from the actor.
     // sink.rs is not allowed: its non-test code must not engage or release.
     let allowed = ["killswitch.rs", "pipeline.rs", "guarded.rs"];
-    let needles = [".engage(", "release_if(", ".release(", "latch_flag("];
+    let needles = KILL_NEEDLES;
+    // The fills test dir holds cfg(test) modules; skipped only if `fills.rs` declares no test
+    // module of its own before its first `#[cfg(test)]` (so a new test dir elsewhere fails closed).
+    let fills = std::fs::read_to_string(crates.join("execution/src/fills.rs")).unwrap();
+    assert!(
+        !fills
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .contains("mod tests"),
+        "fills.rs declares `mod tests` in production code"
+    );
     let mut bad = Vec::new();
     for f in files {
+        if f.to_string_lossy()
+            .replace('\\', "/")
+            .contains("execution/src/fills/tests/")
+        {
+            continue;
+        }
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         let in_exec = f.components().any(|c| c.as_os_str() == "execution");
         if in_exec && allowed.contains(&name.as_str()) {
@@ -397,6 +430,15 @@ fn kill_engage_callers_stay_in_actor() {
             code.replace("self.dp.release(token, date)", "")
         } else if f.ends_with("server/src/routes/killswitch.rs") {
             code.replacen(".release_if(", "", 1)
+        } else if f.ends_with("execution/src/fills/outcomes.rs") {
+            // The owner's block release (AC-82), pinned; ac80 guards where it may sit.
+            match outcomes_code_without_block_release(code) {
+                Some(rest) => rest,
+                None => {
+                    bad.push(format!("{} (block release pin)", f.display()));
+                    continue;
+                }
+            }
         } else {
             code.to_string()
         };
@@ -408,6 +450,28 @@ fn kill_engage_callers_stay_in_actor() {
         bad.is_empty(),
         "engage/release_if callers outside the actor: {bad:?}"
     );
+}
+
+/// The exemption is exact: the real call alone is removed, and every needle still hits the rest.
+#[test]
+fn block_release_exemption_is_exact() {
+    let call = format!("{BLOCK_RELEASE_CALL}\n            reason,\n        )");
+    let ok = format!("block: Box<dyn BlockRelease>,\nfn release() {{ {call}; }}");
+    let rest = outcomes_code_without_block_release(&ok).expect("pins hold");
+    assert!(!KILL_NEEDLES.iter().any(|n| rest.contains(n)), "{rest}");
+    // A second call, a stray `.release(`, or a missing field breaks the pins.
+    assert!(outcomes_code_without_block_release(&format!("{ok}\n{call}")).is_none());
+    assert!(outcomes_code_without_block_release(&format!("{ok}\nx.release(a, b);")).is_none());
+    assert!(
+        outcomes_code_without_block_release(&ok.replace("block: Box<dyn BlockRelease>", ""))
+            .is_none()
+    );
+    assert!(outcomes_code_without_block_release("fn nothing() {}").is_none());
+    // Other needles planted next to the exempt call still hit after the removal.
+    for planted in ["k.engage(x)", "k.release_if(a)", "latch_flag(1)"] {
+        let rest = outcomes_code_without_block_release(&format!("{ok}\n{planted};")).unwrap();
+        assert!(KILL_NEEDLES.iter().any(|n| rest.contains(n)), "{planted}");
+    }
 }
 
 #[derive(Clone, Default)]

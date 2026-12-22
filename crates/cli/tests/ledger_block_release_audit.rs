@@ -25,13 +25,27 @@ async fn release_audit_row_verifies_in_the_chain_after_reopen() {
     {
         let s = SqliteStore::open(&path).await.unwrap();
         s.raise(1, "no_position", 10).await.unwrap();
-        s.release(LEDGER_BLOCK_RELEASE_ACTOR, "checked the books", 1, 20, &draft("checked the books", 1), bazaar_execution::audit::chain_hash)
-            .await
-            .unwrap();
+        s.release(
+            LEDGER_BLOCK_RELEASE_ACTOR,
+            "checked the books",
+            1,
+            20,
+            &draft("checked the books", 1),
+            bazaar_execution::audit::chain_hash,
+        )
+        .await
+        .unwrap();
         s.raise(2, "charges", 30).await.unwrap();
-        s.release(LEDGER_BLOCK_RELEASE_ACTOR, "again", 2, 40, &draft("again", 2), bazaar_execution::audit::chain_hash)
-            .await
-            .unwrap();
+        s.release(
+            LEDGER_BLOCK_RELEASE_ACTOR,
+            "again",
+            2,
+            40,
+            &draft("again", 2),
+            bazaar_execution::audit::chain_hash,
+        )
+        .await
+        .unwrap();
     }
     let s = SqliteStore::open(&path).await.unwrap();
     let rows = s.read_all().await.unwrap();
