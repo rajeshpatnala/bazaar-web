@@ -158,6 +158,7 @@ async fn migrations_after_7_apply_on_an_existing_v7_database() {
         "DROP TABLE decision_replays",
         "DROP TABLE recommendation_snapshots",
         "DROP TABLE ledger_block_events",
+        "DROP TABLE ledger_block_releases",
         "DELETE FROM _sqlx_migrations WHERE version >= 8",
     ] {
         sqlx::query(sql).execute(&s.pool).await.unwrap();

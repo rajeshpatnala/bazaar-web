@@ -578,6 +578,8 @@ async fn migration_0012_adds_triggers_only_ac45() {
             || o.starts_with("version 16 ")
             || o.contains("ledger_block_events")
             || o.starts_with("version 17 ")
+            || o.contains("ledger_block_releases")
+            || o.starts_with("version 18 ")
     };
     let new = after.iter().filter(|o| !before.contains(o) && !later(o));
     let (triggers, rest): (Vec<_>, Vec<_>) = new.partition(|o| o.starts_with("trigger "));
