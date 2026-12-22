@@ -392,6 +392,26 @@ async fn seal_refuses_a_loosened_config() {
         SealError::AssessedNotForThisDraft
     ));
 
+    // Each single loosened threshold is enough for a refusal: trade floor, folds, expectancy,
+    // profit-factor floor (a fingerprint over only some of them fails one case).
+    type Loosen = fn(&mut BacktestConfig);
+    let each: [(&str, Loosen); 4] = [
+        ("min_pooled_oos_trades", |c| c.walk_forward.min_pooled_oos_trades -= 1),
+        ("min_folds", |c| c.walk_forward.min_folds -= 1),
+        ("min_expectancy_r", |c| c.evidence.min_expectancy_r -= d("0.01")),
+        ("min_profit_factor", |c| c.evidence.min_profit_factor -= d("0.01")),
+    ];
+    for (name, loosen) in each {
+        let mut c = shipped();
+        loosen(&mut c);
+        let f = draft(&x, false);
+        let a = assess_of(&c, &f);
+        assert!(
+            matches!(refused(sealed(f, &a)), SealError::AssessedNotForThisDraft),
+            "{name}"
+        );
+    }
+
     // Control: the shipped config seals the same draft as a Fail.
     let f = draft(&x, false);
     let own = assess_of(&shipped(), &f);
@@ -407,6 +427,7 @@ async fn seal_refuses_assessed_with_no_fingerprint() {
     let cfg = shipped();
     let f = draft(&x, false);
     let blank = Assessed::missing_fingerprint_for_test();
+    assert!(matches!(blank.verdict(), Verdict::Fail { .. }), "the hook is a fixed Fail");
     assert!(matches!(refused(sealed(f, &blank)), SealError::NoFingerprint));
 
     // Even an Assessed that equals the draft's own in every public way is refused once its

@@ -14,7 +14,14 @@ use bazaar_backtest::metrics::{Metrics, RunFacts, assess};
 use bazaar_backtest::verdict::{Assessed, FingerprintCheck, build_verdict};
 use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult;
 use bazaar_backtest::walkforward::{FoldResult, PooledMetrics};
+use bazaar_backtest::types::{
+    ChargeBreakdown, Fill, FillKind, Leg, LegInstrument, LegSide, Product, Trade,
+};
 use bazaar_core::backtest_run::{CostBasis, Verdict};
+use bazaar_core::money::{Price, Qty};
+use bazaar_core::segment::Segment;
+use chrono::TimeZone;
+use chrono_tz::Asia::Kolkata;
 use rust_decimal::Decimal;
 
 fn d(s: &str) -> Decimal {
@@ -23,6 +30,42 @@ fn d(s: &str) -> Decimal {
 
 fn cfg() -> BacktestConfig {
     BacktestConfig::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config")).unwrap()
+}
+
+/// One out-of-sample trade, so a fingerprint that skips `oos_trades` is caught by a one-paisa
+/// change of its `net_pnl` (RG-D6, QR-16b2-3).
+fn one_trade(net: &str) -> Trade {
+    let at = Kolkata.with_ymd_and_hms(2026, 3, 4, 15, 30, 0).unwrap();
+    let price = Price::snap_to_tick(d("100"), d("0.05")).unwrap();
+    let fill = |side, kind| Fill {
+        leg: Leg {
+            instrument_token: 7,
+            symbol: "ABC".into(),
+            segment: Segment::Equity,
+            instrument: LegInstrument::Cash,
+            product: Product::Delivery,
+            side,
+            qty: Qty(1),
+            price,
+            trade_date: at.date_naive(),
+        },
+        kind,
+        bar_time: at,
+        reference_price: price,
+        slippage_per_unit: Decimal::ZERO,
+        charges: ChargeBreakdown::default(),
+    };
+    Trade {
+        strategy_id: "s".into(),
+        entry: fill(LegSide::Buy, FillKind::Entry),
+        exit: fill(LegSide::Sell, FillKind::Entry),
+        gross_pnl: d(net),
+        charges: ChargeBreakdown::default(),
+        net_pnl: d(net),
+        risk_inr: d("100"),
+        r_multiple: Some(d("0.5")),
+        regime: None,
+    }
 }
 
 /// Built from scratch on every call, so two calls are equal in content but separate values.
@@ -45,7 +88,7 @@ fn result(c: &BacktestConfig) -> PooledWalkForwardResult {
     };
     PooledWalkForwardResult {
         folds,
-        oos_trades: Vec::new(),
+        oos_trades: vec![one_trade("50.00")],
         pooled: PooledMetrics {
             trades: 0,
             r_trades: 0,
@@ -107,6 +150,19 @@ fn is_for_false_when_any_one_input_differs() {
     c_floor.walk_forward.min_pooled_oos_trades -= 1;
     assert!(!same(&a, &c_floor, &r, s, CostBasis::Dated), "trade floor lowered");
 
+    let mut c_folds = cfg();
+    c_folds.walk_forward.min_folds += 1;
+    assert!(!same(&a, &c_folds, &r, s, CostBasis::Dated), "min_folds");
+
+    let mut c_pf = cfg();
+    c_pf.evidence.min_profit_factor += d("0.01");
+    assert!(!same(&a, &c_pf, &r, s, CostBasis::Dated), "profit-factor floor");
+
+    // One paisa on one out-of-sample trade, pooled figures unchanged.
+    let mut r_trade = r.clone();
+    r_trade.oos_trades[0].net_pnl += d("0.01");
+    assert!(!same(&a, &c, &r_trade, s, CostBasis::Dated), "one paisa on one OOS trade");
+
     let mut r_paisa = r.clone();
     r_paisa.pooled.net_pnl += d("0.01");
     assert!(!same(&a, &c, &r_paisa, s, CostBasis::Dated), "one paisa of pooled net");
@@ -134,7 +190,11 @@ fn is_for_false_when_any_one_input_differs() {
 fn is_for_needs_both_fingerprints() {
     let (c, r, a) = base();
     let s = Some(d(STRESS));
+    assert!(matches!(a.verdict(), Verdict::Pass { .. }), "fixture: the real one passes");
     let blank = Assessed::missing_fingerprint_for_test();
+    // The no-argument hook yields a fixed Fail, never a Pass and never the caller's verdict.
+    assert!(matches!(blank.verdict(), Verdict::Fail { .. }), "{:?}", blank.verdict());
+    assert_ne!(blank.verdict(), a.verdict());
     assert!(!same(&blank, &c, &r, s, CostBasis::Dated), "Assessed side None");
     // Two blanks with the same verdict are different from equal-and-valid: the seal uses is_for,
     // not ==, and is_for is false for both.

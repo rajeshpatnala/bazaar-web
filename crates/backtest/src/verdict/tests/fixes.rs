@@ -160,3 +160,15 @@ fn assessed_fingerprint_differs_for_another_result() {
         assert_ne!(differs.fingerprint, base.fingerprint, "{differs:?}");
     }
 }
+
+/// AC-117 c (RG-D4): the `None` cases cannot arise from the public API, so they are tested over
+/// the one private helper that compares the two optional fingerprints. NAME ASSUMED:
+/// `fingerprint_state(assessed_side: Option<u64>, draft_side: Option<u64>) -> FingerprintCheck`.
+#[test]
+fn fingerprint_state_over_all_combinations() {
+    assert_eq!(fingerprint_state(Some(7), Some(7)), FingerprintCheck::Same);
+    assert_eq!(fingerprint_state(Some(7), Some(8)), FingerprintCheck::Differs);
+    assert_eq!(fingerprint_state(Some(7), None), FingerprintCheck::Missing, "draft side None");
+    assert_eq!(fingerprint_state(None, Some(7)), FingerprintCheck::Missing, "assessed side None");
+    assert_eq!(fingerprint_state(None, None), FingerprintCheck::Missing, "None vs None is never Same");
+}
