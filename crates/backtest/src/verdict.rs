@@ -32,7 +32,8 @@ fn opt(v: Option<Decimal>) -> String {
 /// private and only `build_verdict` fills them. It does not prove those inputs came from a gated
 /// run of the draft being sealed: every input is the caller's. The private fingerprint (a digest
 /// of the result, stress figure, basis and config judged) is what lets the 16b2 seal tie it to
-/// its own draft (RISK-370-3, deferred to 16b2).
+/// its own draft (RISK-370-3, deferred to 16b2). Until 16b2 a bare `Verdict` can still reach
+/// `BacktestRunRecord::new`, so AC-116's "cannot" holds only once the seal lands (RISK-419-2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessed {
     verdict: Verdict,

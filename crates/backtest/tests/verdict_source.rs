@@ -721,6 +721,8 @@ fn cli_backtest_files() -> Vec<(String, String)> {
 
 #[test]
 fn seal_takes_assessed_never_a_bare_verdict() {
+    // Placeholder for the seal half until 16b2 adds a `*seal*` fn and requires it here (CR-419-1);
+    // today it checks only that no fn in cli/src/backtest takes a bare `Verdict`.
     let files = cli_backtest_files();
     assert!(
         !files.is_empty(),
