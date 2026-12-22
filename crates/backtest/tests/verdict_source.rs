@@ -730,7 +730,7 @@ fn cli_backtest_files() -> Vec<(String, String)> {
 }
 
 #[test]
-fn seal_takes_assessed_never_a_bare_verdict() {
+fn no_fn_in_cli_backtest_takes_a_bare_verdict_today() {
     // Placeholder for the seal half until 16b2 adds a `*seal*` fn and requires it here (CR-419-1);
     // today it checks only that no fn in cli/src/backtest takes a bare `Verdict`.
     let files = cli_backtest_files();
@@ -805,4 +805,295 @@ fn run_input_keeps_not_assessed() {
         !body.iter().any(|x| x.0 == "Assessed"),
         "run_input must not take or build an Assessed"
     );
+}
+
+// ---- slice 16b2: the seal (AC-117 d/e), who may call `new_walk_forward` and `from_stored` ----
+
+const RECORD: &str = "crates/cli/src/backtest/record.rs";
+
+/// One fn of a production file: name, line, parameter tokens, body token range.
+struct FnInfo {
+    name: String,
+    line: usize,
+    params: Vec<Tok>,
+    body: (usize, usize),
+}
+
+fn fns(t: &[Tok]) -> Vec<FnInfo> {
+    let mut out = Vec::new();
+    for i in 0..t.len() {
+        if t[i].0 != "fn" || t.get(i + 1).is_none() {
+            continue;
+        }
+        let Some(open) = (i..t.len()).find(|&k| is(t, k, "(")) else {
+            continue;
+        };
+        let close = skip_group(t, open);
+        let Some(b) = (close..t.len()).find(|&k| is(t, k, "{") || is(t, k, ";")) else {
+            continue;
+        };
+        let body = if is(t, b, "{") { (b, skip_group(t, b)) } else { (b, b) };
+        out.push(FnInfo {
+            name: t[i + 1].0.clone(),
+            line: t[i].1,
+            params: t[open..close].to_vec(),
+            body,
+        });
+    }
+    out
+}
+
+/// AC-117 e + CR-419-1: `record.rs` has a fn whose name contains `seal`; every such fn takes
+/// `Assessed` and none takes a bare `Verdict`, a figure (`Decimal`), a `PooledWalkForwardResult`
+/// or a `CostBasis` (those come only from the draft); no fn takes a bare `Verdict`.
+fn seal_check(files: &[(String, String)]) -> Result<(), String> {
+    let mut seals = 0;
+    for (path, text) in files {
+        if is_test_code(path) {
+            continue;
+        }
+        let t = without_test_modules(&tokens(text));
+        for f in fns(&t) {
+            let has = |w: &str| f.params.iter().any(|x| x.0 == w);
+            let bare = (0..f.params.len())
+                .any(|k| f.params[k].0 == "Verdict" && !is(&f.params, k + 1, ":"));
+            if bare {
+                return Err(format!("{path}:{}: fn {} takes a bare Verdict", f.line, f.name));
+            }
+            if !f.name.contains("seal") {
+                continue;
+            }
+            if path == RECORD {
+                seals += 1;
+            }
+            for banned in ["Decimal", "PooledWalkForwardResult", "CostBasis"] {
+                if has(banned) {
+                    return Err(format!(
+                        "{path}:{}: fn {} takes {banned}: figures come only from the draft",
+                        f.line, f.name
+                    ));
+                }
+            }
+            if !has("Assessed") {
+                return Err(format!("{path}:{}: fn {} must take Assessed", f.line, f.name));
+            }
+        }
+    }
+    if seals == 0 {
+        return Err(format!("{RECORD}: no fn whose name contains `seal` (CR-419-1)"));
+    }
+    Ok(())
+}
+
+#[test]
+fn seal_takes_assessed_never_a_bare_verdict() {
+    let files = cli_backtest_files();
+    assert!(!files.is_empty(), "crates/cli/src/backtest not found (fails closed)");
+    if let Err(e) = seal_check(&files) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn seal_scan_refuses_each_planted_form_naming_the_file() {
+    let ok = "pub fn seal(d: WalkForwardDraft, a: &Assessed, cfg: &BacktestConfig, c: &dyn Clock) {}";
+    let cases: [(&str, &str, &str); 8] = [
+        ("no seal fn", "pub fn plain_record(x: u32) {}", "no fn whose name contains `seal`"),
+        ("bare Verdict", "pub fn seal(d: WalkForwardDraft, v: Verdict) {}", "bare Verdict"),
+        ("ref Verdict", "pub fn seal_with(d: WalkForwardDraft, v: &Verdict) {}", "bare Verdict"),
+        ("stress figure", "pub fn seal(d: WalkForwardDraft, a: &Assessed, s: Option<Decimal>) {}", "Decimal"),
+        ("result", "pub fn seal(d: WalkForwardDraft, a: &Assessed, r: PooledWalkForwardResult) {}", "PooledWalkForwardResult"),
+        ("basis", "pub fn seal(d: WalkForwardDraft, a: &Assessed, b: CostBasis) {}", "CostBasis"),
+        ("no Assessed", "pub fn seal(d: WalkForwardDraft) {}", "must take Assessed"),
+        ("bare verdict in another fn", "pub fn seal(d: WalkForwardDraft, a: &Assessed) {}\npub fn other(v: Verdict) {}", "bare Verdict"),
+    ];
+    for (name, src, want) in cases {
+        let err = seal_check(&[(RECORD.to_owned(), src.to_owned())])
+            .expect_err(&format!("{name}: must fail"));
+        assert!(err.contains(want), "{name}: {err}");
+        assert!(err.contains("record.rs"), "{name}: names the file: {err}");
+    }
+    // A seal fn in another file is not the one record.rs needs.
+    let other = [("crates/cli/src/backtest/extra.rs".to_owned(), ok.to_owned())];
+    assert!(seal_check(&other).unwrap_err().contains("CR-419-1"));
+    // Controls: the right shape passes; test code is not scanned.
+    assert_eq!(seal_check(&[(RECORD.to_owned(), ok.to_owned())]), Ok(()));
+    let with_test = format!("{ok}\n#[cfg(test)]\nmod t {{ fn seal(v: Verdict) {{}} }}");
+    assert_eq!(seal_check(&[(RECORD.to_owned(), with_test)]), Ok(()));
+}
+
+/// Allow-list on the token, so aliases (`type R = BacktestRunRecord; R::new_walk_forward`),
+/// `use .. as ..` and fn-pointer forms are all seen: every production-code occurrence of
+/// `new_walk_forward` other than its own definition must be exactly one, in `record.rs`, inside
+/// a fn named exactly `seal` that takes `Assessed`.
+fn new_walk_forward_check(files: &[(String, String)]) -> Result<(), String> {
+    let mut found: Vec<(String, usize, Option<String>, bool)> = Vec::new();
+    for (path, text) in files {
+        if is_test_code(path) {
+            continue;
+        }
+        let t = without_test_modules(&tokens(text));
+        let all = fns(&t);
+        for i in 0..t.len() {
+            if t[i].0 != "new_walk_forward" || (i > 0 && t[i - 1].0 == "fn") {
+                continue;
+            }
+            let inside = all
+                .iter()
+                .filter(|f| f.body.0 < i && i < f.body.1)
+                .max_by_key(|f| f.body.0);
+            found.push((
+                path.clone(),
+                t[i].1,
+                inside.map(|f| f.name.clone()),
+                inside.is_some_and(|f| f.params.iter().any(|x| x.0 == "Assessed")),
+            ));
+        }
+    }
+    if found.is_empty() {
+        return Err("new_walk_forward has no caller: the seal is missing".to_owned());
+    }
+    for (path, line, name, takes) in &found {
+        if path != RECORD {
+            return Err(format!("{path}:{line}: new_walk_forward called outside the seal"));
+        }
+        if name.as_deref() != Some("seal") || !takes {
+            return Err(format!(
+                "{path}:{line}: new_walk_forward called in {name:?}, not in a fn `seal` taking Assessed"
+            ));
+        }
+    }
+    if found.len() != 1 {
+        return Err(format!(
+            "{RECORD}: {} new_walk_forward sites, exactly one allowed",
+            found.len()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn walk_forward_record_needs_assessed() {
+    let files = workspace();
+    assert!(files.iter().any(|f| f.0 == RECORD), "record.rs not found (fails closed)");
+    if let Err(e) = new_walk_forward_check(&files) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn walk_forward_scan_refuses_each_planted_form_naming_the_file() {
+    let seal = "pub fn seal(d: WalkForwardDraft, a: &Assessed) { BacktestRunRecord::new_walk_forward(i, c); }";
+    let at = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let bad: [(&str, Vec<(String, String)>, &str); 7] = [
+        (
+            "second caller in another cli file",
+            vec![at(RECORD, seal), at("crates/cli/src/backtest/other.rs", "fn go() { BacktestRunRecord::new_walk_forward(i, c); }")],
+            "other.rs",
+        ),
+        (
+            "caller inside plain_record",
+            vec![at(RECORD, &format!("{seal}\nfn plain_record() {{ BacktestRunRecord::new_walk_forward(i, c); }}"))],
+            "plain_record",
+        ),
+        (
+            "alias form",
+            vec![at(RECORD, seal), at("crates/server/src/x.rs", "type R = BacktestRunRecord;\nfn f() { R::new_walk_forward(i, c); }")],
+            "crates/server/src/x.rs",
+        ),
+        (
+            "fn-pointer form",
+            vec![at(RECORD, seal), at("crates/cli/src/y.rs", "fn f() { let g = BacktestRunRecord::new_walk_forward; g(i, c); }")],
+            "crates/cli/src/y.rs",
+        ),
+        (
+            "use-as form",
+            vec![at(RECORD, seal), at("crates/cli/src/z.rs", "use bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward as nwf;")],
+            "crates/cli/src/z.rs",
+        ),
+        (
+            "a seal that takes no Assessed",
+            vec![at(RECORD, "pub fn seal(d: WalkForwardDraft) { BacktestRunRecord::new_walk_forward(i, c); }")],
+            "Assessed",
+        ),
+        (
+            "zero callers",
+            vec![at(RECORD, "pub fn seal(d: WalkForwardDraft, a: &Assessed) {}")],
+            "no caller",
+        ),
+    ];
+    for (name, files, want) in bad {
+        let err = new_walk_forward_check(&files).expect_err(&format!("{name}: must fail"));
+        assert!(err.contains(want), "{name}: {err}");
+    }
+    let two = "pub fn seal(d: WalkForwardDraft, a: &Assessed) { R::new_walk_forward(i, c); R::new_walk_forward(j, c); }";
+    assert!(new_walk_forward_check(&[at(RECORD, two)]).unwrap_err().contains("exactly one"));
+    // Controls: the one allowed site; the definition, test files and test modules are not callers.
+    let ok = vec![
+        at(RECORD, seal),
+        at("crates/core/src/backtest_run.rs", "impl BacktestRunRecord { pub fn new_walk_forward(i: u8) {} }"),
+        at("crates/cli/tests/t.rs", "fn t() { BacktestRunRecord::new_walk_forward(i, c); }"),
+        at("crates/cli/src/a.rs", "#[cfg(test)]\nmod t { fn t() { BacktestRunRecord::new_walk_forward(i, c); } }"),
+    ];
+    assert_eq!(new_walk_forward_check(&ok), Ok(()));
+}
+
+/// RG-D3 (name assumed, open): `BacktestRunRecord::from_stored` takes a bare `Verdict` and a
+/// chosen `created_at`, so outside test code only the store row decoder (and core itself) may
+/// name it next to the record type. A file that never mentions the record type has another
+/// type's `from_stored` (the snapshot decoder).
+fn from_stored_check(files: &[(String, String)]) -> Result<(), String> {
+    const OK: [&str; 2] = [
+        "crates/store/src/backtest_runs.rs",
+        "crates/core/src/backtest_run.rs",
+    ];
+    let mut store_calls = 0;
+    for (path, text) in files {
+        if is_test_code(path) {
+            continue;
+        }
+        let t = without_test_modules(&tokens(text));
+        let uses = (0..t.len()).any(|i| t[i].0 == "from_stored" && (i == 0 || t[i - 1].0 != "fn"));
+        let record = t
+            .iter()
+            .any(|x| x.0 == "BacktestRunRecord" || x.0 == "BacktestRunInput");
+        if !(uses && record) {
+            continue;
+        }
+        if !OK.contains(&path.as_str()) {
+            return Err(format!("{path}: from_stored on a run record outside the store decoder"));
+        }
+        if path == OK[0] {
+            store_calls += 1;
+        }
+    }
+    if store_calls == 0 {
+        return Err("store/src/backtest_runs.rs no longer calls from_stored (fails closed)".to_owned());
+    }
+    Ok(())
+}
+
+#[test]
+fn from_stored_only_in_the_store_decoder() {
+    if let Err(e) = from_stored_check(&workspace()) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn from_stored_scan_refuses_planted_callers_naming_the_file() {
+    let at = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let store = at("crates/store/src/backtest_runs.rs", "fn d() { BacktestRunRecord::from_stored(i, t); }");
+    for path in ["crates/cli/src/backtest/record.rs", "crates/backtest/src/verdict.rs", "crates/server/src/r.rs"] {
+        let err = from_stored_check(&[store.clone(), at(path, "fn f() { BacktestRunRecord::from_stored(i, t); }")])
+            .expect_err(path);
+        assert!(err.contains(path), "{err}");
+    }
+    let alias = at("crates/cli/src/q.rs", "type R = BacktestRunRecord;\nfn f() { R::from_stored(i, t); }");
+    assert!(from_stored_check(&[store.clone(), alias]).unwrap_err().contains("q.rs"));
+    // Controls: another type's from_stored, and test code, pass.
+    let snap = at("crates/store/src/recommendation_snapshots.rs", "fn f() { RecommendationSnapshot::from_stored(a, b); }");
+    let test = at("crates/cli/tests/t.rs", "fn f() { BacktestRunRecord::from_stored(i, t); }");
+    assert_eq!(from_stored_check(&[store, snap, test]), Ok(()));
+    assert!(from_stored_check(&[at("crates/cli/src/a.rs", "fn f() {}")]).is_err());
 }
