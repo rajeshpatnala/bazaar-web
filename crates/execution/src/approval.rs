@@ -25,7 +25,8 @@ pub enum Outcome {
     QuoteDrifted {
         new_risk: Decimal,
     },
-    /// Kill switch, breaker or rate limiter refused the send.
+    /// Kill switch, breaker or rate limiter refused the send, or the ledger block refused a buy
+    /// (`LedgerBlocked`, at submit or at send).
     GuardBlocked(ExecError),
     Placed(ExecAck),
     /// Sent, but the fill could not be written; reconciliation (F14) repairs the stored state.
@@ -47,6 +48,7 @@ pub enum Outcome {
 pub fn error_category(e: &ExecError) -> &'static str {
     match e {
         ExecError::Storage => "storage",
+        ExecError::LedgerBlocked => "ledger_refused",
         _ => "execution",
     }
 }
