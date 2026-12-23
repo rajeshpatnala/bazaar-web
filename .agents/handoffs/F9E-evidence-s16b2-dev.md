@@ -15,14 +15,13 @@ Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this 
   stores that verdict and the draft's basis (`backtest_seal_basis.rs` asserts `rec.cost_basis()` equals the draft basis).
 - backtest/src/walkforward/stress.rs: `base_is_of_these_bars` (each fold's OOS trades must match and fall inside that fold's
   OOS bars; the warm-up bars before them no longer count, pre-pr note).
-- Left for reviewers (pre-pr minor): the agreed `seal_assesses_its_own_draft` doc says a seal copying the Assessed's verdict
-  would fail it; with the fingerprint check in front, that copy would give the same verdict, so the own `build_verdict` is defence in depth.
+- The note on the `seal_assesses_its_own_draft` doc moved to the test list Discussion (RISK-425-5); the tester rewords it.
 
 ## Edits to agreed tester files
 - Confirmed by the tech lead 2026-12-23 (test list): the `verdict_source.rs` allow-list, the full-path fix in
   `fingerprint_never_leaves_the_process`, the exact `into_draft` exemption, the lint-only allows.
-- New, to confirm (question on the test list): `backtest_seal.rs` `world_with` now sets the named universe `nifty50`.
-  After 16b2b, P passes the verdict, so the record's AC-60 rule "an ad-hoc list cannot pass" refused 4 agreed tests. No assertion changed.
+- Confirmed by the tech lead (PR 425 approval): `backtest_seal.rs` `world_with` sets the named universe `nifty50`. Fix
+  round: `world_with` now calls the new `ad_hoc_world` (the same world, no universe) and sets it; no assertion changed.
 - `verdict/tests/fixes.rs` (earlier dev unit test): `==` on two `Assessed` became equality of verdict and fingerprint.
 
 ## Failure modes
@@ -34,6 +33,8 @@ Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this 
 - Foreign base -> Invalid -> the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars
 - IS-only off-date run passes as Dated -> basis counts IS legs -> seal_basis_is_approximate_when_only_is_legs_are_off_date
 - Approximate run passes under the shipped key -> Fail -> seal_basis_is_approximate_fails_under_the_shipped_key (RG-D12)
+- Passing draft over an ad-hoc list -> SealError::Record(`universe_source`) -> seal_refuses_a_passing_adhoc_draft_naming_universe
+- Another crate builds a walk-forward record skipping the seal -> one caller only -> new_walk_forward_has_one_non_test_caller
 
 ## Guard proof
 - Seal Missing/Differs arms disabled -> 6 of 8 backtest_seal tests fail (earlier round).
@@ -41,8 +42,16 @@ Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this 
 - Base window widened by one bar before the OOS start (as the warm-up window was) -> the stress base test's warm-up case fails.
 - `derive(PartialEq)` put back on `Assessed` -> the compile_fail doctest fails.
 - Key check in `build_verdict` (`&& !approximate_costs_count_for_paper`) replaced by `&& false` -> seal_basis_is_approximate_fails_under_the_shipped_key fails.
+- Fix round: ad-hoc Pass check in `check_universe` disabled -> the ad-hoc seal test seals `Pass{Dated}` and fails; a planted
+  `BacktestRunRecord::new_walk_forward` in a core src file -> new_walk_forward_has_one_non_test_caller lists two callers and fails.
+
+## Fix round (PR 425)
+- RISK-425-3: memory note edit taken out of the PR. RISK-425-4: comment at stress.rs (daily bars; intraday is F17).
+- CR-425-2: limits of the text scans commented in backtest_draft_visibility.rs. SEC-425-1, RISK-425-2: tests above.
+- SEC-425-2/3: no code change. `Assessed` has no derives and its Debug omits the digest; `bazaar-backtest/test-util` is
+  enabled only in dev-dependencies (cli, backtest). The ad-hoc refusal names `universe_source` (the AC-60 rule's field).
 
 ## Checklists
 bz-backtest-risk: Checklist; bz-core: Done checklist; risk-guardian PR checklist; KP 4,5. Self-check: the `None == None` gap fixed.
-Notes: AC-75 moved to 16b3. RG-D7 still open (`new_walk_forward` refuses Plain). No new dependencies or config keys.
+Notes: AC-75 moved to 16b3. RG-D7 closed: AC-91 amended by the tech lead (`new_walk_forward` refuses Plain). No new dependencies or config keys.
 quant-reviewer and risk-guardian reviews needed.
