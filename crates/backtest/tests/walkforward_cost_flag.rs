@@ -109,11 +109,7 @@ fn sets() -> Vec<ParamSet> {
     }]
 }
 
-fn params<'a>(
-    ch: &'a ChargesConfig,
-    sets: &'a [ParamSet],
-    policy: HistoryPolicy,
-) -> WfParams<'a> {
+fn params<'a>(ch: &'a ChargesConfig, sets: &'a [ParamSet], policy: HistoryPolicy) -> WfParams<'a> {
     WfParams {
         capital: d("100000"),
         sets,
@@ -217,7 +213,11 @@ fn run_plan(
             Window::OutOfSample => {
                 let k = oos_seen.get();
                 oos_seen.set(k + 1);
-                if k == plan.oos_fold { plan.oos_off } else { Off::None }
+                if k == plan.oos_fold {
+                    plan.oos_off
+                } else {
+                    Off::None
+                }
             }
         };
         let mut first = trade(at, "50", "0.5", off);
@@ -240,7 +240,10 @@ fn same_assessment(a: &Assessment, b: &Assessment) {
 fn strict_clean() -> Assessment {
     let r = run_plan(HistoryPolicy::Strict, &CLEAN).unwrap();
     assert_eq!(r.folds.iter().filter(|f| f.oos.is_some()).count(), 5);
-    assert!(r.assessment.meets_pooled_bar, "fixture: passes under Strict");
+    assert!(
+        r.assessment.meets_pooled_bar,
+        "fixture: passes under Strict"
+    );
     assert_ne!(r.assessment.label, EvidenceLabel::Exploratory);
     r.assessment
 }
@@ -288,7 +291,11 @@ fn the_off_date_oos_leg_counts_in_any_fold() {
             ..CLEAN
         };
         let r = run_plan(HistoryPolicy::LatestForAll, &plan).unwrap();
-        assert_eq!(r.assessment.label, EvidenceLabel::Exploratory, "fold {fold}");
+        assert_eq!(
+            r.assessment.label,
+            EvidenceLabel::Exploratory,
+            "fold {fold}"
+        );
         assert!(!r.assessment.meets_pooled_bar, "fold {fold}");
     }
 }

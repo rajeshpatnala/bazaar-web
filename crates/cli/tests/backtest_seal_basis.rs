@@ -213,7 +213,11 @@ async fn walked(newer: &str) -> Walked {
                     Window::InSample => Decimal::ONE,
                     Window::OutOfSample => {
                         oos_calls += 1;
-                        if oos_calls > folds.len() { stress_m } else { Decimal::ONE }
+                        if oos_calls > folds.len() {
+                            stress_m
+                        } else {
+                            Decimal::ONE
+                        }
                     }
                 };
                 Ok(out.stamped_for_test_at(&env, at))
@@ -256,7 +260,11 @@ async fn seal_basis_is_approximate_when_only_is_legs_are_off_date() {
     // The assessment's flag reads the pooled OOS legs only: not exploratory, bar met.
     let a = &x.draft.pooled_result().assessment;
     assert_ne!(a.label, EvidenceLabel::Exploratory);
-    assert!(a.meets_pooled_bar, "OOS legs are all on-date: {:?}", a.label);
+    assert!(
+        a.meets_pooled_bar,
+        "OOS legs are all on-date: {:?}",
+        a.label
+    );
     // The draft basis counts every leg, IS included.
     assert_eq!(x.draft.cost_basis(), CostBasis::Approximate);
 
