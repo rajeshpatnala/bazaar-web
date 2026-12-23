@@ -290,10 +290,12 @@ pub(crate) const NOT_GATED: &str = "window run not gated";
 /// # Errors
 /// `Invalid(NOT_GATED)` otherwise: hand-built, edited after the run, run under another policy,
 /// spec or gate config, under another window's or member's env, at another capital, or on
-/// other bars than the window's.
+/// other bars than the window's. A gated run whose stamp records another slippage multiplier
+/// than `expected` is `SlippageMultiplierMismatch` naming `w` (AC-118).
 pub(crate) fn gated(
     id: Option<u64>,
     capital: Decimal,
+    (w, expected): (Window, Decimal),
     window: &[Candle],
     out: RunOutput,
 ) -> Result<RunOutput, BacktestError> {
@@ -303,10 +305,16 @@ pub(crate) fn gated(
         first.is_some_and(|f| t.entry.leg.trade_date >= f)
             && last.is_some_and(|l| t.exit.leg.trade_date <= l)
     });
-    if out.stamped_for(id) && out.capital == capital && inside {
-        Ok(out)
-    } else {
-        Err(BacktestError::Invalid(NOT_GATED.into()))
+    match out.stamped_for(id) {
+        Some(m) if out.capital == capital && inside && m == expected => Ok(out),
+        Some(stamped) if out.capital == capital && inside => {
+            Err(BacktestError::SlippageMultiplierMismatch {
+                window: w,
+                expected,
+                stamped,
+            })
+        }
+        _ => Err(BacktestError::Invalid(NOT_GATED.into())),
     }
 }
 
@@ -543,10 +551,12 @@ pub type GatedRun<'a> =
 /// of EVERY run collected: IS runs of all candidates and the OOS runs. The returned
 /// [`ChargesEvidence`] is the verified range (and the cost model's history policy) over all of them, so a rate set only an IS run used still
 /// counts (QUAN-93-3). A run with no legs says no charges were levied. Every run's `GatePolicy`
-/// must hold a config equal to `gate` and judge the very spec it runs, at `p.capital`.
+/// must hold a config equal to `gate` and judge the very spec it runs, at `p.capital`. This is the
+/// base pass: every run must be stamped at slippage multiplier 1 (AC-118).
 ///
 /// # Errors
-/// As [`walk_forward`], plus a missing rate, GST or DP table for any leg, and `Invalid` when a
+/// As [`walk_forward`], plus `SlippageMultiplierMismatch` for a run stamped at another
+/// multiplier, a missing rate, GST or DP table for any leg, and `Invalid` when a
 /// trade's recorded charges differ from what `p.cost` charges that leg (the closure's engine was
 /// built from another cost model: QUAN-99-3). The depository charge is stateful per run, so it is NOT
 /// rechecked: a closure engine built from a cost model with a different `[dp]` table passes.
@@ -566,7 +576,7 @@ pub fn walk_forward_gated(
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
         let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?.under(gate);
         let id = env.identity();
-        let out = gated(id, p.capital, b, run(w, c, b, env)?)?;
+        let out = gated(id, p.capital, (w, Decimal::ONE), b, run(w, c, b, env)?)?;
         range = merge_range(range, checked_range(&p.cost, &out)?);
         Ok(out)
     })?;
@@ -610,6 +620,7 @@ pub(crate) fn merge_range(
 
 pub mod pooled;
 pub mod pooled_gated;
+pub mod stress;
 
 #[cfg(test)]
 mod tests;

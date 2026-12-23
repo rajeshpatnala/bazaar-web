@@ -689,6 +689,7 @@ fn pooled(
         &ms,
         &r.params(),
         events,
+        Decimal::ONE,
         &mut |m: usize, _: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
             let n = {
                 let mut c = calls.borrow_mut();
@@ -760,6 +761,7 @@ fn pooled_real_gate_refused_signal_absent_from_pooled() {
         &ms,
         &r.params(),
         &quiet,
+        Decimal::ONE,
         &mut |_, w, _, s, env| {
             if w == Window::OutOfSample {
                 would.borrow_mut().push(r.engine(s, None).trades.len());
@@ -902,8 +904,12 @@ fn engine_stamp_records_the_multiplier_its_fills_used() {
             for (f1, f2) in [(&x.entry, &y.entry), (&x.exit, &y.exit)] {
                 assert!(f1.slippage_per_unit > Decimal::ZERO, "fixture has slippage");
                 assert!(f2.slippage_per_unit > f1.slippage_per_unit, "2x slips more");
+                // The sell leg also carries the engine's stateful DP charge (excluded here).
                 assert_eq!(
-                    f2.charges,
+                    bazaar_backtest::ChargeBreakdown {
+                        dp: Decimal::ZERO,
+                        ..f2.charges
+                    },
                     cost.charges_excl_dp(&f2.leg).unwrap(),
                     "charges recomputed on the stressed leg"
                 );

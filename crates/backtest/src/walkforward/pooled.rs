@@ -14,9 +14,9 @@ use chrono_tz::Asia::Kolkata;
 use rust_decimal::Decimal;
 
 use super::{
-    FoldResult, GATE_EVIDENCE, ParamSet, PooledMetrics, WfParams, Window, WindowBars, bar_met,
-    check_increasing, distinct_sets, measurement_evidence, run_cost_basis, split, summarize,
-    trial_bar, window,
+    FoldResult, GATE_EVIDENCE, ParamSet, PooledMetrics, WalkForwardResult, WfParams, Window,
+    WindowBars, bar_met, check_increasing, distinct_sets, measurement_evidence, run_cost_basis,
+    split, summarize, trial_bar, window,
 };
 use crate::config::BacktestConfig;
 use crate::engine::RunOutput;
@@ -143,6 +143,31 @@ impl InstrumentOosRow {
         self.sum_r =
             (self.sum_r.checked_add(sum_r(t)?)).ok_or(BacktestError::Overflow("summed R"))?;
         Ok(())
+    }
+}
+
+impl PooledWalkForwardResult {
+    /// One instrument's walk-forward as the result a verdict reads (AC-118): its folds, pooled
+    /// OOS trades, figures, vote and trials unchanged; nothing missing; one row for `token`.
+    ///
+    /// # Errors
+    /// `Overflow` when a count or sum overflows.
+    pub fn of_one(token: u32, r: WalkForwardResult) -> Result<Self, BacktestError> {
+        let mut row = InstrumentOosRow::new(token);
+        row.add(&r.oos_trades)?;
+        Ok(Self {
+            distinct_entry_dates: entry_dates(&r.oos_trades)?,
+            per_instrument: vec![row],
+            missing: Vec::new(),
+            folds: r.folds,
+            oos_trades: r.oos_trades,
+            pooled: r.pooled,
+            assessment: r.assessment,
+            vote: r.vote,
+            trials: r.trials,
+            param_sets: r.param_sets,
+            gate_evidence: r.gate_evidence,
+        })
     }
 }
 

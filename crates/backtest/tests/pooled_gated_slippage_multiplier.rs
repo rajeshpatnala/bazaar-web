@@ -7,6 +7,11 @@
 //! `BacktestError::SlippageMultiplierMismatch { window, expected, stamped }` (both `Decimal`),
 //! returned as is (not wrapped in `PooledRun`), like the unstamped refusal.
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code, unused_imports)]
+#![allow(
+    clippy::many_single_char_names,
+    clippy::type_complexity,
+    clippy::doc_markdown
+)]
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
