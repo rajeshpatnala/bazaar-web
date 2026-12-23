@@ -138,7 +138,7 @@ enum Off {
     None,
     /// Entry dated 2023-06-01 (older set), exit on-date.
     Entry,
-    /// Entry exactly on the latest set's effective_from (2024-01-01): on-date.
+    /// Entry exactly on the latest set's `effective_from` (2024-01-01): on-date.
     Boundary,
     /// Both legs exactly on 2024-01-01: on-date.
     BoundaryBoth,
