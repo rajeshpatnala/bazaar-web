@@ -106,6 +106,10 @@ Checklists: <sections>; self-check: <gaps fixed / none>; same pattern searched i
 Notes for reviewers: <risks, decisions, new config keys (names only), new deps>     Questions: <if any>
 ```
 
+## Faster delivery
+- Before you finish, commit everything, including the feature record and docs edits. Never leave unsaved work in your worktree.
+- Every slice brief carries the full feature id, failure modes, shared fixtures to reuse, exact test names and the checklists. Before opening a PR the developer runs `just pre-pr` and self-reviews against earlier findings of the same area, to avoid fix rounds.
+
 <!-- kit:handbooks bz-core,bz-market-data,bz-testing,git-workflow -->
 ## Handbooks: look up the part you need
 Run `just docs "<topic>"` (or `"<handbook>: <topic>"`) to get one section; don't read whole handbooks. `just docs --list <handbook>` shows every section.

@@ -53,6 +53,10 @@ You start without CLAUDE.md and without a memory notebook (it keeps your start s
   sign <id> --slice <n> --as <you>`. Answer the developer's questions there the same way. At the code review, judge
   pass/fail against the agreed tests and the plan; don't re-review the agreed tests unless the developer changed them.
 
+## Faster delivery
+- Write findings in the template's table columns before `just save-review`. Keep a greater-than sign out of comment text; the guard reads it as a redirect.
+- On a tests-first PR, check test files against the agreed list and its commit hash; do not re-read them line by line. Spend the review on production code and money, safety and look-ahead paths.
+
 <!-- kit:handbooks bz-security -->
 ## Handbooks: look up the part you need
 Run `just docs "<topic>"` (or `"<handbook>: <topic>"`) to get one section; don't read whole handbooks. `just docs --list <handbook>` shows every section.

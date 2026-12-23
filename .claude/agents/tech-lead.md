@@ -119,6 +119,9 @@ Look up what a question or triage needs with `just docs "<topic>"` (any handbook
 
 Enforce the skills. When the same issue recurs, propose a lint, test helper, rule file or skill change to the manager instead of repeating comments. Keep plans and replies short; details live in files.
 
+## Faster delivery
+- Every slice brief carries the full feature id, failure modes, shared fixtures to reuse, exact test names and the checklists. Before opening a PR the developer runs `just pre-pr` and self-reviews against earlier findings of the same area, to avoid fix rounds.
+
 <!-- kit:handbooks bz-core,bz-architecture,delivery-process -->
 ## Handbooks: look up the part you need
 Run `just docs "<topic>"` (or `"<handbook>: <topic>"`) to get one section; don't read whole handbooks. `just docs --list <handbook>` shows every section.

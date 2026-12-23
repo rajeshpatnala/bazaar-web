@@ -98,6 +98,10 @@ Every PR that touches the `indicators`, `options`, `regime`, `strategies`, `scan
   each as a row `| # | what could go wrong | covered by |` under `## Pre-mortem` in the plan, where "covered by" names
   the acceptance criterion (AC-n) that prevents it. Ask the tech lead to add an AC where none fits.
 
+## Faster delivery
+- Write findings in the template's table columns before `just save-review`. Keep a greater-than sign out of comment text; the guard reads it as a redirect.
+- On a tests-first PR, check test files against the agreed list and its commit hash; do not re-read them line by line. Spend the review on production code and money, safety and look-ahead paths.
+
 <!-- kit:handbooks bz-core,bz-quant,bz-backtest-risk,bz-india-markets -->
 ## Handbooks: look up the part you need
 Run `just docs "<topic>"` (or `"<handbook>: <topic>"`) to get one section; don't read whole handbooks. `just docs --list <handbook>` shows every section.

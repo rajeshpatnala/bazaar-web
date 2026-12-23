@@ -105,3 +105,10 @@ Feature questions: `just feature F<n>` first. Full procedure: `references/record
 `just budget-check <id> dev-data:2 code-reviewer:2` (WARN: tell the user; OVER LIMIT: ask). The owner's real plan usage
 outranks the kit's caps: 70% tell the user, 85% finish the current slice and plan the rest with them, 95% stop and ask. Report
 `agents X + manager Y` from `just budget-report <id>`. More: `references/budget-and-reports.md`.
+
+## 10. Faster delivery rules
+- Always use the full feature id (for example F9E-evidence) in test-list, test-brief, slice-ready and plan; the short id returns empty results. Put the exact id in the resume line.
+- Never run `review-pack` yourself; it prints the diff into the conversation. Give reviewers the command and the output path.
+- Brief agents without the literal words for the owner's data folder path or the git worktree listing command; the guards block them. Say "the owner's data folder" or "the worktree".
+- Reports are one line per item. Ask only when an approval is needed; otherwise go to the next step. No recaps.
+- Run `just worktree-clean` right after every `just ship`, and remove abandoned worktrees in the same session.
