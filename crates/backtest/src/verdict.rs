@@ -10,7 +10,7 @@
 
 use std::hash::{DefaultHasher, Hasher};
 
-use bazaar_core::backtest_run::{CostBasis, Verdict};
+pub use bazaar_core::backtest_run::{CostBasis, Verdict};
 use rust_decimal::Decimal;
 
 use crate::config::BacktestConfig;

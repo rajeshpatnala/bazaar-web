@@ -241,6 +241,11 @@ fn walk(
     };
     let (mut oos, mut candidates, mut oos_skips) = (Vec::new(), Vec::new(), Vec::new());
     let mut sets_seen = Vec::new();
+    // AC-118: OOS runs after the base pass's are the stress pass, stamped at the config multiplier.
+    let (stress_m, mut base_oos) = (
+        stress_multiplier(w),
+        folds.len() - usize::from(miss.is_some()),
+    );
     let got = a.walk_forward(
         "ABC",
         ID,
@@ -251,6 +256,12 @@ fn walk(
         "it",
         &events,
         &mut |window, c, set, bars, env| {
+            if window == Window::OutOfSample {
+                if base_oos == 0 {
+                    return Ok(stress_run(&cost, bars, &env, stress_m));
+                }
+                base_oos -= 1;
+            }
             candidates.push(c);
             sets_seen.push((c, set.to_vec()));
             let first = bar_date(&bars[0]);
@@ -306,6 +317,25 @@ fn walk(
         sets_seen,
         oos_skips,
     }
+}
+
+/// The config's stress slippage multiplier (AC-118).
+fn stress_multiplier(w: &World) -> Decimal {
+    BacktestConfig::load(w.config.path())
+        .unwrap()
+        .stress_multiplier()
+}
+
+/// A stress-pass window run (AC-118): one gated trade, stamped at multiplier `m`.
+fn stress_run(
+    cost: &CostModel<'_>,
+    bars: &[Candle],
+    env: &bazaar_backtest::gate_policy::GateEnv<'_>,
+    m: Decimal,
+) -> RunOutput {
+    let t = trade(cost, bars, "40", "0.4");
+    let _asked = (env.events)(t.entry.leg.trade_date);
+    RunOutput::hand_built(vec![t], d("500000")).stamped_for_test_at(env, m)
 }
 
 const TWO_SETS: &[&[(&str, &str)]] = &[&[("n", "1.50")], &[("n", "1.5")], &[("n", "2")]];
@@ -916,6 +946,9 @@ fn scripted_gated(
     };
     let mut k = 0;
     let sets = [params(&[("n", "1.5")])];
+    let cfg = BacktestConfig::load(w.config.path()).unwrap();
+    // AC-118: every fold runs OOS here, so runs after the fold count are the stress pass.
+    let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap().len();
     a.walk_forward(
         "ABC",
         ID,
@@ -926,6 +959,9 @@ fn scripted_gated(
         "it",
         &events,
         &mut |window, _c, _set, bars, env| {
+            if window == Window::OutOfSample && k == folds {
+                return Ok(stress_run(&cost, bars, &env, cfg.stress_multiplier()));
+            }
             let trades = if window == Window::InSample {
                 vec![
                     trade(&cost, bars, "100", "1"),

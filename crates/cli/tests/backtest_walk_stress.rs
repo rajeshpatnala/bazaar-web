@@ -18,7 +18,9 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::range_plus_one
+    clippy::range_plus_one,
+    unused_variables,
+    clippy::format_collect
 )]
 
 mod backtest_support;
