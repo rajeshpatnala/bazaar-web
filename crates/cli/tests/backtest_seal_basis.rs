@@ -131,7 +131,7 @@ struct World5 {
 /// `charges_from`: the date every rate set starts at in the temp config (2020-01-01 puts every
 /// leg on-date). The temp `backtest.toml` has the paper key true. The universe is the named list
 /// `nifty50` holding exactly the walked stock.
-async fn world_from(charges_from: &str) -> World5 {
+async fn world_from(charges_from: &str, key: bool) -> World5 {
     let config = multi_year_config();
     edit(
         config.path(),
@@ -139,12 +139,14 @@ async fn world_from(charges_from: &str) -> World5 {
         "effective_from = \"2026-11-20\"",
         &format!("effective_from = \"{charges_from}\""),
     );
-    edit(
-        config.path(),
-        "backtest.toml",
-        "approximate_costs_count_for_paper = false",
-        "approximate_costs_count_for_paper = true",
-    );
+    if key {
+        edit(
+            config.path(),
+            "backtest.toml",
+            "approximate_costs_count_for_paper = false",
+            "approximate_costs_count_for_paper = true",
+        );
+    }
     let mut w = World::with_config(config);
     w.add_over("ABC", A, B);
     let mut a = w.ok(&request_over(&["ABC"], A, B)).await;
@@ -157,15 +159,19 @@ async fn world_from(charges_from: &str) -> World5 {
 
 /// Every leg on-date.
 async fn dated_world() -> World5 {
-    world_from("2020-01-01").await
+    world_from("2020-01-01", true).await
 }
 
 /// Rate sets start on the first out-of-sample bar of fold one: that fold's in-sample legs (all
 /// earlier) are off-date, every out-of-sample and stress leg (on or after it) is on-date.
 async fn is_off_date_world() -> World5 {
+    is_off_date_world_key(true).await
+}
+
+async fn is_off_date_world_key(key: bool) -> World5 {
     let probe = dated_world().await;
     let first_oos = bar_date(&probe.a.bars("ABC").unwrap()[probe.folds[0].oos.start]);
-    world_from(&first_oos.to_string()).await
+    world_from(&first_oos.to_string(), key).await
 }
 
 /// Four folds of eight out-of-sample R-trades (the passing shape of `backtest_seal.rs`),
@@ -292,5 +298,26 @@ async fn seal_basis_is_dated_when_every_leg_is_on_date() {
         }
     );
     assert_eq!(rec.cost_basis(), CostBasis::Dated);
+    is_named(&rec);
+}
+
+/// RG-D12: the same world as the Approximate case but with the shipped key (false) left alone:
+/// the run seals as a Fail for exactly that reason, with the Approximate basis recorded, and its
+/// label is the one the key-true run gets (the key changes the verdict, never the label).
+#[tokio::test]
+async fn seal_basis_is_approximate_fails_under_the_shipped_key() {
+    let (_, key_label, _) = sealed(&is_off_date_world().await);
+    let x = is_off_date_world_key(false).await;
+    let (rec, label, basis) = sealed(&x);
+    assert_eq!(basis, CostBasis::Approximate);
+    assert_eq!(label, key_label);
+    assert_ne!(label, EvidenceLabel::Exploratory);
+    assert_eq!(
+        rec.verdict(),
+        &Verdict::Fail {
+            reasons: vec!["approximate costs do not count as evidence".to_owned()]
+        }
+    );
+    assert_eq!(rec.cost_basis(), CostBasis::Approximate);
     is_named(&rec);
 }
