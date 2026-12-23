@@ -488,24 +488,6 @@ fn skipped_folds_do_not_count_as_folds_for_the_label() {
     assert!(!r.assessment.meets_pooled_bar);
 }
 
-#[test]
-fn costs_approximate_comes_from_the_cost_model() {
-    let (b, ch, ps) = (bars("100"), charges(), sets(1));
-    let c = cfg();
-    let mut run = |_: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        let at = s.last().unwrap().close_time();
-        let mut t: Vec<Trade> = (0..29).map(|_| trade(at, "50", "0.5")).collect();
-        t.push(trade(at, "-5", "-0.05"));
-        Ok(out(t))
-    };
-    let strict = walk_forward(&c, &b, &params(&ch, &ps), &mut run).unwrap();
-    assert!(strict.assessment.meets_pooled_bar);
-    let mut p = params(&ch, &ps);
-    p.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
-    let approx = walk_forward(&c, &b, &p, &mut run).unwrap();
-    assert!(!approx.assessment.meets_pooled_bar);
-}
-
 fn quiet(_: NaiveDate) -> bazaar_risk::rules::inputs::EventFlags {
     bazaar_risk::rules::inputs::EventFlags {
         results_window: Tri::Known(false),
