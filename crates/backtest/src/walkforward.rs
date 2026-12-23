@@ -145,7 +145,7 @@ pub struct WfParams<'a> {
     /// Every parameter set the closure may run in IS. Duplicates count once; the distinct count is
     /// the trial count (the closure must run exactly these sets, nothing hidden behind an index).
     pub sets: &'a [ParamSet],
-    /// The cost model of the runs; `costs_approximate` comes from it, never the caller.
+    /// The cost model of the runs; `costs_approximate` comes from its check of the pooled OOS legs, never the caller.
     pub cost: CostModel<'a>,
     /// Lot and tick basis of the run (from its assembly); G01 evidence carries it, never a constant.
     pub instrument_basis: backtest_run::InstrumentBasis,
@@ -526,10 +526,18 @@ fn summarize(
 ) -> Result<(FoldVote, Assessment, PooledMetrics), BacktestError> {
     let all_m = Metrics::from_trades(pooled, p.capital, &[])?;
     let ran = results.iter().filter(|f| f.oos.is_some()).count();
+    // ADR 0004 decision 1: the pooled OOS legs decide, never the policy alone. Every leg is
+    // checked (no short-circuit), so a lookup error always surfaces.
+    let off_date = pooled
+        .iter()
+        .flat_map(|t| [&t.entry.leg, &t.exit.leg])
+        .try_fold(false, |any, leg| {
+            Ok::<_, BacktestError>(p.cost.leg_is_approximate(leg)? | any)
+        })?;
     let facts = RunFacts {
         folds: u32::try_from(ran).map_err(|_| BacktestError::Overflow("fold count"))?,
         regimes: regimes_covered(pooled, cfg.evidence.min_trades_per_regime),
-        costs_approximate: p.cost.costs_approximate(),
+        costs_approximate: off_date,
         trials_in_run: trials,
     };
     let metrics = PooledMetrics {
