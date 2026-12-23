@@ -6,9 +6,10 @@
 //! run is never evidence). Nothing is stored here; the insert is slice 15b1.
 //!
 //! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, RG-280-1);
-//! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`. The seal takes
-//! the `Assessed` that `bazaar_backtest::verdict::build_verdict` returns, never a bare `Verdict`
-//! (AC-116). Until 16b2 a bare `Verdict` can still reach `BacktestRunRecord::new` (RISK-419-2).
+//! [`seal`] alone turns it into one, through `BacktestRunRecord::new_walk_forward` (slice 16b2,
+//! AC-91, AC-117). The seal takes the `Assessed` that `bazaar_backtest::verdict::build_verdict`
+//! returned, never a bare `Verdict`, assesses the draft itself with the draft's own config and
+//! figures, and refuses an `Assessed` that is not of exactly those inputs.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,13 +19,15 @@ use bazaar_backtest::gate_policy::{EventsFor, GateEnv};
 use bazaar_backtest::ledger::max_drawdown;
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::provenance::hash_hex;
+use bazaar_backtest::verdict::{Assessed, FingerprintCheck, build_verdict};
 use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult;
 use bazaar_backtest::walkforward::stress::stress_pass_gated;
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, walk_forward_gated};
 use bazaar_backtest::{BacktestError, CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, FoldRow, InstrumentRow,
-    MAX_LABEL_LEN, Pooled, RunInterval, RunKind, UniverseSource, Verdict, WorstDrawdown,
+    MAX_LABEL_LEN, Pooled, RunInterval, RunKind, RunRecordError, UniverseSource, Verdict,
+    WorstDrawdown,
 };
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
@@ -34,6 +37,7 @@ use bazaar_risk::rules::inputs::EventFlags;
 use bazaar_strategies::canonical_params_text;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use thiserror::Error;
 
 use super::params::{canonical, canonical_sets};
 use super::{AssembleError, Assembly, WalkForwardDraft, params_sha256, trade_date};
@@ -54,6 +58,11 @@ impl WalkForwardAssembled {
     #[must_use]
     pub const fn draft(&self) -> &WalkForwardDraft {
         &self.draft
+    }
+    /// The draft itself, for [`seal`] (which takes it by value: one walk-forward, one record).
+    #[must_use]
+    pub fn into_draft(self) -> WalkForwardDraft {
+        self.draft
     }
     /// Real stored dates of every snapshot any run read, in- and out-of-sample, ascending and
     /// distinct (AC-58, AC-85).
@@ -82,6 +91,56 @@ impl WalkForwardAssembled {
 
 /// The name the agreed tests and AC-89 use for [`WalkForwardAssembled`].
 pub type Assembled = WalkForwardAssembled;
+
+/// Why [`seal`] refused. No text shows a figure or a digest (QUAN-419-3).
+#[derive(Error)]
+pub enum SealError {
+    /// The `Assessed` was built from other inputs than this draft's (config, pooled result,
+    /// stress figure or cost basis).
+    #[error("the assessment is not of this walk-forward draft")]
+    AssessedNotForThisDraft,
+    /// The `Assessed` (or the draft side) has no digest to compare: never accepted.
+    #[error("the assessment cannot be tied to any inputs")]
+    NoFingerprint,
+    /// The record itself was refused.
+    #[error(transparent)]
+    Record(#[from] RunRecordError),
+}
+
+/// The variant's text only, so no `{:?}` shows more than `{}` (QUAN-419-3).
+impl std::fmt::Debug for SealError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SealError({self})")
+    }
+}
+
+/// Seals a walk-forward draft into its record (AC-91, AC-117). The verdict is the seal's own
+/// `build_verdict` over the draft's own config, pooled result, stress figure and cost basis;
+/// `assessed` must be of exactly those inputs. A failing draft seals as a Fail: failed trials
+/// count. The creation time comes from `clock`. Once the fingerprint is `Same`, `assessed`'s
+/// verdict equals the seal's own by construction (`build_verdict` is pure over the hashed
+/// inputs); the own call stays so the stored verdict never comes from the caller's value.
+///
+/// # Errors
+/// `NoFingerprint` when either side has no digest, `AssessedNotForThisDraft` when `assessed` was
+/// built from any other input, `Record` when the record's own rules refuse.
+pub fn seal(
+    draft: WalkForwardDraft,
+    assessed: &Assessed,
+    clock: &dyn Clock,
+) -> Result<BacktestRunRecord, SealError> {
+    let (cfg, result, stress) = (&draft.config, &draft.result, draft.stress_expectancy_r);
+    let basis = draft.input.cost_basis;
+    match assessed.fingerprint_check(cfg, result, stress, basis) {
+        FingerprintCheck::Same => {}
+        FingerprintCheck::Differs => return Err(SealError::AssessedNotForThisDraft),
+        FingerprintCheck::Missing => return Err(SealError::NoFingerprint),
+    }
+    let own = build_verdict(cfg, result, stress, basis);
+    let mut input = draft.input;
+    input.verdict = own.verdict().clone();
+    Ok(BacktestRunRecord::new_walk_forward(input, clock)?)
+}
 
 /// Runs one walk-forward window: `(window, candidate index, that candidate's canonical set, the
 /// window's bars with warm-up history, gate environment)`. The strategy must be built from the
@@ -387,6 +446,7 @@ impl Assembly {
                 input: self.run_input(strategy_id, strategy_version, outcome),
                 result: PooledWalkForwardResult::of_one(token, result)?,
                 stress_expectancy_r,
+                config: self.config.clone(),
             },
             snapshot_dates: w.dates.into_iter().collect(),
             lot_skips: w.lot_skips,
