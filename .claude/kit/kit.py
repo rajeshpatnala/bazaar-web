@@ -1951,7 +1951,8 @@ def pre_pr_cmd(argv: list) -> int:
     if len(diff) > max_chars:
         print(f"pre-pr {head}: FIX FIRST - the diff is {len(diff)} characters (> {max_chars}); split the change. Nothing was sent.")
         return 1
-    parts = [f"# Change to check\nBranch {head} -> {base}; feature {feature}" + (f", slice {n}" if n else "") + f"; {size_note(stats, head)}."]
+    parts = [f"# Change to check\nBranch {head} -> {base}; feature {feature}" + (f", slice {n}" if n else "") + f"; {size_note([x for x in stats if x[2] not in theirs], head)}"
+                 + (f" (the tester's {len(theirs)} signed test file(s) are not part of the size cap)" if theirs else "") + "."]
     source = f" (from {acc_plan.name})" if acc else ""
     parts.append(f"## Acceptance criteria{source}\n" + (acc or "(the plan has none: check the change for the problems above)"))
     if checks:
