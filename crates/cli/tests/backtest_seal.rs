@@ -26,7 +26,10 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::range_plus_one
+    clippy::range_plus_one,
+    clippy::many_single_char_names,
+    clippy::items_after_statements,
+    clippy::semicolon_if_nothing_returned
 )]
 
 mod backtest_support;

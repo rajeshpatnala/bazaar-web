@@ -107,7 +107,7 @@ fn fail() -> Verdict {
 }
 
 /// AC-117 d: `new` refuses a walk-forward input with EACH verdict, naming `kind`. Refusing only
-/// Pass (or only NotAssessed) is half right.
+/// Pass (or only `NotAssessed`) is half right.
 #[test]
 fn walk_forward_record_needs_assessed_new_refuses_every_verdict_naming_kind() {
     let verdicts = [

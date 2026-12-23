@@ -3,7 +3,12 @@
 //! { Same, Differs, Missing }`. Names assumed: `FingerprintCheck` in `bazaar_backtest::verdict`;
 //! the no-argument test-util hook `Assessed::missing_fingerprint_for_test() -> Assessed`
 //! (yields only a `None` fingerprint).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::many_single_char_names
+)]
 
 use std::path::Path;
 use std::str::FromStr;
@@ -251,7 +256,7 @@ fn is_for_needs_both_fingerprints() {
 #[test]
 fn assessed_never_shows_its_fingerprint() {
     let (_, _, a) = base();
-    let text = format!("{a:?} {:#?}", a);
+    let text = format!("{a:?} {a:#?}");
     assert!(!text.to_lowercase().contains("fingerprint"), "{text}");
     let mut run = 0;
     for ch in text.chars() {

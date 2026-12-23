@@ -1106,11 +1106,14 @@ fn walk_forward_record_needs_assessed() {
     }
 }
 
+/// One planted case: name, files, the file the error must name.
+type Plant = (&'static str, Vec<(String, String)>, &'static str);
+
 #[test]
 fn walk_forward_scan_refuses_each_planted_form_naming_the_file() {
     let seal = "pub fn seal(d: WalkForwardDraft, a: &Assessed) { BacktestRunRecord::new_walk_forward(i, c); }";
     let at = |path: &str, text: &str| (path.to_owned(), text.to_owned());
-    let bad: [(&str, Vec<(String, String)>, &str); 7] = [
+    let bad: [Plant; 7] = [
         (
             "second caller in another cli file",
             vec![
