@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use bazaar_backtest::BacktestConfig;
 use bazaar_backtest::foldvote::FoldVote;
-use bazaar_backtest::metrics::{Metrics, RunFacts, assess};
+use bazaar_backtest::metrics::{Assessment, Metrics, RunFacts, assess};
 use bazaar_backtest::types::{
     ChargeBreakdown, Fill, FillKind, Leg, LegInstrument, LegSide, Product, Trade,
 };
@@ -90,13 +90,18 @@ fn result(c: &BacktestConfig) -> PooledWalkForwardResult {
         folds,
         oos_trades: vec![one_trade("50.00")],
         pooled: PooledMetrics {
-            trades: 0,
-            r_trades: 0,
+            trades: 40,
+            r_trades: 40,
             net_pnl: d("1000.00"),
             profit_factor: Some(d("2")),
             expectancy_r: Some(d("0.2")),
         },
-        assessment: assess(c, &m, &facts).unwrap(),
+        // A real Pass: the pooled bar is met (40 R-trades, PF 2 >= 1.3, expectancy 0.2 >= 0.1).
+        assessment: Assessment {
+            meets_pooled_bar: true,
+            required_profit_factor: d("1.3"),
+            ..assess(c, &m, &facts).unwrap()
+        },
         vote: FoldVote {
             voting_folds: 4,
             profitable_folds: 3,
@@ -145,25 +150,25 @@ fn is_for_false_when_any_one_input_differs() {
     let mut c_thr = cfg();
     c_thr.evidence.min_expectancy_r += d("0.01");
     assert!(
-        !same(&a, &c_thr, &r, s, CostBasis::Dated),
+        differs(&a, &c_thr, &r, s, CostBasis::Dated),
         "one evidence threshold"
     );
 
     let mut c_floor = cfg();
     c_floor.walk_forward.min_pooled_oos_trades -= 1;
     assert!(
-        !same(&a, &c_floor, &r, s, CostBasis::Dated),
+        differs(&a, &c_floor, &r, s, CostBasis::Dated),
         "trade floor lowered"
     );
 
     let mut c_folds = cfg();
     c_folds.walk_forward.min_folds += 1;
-    assert!(!same(&a, &c_folds, &r, s, CostBasis::Dated), "min_folds");
+    assert!(differs(&a, &c_folds, &r, s, CostBasis::Dated), "min_folds");
 
     let mut c_pf = cfg();
     c_pf.evidence.min_profit_factor += d("0.01");
     assert!(
-        !same(&a, &c_pf, &r, s, CostBasis::Dated),
+        differs(&a, &c_pf, &r, s, CostBasis::Dated),
         "profit-factor floor"
     );
 
@@ -171,39 +176,39 @@ fn is_for_false_when_any_one_input_differs() {
     let mut r_trade = r.clone();
     r_trade.oos_trades[0].net_pnl += d("0.01");
     assert!(
-        !same(&a, &c, &r_trade, s, CostBasis::Dated),
+        differs(&a, &c, &r_trade, s, CostBasis::Dated),
         "one paisa on one OOS trade"
     );
 
     let mut r_paisa = r.clone();
     r_paisa.pooled.net_pnl += d("0.01");
     assert!(
-        !same(&a, &c, &r_paisa, s, CostBasis::Dated),
+        differs(&a, &c, &r_paisa, s, CostBasis::Dated),
         "one paisa of pooled net"
     );
 
     let mut r_pf = r.clone();
     r_pf.pooled.profit_factor = Some(d("2.0001"));
-    assert!(!same(&a, &c, &r_pf, s, CostBasis::Dated), "profit factor");
+    assert!(differs(&a, &c, &r_pf, s, CostBasis::Dated), "profit factor");
 
     let mut r_met = r.clone();
     r_met.assessment.meets_pooled_bar = !r.assessment.meets_pooled_bar;
-    assert!(!same(&a, &c, &r_met, s, CostBasis::Dated), "assessment bar");
+    assert!(differs(&a, &c, &r_met, s, CostBasis::Dated), "assessment bar");
 
     assert!(
-        !same(&a, &c, &r, Some(d("0.0501")), CostBasis::Dated),
+        differs(&a, &c, &r, Some(d("0.0501")), CostBasis::Dated),
         "stress + 0.0001"
     );
-    assert!(!same(&a, &c, &r, None, CostBasis::Dated), "stress None");
+    assert!(differs(&a, &c, &r, None, CostBasis::Dated), "stress None");
     assert!(
-        !same(&a, &c, &r, s, CostBasis::Approximate),
+        differs(&a, &c, &r, s, CostBasis::Approximate),
         "Dated vs Approximate"
     );
 
     // The other direction: Approximate-built is not for a Dated draft either.
     let approx = build_verdict(&c, &r, s, CostBasis::Approximate);
     assert!(
-        !same(&approx, &c, &r, s, CostBasis::Dated),
+        differs(&approx, &c, &r, s, CostBasis::Dated),
         "no Approximate-to-Dated laundering"
     );
     assert!(same(&approx, &c, &r, s, CostBasis::Approximate), "control");
@@ -214,8 +219,11 @@ fn is_for_false_when_any_one_input_differs() {
 fn is_for_needs_both_fingerprints() {
     let (c, r, a) = base();
     let s = Some(d(STRESS));
-    assert!(
-        matches!(a.verdict(), Verdict::Pass { .. }),
+    assert_eq!(
+        a.verdict(),
+        &Verdict::Pass {
+            basis: CostBasis::Dated
+        },
         "fixture: the real one passes"
     );
     let blank = Assessed::missing_fingerprint_for_test();
@@ -261,6 +269,18 @@ fn same(
     b: CostBasis,
 ) -> bool {
     matches!(a.fingerprint_check(c, r, s, b), FingerprintCheck::Same)
+}
+
+/// Exactly `Differs`: a check that answers `Missing` for a changed input (the seal would then
+/// say `NoFingerprint`) fails here (QR-16b2-12).
+fn differs(
+    a: &Assessed,
+    c: &BacktestConfig,
+    r: &PooledWalkForwardResult,
+    s: Option<Decimal>,
+    b: CostBasis,
+) -> bool {
+    matches!(a.fingerprint_check(c, r, s, b), FingerprintCheck::Differs)
 }
 
 /// AC-117 c: a missing fingerprint is `Missing`, not `Differs`, so the seal can name it.
