@@ -913,6 +913,8 @@ fn engine_stamp_records_the_multiplier_its_fills_used() {
                     cost.charges_excl_dp(&f2.leg).unwrap(),
                     "charges recomputed on the stressed leg"
                 );
+                // DP does not depend on price: 2x charges exactly what 1x did (RISK-422-1).
+                assert_eq!(f2.charges.dp, f1.charges.dp, "DP unchanged at 2x");
             }
             assert!(y.net_pnl < x.net_pnl, "stress net P&L is strictly lower");
             t1 += 1;
