@@ -165,7 +165,9 @@ async fn world_with(tweak: impl FnOnce(&Path)) -> World5 {
     tweak(config.path());
     let mut w = World::with_config(config);
     w.add_over("ABC", A, B);
-    let a = w.ok(&request_over(&["ABC"], A, B)).await;
+    let mut a = w.ok(&request_over(&["ABC"], A, B)).await;
+    // An ad-hoc list can never pass (AC-60), so a Pass needs a named universe.
+    a.set_universe(named_spec(w.config.path(), "nifty50", &["ABC"], "nifty50").unwrap());
     let cfg = BacktestConfig::load(w.config.path()).unwrap();
     let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap();
     assert_eq!(folds.len(), 4, "fixture: four folds");
