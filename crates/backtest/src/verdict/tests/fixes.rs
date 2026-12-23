@@ -140,7 +140,10 @@ fn assessed_fingerprint_differs_for_another_result() {
     let one = Some(Decimal::ONE);
     let base = build_verdict(&c, &r, one, CostBasis::Dated);
     assert!(base.fingerprint.is_some());
-    assert_eq!(build_verdict(&c, &r, one, CostBasis::Dated), base);
+    // `Assessed` has no `PartialEq` (two `None` fingerprints must never compare equal).
+    let again = build_verdict(&c, &r, one, CostBasis::Dated);
+    assert_eq!(again.verdict(), base.verdict());
+    assert_eq!(again.fingerprint, base.fingerprint);
     // Another result with the same verdict: only the fingerprint tells them apart.
     let other = PooledWalkForwardResult {
         gate_evidence: "another run",

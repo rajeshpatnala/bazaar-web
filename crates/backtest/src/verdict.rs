@@ -32,8 +32,12 @@ fn opt(v: Option<Decimal>) -> String {
 /// private and only `build_verdict` fills them. The private fingerprint (a digest of the config,
 /// result, stress figure and basis judged) ties it to those inputs: the cli seal re-assesses its
 /// own draft and seals only when [`Assessed::is_for`] holds (QUAN-419-1). The fingerprint lives
-/// in this process only: never shown, stored or sent (QUAN-419-3).
-#[derive(PartialEq, Eq)]
+/// in this process only: never shown, stored or sent (QUAN-419-3). No `PartialEq`: two values
+/// with no fingerprint must never compare equal; compare with [`Assessed::fingerprint_check`].
+///
+/// ```compile_fail
+/// fn same(a: &bazaar_backtest::verdict::Assessed) -> bool { a == a }
+/// ```
 pub struct Assessed {
     verdict: Verdict,
     fingerprint: Option<u64>,
