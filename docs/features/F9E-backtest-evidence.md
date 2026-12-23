@@ -84,7 +84,7 @@ The entry policy of any non-partial run is the gate's rules from risk.toml; an a
 - RISK-396-12: defer: backlog
 - CR-419-1 defer: slice 16b2 (seal_takes_assessed_never_a_bare_verdict) - done in slice 16b2
 - QUAN-419-1 defer: slice 16b2 (seal_refuses_assessed_from_another_run) - done in slice 16b2
-- RISK-419-1 defer: slice 16b2 (seal_assesses_its_own_draft) - built in slice 16b2; the test waits on the pass-fixture question (no cli walk-forward meets the pooled bar under `LatestForAll`)
+- RISK-419-1 defer: slice 16b2 (seal_assesses_its_own_draft) - done in slice 16b2 (passes on 16b2b, which lets a dated `LatestForAll` walk-forward meet the pooled bar)
 - RISK-419-2 defer: slice 16b2 (walk_forward_record_needs_assessed) - done in slice 16b2
 - RISK-419-5 defer: slice 16b2 (seal_refuses_assessed_with_no_fingerprint) - done in slice 16b2
 - RISK-422-2: the stress figure is bound to the exact base it stressed (accepted: owner Q359): defer: slice 16b2 (walk_forward_draft_has_no_mut_access) - done in slice 16b2, plus `the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars`

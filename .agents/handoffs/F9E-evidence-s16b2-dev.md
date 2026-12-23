@@ -1,75 +1,44 @@
 # F9E-evidence slice 16b2 (seal): developer handoff
 
-dev-backtest | F9E-evidence 16b2 | feat/F9E-evidence-s16b2-seal | PR: not opened (2 agreed tests fail, see Blocker)
-Status: needs-decision
-Verify: T0 FAIL (only seal_assesses_its_own_draft and seal_refuses_a_loosened_config; everything else passes, server suite passes on default features); T1 the seal fixture P: 32 R-trades, PF 6, 0.375 R, 4 folds, label Exploratory, meets_pooled_bar=false; T2 pending
-pre-pr: Pre-PR check: PASS at d57aae118 (3 criteria checked, 3 minor note(s)). Size: 256 counted lines (cap 450); the tester's 11 test file(s) not counted.
-
-## Blocker (question added to the shared test list)
-No cli walk-forward can pass today. `Assembly::cost_model` always uses `HistoryPolicy::LatestForAll` (AC-15, O2 = B).
-`walkforward::summarize` sets `costs_approximate = p.cost.costs_approximate()`, which is policy-wide and pinned by
-`costs_approximate_comes_from_the_cost_model`. So the assessment is Exploratory with `meets_pooled_bar = false`, even when
-every leg is Dated. `build_verdict` then adds "pooled assessment does not meet the bar" to a Dated basis.
-The two tests expect P to seal as `Pass{Dated}`. Pick one:
-(a) the engine's costs_approximate means "any leg charged off-date", the same rule as the record's cost basis. This changes
-    the walk-forward assessment, so it is a quant/owner call.
-(b) the tests expect Fail with that reason, and no cli Pass exists until costs are strict.
-I have changed neither.
+dev-backtest | F9E-evidence 16b2 | feat/F9E-evidence-s16b2-seal-v2 (continues feat/F9E-evidence-s16b2-seal at 37443273) | PR: see description
+Status: done
+Verify: T0 PASS (`just dev-gate`); T1 seal fixtures: P seals `Pass{Dated}`; the IS-only off-date world seals `Pass{Approximate}` with the temp key true and `Fail{"approximate costs do not count as evidence"}` with the shipped key false (label the same, not Exploratory); T2 pending
+Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this branch merged develop at cc3b03fa, then the agreed tests branch (c8d55037). All agreed tests pass.
 
 ## Changed
 - core/src/backtest_run.rs: `new` accepts Plain input only; `new_walk_forward` accepts WalkForward only (named `kind` error).
-- backtest/src/verdict.rs:
-  - `FingerprintCheck`, `fingerprint_check`, `is_for`
-  - hand-written Debug that leaves out the fingerprint; `Assessed` is no longer Clone
-  - test-util `missing_fingerprint_for_test`
-- cli/src/backtest/record.rs:
-  - `seal` and `SealError`; its Debug does not name the fingerprint
-  - `into_draft`
-  - the draft owns the walk-time config
-- backtest/src/walkforward/stress.rs: `base_is_of_these_bars`. Fold by fold, each fold's OOS trade count must match and
-  every trade must fall inside that fold's OOS window; extra trades are refused.
+- backtest/src/verdict.rs: `FingerprintCheck`, `fingerprint_check`, `is_for`, `fingerprint_state`; hand-written Debug that leaves
+  out the fingerprint; `Assessed` is neither Clone nor PartialEq (a `compile_fail` doctest pins it: two `None` fingerprints
+  can never compare equal); test-util `missing_fingerprint_for_test`.
+- cli/src/backtest/record.rs: `seal` and `SealError` (Debug hides the fingerprint); `into_draft`; the draft owns the walk-time
+  config, pooled result, stress figure and cost basis. The seal re-assesses with its own `build_verdict` over those and
+  stores that verdict and the draft's basis (`backtest_seal_basis.rs` asserts `rec.cost_basis()` equals the draft basis).
+- backtest/src/walkforward/stress.rs: `base_is_of_these_bars` (each fold's OOS trades must match and fall inside that fold's OOS window).
 
-## Deferred items done
-1. Base bound to the bars: `the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars`.
-2. A hand-built or foreign Assessed cannot mint a Pass: the seal tests plus `walk_forward_draft_has_no_mut_access`.
-3. `walk_forward_instrument_basis_comes_from_assembly` (crates/cli/tests/backtest_walk.rs).
-   `WfParams.instrument_basis` stays a pub field. Making it private would touch many backtest test literals; the test
-   pins the cli source.
-
-## Edits to agreed tester files (tech lead to confirm)
-- verdict_source.rs:
-  - Allows the extra `Assessed` methods, the test-util hook and the one hand-written `impl std::fmt::Debug for Assessed`.
-  - The returns list is in file order.
-  - Bug fix in `fingerprint_never_leaves_the_process`: paths are relative to crates/cli/src, so the RECORD and backtest.rs
-    exemptions could never match. It now compares the full path.
-  - Lint: `type Plant`.
-- backtest_draft_visibility.rs: exempts exactly `pub fn into_draft(self) -> WalkForwardDraft`.
-- Lint-only:
-  - backtest_seal.rs: added allows for many_single_char_names, items_after_statements and semicolon_if_nothing_returned
-    (silences clippy in a test file).
-  - verdict_is_for.rs: allow many_single_char_names; inlined a format argument.
-  - backtest_run_kind.rs: added doc backticks.
+## Edits to agreed tester files
+- Confirmed by the tech lead 2026-12-23 (test list): the `verdict_source.rs` allow-list, the full-path fix in
+  `fingerprint_never_leaves_the_process`, the exact `into_draft` exemption, the lint-only allows.
+- New, to confirm (question on the test list): `backtest_seal.rs` `world_with` now sets the named universe `nifty50`.
+  After 16b2b, P passes the verdict, so the record's AC-60 rule "an ad-hoc list cannot pass" refused 4 agreed tests. No assertion changed.
+- `verdict/tests/fixes.rs` (earlier dev unit test): `==` on two `Assessed` became equality of verdict and fingerprint.
 
 ## Failure modes
 - Assessed of another draft -> AssessedNotForThisDraft -> seal_refuses_assessed_from_another_run
-- No fingerprint -> NoFingerprint -> seal_refuses_assessed_with_no_fingerprint
-- Loosened or reloaded config -> refused / own config -> seal_refuses_a_loosened_config (blocked), seal_judges_with_the_config_the_draft_hashed
+- No fingerprint -> NoFingerprint -> seal_refuses_assessed_with_no_fingerprint; `None == None` -> no PartialEq -> compile_fail doctest on `Assessed`
+- Loosened or reloaded config -> the draft's own config -> seal_refuses_a_loosened_config, seal_judges_with_the_config_the_draft_hashed
 - WalkForward record through `new` -> kind error -> walk_forward_record_needs_assessed_new_refuses_every_verdict_naming_kind
 - Fingerprint in errors or Debug -> hidden -> assessed_never_shows_its_fingerprint_in_seal_errors
 - Foreign base -> Invalid -> the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars
+- IS-only off-date run passes as Dated -> basis counts IS legs -> seal_basis_is_approximate_when_only_is_legs_are_off_date
+- Approximate run passes under the shipped key -> Fail -> seal_basis_is_approximate_fails_under_the_shipped_key (RG-D12)
 
 ## Guard proof
-- Seal Missing/Differs arms disabled -> 6 of 8 backtest_seal tests fail.
-- `new` kind check disabled -> backtest_run_kind fails.
-- Window check, or the extra-trade check, disabled -> the stress base test fails.
-- Basis hardcoded to AsOf -> walk_forward_instrument_basis_comes_from_assembly fails.
+- Seal Missing/Differs arms disabled -> 6 of 8 backtest_seal tests fail (earlier round).
+- `new` kind check disabled -> backtest_run_kind fails. Window or extra-trade check disabled -> the stress base test fails.
+- `derive(PartialEq)` put back on `Assessed` -> the compile_fail doctest fails.
+- Key check in `build_verdict` (`&& !approximate_costs_count_for_paper`) replaced by `&& false` -> seal_basis_is_approximate_fails_under_the_shipped_key fails.
 
 ## Checklists
-bz-backtest-risk: Checklist; bz-core: Done checklist; risk-guardian PR checklist; KP 4,5. Self-check: one gap left.
-pre-pr minor: `Assessed` derives PartialEq, so None == None compares equal under `==`. The seal itself uses `fingerprint_check`,
-which makes None Missing.
-Notes:
-- AC-75 moved to 16b3.
-- RG-D7 is still open; `new_walk_forward` refuses Plain.
-- No new dependencies or config keys.
-- quant-reviewer and risk-guardian reviews are needed.
+bz-backtest-risk: Checklist; bz-core: Done checklist; risk-guardian PR checklist; KP 4,5. Self-check: the `None == None` gap fixed.
+Notes: AC-75 moved to 16b3. RG-D7 still open (`new_walk_forward` refuses Plain). No new dependencies or config keys.
+quant-reviewer and risk-guardian reviews needed.
