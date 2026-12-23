@@ -29,15 +29,29 @@ fn opt(v: Option<Decimal>) -> String {
 }
 
 /// The verdict `build_verdict` gave for the inputs it was handed (AC-116): the fields are
-/// private and only `build_verdict` fills them. It does not prove those inputs came from a gated
-/// run of the draft being sealed: every input is the caller's. The private fingerprint (a digest
-/// of the result, stress figure, basis and config judged) is what lets the 16b2 seal tie it to
-/// its own draft (RISK-370-3, deferred to 16b2). Until 16b2 a bare `Verdict` can still reach
-/// `BacktestRunRecord::new`, so AC-116's "cannot" holds only once the seal lands (RISK-419-2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// private and only `build_verdict` fills them. The private fingerprint (a digest of the config,
+/// result, stress figure and basis judged) ties it to those inputs: the cli seal re-assesses its
+/// own draft and seals only when [`Assessed::is_for`] holds (QUAN-419-1). The fingerprint lives
+/// in this process only: never shown, stored or sent (QUAN-419-3). No `PartialEq`: two values
+/// with no fingerprint must never compare equal; compare with [`Assessed::fingerprint_check`].
+///
+/// ```compile_fail,E0369
+/// fn same(a: &bazaar_backtest::verdict::Assessed) -> bool { a == a }
+/// ```
 pub struct Assessed {
     verdict: Verdict,
     fingerprint: Option<u64>,
+}
+
+/// How an [`Assessed`] relates to a set of inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FingerprintCheck {
+    /// Assessed from exactly these inputs.
+    Same,
+    /// Assessed from other inputs.
+    Differs,
+    /// A fingerprint is missing on either side; never treated as equal.
+    Missing,
 }
 
 impl Assessed {
@@ -45,6 +59,65 @@ impl Assessed {
     #[must_use]
     pub const fn verdict(&self) -> &Verdict {
         &self.verdict
+    }
+
+    /// Whether this was assessed from exactly `cfg`, `result`, `stress_expectancy_r`, `basis`.
+    #[must_use]
+    pub fn fingerprint_check(
+        &self,
+        cfg: &BacktestConfig,
+        result: &PooledWalkForwardResult,
+        stress_expectancy_r: Option<Decimal>,
+        basis: CostBasis,
+    ) -> FingerprintCheck {
+        let draft = fingerprint(cfg, result, stress_expectancy_r, basis);
+        fingerprint_state(self.fingerprint, draft)
+    }
+
+    /// True only when [`Self::fingerprint_check`] is `Same`.
+    #[must_use]
+    pub fn is_for(
+        &self,
+        cfg: &BacktestConfig,
+        result: &PooledWalkForwardResult,
+        stress_expectancy_r: Option<Decimal>,
+        basis: CostBasis,
+    ) -> bool {
+        self.fingerprint_check(cfg, result, stress_expectancy_r, basis) == FingerprintCheck::Same
+    }
+}
+
+// test-util: the one way to get an Assessed with no fingerprint (a fixed Fail), so the seal's
+// Missing path can be driven from outside; it takes nothing a caller could choose.
+#[cfg(feature = "test-util")]
+impl Assessed {
+    /// A fixed Fail with no fingerprint (test-util only).
+    #[must_use]
+    pub fn missing_fingerprint_for_test() -> Assessed {
+        Assessed {
+            verdict: Verdict::Fail {
+                reasons: vec!["test: no fingerprint".to_owned()],
+            },
+            fingerprint: None,
+        }
+    }
+}
+
+/// Shows the verdict only; the fingerprint never leaves the process (QUAN-419-3).
+impl std::fmt::Debug for Assessed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Assessed")
+            .field("verdict", &self.verdict)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Compares the assessed side with the draft side; a `None` on either side is `Missing`.
+const fn fingerprint_state(assessed: Option<u64>, draft: Option<u64>) -> FingerprintCheck {
+    match (assessed, draft) {
+        (Some(a), Some(d)) if a == d => FingerprintCheck::Same,
+        (Some(_), Some(_)) => FingerprintCheck::Differs,
+        _ => FingerprintCheck::Missing,
     }
 }
 

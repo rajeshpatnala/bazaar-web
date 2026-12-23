@@ -44,7 +44,7 @@ use rust_decimal::Decimal;
 
 pub use error::{AssembleError, ParamRule, SourceKind};
 pub use params::{params_sha256, params_text};
-pub use record::{Assembled, WalkForwardAssembled, WindowRun};
+pub use record::{Assembled, SealError, WalkForwardAssembled, WindowRun, seal};
 
 /// End of the read that looks for the earliest snapshot after the range. A four-digit year, so
 /// its text form still compares as a date in the store (`NaiveDate::MAX` would not).
@@ -595,13 +595,16 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
 }
 
 /// An unassessed walk-forward: every figure of the run record except a verdict and a creation
-/// time, read-only. Only [`Assembly::walk_forward`] builds one; nothing turns it into a record,
-/// an input or a store row (AC-90): its fields are private and no method hands the input out.
+/// time, read-only. Only [`Assembly::walk_forward`] builds one; only [`seal`] turns it into a
+/// record, after its own assessment (AC-90, AC-117): its fields are private, no method hands the
+/// input out and none takes `&mut self`. `config` is the one parsed from the hashed
+/// `backtest.toml` at walk time; the seal judges with it, never with a caller's.
 #[derive(Debug)]
 pub struct WalkForwardDraft {
     input: BacktestRunInput,
     result: PooledResult,
     stress_expectancy_r: Option<Decimal>,
+    config: BacktestConfig,
 }
 
 impl WalkForwardDraft {

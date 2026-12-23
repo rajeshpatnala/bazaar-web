@@ -4461,6 +4461,19 @@ class Fixes20261201Tests(GuardBase):
         self.assertIn("slice-ten criterion", out)
         self.assertNotIn("feature-wide criterion", out.split("## Diff")[0])
 
+    def test_pre_pr_envelope_size_leaves_out_the_testers_files(self):  # the reviewer saw 1623 where Size said 327
+        self.r.git("switch", "-q", "develop")
+        self.r.write(".agents/plans/F10-s2.md", "# plan\n\n## Acceptance criteria\n- AC-1: x\n")
+        big = "".join(f"#[test] fn t{i}() {{}}\n" for i in range(800))
+        self.r.branch("test/F10-s2-acceptance", {"tests/acc.rs": big})
+        self.r.git("switch", "-q", "develop")
+        b = "feat/F10-s2-x"
+        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n", "tests/acc.rs": big, "docs/features/F10-x.md": "# F10\n"})
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        head = out.split("## Acceptance")[0]
+        self.assertIn("tester's 1 signed test file(s) are not part of the size cap", head, out)
+        self.assertNotIn("of 8", head)  # no "<counted> of <total incl. tester's lines>"
+
     def slice_branch(self, plans: dict, b: str = "feat/F10-s2-x") -> str:
         self.r.git("switch", "-q", "develop")
         for name, text in plans.items():

@@ -162,7 +162,7 @@ fn plain() -> BacktestRunInput {
 }
 
 fn record(i: BacktestRunInput, hour: u32) -> BacktestRunRecord {
-    BacktestRunRecord::new(i, &clock_at(hour)).unwrap()
+    make_record(i, &clock_at(hour)).unwrap()
 }
 
 struct Db {
@@ -909,4 +909,18 @@ async fn assessed_universes_binds_every_value() {
         assert!(matches!(r, Ok(ref v) if v.is_empty()), "{id}: {r:?}");
     }
     assert_eq!(count(&db.raw, RUNS).await, 1);
+}
+
+/// 16b2 (AC-91): a walk-forward record is built only by `new_walk_forward`, a plain one by `new`.
+/// Fixtures keep calling this one name; the constructor follows the input's kind.
+fn make_record(
+    i: bazaar_core::backtest_run::BacktestRunInput,
+    clock: &dyn bazaar_core::clock::Clock,
+) -> Result<bazaar_core::backtest_run::BacktestRunRecord, bazaar_core::backtest_run::RunRecordError>
+{
+    if i.kind == bazaar_core::backtest_run::RunKind::WalkForward {
+        bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward(i, clock)
+    } else {
+        bazaar_core::backtest_run::BacktestRunRecord::new(i, clock)
+    }
 }

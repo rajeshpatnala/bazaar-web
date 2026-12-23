@@ -218,6 +218,8 @@ struct Walk {
     sets_seen: Vec<(usize, Vec<(String, String)>)>,
     /// Lot skips handed out by OOS runs, in fold order.
     oos_skips: Vec<(NaiveDate, NaiveDate)>,
+    /// The instrument basis every window run (base and stress) received in its evidence.
+    bases: Vec<Tri<bazaar_risk::rules::inputs::InstrumentBasis>>,
 }
 
 /// Candidate 0 clears the IS bar (+100, -5) unless its fold is `miss`; every other candidate loses.
@@ -240,7 +242,7 @@ fn walk(
         option_on_own_expiry: Tri::Known(false),
     };
     let (mut oos, mut candidates, mut oos_skips) = (Vec::new(), Vec::new(), Vec::new());
-    let mut sets_seen = Vec::new();
+    let (mut sets_seen, mut bases) = (Vec::new(), Vec::new());
     // AC-118: OOS runs after the base pass's are the stress pass, stamped at the config multiplier.
     let (stress_m, mut base_oos) = (
         stress_multiplier(w),
@@ -256,6 +258,7 @@ fn walk(
         "it",
         &events,
         &mut |window, c, set, bars, env| {
+            bases.push(env.evidence.instrument_basis);
             if window == Window::OutOfSample {
                 if base_oos == 0 {
                     return Ok(stress_run(&cost, bars, &env, stress_m));
@@ -316,6 +319,7 @@ fn walk(
         candidates,
         sets_seen,
         oos_skips,
+        bases,
     }
 }
 
@@ -563,6 +567,27 @@ async fn cr_l5_walk_forward_on_a_widened_date_is_approximate() {
         run.got.draft().instrument_basis(),
         InstrumentBasis::Approximate
     );
+}
+
+/// QUAN-380-2: the basis every window (base and stress) judges with is the one the assembly
+/// stores, on a widened and on an unwidened world; no caller picks it.
+#[tokio::test]
+async fn walk_forward_instrument_basis_comes_from_assembly() {
+    let late = date(2023, 1, 2);
+    for (rows, want) in [
+        (vec![], InstrumentBasis::AsOf),
+        (vec![(late, "EQ", "0.05", 1)], InstrumentBasis::Approximate),
+    ] {
+        let (w, a, folds) = long_world(&rows).await;
+        let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| {
+            Extra::default()
+        });
+        assert_eq!(run.got.draft().instrument_basis(), want);
+        assert!(run.bases.len() > folds.len(), "base and stress windows ran");
+        for b in &run.bases {
+            assert_eq!(*b, Tri::Known(want.into()), "a window judged with {b:?}");
+        }
+    }
 }
 
 #[tokio::test]
