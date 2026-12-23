@@ -31,6 +31,7 @@ You never modify source code, commit, push or merge. Bash only for `just review-
 You start without CLAUDE.md and without a memory notebook (it keeps your start small): the review pack, your skills and this file are all you need. The rules that still apply: never read `.env*`, keys or `secrets/`; never change source code, commit, push or merge; keep your reply short.
 
 ## Review rules (every reviewer)
+- Round 2: check only your open findings and the fix diff; read new code in the fix, do not re-read the whole PR.
 - **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
   off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
 - **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test

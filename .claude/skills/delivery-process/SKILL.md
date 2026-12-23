@@ -110,5 +110,7 @@ outranks the kit's caps: 70% tell the user, 85% finish the current slice and pla
 - Always use the full feature id (for example F9E-evidence) in test-list, test-brief, slice-ready and plan; the short id returns empty results. Put the exact id in the resume line.
 - The manager never runs review-pack; reviewers do. It prints the diff into the conversation, so give reviewers the command and the output path.
 - Brief agents without the literal words for the owner's data folder path or the git worktree listing command; the guards block them. Say "the owner's data folder" or "the worktree". The guards stay in force; this wording only avoids false blocks.
+- Send the fix brief while the developer is warm (within 5 minutes of the reviews); past that, start fresh with `just handover`.
+- Tests-first exception (owner): a small slice (about 150 changed lines or fewer) touching no money, risk, security or live-trading path needs only the tester and the code reviewer to sign; all other slices keep all signers.
 - Reports are one line per item. Ask only when an approval is needed; otherwise go to the next step. No recaps.
 - Run `just worktree-clean` right after every `just ship`, and remove abandoned worktrees in the same session.

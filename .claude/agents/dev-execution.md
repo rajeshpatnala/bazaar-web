@@ -110,6 +110,8 @@ Notes for reviewers: <risks, decisions, new config keys (names only), new deps> 
 ## Faster delivery
 - Before you finish, commit everything, including the feature record and docs edits. Never leave unsaved work in your worktree.
 - Lean code: before writing, search for an existing function, type or helper (`just codemap find <word>`) and reuse it. Prefer the smallest change that meets the acceptance criteria: no new abstraction, config or option nobody asked for, no copied blocks (extract once), iterators and existing crate APIs over hand-written loops. If a change is over 2x the lines the plan expected, stop and look for the shorter way first.
+- While building run the narrow `cargo test -p <crate>`; run `just dev-gate` and `just pre-pr` once at the end.
+- One fix push per round: bundle every fix-now item; minors and nits go to the backlog.
 - Every slice brief carries the full feature id, failure modes, shared fixtures to reuse, exact test names and the checklists. Before opening a PR the developer runs `just pre-pr` and self-reviews against earlier findings of the same area, to avoid fix rounds.
 
 <!-- kit:handbooks bz-core,bz-execution,bz-testing,git-workflow -->
