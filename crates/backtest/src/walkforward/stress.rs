@@ -5,11 +5,13 @@
 
 use bazaar_core::candle::Candle;
 use bazaar_risk::config::GateConfig;
+use chrono::DateTime;
+use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
 
 use super::{
-    GatedRun, WalkForwardResult, WfParams, Window, checked_range, gated, measurement_evidence,
-    run_cost_basis, split, window, window_env,
+    Fold, GatedRun, WalkForwardResult, WfParams, Window, checked_range, gated,
+    measurement_evidence, run_cost_basis, split, window, window_env,
 };
 use crate::config::BacktestConfig;
 use crate::gate_policy::EventsFor;
@@ -25,7 +27,8 @@ use crate::types::{BacktestError, Trade};
 /// that provenance itself (as `Assembly::walk_forward` does, RISK-422-3).
 ///
 /// # Errors
-/// `Invalid` when `base` has a different fold count than these bars under `cfg`; as
+/// `Invalid` when `base` is not of these bars under `cfg` (fold count, or its pooled OOS trades
+/// are not, fold by fold, entered inside that fold's OOS window); as
 /// `walk_forward_gated` for each run (not gated, charges mismatch); `SlippageMultiplierMismatch`
 /// naming the OOS window for a run not stamped at the config multiplier; any error of `run`.
 /// Nothing runs after an error.
@@ -44,12 +47,8 @@ pub fn stress_pass_gated(
     run: &mut GatedRun<'_>,
 ) -> Result<Option<Decimal>, BacktestError> {
     let folds = split(bars, cfg)?;
-    if folds.len() != base.folds.len() {
-        return Err(BacktestError::Invalid(
-            "stress pass: base result is not of these bars".into(),
-        ));
-    }
     let warm = usize::try_from(cfg.walk_forward.warmup_bars).unwrap_or(usize::MAX);
+    base_is_of_these_bars(bars, &folds, base, warm)?;
     let (basis, instr) = (run_cost_basis(&p.cost), p.instrument_basis.into());
     let expected = (Window::OutOfSample, cfg.stress_multiplier());
     let mut trades: Vec<Trade> = Vec::new();
@@ -75,4 +74,35 @@ pub fn stress_pass_gated(
         trades.extend(out.trades);
     }
     Ok(Metrics::from_trades(&trades, p.capital, &[])?.expectancy_r)
+}
+
+/// `base` came from these bars: one result per fold, and every fold that ran OOS holds exactly
+/// its own count of the pooled trades, in fold order, each entered inside that fold's OOS window.
+fn base_is_of_these_bars(
+    bars: &[Candle],
+    folds: &[Fold],
+    base: &WalkForwardResult,
+    warm: usize,
+) -> Result<(), BacktestError> {
+    let bad = || BacktestError::Invalid("stress pass: base result is not of these bars".into());
+    if folds.len() != base.folds.len() {
+        return Err(bad());
+    }
+    let day = |t: DateTime<Tz>| t.with_timezone(&Kolkata).date_naive();
+    let mut rest = base.oos_trades.iter();
+    for (fold, res) in folds.iter().zip(&base.folds) {
+        let Some(m) = &res.oos else { continue };
+        let b = window(bars, &fold.oos, warm)?;
+        let (Some(first), Some(last)) = (b.first(), b.last()) else {
+            return Err(bad());
+        };
+        let span = day(first.close_time())..=day(last.close_time());
+        for _ in 0..m.trades {
+            let t = rest.next().ok_or_else(bad)?;
+            if !span.contains(&day(t.entry.bar_time)) {
+                return Err(bad());
+            }
+        }
+    }
+    rest.next().map_or(Ok(()), |_| Err(bad()))
 }

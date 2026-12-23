@@ -690,7 +690,10 @@ fn assessed_has_no_default_from_or_other_impl_anywhere() {
                 let head: Vec<&str> = t[i..head_end].iter().map(|x| x.0.as_str()).collect();
                 // 16b2 (AC-117 c): the one hand-written Debug that hides the fingerprint.
                 let debug = path == "crates/backtest/src/verdict.rs"
-                    && head == ["impl", "std", ":", ":", "fmt", ":", ":", "Debug", "for", "Assessed"];
+                    && head
+                        == [
+                            "impl", "std", ":", ":", "fmt", ":", ":", "Debug", "for", "Assessed",
+                        ];
                 let for_assessed = !debug && head.windows(2).any(|w| w == ["for", "Assessed"]);
                 assert!(
                     !for_assessed,

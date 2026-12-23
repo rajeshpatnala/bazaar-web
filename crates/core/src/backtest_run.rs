@@ -370,7 +370,10 @@ impl BacktestRunRecord {
     /// missing or inconsistent.
     pub fn new(input: BacktestRunInput, clock: &dyn Clock) -> Result<Self, RunRecordError> {
         if input.kind != RunKind::Plain {
-            return Err(RunRecordError::new("kind", "walk-forward needs new_walk_forward"));
+            return Err(RunRecordError::new(
+                "kind",
+                "walk-forward needs new_walk_forward",
+            ));
         }
         Self::from_stored(input, clock.now_ist())
     }

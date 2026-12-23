@@ -974,6 +974,30 @@ fn the_stress_pass_refuses_a_run_at_the_base_multiplier_or_a_foreign_base() {
     assert!(matches!(got, Err(BacktestError::Invalid(m)) if m.contains("not of these bars")));
 }
 
+/// Deferred 16b2: a base with the right fold count but trades of other bars (one OOS trade moved
+/// out of its fold's window, or one extra) is refused before any stress run.
+#[test]
+fn the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars() {
+    let (ch, ps) = (charges(), sets(2));
+    let (params, base) = stress_base(&ch, &ps);
+    let (cf, gt, bs) = (cfg(), gate(), bars("100"));
+    let mut runs = 0;
+    let mut run = |_: Window, _: usize, _: &WindowBars<'_>, _: GateEnv<'_>| {
+        runs += 1;
+        Err(BacktestError::Invalid("must not run".into()))
+    };
+    let mut moved = base.clone();
+    let later = moved.oos_trades[1].entry.bar_time;
+    moved.oos_trades[0].entry.bar_time = later + chrono::Duration::days(400);
+    let mut extra = base.clone();
+    extra.oos_trades.push(base.oos_trades[0].clone());
+    for b in [&moved, &extra] {
+        let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, b, &mut run);
+        assert!(matches!(got, Err(BacktestError::Invalid(m)) if m.contains("not of these bars")));
+    }
+    assert_eq!(runs, 0);
+}
+
 /// AC-118: one instrument's result as the pooled result keeps its figures and adds its row.
 #[test]
 fn a_single_walk_forward_becomes_a_one_member_pooled_result() {

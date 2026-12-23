@@ -29,7 +29,6 @@ use bazaar_core::backtest_run::{
     MAX_LABEL_LEN, Pooled, RunInterval, RunKind, RunRecordError, UniverseSource, Verdict,
     WorstDrawdown,
 };
-use thiserror::Error;
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
 use bazaar_core::evidence::UniverseBasis;
@@ -38,6 +37,7 @@ use bazaar_risk::rules::inputs::EventFlags;
 use bazaar_strategies::canonical_params_text;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use thiserror::Error;
 
 use super::params::{canonical, canonical_sets};
 use super::{AssembleError, Assembly, WalkForwardDraft, params_sha256, trade_date};
