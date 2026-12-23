@@ -117,7 +117,9 @@ impl std::fmt::Debug for SealError {
 /// Seals a walk-forward draft into its record (AC-91, AC-117). The verdict is the seal's own
 /// `build_verdict` over the draft's own config, pooled result, stress figure and cost basis;
 /// `assessed` must be of exactly those inputs. A failing draft seals as a Fail: failed trials
-/// count. The creation time comes from `clock`.
+/// count. The creation time comes from `clock`. Once the fingerprint is `Same`, `assessed`'s
+/// verdict equals the seal's own by construction (`build_verdict` is pure over the hashed
+/// inputs); the own call stays so the stored verdict never comes from the caller's value.
 ///
 /// # Errors
 /// `NoFingerprint` when either side has no digest, `AssessedNotForThisDraft` when `assessed` was

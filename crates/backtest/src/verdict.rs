@@ -35,7 +35,7 @@ fn opt(v: Option<Decimal>) -> String {
 /// in this process only: never shown, stored or sent (QUAN-419-3). No `PartialEq`: two values
 /// with no fingerprint must never compare equal; compare with [`Assessed::fingerprint_check`].
 ///
-/// ```compile_fail
+/// ```compile_fail,E0369
 /// fn same(a: &bazaar_backtest::verdict::Assessed) -> bool { a == a }
 /// ```
 pub struct Assessed {
