@@ -18,6 +18,8 @@ use bazaar_backtest::gate_policy::{EventsFor, GateEnv};
 use bazaar_backtest::ledger::max_drawdown;
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::provenance::hash_hex;
+use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult;
+use bazaar_backtest::walkforward::stress::stress_pass_gated;
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, walk_forward_gated};
 use bazaar_backtest::{BacktestError, CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
@@ -43,6 +45,7 @@ pub struct WalkForwardAssembled {
     draft: WalkForwardDraft,
     snapshot_dates: Vec<NaiveDate>,
     lot_skips: Vec<LotSkip>,
+    stress_lot_skips: Vec<LotSkip>,
     tried_params: String,
 }
 
@@ -62,6 +65,12 @@ impl WalkForwardAssembled {
     #[must_use]
     pub fn lot_skips(&self) -> &[LotSkip] {
         &self.lot_skips
+    }
+    /// Entries the stress pass skipped for a lot change, in fold order: its sample can be
+    /// smaller than the base pass's (RISK-422-4).
+    #[must_use]
+    pub fn stress_lot_skips(&self) -> &[LotSkip] {
+        &self.stress_lot_skips
     }
     /// The distinct tried sets' canonical texts joined by `;` (`n=1.5;n=2`): display and
     /// provenance only, never hashed as the record key.
@@ -278,21 +287,7 @@ impl Assembly {
                     w.failed.get_or_insert(e);
                     BacktestError::Invalid("a window run failed".into())
                 })?;
-                if asked.get().saturating_sub(before) < out.trades.len() {
-                    return Err(BacktestError::Invalid("window run not gated".into()));
-                }
-                // RISK-351-1: a signal decided in the window fills on its second bar at the
-                // earliest; an entry on or before the first came from a warm-up bar.
-                let first = bars.first().map(trade_date);
-                if out
-                    .trades
-                    .iter()
-                    .any(|t| Some(t.entry.leg.trade_date) <= first)
-                {
-                    return Err(BacktestError::Invalid(
-                        "entry signalled before its window".into(),
-                    ));
-                }
+                let out = screened(out, bars, asked.get().saturating_sub(before))?;
                 // Widened entries report the real stored date (AC-85), never the run's start.
                 w.dates.extend(out.snapshot_dates.iter().map(|d| {
                     inputs
@@ -331,6 +326,33 @@ impl Assembly {
             return Err(e);
         }
         let (result, _) = gated?;
+        // AC-118: every OOS window again with its fold's chosen set at the config multiplier.
+        let stress = stress_pass_gated(
+            &self.config,
+            &self.gate,
+            &inputs.bars,
+            &p,
+            sector,
+            &counted,
+            &result,
+            &mut |window, c, bars, env| {
+                let set = tried.get(c).ok_or(BacktestError::Overflow("candidate"))?;
+                let before = asked.get();
+                let out = run(window, c, &set.1, bars, env).map_err(|e| {
+                    w.failed.get_or_insert(e);
+                    BacktestError::Invalid("a window run failed".into())
+                })?;
+                let out = screened(out, bars, asked.get().saturating_sub(before))?;
+                w.note_legs(&cost, &out.trades)?;
+                w.stress_lot_skips.extend_from_slice(&out.lot_skips);
+                Ok(out)
+            },
+        );
+        if let Some(e) = w.failed.take() {
+            return Err(e);
+        }
+        let stress_expectancy_r = stress?;
+        let token = u32::try_from(inputs.history.token()).map_err(|_| invalid("universe"))?;
         let tried_params: Vec<&str> = tried.iter().map(|(t, _)| t.as_str()).collect();
         let outcome =
             Outcome {
@@ -363,9 +385,12 @@ impl Assembly {
         Ok(WalkForwardAssembled {
             draft: WalkForwardDraft {
                 input: self.run_input(strategy_id, strategy_version, outcome),
+                result: PooledWalkForwardResult::of_one(token, result)?,
+                stress_expectancy_r,
             },
             snapshot_dates: w.dates.into_iter().collect(),
             lot_skips: w.lot_skips,
+            stress_lot_skips: w.stress_lot_skips,
             tried_params: tried_params.join(";"),
         })
     }
@@ -598,6 +623,7 @@ struct Walked {
     folds: Vec<FoldRow>,
     dates: BTreeSet<NaiveDate>,
     lot_skips: Vec<LotSkip>,
+    stress_lot_skips: Vec<LotSkip>,
     charges: Option<(NaiveDate, NaiveDate)>,
     approximate: bool,
     failed: Option<AssembleError>,
@@ -621,6 +647,26 @@ impl Walked {
         }
         Ok(())
     }
+}
+
+/// `out` when the gate judged each of its entries (no fewer calendar reads, `asked`, than
+/// trades: RISK-370-2) and no entry filled on or before the window's first bar, which only a
+/// warm-up bar's signal can (RISK-351-1). Base and stress windows alike.
+fn screened(out: RunOutput, bars: &[Candle], asked: usize) -> Result<RunOutput, BacktestError> {
+    if asked < out.trades.len() {
+        return Err(BacktestError::Invalid("window run not gated".into()));
+    }
+    let first = bars.first().map(trade_date);
+    if out
+        .trades
+        .iter()
+        .any(|t| Some(t.entry.leg.trade_date) <= first)
+    {
+        return Err(BacktestError::Invalid(
+            "entry signalled before its window".into(),
+        ));
+    }
+    Ok(out)
 }
 
 /// One out-of-sample run's row: its window's dates and the sums over its trades, each of whose

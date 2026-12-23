@@ -153,6 +153,11 @@ impl Rig {
     /// A real engine run of one window. `Some(env)`: under the real `GatePolicy` with the env the
     /// runner passed. `None`: under an approve-everything policy (not the runner's gate).
     fn engine(&self, s: &WindowBars<'_>, env: Option<GateEnv<'_>>) -> RunOutput {
+        self.engine_at(s, env, "1")
+    }
+
+    /// As `engine`, with the spec slippage multiplier `slip`.
+    fn engine_at(&self, s: &WindowBars<'_>, env: Option<GateEnv<'_>>, slip: &str) -> RunOutput {
         let h = self.history();
         let spec = RunSpec {
             bars: s.with_history(),
@@ -163,7 +168,7 @@ impl Rig {
             limits: &self.limits,
             product: Product::Delivery,
             capital: d("100000"),
-            slippage_multiplier: d("1"),
+            slippage_multiplier: d(slip),
             warmup: s.warmup(),
             kind: InstrumentKind::CashNonFno,
         };
@@ -684,6 +689,7 @@ fn pooled(
         &ms,
         &r.params(),
         events,
+        Decimal::ONE,
         &mut |m: usize, _: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
             let n = {
                 let mut c = calls.borrow_mut();
@@ -755,6 +761,7 @@ fn pooled_real_gate_refused_signal_absent_from_pooled() {
         &ms,
         &r.params(),
         &quiet,
+        Decimal::ONE,
         &mut |_, w, _, s, env| {
             if w == Window::OutOfSample {
                 would.borrow_mut().push(r.engine(s, None).trades.len());
@@ -852,4 +859,67 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+// ---- stress multiplier: what the engine really does at 2x ----
+
+/// A real gated run at spec multiplier 2: every fill's slippage is larger than at 1x, each leg's
+/// charges are recomputed on its stressed price, and net P&L is strictly lower. The stamp the
+/// engine puts on the output is the multiplier its fills used (a run at 2x is accepted where 2
+/// is expected and refused where 1 is expected, and the reverse).
+#[test]
+fn engine_stamp_records_the_multiplier_its_fills_used() {
+    let r = rig();
+    let run_all = |slip: &'static str| {
+        let outs = RefCell::new(Vec::new());
+        let got = walk_forward_gated(
+            &r.cfg,
+            &r.gate,
+            &r.bars,
+            &r.params(),
+            "IT",
+            &quiet,
+            &mut |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+                let o = r.engine_at(s, Some(env), slip);
+                outs.borrow_mut().push(o.clone());
+                Ok(o)
+            },
+        );
+        (got, outs.into_inner())
+    };
+    let (ok1, base) = run_all("1");
+    ok1.expect("1x runs are accepted as base windows");
+    let (got2, stressed) = run_all("2");
+    // Base windows are held to 1x: the 2x stamp is refused naming both values.
+    assert!(
+        matches!(&got2, Err(BacktestError::SlippageMultiplierMismatch { expected, stamped, .. })
+            if *expected == d("1") && *stamped == d("2")),
+        "{got2:?}"
+    );
+    let cost = r.cost();
+    let (mut t1, mut t2) = (0, 0);
+    for (a, b) in base.iter().zip(&stressed) {
+        assert_eq!(a.trades.len(), b.trades.len(), "same signals, same trades");
+        for (x, y) in a.trades.iter().zip(&b.trades) {
+            for (f1, f2) in [(&x.entry, &y.entry), (&x.exit, &y.exit)] {
+                assert!(f1.slippage_per_unit > Decimal::ZERO, "fixture has slippage");
+                assert!(f2.slippage_per_unit > f1.slippage_per_unit, "2x slips more");
+                // The sell leg also carries the engine's stateful DP charge (excluded here).
+                assert_eq!(
+                    bazaar_backtest::ChargeBreakdown {
+                        dp: Decimal::ZERO,
+                        ..f2.charges
+                    },
+                    cost.charges_excl_dp(&f2.leg).unwrap(),
+                    "charges recomputed on the stressed leg"
+                );
+                // DP does not depend on price: 2x charges exactly what 1x did (RISK-422-1).
+                assert_eq!(f2.charges.dp, f1.charges.dp, "DP unchanged at 2x");
+            }
+            assert!(y.net_pnl < x.net_pnl, "stress net P&L is strictly lower");
+            t1 += 1;
+            t2 += 1;
+        }
+    }
+    assert!(t1 > 0 && t1 == t2, "the rig really trades");
 }

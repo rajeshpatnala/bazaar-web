@@ -298,6 +298,14 @@ pub enum BacktestError {
         window: crate::walkforward::Window,
         source: Box<BacktestError>,
     },
+    /// A gated window run whose stamp records another slippage multiplier than its pass runs at
+    /// (AC-118: base 1, stress `fills.stress_slippage_multiplier`).
+    #[error("{window:?} window run at slippage multiplier {stamped}, expected {expected}")]
+    SlippageMultiplierMismatch {
+        window: crate::walkforward::Window,
+        expected: Decimal,
+        stamped: Decimal,
+    },
 }
 
 fn fmt_first(first: Option<NaiveDate>) -> String {

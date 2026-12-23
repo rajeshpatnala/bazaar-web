@@ -287,8 +287,16 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
         };
         Ok(costed(&p.cost, winner_loser(members[m].token, s, net.0, net.1)).stamped_for_test(&env))
     };
-    let (r, _) =
-        walk_forward_pooled_gated(&cfg(), &gate(), &members, &p, &quiet, &mut run).unwrap();
+    let (r, _) = walk_forward_pooled_gated(
+        &cfg(),
+        &gate(),
+        &members,
+        &p,
+        &quiet,
+        Decimal::ONE,
+        &mut run,
+    )
+    .unwrap();
     assert!(r.folds[1].skipped_in_is);
     let seen = seen.into_inner();
     // 5 IS runs and 4 OOS runs per member: the skipped fold runs OOS for nobody.
@@ -330,9 +338,17 @@ fn pooled_ac48_gated_runner_refuses_another_cost_models_charges_naming_the_membe
             }
             Ok(o.stamped_for_test(&env))
         };
-        let err = walk_forward_pooled_gated(&cfg(), &gate(), &members, &p, &quiet, &mut run)
-            .map(|_| ())
-            .expect_err("tampered charges");
+        let err = walk_forward_pooled_gated(
+            &cfg(),
+            &gate(),
+            &members,
+            &p,
+            &quiet,
+            Decimal::ONE,
+            &mut run,
+        )
+        .map(|_| ())
+        .expect_err("tampered charges");
         match err {
             BacktestError::PooledRun {
                 token,
@@ -399,8 +415,16 @@ fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
         };
         Ok(costed(&p.cost, out(trades)).stamped_for_test(&env))
     };
-    let (_, used) =
-        walk_forward_pooled_gated(&cfg(), &gate(), &members, &p, &quiet, &mut run).unwrap();
+    let (_, used) = walk_forward_pooled_gated(
+        &cfg(),
+        &gate(),
+        &members,
+        &p,
+        &quiet,
+        Decimal::ONE,
+        &mut run,
+    )
+    .unwrap();
     let legs = [LegSide::Buy, LegSide::Sell]
         .map(|side| fill(1, side, FillKind::Entry, ist(day(2024, 5, 7), 15, 30)).leg);
     assert_eq!(used, ChargesEvidence::from_legs(&p.cost, &legs).unwrap());

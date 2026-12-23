@@ -273,9 +273,10 @@ fn only_a_runner_issued_env_stamps_the_output() {
     let (out, _) = go(&r, &spec, &[1], a);
     let (plain, _) = go(&r, &spec, &[1], env(good_evidence(), &quiet));
     assert_eq!(out.trades, plain.trades);
-    assert!(out.stamped_for(id_a));
-    assert!(!out.stamped_for(id_b) && !out.stamped_for(None));
-    assert!(!plain.stamped_for(id_a));
+    // AC-118: the stamp records the multiplier the engine's fills used (the spec's).
+    assert_eq!(out.stamped_for(id_a), Some(spec.slippage_multiplier));
+    assert!(out.stamped_for(id_b).is_none() && out.stamped_for(None).is_none());
+    assert!(plain.stamped_for(id_a).is_none());
 }
 
 #[test]

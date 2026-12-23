@@ -256,7 +256,10 @@ pub fn run(
         capital: spec.capital,
         gate: None,
     }
-    .mint(policy.gate_identity(stamp::Seal, spec)))
+    .mint(
+        policy.gate_identity(stamp::Seal, spec),
+        spec.slippage_multiplier,
+    ))
 }
 
 #[cfg(test)]
