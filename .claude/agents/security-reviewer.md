@@ -48,7 +48,8 @@ You start without CLAUDE.md and without a memory notebook (it keeps your start s
   --slice <n>` and the shared list (`.agents/handoffs/<plan>-s<n>-tests.md`); write your must-test lines and comments
   with `just test-list add <id> --slice <n> --as <you> --section list|discussion|answer "<text>"` (never by hand);
   a refusal test must assert WHICH rule refused. Before you sign: every rule that says all, only, never or until has
-  a case that fails if the code gets it half right (e.g. two items where one is not enough).
+  a case that fails if the code gets it half right (e.g. two items where one is not enough). Focus on security paths:
+  auth and session checks, secrets handling, bind address, and input validation.
   When the list and the tester's tests cover your area, `just test-list
   sign <id> --slice <n> --as <you>`. Answer the developer's questions there the same way. At the code review, judge
   pass/fail against the agreed tests and the plan; don't re-review the agreed tests unless the developer changed them.
