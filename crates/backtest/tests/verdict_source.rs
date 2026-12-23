@@ -1228,6 +1228,32 @@ fn from_stored_check(files: &[(String, String)]) -> Result<(), String> {
                 "{path}: from_stored outside the store decoder (allow-list)"
             ));
         }
+        // RG-D11: the file list admits whole files, so pin the enclosing fn too. In the core
+        // file only `new` and `new_walk_forward` may call it; in the store file only the one
+        // private row-decode fn `decode`. A pub wrapper in an allowed file would hand cli a
+        // WalkForward Pass with a chosen `created_at`, no seal and no Clock.
+        for i in 0..t.len() {
+            if t[i].0 != "from_stored" || (i > 0 && t[i - 1].0 == "fn") {
+                continue;
+            }
+            let Some(f) = (0..i).rev().find(|&k| t[k].0 == "fn") else {
+                return Err(format!("{path}: from_stored outside any fn"));
+            };
+            let name = t.get(f + 1).map_or("", |x| x.0.as_str());
+            let is_pub = f > 0 && (t[f - 1].0 == "pub" || t[f - 1].0 == ")");
+            let allowed = if path == OK[0] {
+                name == "decode" && !is_pub
+            } else if path == OK[1] {
+                name == "new" || name == "new_walk_forward"
+            } else {
+                true
+            };
+            if !allowed {
+                return Err(format!(
+                    "{path}: from_stored called inside fn {name} (only the pinned fns may)"
+                ));
+            }
+        }
         if path == OK[0] {
             store_calls += 1;
         }
@@ -1252,7 +1278,7 @@ fn from_stored_scan_refuses_planted_callers_naming_the_file() {
     let at = |path: &str, text: &str| (path.to_owned(), text.to_owned());
     let store = at(
         "crates/store/src/backtest_runs.rs",
-        "fn d() { BacktestRunRecord::from_stored(i, t); }",
+        "fn decode() { BacktestRunRecord::from_stored(i, t); }",
     );
     for path in [
         "crates/cli/src/backtest/record.rs",
@@ -1296,6 +1322,34 @@ fn from_stored_scan_refuses_planted_callers_naming_the_file() {
         let err = from_stored_check(&[store.clone(), at(&p, src)]).expect_err(n);
         assert!(err.contains(&p), "{n}: {err}");
     }
+    // RG-D11: a pub wrapper inside an allowed file, naming file and fn.
+    for (path, wrapper, fn_name) in [
+        (
+            "crates/core/src/backtest_run.rs",
+            "pub fn restore(input: I, at: T) -> R { Self::from_stored(input, at) }",
+            "restore",
+        ),
+        (
+            "crates/store/src/backtest_runs.rs",
+            "pub fn rebuild(input: I, at: T) -> R { BacktestRunRecord::from_stored(input, at) }",
+            "rebuild",
+        ),
+    ] {
+        let err = from_stored_check(&[store.clone(), at(path, wrapper)]).expect_err(path);
+        assert!(err.contains(path) && err.contains(fn_name), "{err}");
+    }
+    // Controls: today's `new` (core) and the private store decoder pass.
+    let core_new = at(
+        "crates/core/src/backtest_run.rs",
+        "pub fn new(i: I, c: &dyn Clock) -> R { Self::from_stored(i, c.now_ist()) }\n\
+         pub fn from_stored(i: I, t: T) -> R { x }",
+    );
+    let store_decode = at(
+        "crates/store/src/backtest_runs.rs",
+        "fn decode(r: &Row) -> R { BacktestRunRecord::from_stored(i, t) }",
+    );
+    assert_eq!(from_stored_check(&[core_new, store_decode]), Ok(()));
+
     // Controls: the snapshot decoder and test code pass; a missing store caller fails closed.
     let snap = at(
         "crates/store/src/recommendation_snapshots.rs",

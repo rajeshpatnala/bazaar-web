@@ -356,8 +356,7 @@ async fn sealed_record_figures_match_the_verdict() {
     let rec = sealed(f, &a).unwrap();
     let want = format!(
         "trades {} < {}",
-        r_trades,
-        cfg.walk_forward.min_pooled_oos_trades
+        r_trades, cfg.walk_forward.min_pooled_oos_trades
     );
     assert!(
         fail_reasons(rec.verdict()).contains(&want),
@@ -584,7 +583,11 @@ async fn seal_judges_with_the_config_the_draft_hashed() {
 
     // (1) an Assessed from the shipped config (floor 30) is refused, exactly.
     let p = draft(&x, true);
-    assert_eq!(p.pooled_result().pooled.r_trades, 32, "fixture: 32 OOS trades");
+    assert_eq!(
+        p.pooled_result().pooled.r_trades,
+        32,
+        "fixture: 32 OOS trades"
+    );
     let from_shipped = assess_of(&shipped(), &p);
     assert!(matches!(
         refused(sealed(p, &from_shipped)),

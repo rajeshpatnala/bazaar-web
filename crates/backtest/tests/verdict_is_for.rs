@@ -193,7 +193,10 @@ fn is_for_false_when_any_one_input_differs() {
 
     let mut r_met = r.clone();
     r_met.assessment.meets_pooled_bar = !r.assessment.meets_pooled_bar;
-    assert!(differs(&a, &c, &r_met, s, CostBasis::Dated), "assessment bar");
+    assert!(
+        differs(&a, &c, &r_met, s, CostBasis::Dated),
+        "assessment bar"
+    );
 
     assert!(
         differs(&a, &c, &r, Some(d("0.0501")), CostBasis::Dated),
