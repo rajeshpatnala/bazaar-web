@@ -111,6 +111,7 @@ Notes for reviewers: <risks, decisions, new config keys (names only), new deps> 
 - While building run the narrow `cargo test -p <crate>`; run `just dev-gate` and `just pre-pr` once at the end.
 - One fix push per round: bundle every fix-now item; minors and nits go to the backlog.
 - Every slice brief carries the full feature id, failure modes, shared fixtures to reuse, exact test names and the checklists. Before opening a PR the developer runs `just pre-pr` and self-reviews against earlier findings of the same area, to avoid fix rounds.
+- Lean tests: follow bz-testing rule 16; shared fixtures, table-driven cases, test volume near 3x the code (money, safety and look-ahead tests exempt).
 
 <!-- kit:handbooks bz-core,bz-quant,bz-testing,git-workflow -->
 ## Handbooks: look up the part you need
