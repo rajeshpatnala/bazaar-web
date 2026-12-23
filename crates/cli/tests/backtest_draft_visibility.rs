@@ -205,6 +205,10 @@ fn params_helpers_are_pub_super_only() {
 /// RG-D10: no fn in an impl of `WalkForwardDraft` or `WalkForwardAssembled` takes `&mut self` or
 /// `mut self` or returns a `&mut`, so nothing can swap the draft's config, pooled result or
 /// stress figure after the walk. Returns the first offending signature.
+///
+/// Limits (CR-425-2): a text scan, not a parse. The impl body ends at the first `}` in column 0,
+/// any `mut ` in a signature counts (a `&mut impl Write` parameter is a false positive), and an
+/// impl made by a macro is not seen. Likewise `moved` in the test above matches one exact line.
 fn mut_access(text: &str) -> Option<String> {
     for (i, _) in text.match_indices("impl") {
         let line_end = text[i..].find('{').map_or(text.len(), |e| i + e);
@@ -250,4 +254,37 @@ fn walk_forward_draft_has_no_mut_access() {
             p.display()
         );
     }
+}
+
+/// SEC-425-1: `BacktestRunRecord::new_walk_forward` is `pub`, so the one guard against a
+/// hand-picked Pass skipping `seal` is that nothing else names it: across every crate's `src`
+/// (files under a `tests` dir or named `tests.rs` excluded), the path to it appears once outside
+/// comments, in the cli seal. A text scan: a call made inside a macro or an inline
+/// `#[cfg(test)]` module still counts, so it errs towards failing.
+#[test]
+fn new_walk_forward_has_one_non_test_caller() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for e in fs::read_dir(&crates).unwrap() {
+        let src = e.unwrap().path().join("src");
+        if src.is_dir() {
+            sources(&src, &mut files);
+        }
+    }
+    let mut callers = Vec::new();
+    for p in files {
+        if p.ends_with("tests.rs") || p.components().any(|c| c.as_os_str() == "tests") {
+            continue;
+        }
+        let text = fs::read_to_string(&p).unwrap();
+        for line in text.lines().map(str::trim) {
+            let code = line.split("//").next().unwrap_or("");
+            // An associated fn is named by path only (`X::new_walk_forward`, called or as a
+            // fn pointer); a string literal that mentions it has no `::`.
+            let n = code.matches("::new_walk_forward").count();
+            callers.extend(std::iter::repeat_n(p.clone(), n));
+        }
+    }
+    assert_eq!(callers.len(), 1, "new_walk_forward callers: {callers:?}");
+    assert!(callers[0].ends_with("cli/src/backtest/record.rs"), "{:?}", callers[0]);
 }

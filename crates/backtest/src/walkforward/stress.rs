@@ -96,6 +96,8 @@ fn base_is_of_these_bars(
         let (Some(first), Some(last)) = (b.first(), b.last()) else {
             return Err(bad());
         };
+        // Compared by IST day: right for daily bars only. With intraday bars (F17) compare
+        // `bar_time` with the first and last OOS bar times instead (RISK-425-4).
         let span = day(first.close_time())..=day(last.close_time());
         for _ in 0..m.trades {
             let t = rest.next().ok_or_else(bad)?;

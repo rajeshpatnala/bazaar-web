@@ -155,6 +155,15 @@ async fn world() -> World5 {
 /// so the 2021..2026 trades would all be `Approximate`, which never counts as evidence), and
 /// `tweak` may edit the temp config further (a stricter `backtest.toml`).
 async fn world_with(tweak: impl FnOnce(&Path)) -> World5 {
+    let mut x = ad_hoc_world(tweak).await;
+    // An ad-hoc list can never pass (AC-60), so a Pass needs a named universe.
+    let spec = named_spec(x.w.config.path(), "nifty50", &["ABC"], "nifty50").unwrap();
+    x.a.set_universe(spec);
+    x
+}
+
+/// The seal world over the ad-hoc list `["ABC"]` (no named universe).
+async fn ad_hoc_world(tweak: impl FnOnce(&Path)) -> World5 {
     let config = multi_year_config();
     edit(
         config.path(),
@@ -165,9 +174,7 @@ async fn world_with(tweak: impl FnOnce(&Path)) -> World5 {
     tweak(config.path());
     let mut w = World::with_config(config);
     w.add_over("ABC", A, B);
-    let mut a = w.ok(&request_over(&["ABC"], A, B)).await;
-    // An ad-hoc list can never pass (AC-60), so a Pass needs a named universe.
-    a.set_universe(named_spec(w.config.path(), "nifty50", &["ABC"], "nifty50").unwrap());
+    let a = w.ok(&request_over(&["ABC"], A, B)).await;
     let cfg = BacktestConfig::load(w.config.path()).unwrap();
     let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap();
     assert_eq!(folds.len(), 4, "fixture: four folds");
@@ -348,6 +355,23 @@ async fn seal_assesses_its_own_draft() {
         reasons.iter().any(|r| r.starts_with("trades ")),
         "the fixture fails the pooled trade floor: {reasons:?}"
     );
+}
+
+/// RISK-425-2 (tech lead decision 2): a draft that passes over an ad-hoc list is refused by the
+/// record's own universe rule (AC-60), never sealed as a Pass.
+#[tokio::test]
+async fn seal_refuses_a_passing_adhoc_draft_naming_universe() {
+    let x = ad_hoc_world(|_| {}).await;
+    let p = draft(&x, true);
+    let a = assess_of(&shipped(), &p);
+    assert!(
+        matches!(a.verdict(), Verdict::Pass { .. }),
+        "fixture: the draft passes"
+    );
+    match refused(sealed(p, &a)) {
+        SealError::Record(e) => assert_eq!(e.field(), "universe_source", "wrong rule: {e}"),
+        other => panic!("expected SealError::Record, got {other:?}"),
+    }
 }
 
 /// L3: the verdict agrees with the figures stored beside it.
