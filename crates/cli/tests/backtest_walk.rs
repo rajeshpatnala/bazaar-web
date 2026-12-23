@@ -326,7 +326,8 @@ fn stress_multiplier(w: &World) -> Decimal {
         .stress_multiplier()
 }
 
-/// A stress-pass window run (AC-118): one gated trade, stamped at multiplier `m`.
+/// A stress-pass window run (AC-118): one gated trade and a lot skip between window bars 3 and 4
+/// (RISK-422-4), stamped at multiplier `m`.
 fn stress_run(
     cost: &CostModel<'_>,
     bars: &[Candle],
@@ -335,7 +336,28 @@ fn stress_run(
 ) -> RunOutput {
     let t = trade(cost, bars, "40", "0.4");
     let _asked = (env.events)(t.entry.leg.trade_date);
-    RunOutput::hand_built(vec![t], d("500000")).stamped_for_test_at(env, m)
+    let mut out = RunOutput::hand_built(vec![t], d("500000"));
+    out.lot_skips = vec![LotSkip {
+        signal_date: bar_date(&bars[3]),
+        fill_date: bar_date(&bars[4]),
+    }];
+    out.stamped_for_test_at(env, m)
+}
+
+/// RISK-422-4: the stress pass's lot skips are kept, in fold order, apart from the base list.
+#[tokio::test]
+async fn walk_forward_keeps_stress_lot_skips_apart_from_the_base_list() {
+    let (w, a, folds) = long_world(&[]).await;
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| {
+        Extra::default()
+    });
+    let bars = a.bars("ABC").unwrap();
+    let want: Vec<_> = folds
+        .iter()
+        .map(|f| (bar_date(&bars[f.oos.start + 3]), bar_date(&bars[f.oos.start + 4])))
+        .collect();
+    assert_eq!(pairs(run.got.stress_lot_skips()), want);
+    assert!(run.got.lot_skips().is_empty(), "no stress skip in the base list");
 }
 
 const TWO_SETS: &[&[(&str, &str)]] = &[&[("n", "1.50")], &[("n", "1.5")], &[("n", "2")]];

@@ -45,6 +45,7 @@ pub struct WalkForwardAssembled {
     draft: WalkForwardDraft,
     snapshot_dates: Vec<NaiveDate>,
     lot_skips: Vec<LotSkip>,
+    stress_lot_skips: Vec<LotSkip>,
     tried_params: String,
 }
 
@@ -64,6 +65,12 @@ impl WalkForwardAssembled {
     #[must_use]
     pub fn lot_skips(&self) -> &[LotSkip] {
         &self.lot_skips
+    }
+    /// Entries the stress pass skipped for a lot change, in fold order: its sample can be
+    /// smaller than the base pass's (RISK-422-4).
+    #[must_use]
+    pub fn stress_lot_skips(&self) -> &[LotSkip] {
+        &self.stress_lot_skips
     }
     /// The distinct tried sets' canonical texts joined by `;` (`n=1.5;n=2`): display and
     /// provenance only, never hashed as the record key.
@@ -337,6 +344,7 @@ impl Assembly {
                 })?;
                 let out = screened(out, bars, asked.get().saturating_sub(before))?;
                 w.note_legs(&cost, &out.trades)?;
+                w.stress_lot_skips.extend_from_slice(&out.lot_skips);
                 Ok(out)
             },
         );
@@ -382,6 +390,7 @@ impl Assembly {
             },
             snapshot_dates: w.dates.into_iter().collect(),
             lot_skips: w.lot_skips,
+            stress_lot_skips: w.stress_lot_skips,
             tried_params: tried_params.join(";"),
         })
     }
@@ -614,6 +623,7 @@ struct Walked {
     folds: Vec<FoldRow>,
     dates: BTreeSet<NaiveDate>,
     lot_skips: Vec<LotSkip>,
+    stress_lot_skips: Vec<LotSkip>,
     charges: Option<(NaiveDate, NaiveDate)>,
     approximate: bool,
     failed: Option<AssembleError>,
