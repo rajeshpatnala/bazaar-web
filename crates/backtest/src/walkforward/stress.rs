@@ -48,7 +48,7 @@ pub fn stress_pass_gated(
 ) -> Result<Option<Decimal>, BacktestError> {
     let folds = split(bars, cfg)?;
     let warm = usize::try_from(cfg.walk_forward.warmup_bars).unwrap_or(usize::MAX);
-    base_is_of_these_bars(bars, &folds, base, warm)?;
+    base_is_of_these_bars(bars, &folds, base)?;
     let (basis, instr) = (run_cost_basis(&p.cost), p.instrument_basis.into());
     let expected = (Window::OutOfSample, cfg.stress_multiplier());
     let mut trades: Vec<Trade> = Vec::new();
@@ -82,7 +82,6 @@ fn base_is_of_these_bars(
     bars: &[Candle],
     folds: &[Fold],
     base: &WalkForwardResult,
-    warm: usize,
 ) -> Result<(), BacktestError> {
     let bad = || BacktestError::Invalid("stress pass: base result is not of these bars".into());
     if folds.len() != base.folds.len() {
@@ -92,7 +91,8 @@ fn base_is_of_these_bars(
     let mut rest = base.oos_trades.iter();
     for (fold, res) in folds.iter().zip(&base.folds) {
         let Some(m) = &res.oos else { continue };
-        let b = window(bars, &fold.oos, warm)?;
+        // The OOS bars only: a trade entered in the warm-up bars is not of this window.
+        let b = bars.get(fold.oos.clone()).ok_or_else(bad)?;
         let (Some(first), Some(last)) = (b.first(), b.last()) else {
             return Err(bad());
         };

@@ -973,7 +973,11 @@ fn the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars() {
     moved.oos_trades[0].entry.bar_time = later + chrono::Duration::days(400);
     let mut extra = base.clone();
     extra.oos_trades.push(base.oos_trades[0].clone());
-    for b in [&moved, &extra] {
+    // Entered on the last warm-up bar, just before fold one's OOS window.
+    let mut warm = base.clone();
+    let oos0 = split(&bs, &cf).unwrap()[0].oos.start;
+    warm.oos_trades[0].entry.bar_time = bs[oos0 - 1].close_time();
+    for b in [&moved, &extra, &warm] {
         let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, b, &mut run);
         assert!(matches!(got, Err(BacktestError::Invalid(m)) if m.contains("not of these bars")));
     }
