@@ -263,7 +263,11 @@ async fn seal_basis_is_approximate_when_only_is_legs_are_off_date() {
         CostBasis::Approximate,
         "the draft basis still counts IS legs"
     );
-    assert_ne!(label, EvidenceLabel::Exploratory, "OOS legs are all on-date");
+    assert_ne!(
+        label,
+        EvidenceLabel::Exploratory,
+        "OOS legs are all on-date"
+    );
     assert_eq!(
         rec.verdict(),
         &Verdict::Pass {
