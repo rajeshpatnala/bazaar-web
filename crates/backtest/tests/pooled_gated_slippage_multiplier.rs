@@ -406,3 +406,14 @@ fn pooled_gated_refuses_a_stamp_from_another_windows_env() {
         "{e:?}"
     );
 }
+
+/// QUAN-422-1: the runner takes only 1 (base) or the config's stress multiplier; 1.5 is refused
+/// before any window runs, even when every window is stamped at 1.5.
+#[test]
+fn pooled_gated_refuses_an_expected_multiplier_not_from_config() {
+    let e = run_with_expected(d("1.5"), |_| Some(d("1.5"))).expect_err("1.5 is not from config");
+    assert!(
+        matches!(&e, BacktestError::Invalid(m) if m == "expected multiplier not from config"),
+        "{e:?}"
+    );
+}

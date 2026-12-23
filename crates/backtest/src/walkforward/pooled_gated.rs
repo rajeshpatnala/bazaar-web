@@ -31,9 +31,11 @@ pub type GatedPooledRun<'a> = dyn FnMut(usize, Window, usize, &WindowBars<'_>, G
 /// A run the engine did not stamp under that member's window env refuses the whole walk-forward
 /// as plain `Invalid("window run not gated")` (AC-115), not wrapped in `PooledRun`; so does a
 /// run under a config other than `gate`, another spec, another capital or other bars. A gated
-/// run stamped at another slippage multiplier than `expected` (1 for the base pass,
-/// `fills.stress_slippage_multiplier` for the stress pass) refuses it as plain
-/// `SlippageMultiplierMismatch` naming the window (AC-118).
+/// run stamped at another slippage multiplier than `expected` refuses it as plain
+/// `SlippageMultiplierMismatch` naming the window (AC-118). `expected` other than 1 or
+/// `cfg.stress_multiplier()` is `Invalid` before any run (QUAN-422-1). This runner is the base
+/// pass: it re-selects every fold, so a pooled stress pass must instead re-run OOS windows only
+/// with the base folds' chosen sets, as `stress::stress_pass_gated` does.
 pub fn walk_forward_pooled_gated(
     cfg: &BacktestConfig,
     gate: &GateConfig,
@@ -43,6 +45,11 @@ pub fn walk_forward_pooled_gated(
     expected: Decimal,
     run: &mut GatedPooledRun<'_>,
 ) -> Result<(PooledWalkForwardResult, ChargesEvidence), BacktestError> {
+    if expected != Decimal::ONE && expected != cfg.stress_multiplier() {
+        return Err(BacktestError::Invalid(
+            "expected multiplier not from config".into(),
+        ));
+    }
     let mut range: Option<(NaiveDate, NaiveDate)> = None;
     let mut refused: Option<BacktestError> = None;
     let basis = run_cost_basis(&p.cost);
