@@ -13,7 +13,10 @@ Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this 
 - cli/src/backtest/record.rs: `seal` and `SealError` (Debug hides the fingerprint); `into_draft`; the draft owns the walk-time
   config, pooled result, stress figure and cost basis. The seal re-assesses with its own `build_verdict` over those and
   stores that verdict and the draft's basis (`backtest_seal_basis.rs` asserts `rec.cost_basis()` equals the draft basis).
-- backtest/src/walkforward/stress.rs: `base_is_of_these_bars` (each fold's OOS trades must match and fall inside that fold's OOS window).
+- backtest/src/walkforward/stress.rs: `base_is_of_these_bars` (each fold's OOS trades must match and fall inside that fold's
+  OOS bars; the warm-up bars before them no longer count, pre-pr note).
+- Left for reviewers (pre-pr minor): the agreed `seal_assesses_its_own_draft` doc says a seal copying the Assessed's verdict
+  would fail it; with the fingerprint check in front, that copy would give the same verdict, so the own `build_verdict` is defence in depth.
 
 ## Edits to agreed tester files
 - Confirmed by the tech lead 2026-12-23 (test list): the `verdict_source.rs` allow-list, the full-path fix in
@@ -35,6 +38,7 @@ Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this 
 ## Guard proof
 - Seal Missing/Differs arms disabled -> 6 of 8 backtest_seal tests fail (earlier round).
 - `new` kind check disabled -> backtest_run_kind fails. Window or extra-trade check disabled -> the stress base test fails.
+- Base window widened by one bar before the OOS start (as the warm-up window was) -> the stress base test's warm-up case fails.
 - `derive(PartialEq)` put back on `Assessed` -> the compile_fail doctest fails.
 - Key check in `build_verdict` (`&& !approximate_costs_count_for_paper`) replaced by `&& false` -> seal_basis_is_approximate_fails_under_the_shipped_key fails.
 
