@@ -112,6 +112,7 @@ start = "18:00"
 end = "19:00"
 live_data = true
 source = "synthetic fixture"
+verified_on = "2026-01-01"
 
 # A Saturday mock session: never feeds analytics.
 [[special_session]]
@@ -122,3 +123,4 @@ start = "11:00"
 end = "12:00"
 live_data = false
 source = "synthetic fixture"
+verified_on = "2026-01-01"

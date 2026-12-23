@@ -10,21 +10,28 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Test doors (loopback http for a mock server). Never in `default`; only dev-dependencies enable it.
+test-util = []
+
 [dependencies]
 bazaar-core.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 csv.workspace = true
+flate2.workspace = true
 getrandom.workspace = true
 reqwest.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zip.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

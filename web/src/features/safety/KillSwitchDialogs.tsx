@@ -10,7 +10,8 @@ const wellFormed = (s: string) => new TextDecoder().decode(new TextEncoder().enc
 /**
  * Nothing about the reason may block, delay or add a step to engaging (owner, 2026-11-28): a too-long one is sent blank.
  * The box comes after the buttons, so the first focus and the Tab order do not depend on it. The dialog is anchored at the
- * top, so a warning that appears under the buttons does not move them.
+ * top, so a warning that appears under the buttons does not move them. Most of the explanation is under the buttons too,
+ * so that "Engage now" is on a 320x568 screen when the dialog opens.
  */
 export function EngageDialog({
   onCancel,
@@ -38,8 +39,7 @@ export function EngageDialog({
   };
   return (
     <Modal title="Engage the kill switch" onClose={onCancel} anchorTop returnFocus={returnFocus}>
-      <p>This is the emergency stop: new entries are blocked. {notCancelled} It never places an order.</p>
-      <p>Once saved, it stays on after a restart. To turn it off, you type the release phrase.</p>
+      <p>New entries are blocked; open positions stay open.</p>
       <div className="dialog-actions">
         <Button variant="ghost" onClick={onCancel}>
           Cancel
@@ -48,15 +48,11 @@ export function EngageDialog({
           Engage now
         </Button>
       </div>
+      <p>This is the emergency stop: new entries are blocked. {notCancelled} It never places an order.</p>
+      <p>Once saved, it stays on after a restart. To turn it off, you type the release phrase.</p>
       <label htmlFor={id} className="safety-reason-label">
         Reason (optional)
       </label>
-      {long && (
-        <p id={warning} role="alert">
-          This reason is over {MAX_BYTES} bytes, so it will not be saved: Engage now engages with a blank reason. To keep
-          a reason, shorten it first.
-        </p>
-      )}
       <input
         id={id}
         className="safety-input"
@@ -67,6 +63,14 @@ export function EngageDialog({
         onChange={(e) => setReason(e.target.value)}
         onKeyDown={onEnter}
       />
+      <div className="safety-warning-slot safety-warning-reason">
+        {long && (
+          <p id={warning} role="alert">
+            This reason is over {MAX_BYTES} bytes, so it will not be saved: Engage now engages with a blank reason. To
+            keep a reason, shorten it first.
+          </p>
+        )}
+      </div>
       <p id={`${id}-hint`} className="lbl">
         To save a reason, type it before you press Engage now; Enter in this box does the same. Blank is saved as
         &quot;unspecified&quot;. If the switch is already saved as on, the first reason is kept. The reason is recorded in
@@ -122,10 +126,15 @@ export function ReleaseDialog({
       <p id={`${id}-hint`} className="lbl">
         Type it exactly as set in config/risk.toml (kill_switch_release_phrase).
       </p>
-      {long && <p role="alert">That is too long to be the phrase.</p>}
-      {stale && (
-        <p role="alert">The kill switch state changed or is no longer confirmed. Close this and check it again.</p>
-      )}
+      {/* Both spaces are there from the start, so a warning never moves the buttons. */}
+      <div className="safety-warning-slot safety-warning-long">
+        {long && <p role="alert">That is too long to be the phrase.</p>}
+      </div>
+      <div className="safety-warning-slot safety-warning-stale">
+        {stale && (
+          <p role="alert">The kill switch state changed or is no longer confirmed. Close this and check it again.</p>
+        )}
+      </div>
       <div className="dialog-actions">
         <Button variant="ghost" onClick={onCancel}>
           Cancel

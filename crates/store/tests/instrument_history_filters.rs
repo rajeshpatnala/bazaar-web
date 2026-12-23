@@ -42,11 +42,14 @@ async fn ac3_exchange_and_symbol_filters_exclude_other_rows() {
         (Exchange::Bse, "ABC", 2, 7, 10),
         (Exchange::Nse, "XYZ", 3, 9, 10),
     ];
-    for (ex, sym, tok, lot, d) in rows {
-        store
-            .upsert_instruments(&[inst(ex, sym, tok, lot)], day(d))
-            .await
-            .unwrap();
+    // One import per date: an import replaces everything stored for that date.
+    for d in [5, 8, 10] {
+        let batch: Vec<_> = rows
+            .iter()
+            .filter(|r| r.4 == d)
+            .map(|(ex, sym, tok, lot, _)| inst(ex.clone(), sym, *tok, *lot))
+            .collect();
+        store.upsert_instruments(&batch, day(d)).await.unwrap();
     }
     for (ex, sym, lot, n) in [
         (Exchange::Nse, "ABC", 5, 2),

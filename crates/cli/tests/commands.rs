@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use bazaar_cli::commands::{CommandError, check_connections, import_instruments};
+use bazaar_cli::commands::{CommandError, ImportSummary, check_connections, import_instruments};
+use bazaar_core::instrument::RejectReason;
 use bazaar_core::testutil::{FakeClock, fixture_path};
 use bazaar_data::instruments::ParseLimits;
 use chrono::TimeZone;
@@ -37,18 +38,34 @@ async fn import_twice_is_idempotent_and_counts_rows() {
     let b = import_instruments(tmp.path(), &good(), &c, &ParseLimits::default())
         .await
         .unwrap();
-    assert_eq!(a, b);
-    assert!(a.written > 0 && a.written == a.accepted);
+    assert_eq!((a.written, a.accepted), (5, 5));
+    assert_eq!((a.master_before, a.master_after), (0, 5));
+    // Only the "before" count differs the second time.
+    assert_eq!(
+        b,
+        ImportSummary {
+            master_before: 5,
+            ..a
+        }
+    );
 }
 
 #[tokio::test]
-async fn bad_rows_are_counted_not_fatal() {
+async fn one_bad_row_refuses_the_whole_import_and_names_it() {
     let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
     let f = fixture_path("data/instruments_bad_rows.csv");
-    let s = import_instruments(tmp.path(), &f, &clock(2026, 1, 6), &ParseLimits::default())
+    let e = import_instruments(&data, &f, &clock(2026, 1, 6), &ParseLimits::default())
         .await
-        .unwrap();
-    assert!(s.rejected > 0);
+        .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::InvalidRow {
+            row: 2,
+            reason: RejectReason::NonPositiveTick
+        }
+    );
+    assert!(!data.exists(), "a refused file writes nothing");
 }
 
 #[tokio::test]
@@ -171,7 +188,7 @@ async fn older_dated_import_is_refused() {
     let e = import(tmp.path(), &good(), &clock(2026, 1, 6))
         .await
         .unwrap_err();
-    assert_eq!(e, CommandError::Store("other"));
+    assert_eq!(e, CommandError::Store("invalid_argument"));
 }
 
 #[cfg(unix)]

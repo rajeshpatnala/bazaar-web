@@ -1,8 +1,8 @@
 ---
 name: dev-execution
 description: Developer specialised in order execution - OrderIntent pipeline, ExecutionMode (paper, semi-auto, auto), approval queue, paper account with realistic fills and charges, kill switch, daily-loss circuit breaker, rate limiter, append-only audit log, and the feature-gated live broker crate. Launch one instance per slice; several can run in parallel.
-model: claude-sonnet-5-5
-effort: medium
+model: opus
+effort: high
 maxTurns: 80
 isolation: worktree
 tools: Read, Glob, Grep, Write, Edit, Bash
@@ -106,6 +106,14 @@ Guard proof: <safety test> fails without <guard> (one per safety test; n/a when 
 Checklists: <sections>; self-check: <gaps fixed / none>; same pattern searched in whole diff: yes
 Notes for reviewers: <risks, decisions, new config keys (names only), new deps>     Questions: <if any>
 ```
+
+## Faster delivery
+- Before you finish, commit everything, including the feature record and docs edits. Never leave unsaved work in your worktree.
+- Lean code: before writing, search for an existing function, type or helper (`just codemap find <word>`) and reuse it. Prefer the smallest change that meets the acceptance criteria: no new abstraction, config or option nobody asked for, no copied blocks (extract once), iterators and existing crate APIs over hand-written loops. If a change is over 2x the lines the plan expected, stop and look for the shorter way first.
+- While building run the narrow `cargo test -p <crate>`; run `just dev-gate` and `just pre-pr` once at the end.
+- One fix push per round: bundle every fix-now item; minors and nits go to the backlog.
+- Every slice brief carries the full feature id, failure modes, shared fixtures to reuse, exact test names and the checklists. Before opening a PR the developer runs `just pre-pr` and self-reviews against earlier findings of the same area, to avoid fix rounds.
+- Lean tests: follow bz-testing rule 16; shared fixtures, table-driven cases, test volume near 3x the code (money, safety and look-ahead tests exempt).
 
 <!-- kit:handbooks bz-core,bz-execution,bz-testing,git-workflow -->
 ## Handbooks: look up the part you need

@@ -11,10 +11,11 @@ use std::task::{Context, Poll, Waker};
 
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
-    InstrumentBasis, MAX_FOLDS, MAX_PARAMS_TEXT_LEN, Pooled, RunId, RunInterval, RunKind,
-    RunRecordError, Verdict,
+    InstrumentBasis, InstrumentRow, MAX_FOLDS, MAX_PARAMS_TEXT_LEN, Pooled, RunId, RunInterval,
+    RunKind, RunRecordError, UniverseSource, Verdict,
 };
 use bazaar_core::clock::Clock;
+use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::RepoError;
 use bazaar_core::testutil::FakeClock;
 use chrono::{NaiveDate, TimeZone};
@@ -51,6 +52,10 @@ fn pooled() -> Pooled {
         net_after_charges: dec("4800.00"),
         profit_factor: Some(dec("1.45")),
         expectancy_r: Some(dec("0.21")),
+        distinct_entry_dates: 10,
+        skipped: 0,
+        order_cap_skips: 0,
+        worst_drawdown: None,
     }
 }
 
@@ -66,6 +71,18 @@ fn base() -> BacktestRunInput {
         data_from: d(2022, 1, 3),
         data_to: d(2026, 12, 4),
         universe: "nifty50".into(),
+        universe_source: UniverseSource::ConfigNamed {
+            name: "nifty50".into(),
+        },
+        universe_members: vec![101],
+        universe_sha256: "d".repeat(64),
+        universe_basis: UniverseBasis::CurrentMembers,
+        instrument_rows: vec![InstrumentRow {
+            token: 101,
+            trades: 24,
+            net_after_charges: dec("4800.00"),
+            sum_r: Decimal::ZERO,
+        }],
         cost_basis: CostBasis::Dated,
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),
@@ -86,9 +103,29 @@ fn base() -> BacktestRunInput {
     }
 }
 
+/// Keep the single per-stock row equal to the pooled figures a test edited (the universe rules
+/// are covered in `backtest_run_universe.rs`), then build.
+fn build(mut i: BacktestRunInput) -> Result<BacktestRunRecord, RunRecordError> {
+    i.instrument_rows[0].trades = i.pooled.trades;
+    i.instrument_rows[0].net_after_charges = i.pooled.net_after_charges;
+    i.pooled.distinct_entry_dates = i.pooled.distinct_entry_dates.min(i.pooled.trades);
+    if i.pooled.trades > 0 {
+        i.pooled.distinct_entry_dates = i.pooled.distinct_entry_dates.max(1);
+    }
+    // A plain run with trades carries its worst drawdown (rule covered in the universe tests).
+    if i.kind == RunKind::Plain && i.pooled.trades > 0 && i.pooled.worst_drawdown.is_none() {
+        i.pooled.worst_drawdown = Some(bazaar_core::backtest_run::WorstDrawdown {
+            token: 101,
+            max_drawdown: Decimal::ONE,
+            max_drawdown_pct: Decimal::ONE,
+        });
+    }
+    make_record(i, &clock())
+}
+
 /// Assert the refusal names exactly `field` (the rule that refused), not just any error.
 fn refused_naming(input: BacktestRunInput, field: &str) {
-    let err = BacktestRunRecord::new(input, &clock()).expect_err("must be refused");
+    let err = build(input).expect_err("must be refused");
     assert_eq!(err.field(), field, "wrong rule refused: {err}");
 }
 
@@ -96,7 +133,7 @@ fn refused_naming(input: BacktestRunInput, field: &str) {
 
 #[test]
 fn ac8_valid_record_holds_every_field_and_uses_the_callers_clock() {
-    let r = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let r = make_record(base(), &clock()).unwrap();
     assert_eq!(r.strategy_id(), "orb");
     assert_eq!(r.strategy_version(), 3);
     assert_eq!(r.params_text(), "k=1.5;n=20");
@@ -130,7 +167,7 @@ fn ac8_the_other_enum_values_are_accepted() {
     i.instrument_basis = InstrumentBasis::Approximate;
     i.charges = ChargesRange::NoneLevied;
     i.pooled.trades = 0; // none levied means no trades (SEC-264-1)
-    let r = BacktestRunRecord::new(i, &clock()).unwrap();
+    let r = build(i).unwrap();
     assert_eq!(r.cost_basis(), CostBasis::Approximate);
     assert_eq!(r.instrument_basis(), InstrumentBasis::Approximate);
     assert!(matches!(r.verdict(), Verdict::NotAssessed));
@@ -142,7 +179,7 @@ fn ac8_fail_verdict_keeps_its_reasons() {
     i.verdict = Verdict::Fail {
         reasons: vec!["folds 1 < 4".into(), "pf 0.9 < 1.2".into()],
     };
-    let r = BacktestRunRecord::new(i, &clock()).unwrap();
+    let r = build(i).unwrap();
     match r.verdict() {
         Verdict::Fail { reasons } => assert_eq!(reasons.len(), 2),
         other => panic!("expected Fail, got {other:?}"),
@@ -215,7 +252,7 @@ fn ac9_one_day_range_is_allowed() {
     i.data_to = d(2024, 1, 1);
     i.folds = vec![fold(0, d(2024, 1, 1), d(2024, 1, 1))];
     i.pooled.trades = 12;
-    assert!(BacktestRunRecord::new(i, &clock()).is_ok());
+    assert!(build(i).is_ok());
 }
 
 #[test]
@@ -243,7 +280,7 @@ fn ac9_fold_with_from_after_to_names_folds() {
 fn ac9_params_text_at_cap_is_ok_and_one_over_names_params_text() {
     let mut ok = base();
     ok.params_text = "x".repeat(MAX_PARAMS_TEXT_LEN);
-    assert!(BacktestRunRecord::new(ok, &clock()).is_ok());
+    assert!(build(ok).is_ok());
     let mut over = base();
     over.params_text = "x".repeat(MAX_PARAMS_TEXT_LEN + 1);
     refused_naming(over, "params_text");
@@ -262,7 +299,7 @@ fn ac9_folds_at_cap_is_ok_and_one_over_names_folds() {
     let mut ok = base();
     ok.folds = many(MAX_FOLDS);
     ok.pooled.trades = 12 * u32::try_from(MAX_FOLDS).unwrap();
-    assert!(BacktestRunRecord::new(ok, &clock()).is_ok());
+    assert!(build(ok).is_ok());
     let mut over = base();
     over.folds = many(MAX_FOLDS + 1);
     refused_naming(over, "folds");
@@ -319,7 +356,7 @@ fn ac9_charges_range_reversed_names_charges() {
 fn walk_forward_not_assessed_is_refused() {
     let mut i = base();
     i.verdict = Verdict::NotAssessed;
-    let err = BacktestRunRecord::new(i, &clock()).expect_err("must be refused");
+    let err = build(i).expect_err("must be refused");
     assert_eq!(err.field(), "verdict");
     assert!(
         err.to_string()
@@ -340,7 +377,7 @@ fn ac9_plain_run_with_folds_names_folds() {
 fn ac9_error_is_typed_and_displays_the_field() {
     let mut i = base();
     i.universe = String::new();
-    let err: RunRecordError = BacktestRunRecord::new(i, &clock()).unwrap_err();
+    let err: RunRecordError = build(i).unwrap_err();
     assert!(err.to_string().contains("universe"), "{err}");
 }
 
@@ -380,6 +417,14 @@ impl BacktestRunRepo for Fake {
             .cloned();
         std::future::ready(Ok(hit))
     }
+
+    fn assessed_universes(
+        &self,
+        _strategy_id: &str,
+        _strategy_version: u32,
+    ) -> impl Future<Output = Result<Vec<String>, RepoError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
 }
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -395,7 +440,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 #[test]
 fn ac10_port_insert_then_latest_assessed_round_trips() {
     let repo = Fake::default();
-    let rec = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let rec = make_record(base(), &clock()).unwrap();
     let _id: RunId = block_on(repo.insert_run(&rec)).unwrap();
     let got = block_on(repo.latest_assessed("orb", 3, &"a".repeat(64))).unwrap();
     assert_eq!(got.expect("row").params_sha256(), "a".repeat(64));
@@ -419,7 +464,7 @@ fn ac10_not_assessed_run_is_not_returned_as_assessed() {
     i.kind = RunKind::Plain;
     i.folds = vec![];
     i.verdict = Verdict::NotAssessed;
-    let rec = BacktestRunRecord::new(i, &clock()).unwrap();
+    let rec = build(i).unwrap();
     block_on(repo.insert_run(&rec)).unwrap();
     assert!(
         block_on(repo.latest_assessed("orb", 3, &"a".repeat(64)))
@@ -431,7 +476,7 @@ fn ac10_not_assessed_run_is_not_returned_as_assessed() {
 #[test]
 fn ac10_other_version_or_params_hash_is_no_evidence() {
     let repo = Fake::default();
-    let rec = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let rec = make_record(base(), &clock()).unwrap();
     block_on(repo.insert_run(&rec)).unwrap();
     assert!(
         block_on(repo.latest_assessed("orb", 4, &"a".repeat(64)))
@@ -461,7 +506,7 @@ fn label_and_reason_caps_name_their_field() {
     use bazaar_core::backtest_run::{MAX_LABEL_LEN, MAX_REASONS};
     let mut ok = base();
     ok.strategy_id = "x".repeat(MAX_LABEL_LEN);
-    assert!(BacktestRunRecord::new(ok, &clock()).is_ok());
+    assert!(build(ok).is_ok());
     let mut i = base();
     i.strategy_id = "x".repeat(MAX_LABEL_LEN + 1);
     refused_naming(i, "strategy_id");
@@ -520,7 +565,7 @@ fn from_stored_keeps_the_stored_time_and_validates_like_new() {
 fn over_cap_params_text_is_not_echoed_in_the_error() {
     let mut i = base();
     i.params_text = "SECRETPARAMS".repeat(MAX_PARAMS_TEXT_LEN);
-    let e = BacktestRunRecord::new(i, &clock()).unwrap_err();
+    let e = build(i).unwrap_err();
     assert!(!e.to_string().contains("SECRETPARAMS"));
     assert!(e.to_string().len() < 200);
 }
@@ -540,7 +585,7 @@ fn pass_with_negative_net_refused() {
     i.verdict = Verdict::Fail {
         reasons: vec!["net < 0".into()],
     };
-    assert!(BacktestRunRecord::new(i, &clock()).is_ok());
+    assert!(build(i).is_ok());
 }
 
 #[test]
@@ -567,7 +612,7 @@ fn approximate_bases_may_still_pass() {
     i.verdict = Verdict::Pass {
         basis: CostBasis::Approximate,
     };
-    assert!(BacktestRunRecord::new(i, &clock()).is_ok());
+    assert!(build(i).is_ok());
 }
 
 #[test]
@@ -602,4 +647,49 @@ fn label_with_newline_refused() {
         reasons: vec!["a\r\nb".into()],
     };
     refused_naming(i, "verdict");
+}
+
+/// Security allow-list pin: `backtest_run.rs` may mention `Verdict::Pass` only at the two existing
+/// reads (the "is it a pass" check and the basis read). A third site could mint a pass: fail loudly.
+#[test]
+fn verdict_pass_sites_in_backtest_run_are_pinned_to_the_two_reads() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/backtest_run.rs"))
+        .unwrap();
+    let prod = src.split("#[cfg(test)]").next().unwrap();
+    // One entry per occurrence (not per line), so two uses on one line count twice.
+    let sites: Vec<(usize, &str)> = prod
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+        .flat_map(|(n, l)| {
+            std::iter::repeat_n((n + 1, l.trim()), l.matches("Verdict::Pass").count())
+        })
+        .collect();
+    assert_eq!(
+        sites.len(),
+        2,
+        "Verdict::Pass sites in backtest_run.rs changed (expected 2 reads): {sites:?}"
+    );
+    assert!(
+        sites.iter().all(|(_, l)| {
+            (l.matches("Verdict::Pass").count() == 1)
+                && (l.contains("matches!(i.verdict, Verdict::Pass { .. })")
+                    || l.starts_with("Verdict::Pass { basis } =>"))
+        }),
+        "a Verdict::Pass site is not one of the two known reads (no construction allowed): {sites:?}"
+    );
+}
+
+/// 16b2 (AC-91): a walk-forward record is built only by `new_walk_forward`, a plain one by `new`.
+/// Fixtures keep calling this one name; the constructor follows the input's kind.
+fn make_record(
+    i: bazaar_core::backtest_run::BacktestRunInput,
+    clock: &dyn bazaar_core::clock::Clock,
+) -> Result<bazaar_core::backtest_run::BacktestRunRecord, bazaar_core::backtest_run::RunRecordError>
+{
+    if i.kind == bazaar_core::backtest_run::RunKind::WalkForward {
+        bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward(i, clock)
+    } else {
+        bazaar_core::backtest_run::BacktestRunRecord::new(i, clock)
+    }
 }

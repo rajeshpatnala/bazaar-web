@@ -3,8 +3,10 @@
 
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, BacktestRunRepo, ChargesRange, CostBasis, FoldRow,
-    InstrumentBasis, Pooled, RunInterval, RunKind, Verdict,
+    InstrumentBasis, InstrumentRow, Pooled, RunInterval, RunKind, UniverseSource, Verdict,
+    WorstDrawdown,
 };
+use bazaar_core::evidence::UniverseBasis;
 use bazaar_core::ports::RepoError;
 use bazaar_core::testutil::FakeClock;
 use bazaar_store::SqliteStore;
@@ -37,7 +39,7 @@ fn record(verdict: Verdict) -> BacktestRunRecord {
 
 fn build(input: BacktestRunInput) -> BacktestRunRecord {
     let clock = FakeClock::at(Kolkata.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap());
-    BacktestRunRecord::new(input, &clock).unwrap()
+    make_record(input, &clock).unwrap()
 }
 
 fn input(verdict: Verdict) -> BacktestRunInput {
@@ -59,6 +61,16 @@ fn input(verdict: Verdict) -> BacktestRunInput {
         data_from: d(2022, 1, 3),
         data_to: d(2026, 12, 4),
         universe: "u".into(),
+        universe_source: UniverseSource::ConfigNamed { name: "u".into() },
+        universe_members: vec![101],
+        universe_sha256: sha("101"),
+        universe_basis: UniverseBasis::CurrentMembers,
+        instrument_rows: vec![InstrumentRow {
+            token: 101,
+            trades: 10,
+            net_after_charges: Decimal::new(180, 0),
+            sum_r: Decimal::ZERO,
+        }],
         cost_basis: CostBasis::Dated,
         instrument_basis: InstrumentBasis::AsOf,
         charges_config_sha256: "b".repeat(64),
@@ -78,6 +90,10 @@ fn input(verdict: Verdict) -> BacktestRunInput {
             net_after_charges: Decimal::new(180, 0),
             profit_factor: None,
             expectancy_r: None,
+            distinct_entry_dates: 1,
+            skipped: 0,
+            order_cap_skips: 0,
+            worst_drawdown: None,
         },
         verdict,
     }
@@ -165,6 +181,11 @@ async fn plain_not_assessed_with_basis_or_reasons_is_corrupt_not_skipped() {
         let mut plain = input(Verdict::NotAssessed);
         plain.kind = RunKind::Plain;
         plain.folds = vec![];
+        plain.pooled.worst_drawdown = Some(WorstDrawdown {
+            token: 101,
+            max_drawdown: rust_decimal::Decimal::ONE,
+            max_drawdown_pct: rust_decimal::Decimal::ONE,
+        });
         store.insert_run(&build(plain)).await.unwrap();
         exec(&raw, "DROP TRIGGER backtest_verdicts_no_update")
             .await
@@ -235,4 +256,18 @@ async fn walk_forward_not_assessed_newest_is_corrupt_not_skipped() {
     .unwrap();
     let r = store.latest_assessed("orb", 1, &sha(TEXT)).await;
     assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
+}
+
+/// 16b2 (AC-91): a walk-forward record is built only by `new_walk_forward`, a plain one by `new`.
+/// Fixtures keep calling this one name; the constructor follows the input's kind.
+fn make_record(
+    i: bazaar_core::backtest_run::BacktestRunInput,
+    clock: &dyn bazaar_core::clock::Clock,
+) -> Result<bazaar_core::backtest_run::BacktestRunRecord, bazaar_core::backtest_run::RunRecordError>
+{
+    if i.kind == bazaar_core::backtest_run::RunKind::WalkForward {
+        bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward(i, clock)
+    } else {
+        bazaar_core::backtest_run::BacktestRunRecord::new(i, clock)
+    }
 }

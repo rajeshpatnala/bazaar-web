@@ -296,6 +296,7 @@ struct Env {
     history: InstrumentHistory,
     cfg: BacktestConfig,
     charges: ChargesConfig,
+    gate: GateConfig,
     limits: EffectiveLimits,
     capital: Decimal,
     start: NaiveDate,
@@ -312,6 +313,7 @@ fn env() -> Env {
         history: history_of(instrument()),
         cfg: BacktestConfig::load(&dir).unwrap(),
         charges: charges(),
+        gate: GateConfig::from_toml_str(&risk).unwrap(),
         limits: GateConfig::from_toml_str(&risk)
             .unwrap()
             .effective(&Baseline::none()),
@@ -349,6 +351,7 @@ fn go(
         capital: e.capital,
         slippage_multiplier: d(mult),
         warmup: e.warmup,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let reg = Odd {
         inner: regimes(&bars),
@@ -549,6 +552,7 @@ fn unsorted_bars_are_refused() {
         capital: d("100000"),
         slippage_multiplier: d("1"),
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let r = run(
         &spec,
@@ -594,6 +598,7 @@ fn the_policy_observes_closed_trades_at_every_decision_bar() {
         capital: e.capital,
         slippage_multiplier: d("1"),
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let reg = regimes(&bars);
     let mut rec = Recorder(Vec::new(), None);
@@ -733,6 +738,23 @@ fn a_sizing_refusal_is_counted_as_skipped() {
     assert_eq!(out.skipped, 1);
 }
 
+/// RISK-309-3: a skip because one lot is above the G16 per-order cap is counted with that reason;
+/// a budget refusal is a skip but not an order-cap skip.
+#[test]
+fn a_lot_above_the_order_cap_is_counted_as_an_order_cap_skip() {
+    let mut e = env();
+    e.limits.max_notional_per_order_inr = d("50");
+    let out = approve(&e, &[FLAT, FLAT, FLAT, FLAT], &mut fake(1, None)).unwrap();
+    assert_eq!((out.trades.len(), out.skipped), (0, 1));
+    assert_eq!(out.order_cap_skips, 1);
+
+    let mut e = env();
+    e.capital = d("100");
+    let out = approve(&e, &[FLAT, FLAT, FLAT, FLAT], &mut fake(1, None)).unwrap();
+    assert_eq!((out.trades.len(), out.skipped), (0, 1));
+    assert_eq!(out.order_cap_skips, 0);
+}
+
 #[test]
 fn a_stale_signal_is_skipped_not_filled() {
     let e = env();
@@ -808,6 +830,7 @@ fn stressed(
         capital: e.capital,
         slippage_multiplier: mult,
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let mut make = || RunParts {
         strategy: Box::new(fake(at, None)),
@@ -899,13 +922,7 @@ fn stress_pnl_change_reports_overflow() {
     let run_of = |net: Decimal| {
         let mut t = template.clone();
         t.net_pnl = net;
-        RunOutput {
-            trades: vec![t],
-            equity: vec![],
-            skipped: 0,
-            lot_skips: Vec::new(),
-            snapshot_dates: Vec::new(),
-        }
+        RunOutput::hand_built(vec![t], Decimal::ZERO)
     };
     let s = |base: Decimal, stress: Decimal| StressedRun {
         base: run_of(base),
@@ -934,13 +951,7 @@ fn stress_pnl_change_reports_a_sum_overflow() {
     let base = stressed(&e, &rows, 1, Decimal::ONE).unwrap();
     let mut t = base.base.trades[0].clone();
     t.net_pnl = Decimal::MAX;
-    let two = RunOutput {
-        trades: vec![t.clone(), t],
-        equity: vec![],
-        skipped: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-    };
+    let two = RunOutput::hand_built(vec![t.clone(), t], Decimal::ZERO);
     let r = StressedRun {
         stress: two,
         ..base
@@ -1025,6 +1036,7 @@ fn tagged_run(e: &Env, trend: bazaar_regime::Trend) -> RunOutput {
         capital: e.capital,
         slippage_multiplier: d("1"),
         warmup: 0,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     };
     let reg = trending(&bs, trend);
     run(
@@ -1088,9 +1100,10 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
         capital: e.capital,
         sets: &sets,
         cost,
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let runs = RefCell::new(Vec::new());
-    let mut closure = |w: Window, c: usize, b: &WindowBars<'_>, _env: GateEnv<'_>| {
+    let mut closure = |w: Window, c: usize, b: &WindowBars<'_>, env: GateEnv<'_>| {
         let spec = RunSpec {
             bars: b.with_history(),
             history: &e.history,
@@ -1102,6 +1115,7 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
             capital: p.capital,
             slippage_multiplier: Decimal::ONE,
             warmup: b.warmup(),
+            kind: bazaar_core::segment::InstrumentKind::CashNonFno,
         };
         let reg = close_trend(b.with_history());
         let out = run(
@@ -1112,10 +1126,10 @@ fn wf_with_engine(e: &'static Env, rows: &[[&'static str; 4]]) -> WfCapture {
         )?;
         runs.borrow_mut()
             .push((w, c, b[0].close_time(), out.trades.clone()));
-        Ok(out)
+        Ok(out.stamped_for_test(&env))
     };
     let (result, charges) =
-        walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure).unwrap();
+        walk_forward_gated(&e.cfg, &e.gate, &all, &p, "IT", &quiet_events, &mut closure).unwrap();
     WfCapture {
         result,
         charges,
@@ -1237,6 +1251,7 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
         capital: e.capital,
         sets: &sets,
         cost: CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let text = std::fs::read_to_string(config_dir().join("risk.toml")).unwrap();
     for (name, mode) in [("semi_auto", SemiAuto), ("auto", Auto), ("paper", Paper)] {
@@ -1256,18 +1271,74 @@ fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_run() {
                 capital: p.capital,
                 slippage_multiplier: Decimal::ONE,
                 warmup: b.warmup(),
+                kind: bazaar_core::segment::InstrumentKind::CashNonFno,
             };
             let mut policy = crate::gate_policy::GatePolicy::new(&spec, &gate, env)?;
             ran += 1;
             let reg = close_trend(b.with_history());
             run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
         };
-        let out = walk_forward_gated(&e.cfg, &all, &p, "IT", &quiet_events, &mut closure);
+        let out = walk_forward_gated(&e.cfg, &gate, &all, &p, "IT", &quiet_events, &mut closure);
         if mode == Paper {
             assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
         } else {
             let why = format!(
                 "approximate costs count for paper only: the gate config's mode is {mode:?}"
+            );
+            assert_eq!(out.unwrap_err(), BacktestError::Invalid(why));
+            assert_eq!(ran, 0);
+        }
+    }
+}
+
+/// QUAN-380-1: dated costs, but the run's lot and tick sizes are approximate: only a paper gate
+/// config runs; any other mode is refused before a window runs.
+#[test]
+fn walk_forward_gated_refuses_non_paper_gate_config_for_approximate_instrument_basis() {
+    use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
+    let e = wf_env();
+    let all = bars(&e.cal, &vec![FLAT; 190]);
+    let sets = vec![ParamSet {
+        id: "fake".into(),
+        params: "p=0".into(),
+    }];
+    let p = WfParams {
+        capital: e.capital,
+        sets: &sets,
+        cost: CostModel::new(&e.charges, HistoryPolicy::Strict, ChargeExchange::Nse),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::Approximate,
+    };
+    let text = std::fs::read_to_string(config_dir().join("risk.toml")).unwrap();
+    for (name, mode) in [("semi_auto", SemiAuto), ("auto", Auto), ("paper", Paper)] {
+        let new = format!("execution_mode = \"{name}\"");
+        let gate = GateConfig::from_toml_str(&text.replace("execution_mode = \"paper\"", &new));
+        let gate = gate.unwrap();
+        let mut ran = 0;
+        let mut closure = |_: Window, _: usize, b: &WindowBars<'_>, env: GateEnv<'_>| {
+            let spec = RunSpec {
+                bars: b.with_history(),
+                history: &e.history,
+                calendar: &e.cal,
+                config: &e.cfg,
+                cost: p.cost,
+                limits: &e.limits,
+                product: Product::Delivery,
+                capital: p.capital,
+                slippage_multiplier: Decimal::ONE,
+                warmup: b.warmup(),
+                kind: bazaar_core::segment::InstrumentKind::CashNonFno,
+            };
+            let mut policy = crate::gate_policy::GatePolicy::new(&spec, &gate, env)?;
+            ran += 1;
+            let reg = close_trend(b.with_history());
+            run(&spec, &mut fake(b.warmup(), None), &reg, &mut policy)
+        };
+        let out = walk_forward_gated(&e.cfg, &gate, &all, &p, "IT", &quiet_events, &mut closure);
+        if mode == Paper {
+            assert!(out.is_ok() && ran > 0, "{ran}: {out:?}");
+        } else {
+            let why = format!(
+                "approximate lot and tick count for paper only: the gate config's mode is {mode:?}"
             );
             assert_eq!(out.unwrap_err(), BacktestError::Invalid(why));
             assert_eq!(ran, 0);

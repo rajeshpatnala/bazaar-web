@@ -23,6 +23,34 @@ pub enum Session {
     Special(String),
 }
 
+/// How a daily bar's closing price is set (AC-123). Derived at read, never stored: the auction
+/// row never feeds `close_time`, so correcting it rewrites no bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosingMethod {
+    /// The weighted price of the last half hour.
+    PreAuction,
+    /// The closing-auction price.
+    Auction,
+}
+
+/// The closing-price method of the daily bar of `date` for an instrument `kind`: `Auction` only
+/// when an equity `closing_auction` row of `calendar.toml` covers the kind on that date.
+#[must_use]
+pub fn closing_method(
+    date: NaiveDate,
+    kind: InstrumentKind,
+    calendar: &MarketCalendar,
+) -> ClosingMethod {
+    if calendar
+        .windows(date, Segment::Equity, kind)
+        .any(|w| w.phase == Phase::ClosingAuction)
+    {
+        ClosingMethod::Auction
+    } else {
+        ClosingMethod::PreAuction
+    }
+}
+
 /// Calendar query failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CalendarError {
@@ -47,9 +75,12 @@ pub enum CalendarError {
 #[derive(Debug, Clone)]
 struct SpecialDay {
     kind: SpecialKind,
-    start: NaiveTime,
-    end: NaiveTime,
+    /// Start and end; `None` while the exchange has not announced them.
+    hours: Option<(NaiveTime, NaiveTime)>,
 }
+
+/// Start and end of a session.
+pub type Window = (DateTime<Utc>, DateTime<Utc>);
 
 /// Holidays, sessions and special sessions for the covered years.
 #[derive(Debug, Clone)]
@@ -81,8 +112,7 @@ impl MarketCalendar {
                     (s.date, *seg),
                     SpecialDay {
                         kind: s.kind,
-                        start: s.start,
-                        end: s.end,
+                        hours: s.start.zip(s.end),
                     },
                 );
             }
@@ -120,8 +150,49 @@ impl MarketCalendar {
         if self.tradable_special(d, seg).is_some() {
             return Ok(true);
         }
-        let weekend = matches!(d.weekday(), Weekday::Sat | Weekday::Sun);
-        Ok(!weekend && !self.holidays.contains(&(d, seg)))
+        Ok(self.is_regular_day(d, seg))
+    }
+
+    /// Does `d` run the regular session hours for `seg`? `false` on a weekend or holiday, even
+    /// one that a special session opens for trading.
+    ///
+    /// # Errors
+    /// `OutOfRange` when the year is not in calendar.toml.
+    pub fn has_regular_session(&self, d: NaiveDate, seg: Segment) -> Result<bool, CalendarError> {
+        self.ensure_covered(d)?;
+        Ok(self.is_regular_day(d, seg))
+    }
+
+    fn is_regular_day(&self, d: NaiveDate, seg: Segment) -> bool {
+        !is_weekend(d) && !self.holidays.contains(&(d, seg))
+    }
+
+    /// The window of a special session that is all the trading on `d` (a weekend or holiday).
+    /// `None` when no special session trades that day.
+    ///
+    /// # Errors
+    /// `OutOfRange`; `NoSession` when the hours are not listed, or the day also has regular
+    /// trading (how the two combine is not known).
+    pub fn special_window(
+        &self,
+        d: NaiveDate,
+        seg: Segment,
+        kind: InstrumentKind,
+    ) -> Result<Option<Window>, CalendarError> {
+        self.ensure_covered(d)?;
+        let Some(special) = self.tradable_special(d, seg) else {
+            return Ok(None);
+        };
+        match special.hours {
+            Some((start, end)) if !self.is_regular_day(d, seg) => {
+                Ok(Some((instant(d, start)?, instant(d, end)?)))
+            }
+            _ => Err(CalendarError::NoSession {
+                date: d,
+                segment: seg,
+                kind,
+            }),
+        }
     }
 
     fn windows(
@@ -152,12 +223,14 @@ impl MarketCalendar {
         let (d, time) = (local.date_naive(), local.time());
         self.ensure_covered(d)?;
         if let Some(sp) = self.specials.get(&(d, seg))
-            && sp.start <= time
-            && time < sp.end
+            && let Some((start, end)) = sp.hours
+            && start <= time
+            && time < end
         {
             return Ok(Session::Special(special_name(sp.kind).to_owned()));
         }
-        if !self.is_trading_day(d, seg)? {
+        // Outside its special window a weekend or holiday is shut, listed hours or not.
+        if !self.is_regular_day(d, seg) {
             return Ok(Session::Closed);
         }
         let hit = self
@@ -172,10 +245,12 @@ impl MarketCalendar {
     }
 
     /// End of the last session of the day for the segment and kind: option expiry time and
-    /// bar cut-off. A special session extends the day if it ends later.
+    /// bar cut-off. A special session extends a regular day if it ends later; on a weekend or
+    /// holiday it is the only session, so its end is the close. A closing-auction window never moves it.
     ///
     /// # Errors
-    /// `OutOfRange`, `NotTradingDay`, or `NoSession` when no window applies.
+    /// `OutOfRange`, `NotTradingDay`, or `NoSession` when no window applies or a special session
+    /// of the day has no listed hours.
     pub fn close_time(
         &self,
         d: NaiveDate,
@@ -185,22 +260,24 @@ impl MarketCalendar {
         if !self.is_trading_day(d, seg)? {
             return Err(CalendarError::NotTradingDay(d));
         }
+        let on_regular_day = self.is_regular_day(d, seg);
         let regular = self
             .windows(d, seg, kind)
-            .filter(|w| w.phase != Phase::PostClose)
+            .filter(|w| {
+                on_regular_day && w.phase != Phase::PostClose && w.phase != Phase::ClosingAuction
+            })
             .map(|w| w.end)
             .max();
-        let special = self.tradable_special(d, seg).map(|s| s.end);
-        let end = regular.max(special).ok_or(CalendarError::NoSession {
+        let no_session = CalendarError::NoSession {
             date: d,
             segment: seg,
             kind,
-        })?;
-        Kolkata
-            .from_local_datetime(&d.and_time(end))
-            .single()
-            .map(|t| t.with_timezone(&Utc))
-            .ok_or(CalendarError::InvalidLocalTime(d))
+        };
+        let special = match self.tradable_special(d, seg) {
+            Some(s) => Some(s.hours.ok_or_else(|| no_session.clone())?.1),
+            None => None,
+        };
+        instant(d, regular.max(special).ok_or(no_session)?)
     }
 
     /// First trading day strictly after `d`.
@@ -248,6 +325,18 @@ impl MarketCalendar {
         }
         Ok(d)
     }
+}
+
+pub(crate) fn is_weekend(d: NaiveDate) -> bool {
+    matches!(d.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
+fn instant(d: NaiveDate, time: NaiveTime) -> Result<DateTime<Utc>, CalendarError> {
+    Kolkata
+        .from_local_datetime(&d.and_time(time))
+        .single()
+        .map(|t| t.with_timezone(&Utc))
+        .ok_or(CalendarError::InvalidLocalTime(d))
 }
 
 fn special_name(k: SpecialKind) -> &'static str {
@@ -327,11 +416,11 @@ mod tests {
         assert_eq!(at(7, 1, 14, 30), Session::Closed);
         let fno = c.close_time(d(1, 6), S::Equity, K::CashFno).unwrap();
         let non_fno = c.close_time(d(1, 6), S::Equity, K::CashNonFno).unwrap();
-        assert_eq!(fno, ist(1, 6, 14, 20, 0));
+        assert_eq!(fno, ist(1, 6, 14, 0, 0));
         assert_eq!(non_fno, ist(1, 6, 14, 0, 0));
         assert_eq!(
             c.close_time(d(7, 1), S::Equity, K::CashFno).unwrap(),
-            ist(7, 1, 14, 30, 0)
+            ist(7, 1, 14, 0, 0)
         );
     }
 

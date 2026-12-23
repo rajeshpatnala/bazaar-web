@@ -49,6 +49,19 @@ async fn ac64_reply_across_cutoff_gains_no_day() {
 }
 
 #[tokio::test]
+async fn expires_at_is_given_only_while_the_token_is_valid() {
+    let expiry = ist(2026, 12, 11, 6, 0, 0);
+    let store = FakeStore::holding(OLD_ACCESS, expiry);
+    let clock = FakeClock::at(morning());
+    let login = build(&cfg("http://127.0.0.1:9"), &store, &clock).unwrap();
+    assert_eq!(login.expires_at(), None, "nothing held yet");
+    login.restore().await.unwrap();
+    assert_eq!(login.expires_at(), Some(expiry));
+    clock.set(expiry);
+    assert_eq!(login.expires_at(), None, "expired");
+}
+
+#[tokio::test]
 async fn a_busy_callback_still_uses_up_the_state() {
     let rig = rig().await;
     let state = rig.start();

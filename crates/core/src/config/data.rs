@@ -5,7 +5,7 @@
 //! The loader is the first line of defence for the network adapters: every URL must be
 //! `https`, bare of userinfo and port, and its host must be on the section's allowlist.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use serde::Deserialize;
 
 use super::{ConfigError, ConfigFile, impl_header};
@@ -66,6 +66,48 @@ impl SpanDays {
     }
 }
 
+/// `[kite.bar_settle_secs]`: seconds after a bar's close before Kite's row for it is final.
+/// No default in code: the values are unverified until the owner confirms them.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarSettleSecs {
+    #[serde(deserialize_with = "settle_intraday")]
+    pub intraday: u32,
+    #[serde(deserialize_with = "settle_daily")]
+    pub daily: u32,
+}
+
+/// Whole seconds, zero or more, that fit a `u32`; the error names the key.
+fn settle<'de, D: serde::Deserializer<'de>>(d: D, key: &'static str) -> Result<u32, D::Error> {
+    i64::deserialize(d)
+        .ok()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "kite.bar_settle_secs.{key} must be whole seconds from 0 to 4294967295"
+            ))
+        })
+}
+
+fn settle_intraday<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    settle(d, "intraday")
+}
+
+fn settle_daily<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    settle(d, "daily")
+}
+
+impl BarSettleSecs {
+    /// Settle seconds for `interval`.
+    #[must_use]
+    pub const fn for_interval(self, interval: Interval) -> u32 {
+        match interval {
+            Interval::Day => self.daily,
+            _ => self.intraday,
+        }
+    }
+}
+
 /// `[kite]`: the broker's read-only API.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +125,8 @@ pub struct KiteSection {
     pub max_response_bytes: u64,
     pub historical_per_sec: u32,
     pub default_per_sec: u32,
+    /// Quote calls per second, in their own queue; at most `default_per_sec`.
+    pub quote_per_sec: u32,
     pub max_quote_batch: u32,
     /// Engineering default (not a Kite fact): retries of a failed GET after the first try.
     pub max_retries: u32,
@@ -95,7 +139,15 @@ pub struct KiteSection {
     /// The access token expires at this IST wall-clock time on the next day.
     pub token_expiry_hour_ist: u32,
     pub token_expiry_minute_ist: u32,
+    /// Earliest IST time of day the instruments dump of the day is published; a refresh before
+    /// it is refused (UNVERIFIED placeholder until owner input O17). A missing key is an error.
+    #[serde(deserialize_with = "ready_after_ist")]
+    pub instruments_ready_after_ist: NaiveTime,
+    /// Whether historical candles arrive adjusted for splits and bonuses; stored with every bar.
+    pub historical_adjusted: bool,
     pub span_days: SpanDays,
+    /// A bar is stored only once its close plus this much time has passed.
+    pub bar_settle_secs: BarSettleSecs,
 }
 
 /// `[nse]`: exchange archive downloads. Templates hold `{yyyymmdd}` or `{ddmmyyyy}`.
@@ -197,6 +249,16 @@ fn positive(file: &'static str, key: &str, v: u32, max: u32) -> Result<(), Confi
     Ok(())
 }
 
+fn ready_after_ist<'de, D: serde::Deserializer<'de>>(d: D) -> Result<NaiveTime, D::Error> {
+    let s = String::deserialize(d)?;
+    match NaiveTime::parse_from_str(&s, "%H:%M") {
+        Ok(t) if s.len() == 5 => Ok(t),
+        _ => Err(serde::de::Error::custom(format!(
+            "kite.instruments_ready_after_ist: expected \"HH:MM\", got {s:?}"
+        ))),
+    }
+}
+
 /// Sections and keys an `unverified` entry may name (a section name covers all its keys).
 const KNOWN_KEYS: &[&str] = &[
     "kite",
@@ -212,10 +274,14 @@ const KNOWN_KEYS: &[&str] = &[
     "kite.max_response_bytes",
     "kite.historical_per_sec",
     "kite.default_per_sec",
+    "kite.quote_per_sec",
     "kite.max_quote_batch",
     "kite.token_expiry_hour_ist",
     "kite.token_expiry_minute_ist",
+    "kite.historical_adjusted",
+    "kite.instruments_ready_after_ist",
     "kite.span_days",
+    "kite.bar_settle_secs",
     "nse.allowed_hosts",
     "nse.bhavcopy_url_template",
     "nse.banlist_url_template",
@@ -230,6 +296,10 @@ const KNOWN_KEYS: &[&str] = &[
 
 fn known_key(k: &str) -> bool {
     KNOWN_KEYS.contains(&k)
+        || matches!(
+            k,
+            "kite.bar_settle_secs.intraday" | "kite.bar_settle_secs.daily"
+        )
         || k.strip_prefix("kite.span_days.").is_some_and(|d| {
             [
                 "min1", "min3", "min5", "min10", "min15", "min30", "min60", "day",
@@ -360,6 +430,8 @@ impl KiteSection {
             1000,
         )?;
         positive(file, "kite.default_per_sec", self.default_per_sec, 1000)?;
+        let most = self.default_per_sec;
+        positive(file, "kite.quote_per_sec", self.quote_per_sec, most)?;
         positive(file, "kite.max_quote_batch", self.max_quote_batch, 10_000)?;
         range(file, "kite.max_retries", self.max_retries, 0, 5)?;
         range(file, "kite.retry_base_ms", self.retry_base_ms, 50, 5000)?;
@@ -523,6 +595,7 @@ request_timeout_secs = 20
 max_response_bytes = 8388608
 historical_per_sec = 3
 default_per_sec = 10
+quote_per_sec = 1
 max_quote_batch = 500
 max_retries = 3
 retry_base_ms = 500
@@ -530,6 +603,8 @@ retry_max_ms = 8000
 max_queued_requests = 64
 token_expiry_hour_ist = 6
 token_expiry_minute_ist = 0
+instruments_ready_after_ist = "08:30"
+historical_adjusted = true
 [kite.span_days]
 min1 = 60
 min3 = 100
@@ -539,6 +614,9 @@ min15 = 200
 min30 = 200
 min60 = 400
 day = 2000
+[kite.bar_settle_secs]
+intraday = 60
+daily = 10800
 [nse]
 allowed_hosts = ["nsearchives.nseindia.com"]
 bhavcopy_url_template = "https://nsearchives.nseindia.com/content/cm/x_{yyyymmdd}.zip"
@@ -633,6 +711,7 @@ min15_years = 1
             "request_timeout_secs = 20",
             "historical_per_sec = 3",
             "default_per_sec = 10",
+            "quote_per_sec = 1",
             "max_quote_batch = 500",
             "request_timeout_secs = 30",
             "bhavcopy_max_age_days = 4",

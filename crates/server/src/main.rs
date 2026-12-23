@@ -1,12 +1,26 @@
 //! `bazaar-server` binary: `serve` (loopback only) and `openapi`.
 
-use std::{future::IntoFuture as _, io::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    future::IntoFuture as _,
+    io::Write as _,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use bazaar_cli::commands::DB_FILE;
-use bazaar_core::{calendar::MarketCalendar, clock::SystemClock, config::Config, ports::RepoError};
+use bazaar_core::{
+    calendar::MarketCalendar,
+    clock::{Clock, SystemClock},
+    config::{Config, DataConfig},
+    ports::RepoError,
+};
+use bazaar_data::secrets::SECRETS_DIR;
 use bazaar_server::{
-    app, runtime,
+    app,
+    kite::KiteAuth,
+    runtime,
     security::{Security, ensure_loopback, loopback_addr},
     state::AppState,
 };
@@ -124,7 +138,10 @@ fn startup_error(e: runtime::StartError) -> anyhow::Error {
 }
 
 #[allow(clippy::too_many_lines)] // one linear startup sequence; each step must fail before the bind
-async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
+async fn serve(
+    port_flag: Option<u16>,
+    lock_out: &mut Option<bazaar_cli::data_lock::DataDirLock>,
+) -> anyhow::Result<()> {
     // Dev fallback file: absent is fine, malformed is an error.
     match dotenvy::dotenv() {
         Ok(_) => {}
@@ -186,7 +203,7 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     let calendar = MarketCalendar::from_config(&config.calendar);
     // Store open, build, reload once, spawn. Any error exits non-zero BEFORE the port is bound
     // (RISK-133-3): nothing is served on a failed start.
-    let rt = runtime::start(
+    let mut rt = runtime::start(
         &data_dir.join(DB_FILE),
         &risk_toml,
         &config_dir,
@@ -195,7 +212,11 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     )
     .await
     .map_err(startup_error)?;
+    // RISK-414-2: the data-folder lock outlives the tokio runtime (see `main`).
+    *lock_out = rt.take_lock();
     tracing::info!(report = ?rt.report, "pipeline reloaded");
+    // Restored before the bind, so the first request already sees the login.
+    let kite = configured_kite_login(&config.data, Path::new(SECRETS_DIR), clock.clone()).await;
     let state = AppState::new(
         security.clone(),
         clock,
@@ -203,7 +224,12 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
         PathBuf::from(WEB_DIST),
     )
     .with_pipeline(rt.handle.clone(), rt.kill_switch.clone())
-    .with_pending(rt.pending.clone());
+    .with_pending(rt.pending.clone())
+    .with_decision_replays(rt.store.clone(), rt.replay_retention_secs);
+    let state = match kite {
+        Some(kite) => state.with_kite(kite),
+        None => state,
+    };
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
@@ -223,6 +249,7 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
             rt.handle.clone(),
             state.alarms.clone(),
             state.clock.clone(),
+            rt.marks.clone(),
         )
         .with_anchor(rt.store.clone()),
     );
@@ -255,15 +282,36 @@ async fn serve(port_flag: Option<u16>) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// The Kite login when `[kite]` and the key files allow one; a missing table never fails a start.
+async fn configured_kite_login(
+    data: &DataConfig,
+    secrets_dir: &Path,
+    clock: Arc<dyn Clock>,
+) -> Option<Arc<dyn KiteAuth>> {
+    let section = data
+        .kite()
+        .inspect_err(|error| tracing::warn!(%error, "kite not configured"))
+        .ok()?;
+    runtime::kite_login(secrets_dir, section, clock).await
+}
+
+fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Openapi => {
             let json = bazaar_server::openapi::document().to_pretty_json()?;
             writeln!(std::io::stdout().lock(), "{json}")?;
             Ok(())
         }
-        Command::Serve { port } => serve(port).await,
+        Command::Serve { port } => {
+            // Declared first so a panic in `serve` unwinds the runtime before the lock.
+            let mut lock = None;
+            let tokio_rt = tokio::runtime::Runtime::new().context("starting the async runtime")?;
+            let out = tokio_rt.block_on(serve(port, &mut lock));
+            // The lock is freed last: after every task on the runtime has stopped.
+            drop(tokio_rt);
+            drop(lock);
+            out
+        }
     }
 }
 
@@ -329,6 +377,41 @@ mod tests {
             .chain()
             .count();
         assert_eq!(chain, 2, "context and cause, no hint");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unusable_kite_table_means_not_configured() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let chmod = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        chmod(dir.path(), 0o700);
+        for name in ["kite_api_key", "kite_api_secret"] {
+            std::fs::write(dir.path().join(name), "made-up").unwrap();
+            chmod(&dir.path().join(name), 0o600);
+        }
+        let good: DataConfig =
+            bazaar_core::config::parse_str(include_str!("../../../config/data.toml")).unwrap();
+        let wired = async |data: &DataConfig| {
+            configured_kite_login(data, dir.path(), Arc::new(SystemClock))
+                .await
+                .is_some()
+        };
+        assert!(wired(&good).await, "control");
+
+        let mut no_table = good.clone();
+        no_table.kite = None;
+        assert!(!wired(&no_table).await, "no [kite] table");
+
+        // Refused by `KiteClient::new`, then by `KiteLogin::new`.
+        let mut no_timeout = good.clone();
+        no_timeout.kite.as_mut().unwrap().request_timeout_secs = 0;
+        assert!(!wired(&no_timeout).await, "client refused");
+        let mut bad_page = good.clone();
+        bad_page.kite.as_mut().unwrap().login_url = "https://example.com/login".to_owned();
+        assert!(!wired(&bad_page).await, "login refused");
     }
 
     #[test]

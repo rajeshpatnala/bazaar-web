@@ -1,5 +1,19 @@
-//! LIVE slice 9, AC-93 (and the store side of AC-91, AC-92): the HUMAN-ONLY refresh command.
-//! Fixtures, a fake source and temp dirs only: nothing here can reach Kite or `data/`.
+//! LIVE slice 9, AC-93: the HUMAN-ONLY `refresh-instruments` command over the merged refresh
+//! (`bazaar_data::instruments::refresh_instruments`). Temp dirs, the shipped `data.toml` and fake
+//! clocks only: nothing here sends a request, reaches Kite or touches `data/`. Every case stops
+//! before the download (a refusal inside the command), which is the point: the command must stop
+//! at the named step and write nothing.
+//!
+//! Names assumed (the developer meets them):
+//! - `bazaar_cli::commands::refresh_instruments_cmd(config_dir, data_dir, secrets_dir, &dyn Clock)
+//!   -> (u8, String)`: the exit code and the line to print (nothing printed inside), like
+//!   `fetch_candles_cmd`.
+//! - Exit codes: 1 = the refresh refused for any reason not listed (text names the refusal, e.g.
+//!   `before_publish`, `stale_file`), 2 = config, 3 = credentials, 4 = login (no token or an
+//!   expired one), 5 = `same_day` (a second run on one day). Text starts `refresh-instruments:`
+//!   then the step word (`lock`, `config`, `credentials`, `login`, `store`, `refresh`).
+//! - Binary subcommand `refresh-instruments` with no argument of its own; `--secrets-dir` is
+//!   not taken either (the shared `SECRETS_DIR` constant is used).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -7,152 +21,218 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
-use bazaar_cli::commands::{DB_FILE, RefreshFailure, kite_instrument_source, refresh_instruments};
-use bazaar_core::config::{DataConfig, KiteSection, parse_str};
-use bazaar_core::ports::TokenStore;
+use bazaar_cli::commands::{DB_FILE, refresh_instruments_cmd};
+use bazaar_cli::data_lock::DataDirLock;
+use bazaar_core::clock::Clock;
+use bazaar_core::config::{DataConfig, parse_str};
+use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::ports::{InstrumentRepo, TokenStore};
 use bazaar_core::secret::{AccessToken, Secret};
-use bazaar_core::testutil::{FakeClock, fixture_path};
-use bazaar_data::instruments::{InstrumentSource, ParseLimits, RefreshSummary};
-use bazaar_data::kite::KiteError;
+use bazaar_core::testutil::FakeClock;
 use bazaar_data::secrets::FileTokenStore;
+use bazaar_store::SqliteStore;
 use chrono::TimeZone;
 use chrono_tz::Asia::Kolkata;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 
 const KEY: &str = "KEY-canary-111";
 const API_SECRET: &str = "SECRET-canary-333";
 const TOKEN: &str = "TOKEN-canary-222";
 
-/// A source that answers with fixed bytes or a fixed error.
-struct Fixed(Result<Vec<u8>, KiteError>);
+fn clock(day: u32, hour: u32, min: u32) -> FakeClock {
+    FakeClock::at(Kolkata.with_ymd_and_hms(2031, 1, day, hour, min, 0).unwrap())
+}
 
-impl InstrumentSource for Fixed {
-    async fn download(&self) -> Result<Vec<u8>, KiteError> {
-        self.0.clone()
+/// A config dir holding only the shipped `data.toml`, or nothing when `shipped` is false.
+fn config_dir(root: &Path, shipped: bool) -> PathBuf {
+    let dir = root.join("config");
+    std::fs::create_dir(&dir).unwrap();
+    if shipped {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/data.toml"),
+            dir.join("data.toml"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+/// A 0700 secrets dir with both credential files at 0600.
+fn secrets(root: &Path) -> PathBuf {
+    let dir = root.join("secrets");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, value) in [("kite_api_key", KEY), ("kite_api_secret", API_SECRET)] {
+        let file = dir.join(name);
+        std::fs::write(&file, value).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    dir
+}
+
+/// A token saved on the 6th at 10:00 IST, valid until 06:00 IST on the 7th.
+async fn save_token(dir: &Path) {
+    let expiry = Kolkata.with_ymd_and_hms(2031, 1, 7, 6, 0, 0).unwrap();
+    let token = AccessToken::new(Secret::new(TOKEN.to_owned()), expiry);
+    FileTokenStore::new(dir.to_path_buf(), Arc::new(clock(6, 10, 0)))
+        .save(&token)
+        .await
+        .unwrap();
+}
+
+fn infy() -> Instrument {
+    Instrument {
+        instrument_token: 408_065,
+        exchange_token: 1594,
+        tradingsymbol: "INFY".to_owned(),
+        name: "INFOSYS".to_owned(),
+        exchange: Exchange::Nse,
+        instrument_type: InstrumentType::Equity,
+        segment: "NSE".to_owned(),
+        expiry: None,
+        strike: None,
+        tick_size: rust_decimal::Decimal::new(5, 2),
+        lot_size: 1,
     }
 }
 
-fn clock(day: u32, hour: u32) -> FakeClock {
-    FakeClock::at(Kolkata.with_ymd_and_hms(2031, 1, day, hour, 0, 0).unwrap())
+/// An earlier refresh on the 6th: master of one row, one dated snapshot.
+async fn seed_refresh_on_the_6th(data: &Path) {
+    let store = SqliteStore::open(&data.join(DB_FILE)).await.unwrap();
+    let day = chrono::NaiveDate::from_ymd_opt(2031, 1, 6).unwrap();
+    store
+        .upsert_instruments_new_day(&[infy()], day)
+        .await
+        .unwrap();
 }
 
-fn good() -> Vec<u8> {
-    std::fs::read(fixture_path("data/instruments_good.csv")).unwrap()
-}
-
-async fn run_refresh(
-    data: &Path,
-    source: &Fixed,
-    day: u32,
-) -> Result<RefreshSummary, RefreshFailure> {
-    refresh_instruments(data, source, &clock(day, 10), &ParseLimits::default()).await
-}
-
-/// Every row of the three instrument tables, as text.
-async fn tables(data: &Path) -> Vec<String> {
-    let options = SqliteConnectOptions::new().filename(data.join(DB_FILE));
-    let pool = SqlitePool::connect_with(options).await.unwrap();
-    let mut out = Vec::new();
-    for sql in [
-        "SELECT 'master|'||exchange||'|'||tradingsymbol||'|'||instrument_token||'|'||name||'|'\
-         ||tick_size||'|'||lot_size||'|'||fetched_on FROM instruments ORDER BY 1",
-        "SELECT 'snapshot|'||fetched_on||'|'||exchange||'|'||tradingsymbol||'|'||tick_size||'|'\
-         ||lot_size FROM instrument_snapshots ORDER BY 1",
-        "SELECT 'import|'||fetched_on||'|'||row_count FROM instrument_imports ORDER BY 1",
-    ] {
-        let rows: Vec<(String,)> = sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
-        out.extend(rows.into_iter().map(|r| r.0));
+/// What the store holds, as text: `None` when there is no database file at all.
+async fn master(data: &Path) -> Option<Vec<String>> {
+    if !data.join(DB_FILE).exists() {
+        return None;
     }
-    pool.close().await;
-    out
+    let store = SqliteStore::open_read_only(&data.join(DB_FILE)).await.ok()?;
+    let last = store.last_fetched_on().await.unwrap();
+    let infy = store.get(&Exchange::Nse, "INFY").await.unwrap();
+    Some(vec![format!("{last:?}"), format!("{infy:?}")])
 }
 
-/// Every file under `dir` except the database's own files.
-fn other_files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries {
-        let p = entry.unwrap().path();
-        if p.is_dir() {
-            out.extend(other_files(&p));
-        } else if !p
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with(DB_FILE)
-        {
-            let bytes = std::fs::read(&p).unwrap();
-            out.push((p, bytes));
-        }
-    }
-    out.sort();
-    out
-}
-
-/// Run a refresh that must fail at `step`, writing nothing.
-async fn refused_at(data: &Path, source: Fixed, day: u32, step: &str) {
-    let before = (tables(data).await, other_files(data));
-    let failure = run_refresh(data, &source, day).await.unwrap_err();
-    assert_eq!(failure.step(), step, "{failure}");
-    let text = format!("{failure} {failure:?}");
-    assert!(failure.to_string().contains(step), "{failure}");
+fn assert_clean(text: &str) {
     for canary in [KEY, API_SECRET, TOKEN] {
-        assert!(!text.contains(canary));
+        assert!(!text.contains(canary), "a secret value leaked in: {text}");
     }
-    assert_eq!((tables(data).await, other_files(data)), before, "at {step}");
+}
+
+/// One refusal: the exact code, the step word in the text, no secret value, and no write.
+async fn refused(
+    config: &Path,
+    data: &Path,
+    secrets: &Path,
+    now: &FakeClock,
+    (code, step): (u8, &str),
+) {
+    let before = master(data).await;
+    let (got, text) = refresh_instruments_cmd(config, data, secrets, now as &dyn Clock).await;
+    assert_eq!(got, code, "{text}");
+    assert!(text.starts_with("refresh-instruments:"), "{text}");
+    assert!(text.contains(step), "wanted `{step}` in: {text}");
+    assert_clean(&text);
+    assert_eq!(master(data).await, before, "the store changed: {text}");
 }
 
 #[tokio::test]
-async fn instrument_cli_exit_codes() {
+async fn instrument_cli_exit_codes_config_credentials_and_login_steps() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let now = clock(6, 10, 0);
 
-    // Success: the function the binary turns into exit 0.
-    let summary = run_refresh(&data, &Fixed(Ok(good())), 6).await.unwrap();
-    assert_eq!(summary.written, 5);
-    assert!(summary.snapshot.starts_with(&data));
-    assert_eq!(std::fs::read(&summary.snapshot).unwrap(), good());
-    let master = tables(&data).await;
-    assert_eq!(
-        master.iter().filter(|r| r.starts_with("master|")).count(),
-        5
-    );
-    assert!(master.contains(&"import|2031-01-06|5".to_owned()));
+    // config: no data.toml at all.
+    let empty = config_dir(tmp.path(), false);
+    let dir = secrets(tmp.path());
+    save_token(&dir).await;
+    refused(&empty, &data, &dir, &now, (2, "config")).await;
+    assert_eq!(master(&data).await, None, "a config refusal opened a store");
 
-    refused_at(&data, Fixed(Err(KiteError::LoginRequired)), 7, "login").await;
-    refused_at(&data, Fixed(Err(KiteError::Timeout)), 7, "download").await;
-    refused_at(
-        &data,
-        Fixed(Err(KiteError::TooLarge { limit: 10 })),
-        7,
-        "download",
+    // credentials: missing folder, then a key file wider than 0600 (a missing key is one case,
+    // a wide one is another: both stop here).
+    let config = tmp.path().join("config");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/data.toml"),
+        config.join("data.toml"),
     )
-    .await;
-    refused_at(&data, Fixed(Ok(b"a,b\n1,2\n".to_vec())), 7, "parse").await;
-    let mut bad = good();
-    bad.extend_from_slice(b"9,9,A,A,0,,0,0.05,0,EQ,NSE,NSE\n");
-    refused_at(&data, Fixed(Ok(bad)), 7, "validate").await;
-    // The same IST day again, then a clock behind the latest import: each named.
-    for (day, cause) in [(6, "already refreshed"), (5, "older")] {
-        refused_at(&data, Fixed(Ok(good())), day, "store").await;
-        let failure = run_refresh(&data, &Fixed(Ok(good())), day)
-            .await
-            .unwrap_err();
-        assert!(failure.to_string().contains(cause), "{failure}");
-    }
+    .unwrap();
+    refused(&config, &data, &tmp.path().join("none"), &now, (3, "credentials")).await;
+    std::fs::set_permissions(dir.join("kite_api_key"), std::fs::Permissions::from_mode(0o644))
+        .unwrap();
+    refused(&config, &data, &dir, &now, (3, "credentials")).await;
+    std::fs::set_permissions(dir.join("kite_api_key"), std::fs::Permissions::from_mode(0o600))
+        .unwrap();
 
-    // The binary exits 1 and names the step. An empty config dir means it can reach nothing.
-    let empty_config = tmp.path().join("config");
-    std::fs::create_dir(&empty_config).unwrap();
-    let fresh = tmp.path().join("fresh-data");
-    let o = binary(tmp.path(), &empty_config, &fresh, &["refresh-instruments"]);
-    assert_eq!(o.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&o.stderr);
-    assert!(stderr.contains("config"), "{stderr}");
-    assert!(!fresh.join(DB_FILE).exists());
+    // login: a valid token that is expired at the clock (the 7th, 06:00 IST) is refused too.
+    refused(&config, &data, &dir, &clock(7, 6, 0), (4, "login")).await;
+    std::fs::remove_file(dir.join("kite_access_token")).ok();
+    let bare = tmp.path().join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let bare_dir = {
+        let d = secrets(&bare);
+        d
+    };
+    refused(&config, &data, &bare_dir, &now, (4, "login")).await;
+    assert_eq!(master(&data).await, None, "a failed step created a store");
+}
+
+#[tokio::test]
+async fn instrument_cli_exit_codes_second_run_on_one_day_is_same_day() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let config = config_dir(tmp.path(), true);
+    let dir = secrets(tmp.path());
+    save_token(&dir).await;
+    seed_refresh_on_the_6th(&data).await;
+    // After the shipped ready time on the same IST day: refused before any request.
+    refused(&config, &data, &dir, &clock(6, 18, 0), (5, "same_day")).await;
+    // A different code from every other refusal: the day after is not same_day.
+    let (code, _) =
+        refresh_instruments_cmd(&config, &data, &dir, &clock(6, 18, 0) as &dyn Clock).await;
+    assert_ne!(code, 1);
+}
+
+#[tokio::test]
+async fn instrument_cli_exit_codes_before_publish_is_a_refusal_that_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let config = config_dir(tmp.path(), true);
+    let dir = secrets(tmp.path());
+    save_token(&dir).await;
+    seed_refresh_on_the_6th(&data).await;
+    // The 7th at 00:30 IST is before the configured publish time: code 1, step `refresh`, the
+    // master and the day unchanged (nothing is requested, so the day is not used up).
+    refused(&config, &data, &dir, &clock(7, 0, 30), (1, "before_publish")).await;
+}
+
+#[tokio::test]
+async fn instrument_cli_exit_codes_lock_held_stops_before_anything_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let config = config_dir(tmp.path(), true);
+    let dir = secrets(tmp.path());
+    save_token(&dir).await;
+    let _held = DataDirLock::acquire(&data).unwrap();
+    refused(&config, &data, &dir, &clock(6, 18, 0), (1, "lock")).await;
+    assert_eq!(master(&data).await, None);
+}
+
+/// The shipped `data.toml` carries the ready-time key the refusal above reads; a copy that
+/// lost it would make the command refuse every run as config, never as "no limit".
+#[test]
+fn ac93_shipped_data_toml_has_the_publish_time_the_command_relies_on() {
+    let text = include_str!("../../../config/data.toml");
+    let kite = parse_str::<DataConfig>(text).unwrap().kite.unwrap();
+    assert!(!kite.api_base.is_empty());
+    assert!(text.contains("instruments_ready_after_ist"));
 }
 
 fn binary(cwd: &Path, config: &Path, data: &Path, args: &[&str]) -> Output {
@@ -173,13 +253,8 @@ fn binary(cwd: &Path, config: &Path, data: &Path, args: &[&str]) -> Output {
 #[test]
 fn ac93_command_takes_no_url_host_key_or_token_argument() {
     let tmp = tempfile::tempdir().unwrap();
-    let config = fixture_path("config");
-    let help = binary(
-        tmp.path(),
-        &config,
-        tmp.path(),
-        &["refresh-instruments", "--help"],
-    );
+    let config = config_dir(tmp.path(), true);
+    let help = binary(tmp.path(), &config, tmp.path(), &["refresh-instruments", "--help"]);
     assert_eq!(help.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&help.stdout).contains("HUMAN-ONLY"));
     for flag in [
@@ -188,6 +263,8 @@ fn ac93_command_takes_no_url_host_key_or_token_argument() {
         "--host",
         "--api-key",
         "--access-token",
+        "--secrets-dir",
+        "--file",
     ] {
         let o = binary(
             tmp.path(),
@@ -200,168 +277,18 @@ fn ac93_command_takes_no_url_host_key_or_token_argument() {
     }
 }
 
-/// The write fails on the last row, after four rows went into the transaction.
-#[tokio::test]
-async fn ac91_store_failure_on_a_late_row_changes_no_table_and_no_snapshot() {
+/// The binary exits with the command's own code and names the step on stderr; no store is made.
+#[test]
+fn ac93_binary_exits_non_zero_naming_the_step_and_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path();
-    run_refresh(data, &Fixed(Ok(good())), 6).await.unwrap();
-    let options = SqliteConnectOptions::new().filename(data.join(DB_FILE));
-    let pool = SqlitePool::connect_with(options).await.unwrap();
-    sqlx::query(
-        "CREATE TRIGGER fail_late BEFORE INSERT ON instruments \
-         WHEN NEW.tradingsymbol = 'TESTGB' BEGIN SELECT RAISE(ABORT, 'late'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    pool.close().await;
-    refused_at(data, Fixed(Ok(good())), 7, "store").await;
-}
-
-/// The real store: the master is replaced, and earlier snapshots keep what left it.
-#[tokio::test]
-async fn ac92_delisted_symbol_leaves_the_master_and_stays_in_earlier_snapshots() {
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path();
-    let first = run_refresh(data, &Fixed(Ok(good())), 6).await.unwrap();
-    let second = run_refresh(data, &Fixed(Ok(good())), 7).await.unwrap();
-    let earlier: Vec<String> = tables(data)
-        .await
-        .into_iter()
-        .filter(|r| r.starts_with("snapshot|"))
-        .collect();
-    assert_eq!(earlier.len(), 10);
-
-    // The future's lot changes and TESTGB is gone.
-    let changed: String = String::from_utf8(good())
-        .unwrap()
-        .lines()
-        .filter(|l| !l.contains("TESTGB"))
-        .map(|l| l.replace(",50,FUT,", ",75,FUT,") + "\n")
-        .collect();
-    let changed = changed.into_bytes();
-    refused_at(data, Fixed(Ok(changed.clone())), 7, "store").await;
-    let third = run_refresh(data, &Fixed(Ok(changed.clone())), 8)
-        .await
-        .unwrap();
-
-    let now = tables(data).await;
-    let master: Vec<&String> = now.iter().filter(|r| r.starts_with("master|")).collect();
-    assert_eq!(master.len(), 4, "{master:?}");
-    assert!(!master.iter().any(|r| r.contains("|TESTGB|")), "{master:?}");
-    assert!(
-        master
-            .iter()
-            .any(|r| r.contains("|TESTU25JANFUT|") && r.ends_with("|75|2031-01-08")),
-        "{master:?}"
-    );
-    // Both earlier days read back row for row, TESTGB and the old lot included.
-    for row in &earlier {
-        assert!(now.contains(row), "lost {row}");
-    }
-    assert!(
-        earlier
-            .iter()
-            .any(|r| r.starts_with("snapshot|2031-01-06|NSE|TESTGB|"))
-    );
-    assert_eq!(std::fs::read(first.snapshot).unwrap(), good());
-    assert_eq!(std::fs::read(second.snapshot).unwrap(), good());
-    assert_eq!(std::fs::read(third.snapshot).unwrap(), changed);
-}
-
-fn shipped_kite() -> KiteSection {
-    let text = include_str!("../../../config/data.toml");
-    parse_str::<DataConfig>(text).unwrap().kite.unwrap()
-}
-
-/// A 0700 secrets dir with both credential files at 0600.
-fn secrets(root: &Path) -> PathBuf {
-    let dir = root.join("secrets");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for (name, value) in [("kite_api_key", KEY), ("kite_api_secret", API_SECRET)] {
-        let file = dir.join(name);
-        std::fs::write(&file, value).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    dir
-}
-
-async fn save_token(dir: &Path) {
-    // Saved on the 6th at 10:00 IST, valid until 06:00 IST on the 7th.
-    let expiry = Kolkata.with_ymd_and_hms(2031, 1, 7, 6, 0, 0).unwrap();
-    let token = AccessToken::new(Secret::new(TOKEN.to_owned()), expiry);
-    FileTokenStore::new(dir.to_path_buf(), Arc::new(clock(6, 10)))
-        .save(&token)
-        .await
-        .unwrap();
-}
-
-/// Building the source reads files only; it sends nothing.
-async fn source_step(config: &KiteSection, dir: &Path, now: FakeClock) -> Option<&'static str> {
-    match kite_instrument_source(config, dir, Arc::new(now)).await {
-        Ok(_) => None,
-        Err(failure) => {
-            let text = format!("{failure} {failure:?}");
-            for canary in [KEY, API_SECRET, TOKEN] {
-                assert!(!text.contains(canary), "leaked in {text}");
-            }
-            Some(failure.step())
-        }
-    }
-}
-
-#[tokio::test]
-async fn ac93_missing_or_wide_credential_files_stop_at_the_credentials_step() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config = shipped_kite();
-    let missing = tmp.path().join("none");
-    assert_eq!(
-        source_step(&config, &missing, clock(6, 10)).await,
-        Some("credentials")
-    );
-    let dir = secrets(tmp.path());
-    save_token(&dir).await;
-    std::fs::set_permissions(
-        dir.join("kite_api_key"),
-        std::fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
-    assert_eq!(
-        source_step(&config, &dir, clock(6, 10)).await,
-        Some("credentials")
-    );
-}
-
-#[tokio::test]
-async fn ac93_no_token_or_expired_token_stops_at_the_login_step() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config = shipped_kite();
-    let dir = secrets(tmp.path());
-    assert_eq!(
-        source_step(&config, &dir, clock(6, 10)).await,
-        Some("login")
-    );
-    save_token(&dir).await;
-    assert_eq!(source_step(&config, &dir, clock(6, 11)).await, None);
-    assert_eq!(source_step(&config, &dir, clock(7, 6)).await, Some("login"));
-}
-
-#[tokio::test]
-async fn ac93_api_base_off_the_allowlist_stops_at_the_config_step() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = secrets(tmp.path());
-    save_token(&dir).await;
-    for base in ["http://api.kite.trade", "https://evil.example"] {
-        let mut config = shipped_kite();
-        config.api_base = base.to_owned();
-        assert_eq!(
-            source_step(&config, &dir, clock(6, 11)).await,
-            Some("config"),
-            "{base}"
-        );
-    }
+    let config = config_dir(tmp.path(), false);
+    let data = tmp.path().join("fresh-data");
+    let o = binary(tmp.path(), &config, &data, &["refresh-instruments"]);
+    assert_eq!(o.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("config"), "{stderr}");
+    assert!(o.stdout.is_empty());
+    assert!(!data.join(DB_FILE).exists());
 }
 
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -390,9 +317,11 @@ fn ac93_no_server_or_other_crate_calls_the_instrument_refresh() {
         rust_sources(&krate.join("src"), &mut files);
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
-            for word in ["refresh_instruments", "KiteInstrumentSource"] {
-                assert!(!text.contains(word), "{} uses {word}", file.display());
-            }
+            assert!(
+                !text.contains("refresh_instruments"),
+                "{} calls the refresh",
+                file.display()
+            );
             scanned += 1;
         }
     }

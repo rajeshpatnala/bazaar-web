@@ -4,6 +4,7 @@ pub mod alarms;
 pub mod approvals;
 pub mod auth;
 pub mod killswitch;
+pub mod kite;
 pub mod status;
 
 use utoipa_axum::router::OpenApiRouter;
@@ -18,4 +19,5 @@ pub fn api() -> OpenApiRouter<AppState> {
         .merge(approvals::router())
         .merge(killswitch::router())
         .merge(alarms::router())
+        .merge(kite::router())
 }

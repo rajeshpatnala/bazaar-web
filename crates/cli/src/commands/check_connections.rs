@@ -9,6 +9,8 @@ use bazaar_core::ports::InstrumentRepo;
 use bazaar_core::segment::Segment;
 use bazaar_store::{DuckStore, SqliteStore};
 
+use crate::data_lock::DataDirLock;
+
 use super::{CANDLES_DIR, CommandError, DB_FILE, ensure_data_dir, repo_label};
 
 /// Result of `check-connections`: the lines to print and whether everything is OK.
@@ -26,10 +28,18 @@ pub async fn check_connections(
     clock: &dyn Clock,
 ) -> CheckReport {
     let mut lines = Vec::new();
+    // The lock is held to the end of the function: no check beside a running server (AC-35).
+    let mut _lock = None;
     let store = match ensure_data_dir(data_dir) {
-        Ok(()) => SqliteStore::open(&data_dir.join(DB_FILE))
-            .await
-            .map_err(repo_label),
+        Ok(()) => match DataDirLock::acquire(data_dir) {
+            Ok(l) => {
+                _lock = Some(l);
+                SqliteStore::open(&data_dir.join(DB_FILE))
+                    .await
+                    .map_err(repo_label)
+            }
+            Err(e) => Err(CommandError::Lock(e)),
+        },
         Err(e) => Err(e),
     };
     let store = match store {
@@ -86,6 +96,12 @@ fn unverified_line(config_dir: &Path) -> Option<String> {
 fn error_label(e: CommandError) -> &'static str {
     match e {
         CommandError::Store(c) => c,
+        CommandError::Lock(crate::data_lock::LockError::Held) => {
+            "data_dir_locked (another Bazaar process is running; stop it first)"
+        }
+        CommandError::Lock(crate::data_lock::LockError::Io(_)) => {
+            "data_dir_lock_unavailable (check the data folder is writable)"
+        }
         _ => "unavailable",
     }
 }

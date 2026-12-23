@@ -1161,3 +1161,6 @@ async fn ac482_retry_after_does_not_retry_a_rejected_token() {
     })
     .await;
 }
+
+// LIVE slice 8a acceptance tests (kite/quote.rs).
+mod quote_acceptance;

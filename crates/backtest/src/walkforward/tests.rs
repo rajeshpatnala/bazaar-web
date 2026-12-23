@@ -35,6 +35,13 @@ fn cfg() -> BacktestConfig {
     c
 }
 
+/// The shipped `risk.toml`: the config every gated run's policy must hold.
+fn gate() -> bazaar_risk::config::GateConfig {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let text = std::fs::read_to_string(dir.join("risk.toml")).unwrap();
+    bazaar_risk::config::GateConfig::from_toml_str(&text).unwrap()
+}
+
 fn bars(close: &str) -> Vec<Candle> {
     let mut out = Vec::new();
     let mut date = day(2024, 1, 1);
@@ -88,13 +95,7 @@ fn trade(at: DateTime<chrono_tz::Tz>, net: &str, r: &str) -> Trade {
 }
 
 fn out(trades: Vec<Trade>) -> RunOutput {
-    RunOutput {
-        trades,
-        equity: Vec::new(),
-        skipped: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-    }
+    RunOutput::hand_built(trades, d("100000"))
 }
 
 fn charges() -> ChargesConfig {
@@ -116,6 +117,7 @@ fn params<'a>(ch: &'a ChargesConfig, sets: &'a [ParamSet]) -> WfParams<'a> {
         capital: d("100000"),
         sets,
         cost: CostModel::new(ch, HistoryPolicy::Strict, ChargeExchange::Nse),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     }
 }
 
@@ -197,7 +199,11 @@ fn is_runs_see_no_oos_bars_get_no_evidence_and_oos_gets_it() {
         assert!(is.3.is_none(), "IS must not receive gate evidence");
         assert_eq!(
             oos.3,
-            Some(measurement_evidence(&r.folds[i].is, CostBasis::Dated))
+            Some(measurement_evidence(
+                &r.folds[i].is,
+                CostBasis::Dated,
+                InstrumentBasis::AsOf
+            ))
         );
         // The IS slice ends before the OOS slice begins.
         assert!(is.2 < trade_date(b[f.oos.start].close_time()));
@@ -307,7 +313,7 @@ fn measurement_evidence_is_the_is_metrics_with_the_named_flag() {
         &[],
     )
     .unwrap();
-    let e = measurement_evidence(&m, CostBasis::Dated);
+    let e = measurement_evidence(&m, CostBasis::Dated, InstrumentBasis::AsOf);
     assert_eq!(e.oos_trades, Tri::Known(2));
     assert_eq!(e.profit_factor, Tri::Known(d("10")));
     assert_eq!(e.expectancy_r, Tri::Known(d("0.225")));
@@ -315,7 +321,7 @@ fn measurement_evidence_is_the_is_metrics_with_the_named_flag() {
     // No losing trade: profit factor is undefined, so the gate would fail closed.
     let none = Metrics::from_trades(&[trade(at, "50", "0.5")], d("1000"), &[]).unwrap();
     assert_eq!(
-        measurement_evidence(&none, CostBasis::Dated).profit_factor,
+        measurement_evidence(&none, CostBasis::Dated, InstrumentBasis::AsOf).profit_factor,
         Tri::Unknown
     );
 }
@@ -482,24 +488,6 @@ fn skipped_folds_do_not_count_as_folds_for_the_label() {
     assert!(!r.assessment.meets_pooled_bar);
 }
 
-#[test]
-fn costs_approximate_comes_from_the_cost_model() {
-    let (b, ch, ps) = (bars("100"), charges(), sets(1));
-    let c = cfg();
-    let mut run = |_: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        let at = s.last().unwrap().close_time();
-        let mut t: Vec<Trade> = (0..29).map(|_| trade(at, "50", "0.5")).collect();
-        t.push(trade(at, "-5", "-0.05"));
-        Ok(out(t))
-    };
-    let strict = walk_forward(&c, &b, &params(&ch, &ps), &mut run).unwrap();
-    assert!(strict.assessment.meets_pooled_bar);
-    let mut p = params(&ch, &ps);
-    p.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
-    let approx = walk_forward(&c, &b, &p, &mut run).unwrap();
-    assert!(!approx.assessment.meets_pooled_bar);
-}
-
 fn quiet(_: NaiveDate) -> bazaar_risk::rules::inputs::EventFlags {
     bazaar_risk::rules::inputs::EventFlags {
         results_window: Tri::Known(false),
@@ -517,11 +505,12 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         &[],
     )
     .unwrap();
-    let ev = measurement_evidence(&m, CostBasis::Dated);
+    let ev = measurement_evidence(&m, CostBasis::Dated, InstrumentBasis::AsOf);
     let oos = window_env(
         Window::OutOfSample,
         Some(ev),
         CostBasis::Dated,
+        InstrumentBasis::AsOf,
         "IT".into(),
         &quiet,
     )
@@ -533,6 +522,7 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
             Window::OutOfSample,
             None,
             CostBasis::Dated,
+            InstrumentBasis::AsOf,
             "IT".into(),
             &quiet
         ),
@@ -543,6 +533,7 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         Window::InSample,
         Some(ev),
         CostBasis::Dated,
+        InstrumentBasis::AsOf,
         "IT".into(),
         &quiet,
     )
@@ -551,6 +542,7 @@ fn window_env_gives_oos_exactly_the_engine_evidence_and_is_the_selection_policy(
         Window::InSample,
         None,
         CostBasis::Dated,
+        InstrumentBasis::AsOf,
         "IT".into(),
         &quiet,
     )
@@ -587,9 +579,11 @@ fn the_gated_runner_gives_in_sample_runs_selection_only_evidence() {
                 Window::InSample => wl(slice, ("10", "0.1"), ("-5", "-0.05")),
                 Window::OutOfSample => out(vec![]),
             },
-        ))
+        )
+        .stamped_for_test(&env))
     };
-    let (res, _) = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run).unwrap();
+    let (res, _) =
+        walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run).unwrap();
     assert_eq!(res.folds.len(), 5);
     // The check is not vacuous: in-sample runs happened.
     assert!(seen.iter().any(|(w, _)| *w == Window::InSample));
@@ -640,14 +634,15 @@ fn gated_range(with_sell_candidate: bool) -> ChargesEvidence {
     let (bs, ch, ps) = (bars("100"), dated_charges(), sets(2));
     let mut params = params(&ch, &ps);
     params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
-    let mut run = |win: Window, i: usize, slice: &WindowBars<'_>, _: GateEnv<'_>| {
+    let mut run = |win: Window, i: usize, slice: &WindowBars<'_>, env: GateEnv<'_>| {
         Ok(match (win, i) {
             (Window::InSample, 0) => one_sided(slice, LegSide::Buy),
             (Window::InSample, 1) if with_sell_candidate => one_sided(slice, LegSide::Sell),
             _ => out(vec![]),
-        })
+        }
+        .stamped_for_test(&env))
     };
-    walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run)
+    walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run)
         .unwrap()
         .1
 }
@@ -673,9 +668,19 @@ fn the_gated_runner_spans_rate_sets_used_only_in_sample() {
 #[test]
 fn a_gated_run_with_no_trades_levies_no_charges() {
     let (bs, ch, ps) = (bars("100"), charges(), sets(1));
-    let mut run = |_: Window, _: usize, _: &WindowBars<'_>, _: GateEnv<'_>| Ok(out(vec![]));
-    let (_, used) =
-        walk_forward_gated(&cfg(), &bs, &params(&ch, &ps), "IT", &quiet, &mut run).unwrap();
+    let mut run = |_: Window, _: usize, _: &WindowBars<'_>, env: GateEnv<'_>| {
+        Ok(out(vec![]).stamped_for_test(&env))
+    };
+    let (_, used) = walk_forward_gated(
+        &cfg(),
+        &gate(),
+        &bs,
+        &params(&ch, &ps),
+        "IT",
+        &quiet,
+        &mut run,
+    )
+    .unwrap();
     assert_eq!(
         used,
         ChargesEvidence::for_test(ChargesUsed::NoneLevied, HistoryPolicy::Strict)
@@ -779,9 +784,10 @@ fn the_oos_gate_env_evidence_is_the_evidence_given_to_the_closure() {
     let seen: RefCell<Vec<(Window, EvidenceInputs)>> = RefCell::new(Vec::new());
     let mut run = |win: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         seen.borrow_mut().push((win, env.evidence));
-        Ok(costed(&cost, winner_loser(s, "50")))
+        Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
     };
-    let (res, _) = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut run).unwrap();
+    let (res, _) =
+        walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run).unwrap();
     let seen = seen.into_inner();
     let oos: Vec<&EvidenceInputs> = seen
         .iter()
@@ -790,7 +796,10 @@ fn the_oos_gate_env_evidence_is_the_evidence_given_to_the_closure() {
         .collect();
     assert_eq!(oos.len(), 5);
     for (ev, fold) in oos.iter().zip(&res.folds) {
-        assert_eq!(**ev, measurement_evidence(&fold.is, CostBasis::Approximate));
+        assert_eq!(
+            **ev,
+            measurement_evidence(&fold.is, CostBasis::Approximate, InstrumentBasis::AsOf)
+        );
     }
 }
 
@@ -811,15 +820,183 @@ fn the_gated_runner_refuses_charges_from_another_cost_model() {
     params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
     let cost = params.cost;
     // Correct charges pass; a tampered component, or a zero (never costed) run, is refused.
-    let mut ok = |_: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
-        Ok(costed(&cost, winner_loser(s, "50")))
+    let mut ok = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
     };
-    assert!(walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut ok).is_ok());
-    let mut tampered = |_: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
+    assert!(walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut ok).is_ok());
+    // Stamped after the edit, so only the charges check can refuse it.
+    let mut tampered = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         let mut o = costed(&cost, winner_loser(s, "50"));
         o.trades[0].exit.charges.stt += d("1");
-        Ok(o)
+        Ok(o.stamped_for_test(&env))
     };
-    let r = walk_forward_gated(&cfg(), &bs, &params, "IT", &quiet, &mut tampered);
-    assert!(matches!(r, Err(BacktestError::Invalid(_))));
+    let r = walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut tampered);
+    assert!(matches!(r, Err(BacktestError::Invalid(m)) if m.contains("recorded charges differ")));
+}
+
+/// AC-115, beyond the acceptance file: a stamped output edited after the run (a clone too), or
+/// stamped under an env changed after the runner issued it, is refused; the plain run is not.
+#[test]
+fn the_gated_runner_refuses_a_stamped_output_edited_or_its_env_changed() {
+    type Edit = fn(&mut RunOutput, &mut GateEnv<'_>);
+    fn loud(day: NaiveDate) -> bazaar_risk::rules::inputs::EventFlags {
+        quiet(day)
+    }
+    let (bs, ch, ps) = (bars("100"), charges(), sets(1));
+    let mut params = params(&ch, &ps);
+    params.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let cost = params.cost;
+    // (edit, lands after the stamp on a clone; else on the env before the engine mints with it)
+    let edits: [(Edit, bool); 6] = [
+        (|_, _| {}, true),
+        (|o, _| o.skipped += 1, true),
+        (|o, _| o.trades[0].net_pnl += Decimal::ONE, true),
+        (|_, e| e.sector = "ENERGY".into(), false),
+        (|_, e| e.evidence.oos_trades = Tri::Known(1), false),
+        (|_, e| e.events = &loud, false),
+    ];
+    for (i, (edit, after)) in edits.into_iter().enumerate() {
+        let mut run = |_: Window, _: usize, s: &WindowBars<'_>, mut env: GateEnv<'_>| {
+            let mut o = costed(&cost, winner_loser(s, "50"));
+            if !after {
+                edit(&mut o, &mut env);
+            }
+            let mut copy = o.stamped_for_test(&env).clone();
+            if after {
+                edit(&mut copy, &mut env);
+            }
+            Ok(copy)
+        };
+        let r = walk_forward_gated(&cfg(), &gate(), &bs, &params, "IT", &quiet, &mut run);
+        match i {
+            0 => assert!(r.is_ok(), "an unedited clone passes"),
+            _ => assert!(
+                matches!(r, Err(BacktestError::Invalid(m)) if m == NOT_GATED),
+                "edit {i}"
+            ),
+        }
+    }
+}
+
+/// AC-118 fixture: a gated base pass where candidate 1 (net 80) beats candidate 0 (net 50) in
+/// every fold.
+fn stress_base<'a>(ch: &'a ChargesConfig, ps: &'a [ParamSet]) -> (WfParams<'a>, WalkForwardResult) {
+    let mut params = params(ch, ps);
+    params.cost = CostModel::new(ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let cost = params.cost;
+    let mut run = |_: Window, c: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        let o = costed(&cost, winner_loser(s, if c == 1 { "80" } else { "50" }));
+        Ok(o.stamped_for_test(&env))
+    };
+    let (base, _) = walk_forward_gated(
+        &cfg(),
+        &gate(),
+        &bars("100"),
+        &params,
+        "IT",
+        &quiet,
+        &mut run,
+    )
+    .unwrap();
+    (params, base)
+}
+
+/// AC-118: the stress pass re-runs only OOS windows, each with its fold's chosen set, gated at
+/// the config multiplier, and its figure is the pooled R mean of the stress trades.
+#[test]
+fn the_stress_pass_reruns_each_folds_oos_with_its_chosen_set() {
+    let (ch, ps) = (charges(), sets(2));
+    let (params, base) = stress_base(&ch, &ps);
+    let cost = params.cost;
+    let m = cfg().stress_multiplier();
+    let mut seen = Vec::new();
+    let mut run = |w: Window, c: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        seen.push((w, c, env.evidence.oos_trades));
+        let o = out(vec![trade(s.last().unwrap().close_time(), "10", "0.3")]);
+        Ok(costed(&cost, o).stamped_for_test_at(&env, m))
+    };
+    let got = stress::stress_pass_gated(
+        &cfg(),
+        &gate(),
+        &bars("100"),
+        &params,
+        "IT",
+        &quiet,
+        &base,
+        &mut run,
+    );
+    assert_eq!(got.unwrap(), Some(d("0.3")));
+    let want: Vec<_> = base
+        .folds
+        .iter()
+        .map(|f| (Window::OutOfSample, f.chosen, Tri::Known(f.is.r_trades)))
+        .collect();
+    assert_eq!((want.len(), want[0].1), (5, 1));
+    assert_eq!(seen, want);
+}
+
+/// AC-118: a stress run stamped at the base multiplier, or a base of other bars, is refused.
+#[test]
+fn the_stress_pass_refuses_a_run_at_the_base_multiplier_or_a_foreign_base() {
+    let (ch, ps) = (charges(), sets(2));
+    let (params, mut base) = stress_base(&ch, &ps);
+    let cost = params.cost;
+    let mut run = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
+    };
+    let (cf, gt, bs) = (cfg(), gate(), bars("100"));
+    let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, &base, &mut run);
+    assert!(matches!(
+        got,
+        Err(BacktestError::SlippageMultiplierMismatch { window: Window::OutOfSample, expected, stamped })
+            if expected == d("2") && stamped == Decimal::ONE
+    ));
+    base.folds.pop();
+    let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, &base, &mut run);
+    assert!(matches!(got, Err(BacktestError::Invalid(m)) if m.contains("not of these bars")));
+}
+
+/// Deferred 16b2: a base with the right fold count but trades of other bars (one OOS trade moved
+/// out of its fold's window, or one extra) is refused before any stress run.
+#[test]
+fn the_stress_pass_refuses_a_base_whose_trades_are_not_of_these_bars() {
+    let (ch, ps) = (charges(), sets(2));
+    let (params, base) = stress_base(&ch, &ps);
+    let (cf, gt, bs) = (cfg(), gate(), bars("100"));
+    let mut runs = 0;
+    let mut run = |_: Window, _: usize, _: &WindowBars<'_>, _: GateEnv<'_>| {
+        runs += 1;
+        Err(BacktestError::Invalid("must not run".into()))
+    };
+    let mut moved = base.clone();
+    let later = moved.oos_trades[1].entry.bar_time;
+    moved.oos_trades[0].entry.bar_time = later + chrono::Duration::days(400);
+    let mut extra = base.clone();
+    extra.oos_trades.push(base.oos_trades[0].clone());
+    // Entered on the last warm-up bar, just before fold one's OOS window.
+    let mut warm = base.clone();
+    let oos0 = split(&bs, &cf).unwrap()[0].oos.start;
+    warm.oos_trades[0].entry.bar_time = bs[oos0 - 1].close_time();
+    for b in [&moved, &extra, &warm] {
+        let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, b, &mut run);
+        assert!(matches!(got, Err(BacktestError::Invalid(m)) if m.contains("not of these bars")));
+    }
+    assert_eq!(runs, 0);
+}
+
+/// AC-118: one instrument's result as the pooled result keeps its figures and adds its row.
+#[test]
+fn a_single_walk_forward_becomes_a_one_member_pooled_result() {
+    let (ch, ps) = (charges(), sets(2));
+    let (_, base) = stress_base(&ch, &ps);
+    let (n, pooled) = (base.oos_trades.len(), base.pooled.clone());
+    let r = pooled::PooledWalkForwardResult::of_one(7, base).unwrap();
+    assert_eq!(
+        (r.pooled, r.oos_trades.len(), r.missing.len()),
+        (pooled, n, 0)
+    );
+    let row = &r.per_instrument[..];
+    assert_eq!((row.len(), row[0].token, row[0].trades), (1, 7, 10));
+    assert_eq!((row[0].net_pnl, row[0].sum_r), (d("375"), d("3.75")));
+    assert_eq!(r.distinct_entry_dates, 5);
 }

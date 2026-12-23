@@ -27,6 +27,11 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config")
 }
 
+fn gate() -> bazaar_risk::config::GateConfig {
+    let text = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
+    bazaar_risk::config::GateConfig::from_toml_str(&text).unwrap()
+}
+
 fn bars() -> Vec<Candle> {
     // After the shipped rate sets take effect, so the strict policy can charge every day.
     let mut date = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
@@ -111,22 +116,26 @@ fn backtest_evidence_carries_run_cost_basis() {
             capital: d("100000"),
             sets: &sets,
             cost,
+            instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
         };
         let mut seen = Vec::new();
-        walk_forward_gated(&cfg, &bars(), &p, "IT", &quiet, &mut |w, _, b, env| {
-            seen.push((w, env.evidence.cost_basis));
-            let bar = b.last().unwrap();
-            Ok(RunOutput {
-                trades: vec![
+        walk_forward_gated(
+            &cfg,
+            &gate(),
+            &bars(),
+            &p,
+            "IT",
+            &quiet,
+            &mut |w, _, b, env| {
+                seen.push((w, env.evidence.cost_basis));
+                let bar = b.last().unwrap();
+                let trades = vec![
                     trade(&cost, bar, "50", "0.5"),
                     trade(&cost, bar, "-5", "-0.05"),
-                ],
-                equity: Vec::new(),
-                skipped: 0,
-                lot_skips: Vec::new(),
-                snapshot_dates: Vec::new(),
-            })
-        })
+                ];
+                Ok(RunOutput::hand_built(trades, p.capital).stamped_for_test(&env))
+            },
+        )
         .unwrap();
         for window in [Window::InSample, Window::OutOfSample] {
             assert!(seen.iter().any(|(w, _)| *w == window), "no {window:?} run");

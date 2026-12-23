@@ -7,10 +7,10 @@ use std::path::Path;
 
 use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
-use bazaar_core::config::{CalendarConfig, load};
+use bazaar_core::config::{CalendarConfig, load, parse_str};
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_data::bars::{BarBuilder, BarError, BarStats, MAX_INPUT_BARS, aggregate};
-use chrono::{DateTime, Duration, TimeZone, Timelike};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Timelike};
 use chrono_tz::{Asia::Kolkata, Tz};
 use rust_decimal::Decimal;
 
@@ -129,18 +129,69 @@ fn matches_naive_reference_for_each_interval() {
     check_against_naive(Interval::Min15, 15);
     check_against_naive(Interval::Min30, 30);
     check_against_naive(Interval::Min60, 60);
-    check_against_naive(Interval::Day, 240);
+}
+
+/// The fixture session's minutes moved to another date.
+fn session_on(date: &str) -> Vec<Candle> {
+    let date: NaiveDate = date.parse().unwrap();
+    let moved: Vec<Row> = rows()
+        .into_iter()
+        .map(|r| (r.0 + (date - r.0.date_naive()), r.1, r.2))
+        .collect();
+    candles(&moved)
+}
+
+/// Asserts that neither entry point builds a daily bar: no builder exists to emit one.
+fn assert_daily_refused(cal: &MarketCalendar, kind: InstrumentKind, input: &[Candle]) {
+    let built = BarBuilder::new(cal, SEG, kind, Interval::Day).map(|_| ());
+    assert_eq!(built, Err(BarError::DailyFromMinutes), "{kind:?}");
+    let out = aggregate(cal, SEG, kind, Interval::Day, input);
+    assert_eq!(out, Err(BarError::DailyFromMinutes), "{kind:?}");
+}
+
+/// Intraday bars are still built, up to the end of the normal session.
+fn assert_hourly_built(cal: &MarketCalendar, kind: InstrumentKind, input: &[Candle]) {
+    let (bars, _) = aggregate(cal, SEG, kind, Interval::Min60, input).unwrap();
+    assert_eq!(bars.len(), 4);
+    assert_eq!(bars[3].close_time().hour(), 14);
 }
 
 #[test]
-fn daily_bar_spans_session() {
-    let rows = rows();
-    let (bars, _) = run(Interval::Day, &candles(&rows));
-    assert_eq!(bars.len(), 1);
-    assert_eq!(bars[0].open(), rows[0].1[0]);
-    assert_eq!(bars[0].close(), rows[239].1[3]);
-    assert_eq!(bars[0].volume(), rows.iter().map(|r| r.2).sum::<u64>());
-    assert_eq!(bars[0].close_time().hour(), 14);
+fn bar_builder_refuses_daily_bar_on_a_closing_auction_day() {
+    let cal = cal();
+    let fno = InstrumentKind::CashFno;
+    for date in ["2026-03-02", "2026-08-03"] {
+        let input = session_on(date);
+        assert_daily_refused(&cal, fno, &input);
+        assert_hourly_built(&cal, fno, &input);
+    }
+}
+
+#[test]
+fn bar_builder_daily_bar_never_carries_official_close_key_on_a_non_last_trade_close_day() {
+    // No closing auction for this kind: the official close is still the exchange's closing price,
+    // so a last-trade close must never be stamped with the day's close time.
+    let cal = cal();
+    let input = session_on("2026-08-03");
+    assert_daily_refused(&cal, KIND, &input);
+    assert_hourly_built(&cal, KIND, &input);
+    assert_daily_refused(&cal, KIND, &[]);
+    let why = BarError::DailyFromMinutes.to_string();
+    assert!(why.contains("exchange's closing price"), "{why}");
+    assert!(why.contains("not the last trade"), "{why}");
+}
+
+#[test]
+fn bar_builder_refuses_daily_bar_on_a_special_session_day() {
+    // A later special session (18:00-19:00) on a weekday: the normal minutes are not the whole day.
+    let text = include_str!("../../../fixtures/config/calendar.toml")
+        .replace("date = \"2026-11-07\"", "date = \"2026-11-06\"");
+    let late = MarketCalendar::from_config(&parse_str::<CalendarConfig>(&text).unwrap());
+    let close = late.close_time("2026-11-06".parse().unwrap(), SEG, KIND);
+    assert_eq!(close.unwrap().with_timezone(&Kolkata).hour(), 19);
+    let input = session_on("2026-11-06");
+    assert_daily_refused(&late, KIND, &input);
+    assert_hourly_built(&late, KIND, &input);
 }
 
 #[test]
@@ -151,10 +202,10 @@ fn forming_bucket_is_never_emitted() {
     let emitted: Vec<_> = all[..7].iter().filter_map(|c| b.push(c)).collect();
     assert_eq!(emitted.len(), 1);
     assert_eq!(b.stats().accepted, 7);
-    // Day bar: nothing until the final minute.
-    let mut b = BarBuilder::new(&cal, SEG, KIND, Interval::Day).unwrap();
-    assert!(all[..239].iter().all(|c| b.push(c).is_none()));
-    assert!(b.push(&all[239]).is_some());
+    // Hour bar: nothing until its final minute.
+    let mut b = BarBuilder::new(&cal, SEG, KIND, Interval::Min60).unwrap();
+    assert!(all[..59].iter().all(|c| b.push(c).is_none()));
+    assert!(b.push(&all[59]).is_some());
 }
 
 #[test]
@@ -212,7 +263,7 @@ fn malformed_input_is_counted() {
 }
 
 #[test]
-fn two_sessions_make_two_daily_bars() {
+fn two_sessions_restart_buckets_at_each_open() {
     let r = rows();
     let mut input = candles(&r);
     let next: Vec<Row> = r
@@ -220,11 +271,11 @@ fn two_sessions_make_two_daily_bars() {
         .map(|x| (x.0 + Duration::days(1), x.1, x.2))
         .collect();
     input.extend(candles(&next));
-    let (bars, s) = run(Interval::Day, &input);
-    assert_eq!(bars.len(), 2);
-    assert_eq!(s.emitted, 2);
+    let (bars, s) = run(Interval::Min60, &input);
+    assert_eq!(bars.len(), 8);
+    assert_eq!(s.emitted, 8);
     assert_eq!(
-        bars[1].close_time(),
+        bars[4].close_time(),
         bars[0].close_time() + Duration::days(1)
     );
 }
@@ -338,23 +389,6 @@ fn short_final_bar_min60_on_real_hours() {
     assert_eq!(last.volume(), (361..=375).sum::<u64>());
     assert_eq!(s.incomplete_buckets, 0);
     assert_eq!(s.emitted, 7);
-}
-
-#[test]
-fn day_bar_on_real_hours_ends_at_session_end() {
-    let (bars, s) = real_run(Interval::Day, &real_session());
-    assert_eq!(bars.len(), 1);
-    let b = &bars[0];
-    assert_eq!(
-        b.close_time(),
-        Kolkata.with_ymd_and_hms(2026, 3, 2, 15, 30, 0).unwrap()
-    );
-    assert_eq!(
-        [b.open(), b.high(), b.low(), b.close()],
-        [d("100"), d("574"), d("50"), d("474.5")]
-    );
-    assert_eq!(b.volume(), (1..=375).sum::<u64>());
-    assert_eq!(s.incomplete_buckets, 0);
 }
 
 #[test]

@@ -55,6 +55,15 @@ body {
   margin: 0 -0.75rem;
   padding: 0 0.75rem;
 }
+/* On a narrow phone each figure goes under its label: side by side they are wider than a 320 px screen. */
+@media (max-width: 400px) {
+  .idea-figures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .idea-figures dd {
+    margin-bottom: 0.5rem;
+  }
+}
 .shell-main h2 {
   font-weight: 400;
   font-size: 1.9rem;

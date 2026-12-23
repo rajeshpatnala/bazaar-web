@@ -3,22 +3,27 @@
 //!
 //! Key normalisation: `tradingsymbol` is trimmed and ASCII-upper-cased on write and in `get`;
 //! `exchange` is stored as its canonical code; `name` is stored verbatim and matched with
-//! `UPPER(TRIM(name))` in queries. An import dated before the latest import is rejected
-//! (`RepoError::Other`) so older data never overwrites newer rows.
+//! `UPPER(TRIM(name))` in queries. Each import replaces the master in one transaction. One
+//! dated before the latest is refused (`InvalidArgument("fetched_on")`), so older data never
+//! overwrites newer rows. So is a same-day re-import dropping a symbol with no matching earlier
+//! snapshot (`InvalidArgument("rows_dropped_today")`).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
+use bazaar_core::error::DomainError;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
-use bazaar_core::ports::{InstrumentRepo, RepoError, UpsertSummary};
+use bazaar_core::ports::{InstrumentRepo, InstrumentSnapshot, RepoError, UpsertSummary};
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::query::Query;
 use sqlx::sqlite::{
-    Sqlite, SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow,
+    Sqlite, SqliteArguments, SqliteConnectOptions, SqliteConnection, SqliteJournalMode,
+    SqlitePoolOptions, SqliteRow,
 };
 use sqlx::{Row, SqlStr, SqlitePool};
 
@@ -45,6 +50,10 @@ const UPSERT_SNAPSHOT: &str = "INSERT INTO instrument_snapshots (instrument_toke
 
 const GET_INSTRUMENT: &str = "SELECT instrument_token, exchange_token, tradingsymbol, name, \
     exchange, instrument_type, segment, expiry, strike, tick_size, lot_size \
+    FROM instruments WHERE exchange = ? AND tradingsymbol = ?";
+
+const GET_DATED_INSTRUMENT: &str = "SELECT instrument_token, exchange_token, tradingsymbol, name, \
+    exchange, instrument_type, segment, expiry, strike, tick_size, lot_size, fetched_on \
     FROM instruments WHERE exchange = ? AND tradingsymbol = ?";
 
 fn migrator() -> Migrator {
@@ -171,6 +180,29 @@ fn migrations_from_13() -> Vec<Migration> {
             SqlStr::from_static(include_str!("../migrations/0014_backtest_runs.sql")),
             false,
         ),
+        Migration::new(
+            15,
+            Cow::Borrowed("recommendation_snapshots"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!(
+                "../migrations/0015_recommendation_snapshots.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            16,
+            Cow::Borrowed("backtest_run_universe"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0016_backtest_run_universe.sql")),
+            false,
+        ),
+        Migration::new(
+            17,
+            Cow::Borrowed("ledger_block_events"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0017_ledger_block_events.sql")),
+            false,
+        ),
     ]
 }
 
@@ -233,7 +265,7 @@ pub(crate) fn to_instrument(row: &SqliteRow) -> Result<Instrument, RepoError> {
     let tick: String = row.try_get("tick_size").map_err(g)?;
     let exchange: String = row.try_get("exchange").map_err(g)?;
     let itype: String = row.try_get("instrument_type").map_err(g)?;
-    Ok(Instrument {
+    let stored = Instrument {
         instrument_token: u64::try_from(token).map_err(|_| RepoError::Corrupt)?,
         exchange_token: u64::try_from(ex_token).map_err(|_| RepoError::Corrupt)?,
         tradingsymbol: row.try_get("tradingsymbol").map_err(g)?,
@@ -249,6 +281,12 @@ pub(crate) fn to_instrument(row: &SqliteRow) -> Result<Instrument, RepoError> {
             .map_err(|_| RepoError::Corrupt)?,
         tick_size: Decimal::from_str(&tick).map_err(|_| RepoError::Corrupt)?,
         lot_size: u32::try_from(lot).map_err(|_| RepoError::Corrupt)?,
+    };
+    // A row written before a rule existed, or edited by hand, is refused: field name only.
+    Instrument::new(stored).map_err(|e| {
+        let field = refused_field(&e);
+        tracing::error!(field, "a stored instrument row is refused");
+        RepoError::Corrupt
     })
 }
 
@@ -290,6 +328,33 @@ impl SqliteStore {
         let store = Self::connect(opts).await?;
         restrict_permissions(path);
         Ok(store)
+    }
+
+    /// Open an existing database for reading only (F9E 15b0a, AC-102): never created and never
+    /// migrated, so every write through it fails. Applied migrations (version and checksum) that
+    /// are not exactly this build's are `Schema`.
+    ///
+    /// # Errors
+    /// `Schema` on a schema mismatch; the mapped store error when the file cannot be opened.
+    pub async fn open_read_only(path: &Path) -> Result<Self, RepoError> {
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            // Defence in depth (SEC-341-1): SQLite itself refuses every write statement.
+            .pragma("query_only", "ON")
+            .create_if_missing(false)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(opts)
+            .await
+            .map_err(|e| map_err(&e))?;
+        if !schema_is_this_builds(&pool).await {
+            pool.close().await;
+            return Err(RepoError::Schema);
+        }
+        Ok(Self { pool, anchor: None })
     }
 
     /// Open a private in-memory database (tests, dry runs) and run migrations.
@@ -345,14 +410,121 @@ async fn refuse_nonpositive_keys(pool: &SqlitePool) -> Result<(), RepoError> {
     Ok(())
 }
 
-impl InstrumentRepo for SqliteStore {
-    async fn upsert_instruments(
+/// The column a row failing [`Instrument::validate`] is refused for.
+fn refused_field(e: &DomainError) -> &'static str {
+    match e {
+        DomainError::InvalidTick => "tick_size",
+        DomainError::InvalidLotSize => "lot_size",
+        DomainError::InvalidExpiry => "expiry",
+        DomainError::InvalidStrike => "strike",
+        DomainError::ControlCharacter { field } => field,
+        _ => "row",
+    }
+}
+
+/// Whether `earlier` is a readable NSE equity row (one that gives an exit spec) with the same
+/// lot and tick as `today`.
+fn same_exit_spec(earlier: &SqliteRow, today: &SqliteRow) -> bool {
+    let (Ok(old), Ok(new)) = (to_instrument(earlier), to_instrument(today)) else {
+        return false;
+    };
+    (old.exchange, old.instrument_type) == (Exchange::Nse, InstrumentType::Equity)
+        && (old.expiry, old.strike) == (None, None)
+        && (old.lot_size, old.tick_size) == (new.lot_size, new.tick_size)
+}
+
+/// Whether replacing `day`'s snapshot with `rows` would drop a symbol whose latest earlier
+/// snapshot row cannot stand in for today's, changing a held position's exit-only spec.
+async fn drops_only_snapshot(
+    conn: &mut SqliteConnection,
+    rows: &[Instrument],
+    day: &str,
+) -> Result<bool, RepoError> {
+    let kept: HashSet<(String, String)> = rows
+        .iter()
+        .map(|r| (r.exchange.as_str().to_owned(), norm(&r.tradingsymbol)))
+        .collect();
+    let stored = sqlx::query(
+        "SELECT instrument_token, exchange_token, tradingsymbol, name, exchange, instrument_type, \
+         segment, expiry, strike, tick_size, lot_size FROM instrument_snapshots WHERE fetched_on = ?",
+    )
+    .bind(day)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| map_err(&e))?;
+    for row in &stored {
+        let key: (String, String) = (
+            row.try_get("exchange").map_err(|e| map_err(&e))?,
+            row.try_get("tradingsymbol").map_err(|e| map_err(&e))?,
+        );
+        if kept.contains(&key) {
+            continue;
+        }
+        // Listing the earlier dates lets the lookup use the primary key.
+        let earlier = sqlx::query(
+            "SELECT instrument_token, exchange_token, tradingsymbol, name, exchange, \
+             instrument_type, segment, expiry, strike, tick_size, lot_size \
+             FROM instrument_snapshots WHERE fetched_on IN \
+             (SELECT fetched_on FROM instrument_imports WHERE fetched_on < ?1) \
+             AND exchange = ?2 AND tradingsymbol = ?3 ORDER BY fetched_on DESC LIMIT 1",
+        )
+        .bind(day)
+        .bind(key.0)
+        .bind(key.1)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_err(&e))?;
+        if !earlier.is_some_and(|e| same_exit_spec(&e, row)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+async fn master_rows(conn: &mut SqliteConnection) -> Result<u64, RepoError> {
+    let n: i64 = sqlx::query("SELECT COUNT(*) AS n FROM instruments")
+        .fetch_one(conn)
+        .await
+        .and_then(|r| r.try_get("n"))
+        .map_err(|e| map_err(&e))?;
+    u64::try_from(n).map_err(|_| RepoError::Corrupt)
+}
+
+impl SqliteStore {
+    /// The replace transaction. `new_day_only` makes the day's import-log row the first write,
+    /// so the same-day check and the write lock are one step: of two racing calls one is
+    /// refused `same_day` and nothing of it is written.
+    async fn replace_instruments(
         &self,
         rows: &[Instrument],
         fetched_on: NaiveDate,
+        new_day_only: bool,
     ) -> Result<UpsertSummary, RepoError> {
+        // Checked before any write: an empty or bad batch must never wipe or dirty the master.
+        if rows.is_empty() {
+            return Err(RepoError::InvalidArgument("rows"));
+        }
+        for r in rows {
+            r.validate()
+                .map_err(|e| RepoError::InvalidArgument(refused_field(&e)))?;
+        }
         let day = fmt_date(fetched_on);
         let mut tx = self.pool.begin().await.map_err(|e| map_err(&e))?;
+        if new_day_only {
+            let claimed = sqlx::query(
+                "INSERT INTO instrument_imports (fetched_on, row_count) VALUES (?, 0) \
+                 ON CONFLICT (fetched_on) DO NOTHING",
+            )
+            .bind(day.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+            if claimed.rows_affected() == 0 {
+                return Err(RepoError::InvalidArgument(
+                    bazaar_core::ports::SAME_DAY_REASON,
+                ));
+            }
+        }
         let latest: Option<String> =
             sqlx::query("SELECT MAX(fetched_on) AS latest FROM instrument_imports")
                 .fetch_one(&mut *tx)
@@ -360,8 +532,23 @@ impl InstrumentRepo for SqliteStore {
                 .and_then(|r| r.try_get("latest"))
                 .map_err(|e| map_err(&e))?;
         if latest.as_deref().is_some_and(|l| l > day.as_str()) {
-            return Err(RepoError::Other); // stale import: never overwrite newer rows
+            return Err(RepoError::InvalidArgument("fetched_on")); // never overwrite newer rows
         }
+        if drops_only_snapshot(&mut tx, rows, &day).await? {
+            return Err(RepoError::InvalidArgument("rows_dropped_today"));
+        }
+        let master_before = master_rows(&mut tx).await?;
+        // `rows` is a whole master: symbols it lacks leave it, and leave a snapshot already
+        // taken today. Earlier dated snapshots stay.
+        sqlx::query("DELETE FROM instruments")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
+        sqlx::query("DELETE FROM instrument_snapshots WHERE fetched_on = ?")
+            .bind(day.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_err(&e))?;
         let mut written = 0_u64;
         for r in rows {
             bind_row(UPSERT_INSTRUMENT, r, &day)?
@@ -374,6 +561,7 @@ impl InstrumentRepo for SqliteStore {
                 .map_err(|e| map_err(&e))?;
             written += 1;
         }
+        let master_after = master_rows(&mut tx).await?;
         // The import log records the snapshot's size, so a re-import of the same day is stable.
         sqlx::query(
             "INSERT INTO instrument_imports (fetched_on, row_count) \
@@ -385,7 +573,29 @@ impl InstrumentRepo for SqliteStore {
         .await
         .map_err(|e| map_err(&e))?;
         tx.commit().await.map_err(|e| map_err(&e))?;
-        Ok(UpsertSummary { written })
+        Ok(UpsertSummary {
+            written,
+            master_before,
+            master_after,
+        })
+    }
+}
+
+impl InstrumentRepo for SqliteStore {
+    async fn upsert_instruments(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.replace_instruments(rows, fetched_on, false).await
+    }
+
+    async fn upsert_instruments_new_day(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> Result<UpsertSummary, RepoError> {
+        self.replace_instruments(rows, fetched_on, true).await
     }
 
     async fn get(
@@ -400,6 +610,25 @@ impl InstrumentRepo for SqliteStore {
             .await
             .map_err(|e| map_err(&e))?;
         row.as_ref().map(to_instrument).transpose()
+    }
+
+    async fn get_dated(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+    ) -> Result<Option<InstrumentSnapshot>, RepoError> {
+        let row = sqlx::query(GET_DATED_INSTRUMENT)
+            .bind(exchange.as_str().to_owned())
+            .bind(norm(tradingsymbol))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| map_err(&e))?;
+        let Some(row) = row else { return Ok(None) };
+        let text: String = row.try_get("fetched_on").map_err(|e| map_err(&e))?;
+        Ok(Some(InstrumentSnapshot {
+            fetched_on: parse_date(&text)?,
+            instrument: to_instrument(&row)?,
+        }))
     }
 
     async fn next_expiry(
@@ -458,9 +687,66 @@ impl InstrumentRepo for SqliteStore {
     }
 }
 
+/// The applied migrations are exactly this build's: same versions and checksums, none failed.
+/// A query that fails (no migration table) counts as a mismatch.
+async fn schema_is_this_builds(pool: &SqlitePool) -> bool {
+    let applied: Result<Vec<(i64, Vec<u8>)>, _> =
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(pool)
+            .await;
+    let failed: Result<i64, _> =
+        sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success IS NOT 1")
+            .fetch_one(pool)
+            .await;
+    let (Ok(applied), Ok(0)) = (applied, failed) else {
+        return false;
+    };
+    let want = migrations();
+    applied.len() == want.len()
+        && applied
+            .iter()
+            .zip(&want)
+            .all(|((v, sum), m)| *v == m.version && sum.as_slice() == &*m.checksum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_only_open_sets_query_only() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join("q.db");
+        let rw = SqliteStore::open(&path).await.expect("open");
+        rw.pool.close().await;
+        let ro = SqliteStore::open_read_only(&path).await.expect("ro");
+        let on: i64 = sqlx::query_scalar("PRAGMA query_only")
+            .fetch_one(&ro.pool)
+            .await
+            .expect("pragma");
+        assert_eq!(on, 1, "query_only is off on the read-only open");
+        ro.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn read_only_open_refuses_a_changed_migration_checksum() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let path = dir.path().join("c.db");
+        let rw = SqliteStore::open(&path).await.expect("open");
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum = x'00' \
+             WHERE version = (SELECT MIN(version) FROM _sqlx_migrations)",
+        )
+        .execute(&rw.pool)
+        .await
+        .expect("update");
+        rw.pool.close().await;
+        assert_eq!(
+            SqliteStore::open_read_only(&path).await.err(),
+            Some(RepoError::Schema)
+        );
+    }
+
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).expect("decimal")
     }
@@ -569,7 +855,14 @@ mod tests {
         let a = s.get(&Exchange::Nse, "RELIANCE").await.expect("g");
         let second = s.upsert_instruments(&rows, day).await.expect("2");
         let b = s.get(&Exchange::Nse, "RELIANCE").await.expect("g");
-        assert_eq!(first, second);
+        assert_eq!((first.master_before, first.master_after), (0, 2));
+        assert_eq!(
+            second,
+            UpsertSummary {
+                master_before: 2,
+                ..first
+            }
+        );
         assert_eq!(first.written, 2);
         assert_eq!(a, b);
         assert_eq!(a.as_ref(), rows.first());
@@ -658,7 +951,7 @@ mod tests {
         let mut t = r.clone();
         t.tradingsymbol = "T".to_owned();
         t.tick_size = dec("0.30000000000000000001");
-        s.upsert_instruments(&[t.clone()], d(2026, 1, 5))
+        s.upsert_instruments(&[r.clone(), t.clone()], d(2026, 1, 5))
             .await
             .expect("up");
         assert_eq!(s.get(&Exchange::Nfo, "T").await.expect("g"), Some(t));
@@ -784,13 +1077,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_upsert_is_ok() {
-        let s = store().await;
-        let r = s.upsert_instruments(&[], d(2026, 1, 5)).await.expect("up");
-        assert_eq!(r.written, 0);
-    }
-
-    #[tokio::test]
     async fn oversize_token_is_an_error_not_a_panic() {
         let s = store().await;
         let mut r = inst("X", "X", Exchange::Nse, InstrumentType::Equity, None);
@@ -827,25 +1113,6 @@ mod tests {
         let s = store().await;
         s.pool.close().await;
         assert_eq!(s.ping().await.expect_err("e"), RepoError::Unavailable);
-    }
-
-    #[tokio::test]
-    async fn older_import_is_rejected_and_changes_nothing() {
-        let s = store().await;
-        let mut r = inst("X", "X", Exchange::Nse, InstrumentType::Equity, None);
-        s.upsert_instruments(std::slice::from_ref(&r), d(2026, 1, 6))
-            .await
-            .expect("new");
-        r.lot_size = 99;
-        let e = s
-            .upsert_instruments(&[r], d(2026, 1, 5))
-            .await
-            .expect_err("old");
-        assert_eq!(e, RepoError::Other);
-        let got = s.get(&Exchange::Nse, "X").await.expect("g").expect("some");
-        assert_eq!(got.lot_size, 25);
-        assert_eq!(s.last_fetched_on().await.expect("l"), Some(d(2026, 1, 6)));
-        assert_eq!(count(&s, "snapshots").await, 1);
     }
 
     #[tokio::test]

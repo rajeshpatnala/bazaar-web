@@ -30,7 +30,7 @@ use bazaar_execution::{
 };
 use bazaar_risk::types::Side;
 use bazaar_server::{
-    runtime::{LedgerPnl, NoBaseline, ProdBase, StorePending, UnavailableQuotes},
+    runtime::{LedgerPnl, MarkSource, NoBaseline, ProdBase, StorePending, UnavailableQuotes},
     state::{KillSwitchRead, KillSwitchReading, ReadFuture},
 };
 use chrono::TimeZone;
@@ -39,6 +39,14 @@ use rust_decimal::Decimal;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 const RISK: &str = include_str!("../../../fixtures/config/risk.toml");
+
+/// The retention the binary would use: the fixture's hard ceiling.
+fn replay_retention() -> u32 {
+    bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK)
+        .unwrap()
+        .hard_limits
+        .max_approval_ttl_secs
+}
 const PHRASE: &str = "RELEASE KILL SWITCH";
 
 struct QuietKill;
@@ -109,19 +117,27 @@ async fn rig() -> Rig {
         )))
         .unwrap(),
     );
+    let risk = bazaar_core::config::parse_str::<bazaar_core::config::RiskConfig>(RISK).unwrap();
     let ports = Ports {
         executor: rec.clone(),
-        pnl: LedgerPnl::new(store.clone(), Arc::new(|| false), clock.clone()),
+        pnl: LedgerPnl::new(
+            store.clone(),
+            Arc::new(MarkSource::new(clock.clone(), risk.data.max_quote_age_secs)),
+            clock.clone(),
+            risk.execution.paper_starting_cash_inr,
+        ),
         quotes: UnavailableQuotes,
         base: ProdBase,
         clock: clock.clone(),
         calendar,
         baseline: Arc::new(NoBaseline),
         cost: Arc::new(UnknownCost),
+        ledger: Arc::new(bazaar_execution::fills::NoLedger),
     };
     let mut pipe = build_pipeline(&store, RISK, ports).await.unwrap();
     pipe.reload().await.unwrap();
     let handle = pipe.spawn();
+    let replays = store.clone();
     let pending = Arc::new(StorePending {
         store,
         clock,
@@ -130,6 +146,7 @@ async fn rig() -> Rig {
     let app = TestApp::with_state(false, |s| {
         s.with_pipeline(handle, Arc::new(QuietKill))
             .with_pending(pending)
+            .with_decision_replays(replays, replay_retention())
     });
     let cookie = app.login().await;
     let me = body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;

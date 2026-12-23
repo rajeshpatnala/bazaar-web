@@ -19,7 +19,9 @@ use bazaar_risk::override_::{
 };
 use bazaar_risk::rules::behaviour::EntryZone;
 use bazaar_risk::rules::exposure::ExposureInputs;
-use bazaar_risk::rules::inputs::{CostBasis, DataInputs, EventFlags, EvidenceInputs, MarginInputs};
+use bazaar_risk::rules::inputs::{
+    CostBasis, DataInputs, EventFlags, EvidenceInputs, InstrumentBasis, MarginInputs,
+};
 use bazaar_risk::snapshot::{Mark, PortfolioSnapshot, Position};
 use bazaar_risk::types::{OrderIntent, Side, Tri};
 use bazaar_risk::verdict::{GateVerdict, RuleId, RuleResult};
@@ -134,6 +136,7 @@ fn data(oos: u32) -> DataInputs {
             expectancy_r: Tri::Known(d("0.3")),
             walk_forward_pass: Tri::Known(true),
             cost_basis: Tri::Known(CostBasis::Dated),
+            instrument_basis: Tri::Known(InstrumentBasis::AsOf),
         },
         ban_list: Tri::Unknown,
         stock_fno_underlying: Tri::Known(None),
@@ -1061,4 +1064,298 @@ fn g01_approximate_paper_pass_text_and_boundary() {
     let i = intent(Side::Buy, 10);
     let e = rig.eval(&i, &snap());
     assert_eq!(override_for(&e, &i, &snap()), Ok(()));
+}
+
+/// LIVE AC-83: a quote that could not be read leaves no quote time, and G15 refuses the entry.
+#[test]
+fn unknown_kite_quote_blocks_gate_g15_ac83() {
+    let mut rig = Rig::new(TEXT);
+    rig.data.quote_at = Tri::Unknown;
+    let e = rig.eval(&intent(Side::Buy, 10), &snap());
+    assert_eq!(failed(&e), vec![RuleId::G15], "{:?}", e.verdict().results());
+    assert!(!e.verdict().passed());
+    assert!(!e.verdict().overridable());
+}
+
+// ---- F9E s17a3: G01 and the instrument basis (AC-83) ---------------------------------------
+
+const LOT_TICK_PAPER_ONLY: &str = "approximate lot and tick count for paper only";
+/// Assumed whole message (same shape as `PAPER_ONLY` for the cost basis).
+const G01_LOT_TICK_REFUSED: &str = "Refused: approximate lot and tick count for paper only. (G01)";
+
+/// AC-83: every instrument basis x `mode.live` x side, in the paper, `semi_auto` and auto configs.
+/// Only `AsOf` passes a live or unknown-mode entry; `Known(false)` passes Approximate and Unknown; exits
+/// and stop moves never refuse; no override lifts the refusal.
+#[test]
+fn g01_instrument_basis_matrix() {
+    let (asof, approx) = (
+        Tri::Known(InstrumentBasis::AsOf),
+        Tri::Known(InstrumentBasis::Approximate),
+    );
+    let (yes, no, dunno) = (Tri::Known(true), Tri::Known(false), Tri::Unknown);
+    let table = [
+        (asof, yes, false),
+        (asof, no, false),
+        (asof, dunno, false),
+        (approx, yes, true),
+        (approx, no, true),
+        (approx, dunno, true),
+        (Tri::Unknown, yes, true),
+        (Tri::Unknown, no, true),
+        (Tri::Unknown, dunno, true),
+    ];
+    let auto = TEXT.replace("execution_mode = \"paper\"", "execution_mode = \"auto\"");
+    let texts = [TEXT.to_string(), semi_auto_text(), auto];
+    for (basis, live, bad) in table {
+        for (cfg, text) in texts.iter().enumerate() {
+            // Same predicate as the cost-basis rule: a bad basis passes only when
+            // live == Known(false) AND the configured mode is paper (cfg 0).
+            let refused = bad && !(live == no && cfg == 0);
+            let mut rig = Rig::new(text);
+            rig.data.evidence.instrument_basis = basis;
+            rig.mode.live = live;
+            let case = format!("{basis:?} live={live:?} cfg={cfg}");
+
+            let e = rig.eval(&intent(Side::Buy, 10), &snap());
+            let r = g01_of(&e);
+            assert_eq!(r.rule(), RuleId::G01, "{case}");
+            assert_eq!(r.passed(), !refused, "{case}: {}", r.message());
+            // Close-and-reverse opens exposure, so it is an entry too.
+            let mut long = snap();
+            long.positions = Tri::Known(vec![held_long(10)]);
+            let rev = rig.eval(&intent(Side::Sell, 20), &long);
+            assert_eq!(g01_of(&rev).passed(), !refused, "reverse {case}");
+            if refused {
+                assert_eq!(r.message(), G01_LOT_TICK_REFUSED, "{case}");
+                assert_eq!(
+                    g01_of(&rev).message(),
+                    G01_LOT_TICK_REFUSED,
+                    "reverse {case}"
+                );
+                assert!(
+                    r.message().contains(LOT_TICK_PAPER_ONLY),
+                    "{case}: {}",
+                    r.message()
+                );
+                assert!(r.is_input_missing(), "no override lifts it: {case}");
+                assert!(!e.verdict().overridable(), "{case}");
+            } else if bad {
+                // Paper pass with a bad basis is labelled (TL Q3).
+                assert!(
+                    r.message().contains(", approximate lot and tick"),
+                    "{case}: {}",
+                    r.message()
+                );
+            } else {
+                assert!(
+                    !r.message().contains("lot and tick"),
+                    "{case}: {}",
+                    r.message()
+                );
+            }
+
+            // Exits and a tighter stop pass in every cell.
+            let mut held = snap();
+            held.positions = Tri::Known(vec![held_long(10)]);
+            let exit = rig.eval(&intent(Side::Sell, 10), &held);
+            assert!(g01_of(&exit).passed(), "exit {case}");
+            let mut tighten = intent(Side::Sell, 0);
+            tighten.new_stop = Some(d("495"));
+            let moved = rig.eval(&tighten, &held);
+            assert!(g01_of(&moved).passed(), "stop move {case}");
+        }
+    }
+}
+
+/// AC-83 (all/only): the refusal is G01's alone, and an override request is refused naming G01.
+#[test]
+fn ac83_instrument_basis_refusal_is_not_overridable_and_is_g01_alone() {
+    for (basis, live) in [
+        (Tri::Known(InstrumentBasis::Approximate), Tri::Known(true)),
+        (Tri::Known(InstrumentBasis::Approximate), Tri::Unknown),
+        (Tri::Unknown, Tri::Known(true)),
+        (Tri::Unknown, Tri::Unknown),
+    ] {
+        let mut rig = Rig::new(TEXT);
+        rig.data.evidence.instrument_basis = basis;
+        rig.mode.live = live;
+        assert_eq!(
+            override_g01_alone(&rig),
+            Err(OverrideError::InputMissing(RuleId::G01)),
+            "{basis:?} {live:?}"
+        );
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        // G16 (mode check) also refuses live Known(true)/Unknown in the paper config.
+        let f = failed(&e);
+        assert!(f.contains(&RuleId::G01), "{basis:?} {live:?}: {f:?}");
+        assert!(f.contains(&RuleId::G16), "{basis:?} {live:?}: {f:?}");
+        assert_eq!(f.len(), 2, "no other rule fails: {basis:?} {live:?}: {f:?}");
+    }
+}
+
+/// AC-83: the refusal holds even when the figures would fail or are unknown.
+#[test]
+fn ac83_instrument_basis_refusal_survives_failing_figures() {
+    let weak = data(5).evidence;
+    let mut unknown = weak;
+    unknown.oos_trades = Tri::Unknown;
+    unknown.profit_factor = Tri::Unknown;
+    unknown.expectancy_r = Tri::Unknown;
+    unknown.walk_forward_pass = Tri::Unknown;
+    let mut bad_pf = weak;
+    bad_pf.profit_factor = Tri::Known(d("0.5"));
+    for mut evidence in [weak, unknown, bad_pf] {
+        for basis in [Tri::Unknown, Tri::Known(InstrumentBasis::Approximate)] {
+            // (config text, live): live, unknown mode, and the paper config with live Unknown.
+            for (text, live) in [
+                (TEXT.to_string(), Tri::Known(true)),
+                (TEXT.to_string(), Tri::Unknown),
+                (semi_auto_text(), Tri::Known(false)),
+            ] {
+                let mut rig = Rig::new(&text);
+                evidence.instrument_basis = basis;
+                rig.data.evidence = evidence;
+                rig.mode.live = live;
+                let e = rig.eval(&intent(Side::Buy, 10), &snap());
+                let r = g01_of(&e);
+                let case = format!("{basis:?} {live:?} {evidence:?}");
+                assert_eq!(r.message(), G01_LOT_TICK_REFUSED, "{case}");
+                assert!(r.is_input_missing(), "{case}");
+            }
+        }
+    }
+}
+
+/// AC-83 (minor): a paper entry with both bases Approximate passes and says "approximate charges".
+#[test]
+fn ac83_paper_entry_with_both_bases_approximate_passes_and_says_charges() {
+    let mut rig = Rig::new(SHIPPED);
+    rig.data.evidence.cost_basis = Tri::Known(CostBasis::Approximate);
+    rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::Approximate);
+    rig.mode.live = Tri::Known(false);
+    let e = rig.eval(&intent(Side::Buy, 10), &snap());
+    let r = g01_of(&e);
+    assert!(r.passed(), "{}", r.message());
+    assert!(
+        r.message().contains("approximate charges"),
+        "{}",
+        r.message()
+    );
+}
+
+/// AC-83: a live entry with a bad cost basis and a bad instrument basis lists both reasons, in
+/// this order, in the one G01 message (whole text compared; assumed format, see the test list).
+#[test]
+fn ac83_both_bad_bases_list_both_reasons() {
+    for (cost, instrument, want) in [
+        (
+            Tri::Known(CostBasis::Approximate),
+            Tri::Known(InstrumentBasis::Approximate),
+            "Refused: approximate costs count for paper only; approximate lot and tick count for paper only. (G01)",
+        ),
+        (
+            Tri::Unknown,
+            Tri::Unknown,
+            "Refused: cost basis unknown; approximate lot and tick count for paper only. (G01)",
+        ),
+    ] {
+        let mut rig = Rig::new(TEXT);
+        rig.data.evidence.cost_basis = cost;
+        rig.data.evidence.instrument_basis = instrument;
+        rig.mode.live = Tri::Known(true);
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        assert_eq!(g01_of(&e).message(), want);
+        assert!(g01_of(&e).is_input_missing());
+    }
+}
+
+/// AC-83 (approval re-run): proposed with `AsOf`, approved after the basis turned Approximate or
+/// Unknown: the gate re-run at approval refuses with G01.
+#[test]
+fn ac83_basis_change_between_propose_and_approval_is_refused_by_g01() {
+    let i = intent(Side::Buy, 10);
+    let s = snap();
+    for later in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
+        let mut rig = Rig::new(&semi_auto_text());
+        rig.mode = mode_evidence(Some(IntentDigest::of(&i)));
+        rig.mode.live = Tri::Known(true);
+        rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::AsOf);
+        let proposed = rig.eval(&i, &s);
+        assert!(
+            g01_of(&proposed).passed(),
+            "{}",
+            g01_of(&proposed).message()
+        );
+
+        rig.data.evidence.instrument_basis = later;
+        let approved = rig.eval(&i, &s);
+        assert!(
+            g01_of(&approved).message().contains(LOT_TICK_PAPER_ONLY),
+            "{later:?}"
+        );
+        assert_eq!(g01_of(&approved).rule(), RuleId::G01);
+        assert!(failed(&approved).contains(&RuleId::G01), "{later:?}");
+        assert!(!approved.verdict().passed() && !approved.verdict().overridable());
+    }
+}
+
+/// AC-83 (TL Q3): a paper pass with an approximate or unknown lot and tick adds
+/// ", approximate lot and tick" after ", approximate charges"; the whole message is compared.
+#[test]
+fn ac83_paper_pass_labels_approximate_lot_and_tick() {
+    let run = |cost, instrument| {
+        let mut rig = Rig::new(SHIPPED);
+        rig.data.evidence.oos_trades = Tri::Known(30);
+        rig.data.evidence.profit_factor = Tri::Known(d("1.3"));
+        rig.data.evidence.expectancy_r = Tri::Known(d("0.1"));
+        rig.data.evidence.cost_basis = Tri::Known(cost);
+        rig.data.evidence.instrument_basis = instrument;
+        rig.mode.live = Tri::Known(false);
+        let e = rig.eval(&intent(Side::Buy, 10), &snap());
+        let r = g01_of(&e).clone();
+        assert!(r.passed(), "{}", r.message());
+        r.message().to_string()
+    };
+    let asof = Tri::Known(InstrumentBasis::AsOf);
+    let plain = run(CostBasis::Dated, asof);
+    assert!(!plain.contains("approximate"), "{plain}");
+    let with = |label: &str| plain.replacen("0.1 R", &format!("0.1 R{label}"), 1);
+    assert_ne!(
+        plain,
+        with("x"),
+        "the figures text must end in `0.1 R`: {plain}"
+    );
+    for instrument in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
+        assert_eq!(
+            run(CostBasis::Dated, instrument),
+            with(", approximate lot and tick"),
+            "{instrument:?}"
+        );
+        assert_eq!(
+            run(CostBasis::Approximate, instrument),
+            with(", approximate charges, approximate lot and tick"),
+            "{instrument:?}"
+        );
+    }
+    assert_eq!(
+        run(CostBasis::Approximate, asof),
+        with(", approximate charges")
+    );
+}
+
+/// AC-83: at paper an Approximate instrument basis changes nothing about the figure bar.
+#[test]
+fn ac83_approximate_instrument_basis_paper_keeps_the_figure_bar() {
+    let mut rig = Rig::new(TEXT);
+    rig.data = data(5);
+    rig.data.evidence.instrument_basis = Tri::Known(InstrumentBasis::Approximate);
+    rig.mode.live = Tri::Known(false);
+    let e = rig.eval(&intent(Side::Buy, 10), &snap());
+    let r = g01_of(&e);
+    assert!(!r.passed() && !r.is_input_missing(), "{}", r.message());
+    assert!(
+        !r.message().contains(LOT_TICK_PAPER_ONLY),
+        "{}",
+        r.message()
+    );
 }

@@ -54,6 +54,9 @@ pub enum ExecError {
     KillSwitch,
     #[error("daily-loss breaker tripped")]
     BreakerTripped,
+    /// Before today's open a holding has no price yet: entries wait, nothing latched (AC-69).
+    #[error("awaiting today's marks")]
+    AwaitingMarks,
     #[error("rate limit reached")]
     RateLimited,
     #[error("insufficient funds")]
@@ -66,6 +69,26 @@ pub enum ExecError {
     Unknown,
     #[error("storage error")]
     Storage,
+    /// P17: the active paper session holds `SESSION_BUY_CAP` lines or more; new buys are refused.
+    #[error("paper session nearly full: new buys are refused until a new paper session")]
+    SessionLineCap,
+    /// P17: past `SESSION_EXIT_CAP` lines a sell must close its whole (symbol, product) pool.
+    #[error("paper session full: a sell must close the whole position")]
+    SessionLineCapPartialExit,
+    /// P17 (RISK-373-6): past `EXIT_READ_GUARD` lines a sell is refused so the session stays
+    /// restorable.
+    #[error("paper session at its storage limit: sells are refused so it can still be restored")]
+    SessionReadBound,
+    /// The active session's line count could not be read: buys are refused, sells are not.
+    #[error("paper session line count unavailable: new buys are refused")]
+    SessionLineCountUnavailable,
+    /// The working book already holds `MAX_WORKING_ORDERS` orders.
+    #[error("too many working orders")]
+    WorkingOrderLimit,
+    /// The ledger block is up (a refused ledger line, or its block row not yet saved): new buys
+    /// are refused; exits and outcomes of sent orders still go through.
+    #[error("ledger_refused")]
+    LedgerBlocked,
 }
 
 /// The final step of the pipeline; paper and live differ only here.
@@ -132,5 +155,6 @@ mod tests {
             ExecError::InvalidInput("lot size").to_string(),
             "invalid input: lot size"
         );
+        assert_eq!(ExecError::LedgerBlocked.to_string(), "ledger_refused");
     }
 }

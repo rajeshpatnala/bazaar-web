@@ -17,3 +17,11 @@
 - [Lean-review trial](project_lean_review_trial.md) — write recommendation with numbers AFTER SLICE 3b (owner). MUST READ before any slice: testers+reviewers build tests together, then developer, same agents on call; slice 4 restart pending; .agents/handoffs/review-lean-trial.md
 - [No report re-asks](feedback_no_report_reask.md) — agent ends without report: read its saved files, don't ask again (owner, 2026-12-04)
 - [Keep working when owner offline](feedback_keep_working_offline.md) — owner logs off: keep pulling roadmap items, don't stop for input (2026-12-06)
+- [Go with recommended](feedback_go_with_recommended.md) — owner tired of questions; take recommended option on routine choices, park money/risk/security (2026-12-15)
+- [Clean worktrees after merge](feedback_worktree_cleanup_after_merge.md) — run just worktree-clean after every ship, also offline (owner, 2026-12-15)
+- [Status needs dates](feedback_status_dates.md) — every status table: planned date, ETA, finished date (owner, repeated, 2026-12-16)
+- [Status in tables](feedback_status_in_tables.md) — owner: always answer status questions as a table (2026-12-15)
+- [Settings change goes in next PR](project_settings_pr_pending.md) — owner_answer_proof off + checklists sit uncommitted on develop; include in next PR (2026-12-15)
+- [Daily plan table](feedback_daily_plan_table.md) — save a dated plan table in board.md each day: planned, finished, status (owner, 2026-12-18)
+- [Offline defaults](feedback_offline_defaults.md) — offline: never ask to /clear, park money/risk questions, recommended only on routine choices (2026-12-20)
+- [Terse, just continue](feedback_terse_just_continue.md) — no explanations, only approval asks; keep developing (owner, permanent, 2026-12-20)

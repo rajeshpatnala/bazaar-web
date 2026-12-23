@@ -1,6 +1,6 @@
-//! The HTTP base: allowlisted HTTPS `GET` (and the one login `POST`) only, no redirects, no
-//! proxy, a timeout on every call and a cap on every body. Limits and hosts come from
-//! `data.toml [kite]`. Every attempt waits for a rate slot from the shared limiter; a failed
+//! The HTTP base: allowlisted HTTPS `GET` and two fixed `POST`s (login, and the order-margins
+//! calculation; neither places an order) only, no redirects, no proxy, a timeout on every call
+//! and a cap on every body. Limits and hosts come from `data.toml [kite]`. Every attempt waits for a rate slot from the shared limiter; a failed
 //! `GET` is retried only as `retry_decision` allows, at most `max_retries` times (the
 //! reqwest-level retry stays off). A retry refused by a full queue returns the error of the
 //! attempt before it, so `Busy` means nothing was sent.
@@ -9,13 +9,18 @@
 //! `max_queued_requests / default_per_sec` seconds, about 6 s as shipped; historical calls use
 //! `historical_per_sec`, about 21 s) plus `request_timeout_secs`, and between attempts a backoff
 //! of up to `retry_max_ms`. As shipped that is about 130 s, or 190 s for a historical call.
+//! Quote reads have their own lane, and `KiteQuotes` cuts each one off after
+//! `request_timeout_secs`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bazaar_core::config::KiteSection;
 use bazaar_core::secret::Secret;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
+use chrono::NaiveTime;
+use reqwest::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER,
+};
 use reqwest::{Method, RequestBuilder, Url, redirect, retry};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -50,6 +55,7 @@ pub struct KiteClient {
     allowed_hosts: Vec<String>,
     scheme: Scheme,
     max_bytes: u64,
+    instruments_ready_after: NaiveTime,
     limiter: Arc<Limiter>,
     backoff: Backoff,
 }
@@ -103,6 +109,7 @@ impl KiteClient {
             allowed_hosts: config.allowed_hosts.clone(),
             scheme,
             max_bytes: config.max_response_bytes,
+            instruments_ready_after: config.instruments_ready_after_ist,
             backoff: Backoff::new(
                 config.max_retries,
                 config.retry_base_ms,
@@ -111,6 +118,7 @@ impl KiteClient {
             limiter: Limiter::new(
                 config.historical_per_sec,
                 config.default_per_sec,
+                config.quote_per_sec,
                 config.max_queued_requests,
             )?,
         };
@@ -177,7 +185,30 @@ impl KiteClient {
             .await
     }
 
-    /// The one write: trade a login's `request_token` for an access token. The path is fixed
+    /// Like [`Self::get_bytes`] but asks for `Accept-Encoding: gzip` (the instruments dump); the
+    /// body is returned undecoded, the caller unzips it. No other encoding is asked for.
+    pub async fn get_gzip_bytes(
+        &self,
+        path: &str,
+        credentials: KiteCredentials<'_>,
+    ) -> Result<Vec<u8>, KiteError> {
+        let url = self.url(path, &[])?;
+        let request = self
+            .http
+            .get(url)
+            .header(AUTHORIZATION, authorization(credentials)?)
+            .header(ACCEPT_ENCODING, "gzip");
+        self.send(Bucket::for_path(path), &Method::GET, request)
+            .await
+    }
+
+    /// The IST time of day from which the day's instruments dump may be fetched.
+    #[must_use]
+    pub const fn instruments_ready_after(&self) -> NaiveTime {
+        self.instruments_ready_after
+    }
+
+    /// A fixed write: trade a login's `request_token` for an access token. The path is fixed
     /// here, there is no `Authorization` header, and `retry_decision` never repeats a `POST`.
     pub(super) async fn post_session_token<T: DeserializeOwned>(
         &self,
@@ -194,6 +225,26 @@ impl KiteClient {
             .request(method.clone(), url)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(encoder.query().unwrap_or_default().to_owned());
+        let body = self.send(Bucket::for_path(path), &method, request).await?;
+        unwrap_envelope(&body)
+    }
+
+    /// The other fixed `POST`: the margin these orders would need. A calculation only, nothing
+    /// is ordered. Never repeated, since `retry_decision` retries no `POST`.
+    pub(super) async fn post_order_margins<T: DeserializeOwned>(
+        &self,
+        orders: &serde_json::Value,
+        credentials: KiteCredentials<'_>,
+    ) -> Result<T, KiteError> {
+        let path = "/margins/orders";
+        let url = self.url(path, &[])?;
+        let method = Method::POST;
+        let request = self
+            .http
+            .request(method.clone(), url)
+            .header(AUTHORIZATION, authorization(credentials)?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(orders.to_string());
         let body = self.send(Bucket::for_path(path), &method, request).await?;
         unwrap_envelope(&body)
     }

@@ -16,6 +16,7 @@ pub mod ledger;
 pub mod metrics;
 pub mod provenance;
 pub mod types;
+pub mod verdict;
 pub mod walkforward;
 
 pub use config::{BacktestConfig, BacktestConfigError};
@@ -25,3 +26,4 @@ pub use types::{
     BacktestError, ChargeBreakdown, EquityPoint, EvidenceLabel, Fill, FillKind, HistoryPolicy, Leg,
     LegInstrument, LegSide, OptionRight, Product, Provenance, SlippageClass, Trade,
 };
+pub use verdict::{Assessed, CostBasis, build_verdict};

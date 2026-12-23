@@ -8,6 +8,7 @@ pub mod backtest;
 pub mod commands;
 pub mod compose;
 pub mod costs;
+pub mod data_lock;
 pub mod specs;
 
 use std::path::PathBuf;
@@ -44,9 +45,70 @@ pub enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// HUMAN-ONLY: type a broker credential at a hidden prompt and save it to a private file.
+    SetSecret {
+        /// `kite_api_key` or `kite_api_secret`.
+        name: String,
+        /// Directory holding the secret files.
+        #[arg(long, default_value = "secrets")]
+        secrets_dir: PathBuf,
+    },
     /// The history checkpoint that protects the activity history (ADR 0003).
     #[command(name = "history-checkpoint", subcommand)]
     AuditAnchor(AuditAnchorCommand),
+    /// HUMAN-ONLY: a print-only partial backtest on the stored daily prices. It opens the store
+    /// read-only and writes nothing; regimes come from the stored `[regime] market_index` and
+    /// symbol bars, and every entry is refused. Not evidence.
+    Backtest {
+        /// Strategy id, as in `strategies.toml`.
+        #[arg(long)]
+        strategy: String,
+        /// First day, `YYYY-MM-DD`.
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD`.
+        #[arg(long)]
+        to: String,
+        /// Comma-separated NSE symbols.
+        #[arg(long)]
+        symbols: String,
+    },
+    /// HUMAN-ONLY: download the NSE bhavcopy day files for a range of trading days into
+    /// `<data-dir>/bhavcopy/<yyyy>/`, each kept as the exchange sent it. Official archive only;
+    /// a kept file is never replaced. Stops at the first failure and exits non-zero; a kept
+    /// file that fails its re-check also exits non-zero.
+    #[command(name = "fetch-bhavcopy")]
+    FetchBhavcopy {
+        /// First day, `YYYY-MM-DD`.
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD`; defaults to today (IST).
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// HUMAN-RUN: fetch one symbol's candles from Kite into the store (read-only market data,
+    /// no orders). Without `--replace-series` only the missing bars are appended.
+    #[command(name = "fetch-candles")]
+    FetchCandles {
+        /// NSE equity symbol, upper case.
+        #[arg(long)]
+        symbol: String,
+        /// Bar size.
+        #[arg(long, value_parser = ["minute", "3minute", "5minute", "10minute", "15minute", "30minute", "60minute", "day"])]
+        interval: String,
+        /// First day, `YYYY-MM-DD`.
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD`.
+        #[arg(long)]
+        to: String,
+        /// Directory holding the Kite key files and the stored login.
+        #[arg(long, default_value = "secrets")]
+        secrets_dir: PathBuf,
+        /// Swap this symbol's whole series for the fetched one (after a corporate action).
+        #[arg(long)]
+        replace_series: bool,
+    },
 }
 
 /// `history-checkpoint` subcommands.
@@ -108,6 +170,27 @@ mod tests {
             Cli::try_parse_from(["bazaar-cli", "import-instruments", "--file", "a.csv"]).unwrap();
         assert!(matches!(c.command, Some(Command::ImportInstruments { .. })));
         assert!(Cli::try_parse_from(["bazaar-cli", "import-instruments"]).is_err());
+    }
+
+    #[test]
+    fn backtest_takes_four_flags_and_no_universe() {
+        let base = [
+            "bazaar-cli",
+            "backtest",
+            "--strategy",
+            "s",
+            "--from",
+            "a",
+            "--to",
+            "b",
+        ];
+        let c = Cli::try_parse_from(base.iter().chain(&["--symbols", "TCS"])).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Backtest { ref strategy, ref symbols, .. }) if strategy == "s" && symbols == "TCS"
+        ));
+        assert!(Cli::try_parse_from(base).is_err());
+        assert!(Cli::try_parse_from(base.iter().chain(&["--universe", "NIFTY50"])).is_err());
     }
 
     #[test]

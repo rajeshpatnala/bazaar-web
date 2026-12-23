@@ -134,6 +134,7 @@ impl GateContext for Base {
                     expectancy_r: Tri::Known(d("0.3")),
                     walk_forward_pass: Tri::Known(true),
                     cost_basis: (self.0.2.lock().unwrap()).unwrap_or(Tri::Known(CostBasis::Dated)),
+                    instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
                 },
                 ban_list: Tri::Unknown,
                 stock_fno_underlying: Tri::Known(None),
@@ -400,6 +401,7 @@ async fn build_with(env: &Env, cost: Arc<dyn CostModel>, risk: &str) -> (SqliteS
         calendar: calendar(),
         baseline: Arc::new(NoBaseline),
         cost,
+        ledger: Arc::new(bazaar_execution::fills::NoLedger),
     };
     let pipe = build_pipeline(&store, risk, ports).await.unwrap();
     (store, pipe)

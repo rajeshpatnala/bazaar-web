@@ -129,6 +129,17 @@ pub struct StoredReply {
     written_at: DateTime<Tz>,
 }
 
+/// The one idempotency-key rule, shared by the approvals route, `StoredReply` and the proposal
+/// contract (`recommendation::IdempotencyKey`): `KEY_MIN` to `KEY_MAX` bytes, each printable
+/// ASCII (no space, control or non-ASCII byte).
+///
+/// # Errors
+/// `ReplayError::InvalidKey`, which never carries the key.
+pub fn check_key(key: &str) -> Result<(), ReplayError> {
+    let ok = (KEY_MIN..=KEY_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic());
+    ok.then_some(()).ok_or(ReplayError::InvalidKey)
+}
+
 fn text_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_TEXT && !s.chars().any(char::is_control)
 }
@@ -151,9 +162,7 @@ impl StoredReply {
         if !text_ok(intent_id) {
             return Err(ReplayError::InvalidIntentId);
         }
-        if !(KEY_MIN..=KEY_MAX).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(ReplayError::InvalidKey);
-        }
+        check_key(key)?;
         if detail.is_some_and(|d| !text_ok(d)) {
             return Err(ReplayError::InvalidDetail);
         }

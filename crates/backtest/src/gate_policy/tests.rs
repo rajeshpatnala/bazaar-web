@@ -10,7 +10,7 @@ use bazaar_core::ports::InstrumentSnapshot;
 use bazaar_core::segment::{InstrumentKind, Segment};
 use bazaar_regime::{Fact, RegimeState};
 use bazaar_risk::config::EffectiveLimits;
-use bazaar_risk::rules::inputs::CostBasis;
+use bazaar_risk::rules::inputs::{CostBasis, InstrumentBasis};
 use bazaar_strategies::{
     ExitAction, ExitPlan, OpenPosition, PortfolioView, Strategy, StrategyContext, StrategyMeta,
 };
@@ -107,6 +107,7 @@ impl Rig {
             capital: d("100000"),
             slippage_multiplier: d("1"),
             warmup: 0,
+            kind: bazaar_core::segment::InstrumentKind::CashNonFno,
         }
     }
 }
@@ -123,6 +124,7 @@ fn good_evidence() -> EvidenceInputs {
         expectancy_r: Tri::Known(d("1")),
         walk_forward_pass: Tri::Known(true),
         cost_basis: Tri::Known(CostBasis::Dated),
+        instrument_basis: Tri::Known(InstrumentBasis::AsOf),
     }
 }
 
@@ -142,11 +144,7 @@ fn results_day(_: NaiveDate) -> EventFlags {
 }
 
 fn env(evidence: EvidenceInputs, events: EventsFor<'_>) -> GateEnv<'_> {
-    GateEnv {
-        evidence,
-        sector: "IT".into(),
-        events,
-    }
+    GateEnv::new(evidence, "IT".into(), events)
 }
 
 /// Fires at the listed decision indexes with a 100-101 zone and a 96 stop.
@@ -262,6 +260,25 @@ fn a_clean_entry_passes_the_real_gate_and_trades() {
     assert_eq!(out.skipped, 0);
 }
 
+/// AC-115: only a runner-issued env stamps the output, and each issue is a different identity.
+#[test]
+fn only_a_runner_issued_env_stamps_the_output() {
+    let r = rig(&[FLAT, FLAT, FLAT, FLAT, FLAT, FLAT]);
+    let spec = r.spec();
+    let issued = || GateEnv::issued(good_evidence(), "IT".into(), &quiet).under(&r.gate);
+    let (a, b) = (issued(), issued());
+    let (id_a, id_b) = (a.identity(), b.identity());
+    assert!(id_a.is_some() && id_a != id_b);
+    assert_eq!(env(good_evidence(), &quiet).identity(), None);
+    let (out, _) = go(&r, &spec, &[1], a);
+    let (plain, _) = go(&r, &spec, &[1], env(good_evidence(), &quiet));
+    assert_eq!(out.trades, plain.trades);
+    // AC-118: the stamp records the multiplier the engine's fills used (the spec's).
+    assert_eq!(out.stamped_for(id_a), Some(spec.slippage_multiplier));
+    assert!(out.stamped_for(id_b).is_none() && out.stamped_for(None).is_none());
+    assert!(plain.stamped_for(id_a).is_none());
+}
+
 #[test]
 fn unknown_evidence_is_rejected_and_recorded_not_hidden() {
     let r = rig(&[FLAT, FLAT, FLAT, FLAT]);
@@ -299,6 +316,7 @@ fn the_selection_only_sentinel_evidence_passes_g01_and_every_other_rule_still_ap
             Window::InSample,
             None,
             CostBasis::Dated,
+            InstrumentBasis::AsOf,
             "IT".into(),
             events,
         )
@@ -614,6 +632,46 @@ fn approximate_costs_need_a_paper_gate_config_and_say_so() {
         for basis in [Tri::Known(CostBasis::Dated), Tri::Unknown] {
             let got = with_basis(basis);
             assert!(got.is_ok(), "{mode:?} {basis:?}: {got:?}");
+        }
+    }
+}
+
+/// QUAN-380-1 / RISK-380-1: an Approximate or Unknown lot and tick basis needs a paper gate config.
+#[test]
+fn approximate_instrument_basis_needs_a_paper_gate_config_and_says_so() {
+    use bazaar_core::mode::ExecutionMode::{Auto, Paper, SemiAuto};
+    let text = std::fs::read_to_string(dir().join("risk.toml")).unwrap();
+    let shipped = "execution_mode = \"paper\"";
+    assert!(
+        text.contains(shipped),
+        "the mode replacement would be a no-op"
+    );
+    for (name, mode) in [("paper", Paper), ("semi_auto", SemiAuto), ("auto", Auto)] {
+        let mut r = rig(&[FLAT; 6]);
+        let new = format!("execution_mode = \"{name}\"");
+        r.gate = GateConfig::from_toml_str(&text.replace(shipped, &new)).unwrap();
+        assert_eq!(r.gate.mode(), mode);
+        r.limits = r.gate.effective(&Baseline::none());
+        let spec = r.spec();
+        let with_basis = |basis| {
+            let mut evidence = good_evidence();
+            evidence.instrument_basis = basis;
+            GatePolicy::new(&spec, &r.gate, env(evidence, &quiet))
+        };
+        assert!(
+            with_basis(Tri::Known(InstrumentBasis::AsOf)).is_ok(),
+            "{mode:?}"
+        );
+        for basis in [Tri::Known(InstrumentBasis::Approximate), Tri::Unknown] {
+            let got = with_basis(basis);
+            if mode == Paper {
+                assert!(got.is_ok(), "{basis:?}: {got:?}");
+            } else {
+                let why = format!(
+                    "approximate lot and tick count for paper only: the gate config's mode is {mode:?}"
+                );
+                assert_eq!(got.unwrap_err(), BacktestError::Invalid(why), "{basis:?}");
+            }
         }
     }
 }

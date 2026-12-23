@@ -1,5 +1,5 @@
 //! Clock-tick driver (BZ-511 S2): feeds the paper executor, expires stale approvals, raises the
-//! `square_off_blocked` alarm (RISK-119-6) and supplies the breaker's P&L from the ledger.
+//! `square_off_blocked` alarm (RISK-119-6) and keeps each tick's price for the breaker's P&L.
 //!
 //! A blocked MIS square-off leaves a position open, so it is loud: an alarm on `GET /status` and
 //! an error log (first pass, then every [`LOG_EVERY`] passes; the paper executor itself logs on
@@ -11,24 +11,35 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::ports::{PaperLedgerRepo, SourceError};
-use bazaar_execution::breaker::{DayPnl, PnlSource};
 use bazaar_execution::pipeline::PipelineHandle;
-use bazaar_paper::account::LedgerKind;
 use bazaar_paper::executor::{ClockOutcome, TickOutcome};
 use bazaar_paper::fill::Tick;
+use bazaar_paper::line_cap::SESSION_BUY_CAP;
 use bazaar_paper::watch::SquareOffWatch;
 use bazaar_store::SqliteStore;
-use rust_decimal::Decimal;
 use thiserror::Error;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::Paper;
+use super::{MarkSource, Paper};
 use crate::state::AlarmBoard;
 
 /// Alarm code shown on `GET /status` while a square-off is blocked.
 pub const ALARM_SQUARE_OFF: &str = "square_off_blocked";
+/// Alarm code while the active paper session holds at least `SESSION_BUY_CAP` lines, or its line
+/// count cannot be read (AC-51): new buys are refused until a new session starts.
+pub const ALARM_SESSION_NEARLY_FULL: &str = "session_nearly_full";
+const FULL_TEXT: &str = "Paper session nearly full: new buys are refused and, near the limit, \
+only whole-position exits are accepted. Start a new paper session to buy again.";
+const COUNT_UNREADABLE_TEXT: &str = "Paper session size cannot be read: new buys are refused \
+until it can; exits still work.";
+/// Alarm code while a sell would be refused for read-bound room (`PaperExecutor::sell_room_short`,
+/// RISK-373-6/8, AC-67).
+pub const ALARM_SESSION_READ_BOUND: &str = "session_read_bound";
+const READ_BOUND_TEXT: &str = "Paper session at its storage limit: sells are refused so the \
+session can still be restored after a restart. Open positions need attention.";
+/// Alarm code while restored positions have no instrument spec (AC-55).
+pub const ALARM_RESTORED_WITHOUT_SPEC: &str = "restored_without_spec";
 /// Alarm code while the audit anchor write is failing (ADR 0003): rows after the last good anchor
 /// write could be truncated undetected until it is repaired.
 const ALARM_AUDIT_ANCHOR: &str = "audit_anchor_lag";
@@ -45,80 +56,9 @@ pub const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Floor on the pass interval (a zero interval would spin).
 const MIN_EVERY: Duration = Duration::from_millis(100);
 
-/// Whether any position is open (the P&L would need a mark price).
-type HasOpenPositions = Arc<dyn Fn() -> bool + Send + Sync>;
-
-/// Day P&L for the breaker, derived from the current-epoch ledger. Fail closed: with any open
-/// position the P&L needs a mark price that is not available, so it is `Unavailable`; so is any
-/// unreadable ledger line or a non-positive opening equity. Never a guessed zero.
-#[derive(Clone)]
-pub struct LedgerPnl {
-    store: SqliteStore,
-    has_open: HasOpenPositions,
-    clock: Arc<dyn Clock>,
-}
-
-impl std::fmt::Debug for LedgerPnl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LedgerPnl").finish_non_exhaustive()
-    }
-}
-
 impl std::fmt::Debug for Driver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Driver").finish_non_exhaustive()
-    }
-}
-
-impl LedgerPnl {
-    #[must_use]
-    pub fn new(store: SqliteStore, has_open: HasOpenPositions, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            store,
-            has_open,
-            clock,
-        }
-    }
-
-    async fn compute(&self) -> Result<DayPnl, SourceError> {
-        let today = self.clock.now_ist().date_naive().to_string();
-        let lines = PaperLedgerRepo::current_epoch(&self.store)
-            .await
-            .map_err(|_| SourceError::Unavailable)?;
-        // Checked AFTER the ledger read: a fill booked in between shows as a loss (a false trip),
-        // never as a hidden one.
-        if (self.has_open)() {
-            return Err(SourceError::Unavailable);
-        }
-        let (mut base, mut pnl) = (Decimal::ZERO, Decimal::ZERO);
-        for l in &lines {
-            let kind = LedgerKind::parse(&l.kind).ok_or(SourceError::Unavailable)?;
-            // Ledger lines are stamped with the IST clock (`+05:30`); anything else is refused.
-            let day = l
-                .ts_ist_rfc3339
-                .strip_suffix("+05:30")
-                .and_then(|t| t.get(..10))
-                .ok_or(SourceError::Unavailable)?;
-            let slot = if day < today.as_str() || kind == LedgerKind::Opening {
-                &mut base
-            } else {
-                &mut pnl
-            };
-            *slot = slot.checked_add(l.amount).ok_or(SourceError::Unavailable)?;
-        }
-        if base <= Decimal::ZERO {
-            return Err(SourceError::Unavailable);
-        }
-        Ok(DayPnl {
-            pnl,
-            equity_base: base,
-        })
-    }
-}
-
-impl PnlSource for LedgerPnl {
-    fn day_pnl(&self) -> impl Future<Output = Result<DayPnl, SourceError>> + Send {
-        self.compute()
     }
 }
 
@@ -132,6 +72,9 @@ pub struct Driver {
     watch: Mutex<SquareOffWatch>,
     /// The store whose audit anchor health is watched (`None`: nothing watched).
     anchor: Option<SqliteStore>,
+    /// Where each tick's price is kept for the breaker's P&L (AC-28); required, so no driver
+    /// can drop ticks silently.
+    marks: Arc<MarkSource>,
     /// Passes since the alarm went up (for the log rate limit).
     up_passes: AtomicU32,
 }
@@ -143,6 +86,7 @@ impl Driver {
         handle: PipelineHandle,
         alarms: AlarmBoard,
         clock: Arc<dyn Clock>,
+        marks: Arc<MarkSource>,
     ) -> Self {
         Self {
             paper,
@@ -151,6 +95,7 @@ impl Driver {
             clock,
             watch: Mutex::new(SquareOffWatch::default()),
             anchor: None,
+            marks,
             up_passes: AtomicU32::new(0),
         }
     }
@@ -213,10 +158,43 @@ impl Driver {
         }
     }
 
-    /// Feed one market tick (the quote feed calls this when one is wired).
+    /// AC-51: the session-size alarm, refreshed on every tick and timer pass (a `COUNT(*)`).
+    async fn check_session(&self) {
+        let now = self.clock.now_ist().to_rfc3339();
+        let lines = self.paper.session_lines().await;
+        match session_alarm(lines) {
+            Some(text) => self.alarms.set(ALARM_SESSION_NEARLY_FULL, text, &now),
+            None => _ = self.alarms.clear(ALARM_SESSION_NEARLY_FULL),
+        }
+        // AC-67 (L10): the executor's accept rule, so the alarm is up exactly while sells are
+        // refused for read-bound room.
+        if self.paper.sell_room_short().await {
+            self.alarms
+                .set(ALARM_SESSION_READ_BOUND, READ_BOUND_TEXT, &now);
+        } else {
+            _ = self.alarms.clear(ALARM_SESSION_READ_BOUND);
+        }
+    }
+
+    /// AC-55: the no-spec alarm, on the timer pass only (CR-373-2: a spec lookup per held
+    /// symbol stays off the tick path; a tick never clears or raises it).
+    fn check_specs(&self) {
+        let now = self.clock.now_ist().to_rfc3339();
+        match self.paper.held_without_spec() {
+            0 => _ = self.alarms.clear(ALARM_RESTORED_WITHOUT_SPEC),
+            n => self
+                .alarms
+                .set(ALARM_RESTORED_WITHOUT_SPEC, &no_spec_text(n), &now),
+        }
+    }
+
+    /// Feed one market tick (the quote feed calls this when one is wired). Its price is kept as
+    /// the breaker's mark (AC-28) before the tick reaches the executor.
     pub async fn on_tick(&self, tick: &Tick) {
+        self.marks.record(tick);
         let out = self.paper.on_tick(tick).await;
         self.apply_tick(&out);
+        self.check_session().await;
     }
 
     fn apply_tick(&self, out: &TickOutcome) {
@@ -235,6 +213,8 @@ impl Driver {
             tracing::error!(error = %e, "approval expiry pass failed");
         }
         self.check_anchor().await;
+        self.check_session().await;
+        self.check_specs();
     }
 
     fn apply_clock(&self, out: &ClockOutcome) {
@@ -252,6 +232,21 @@ impl Driver {
             tracing::error!("final tick-driver pass did not finish in time");
         }
     }
+}
+
+/// The session-size alarm text for an active-session line count (`None`: unreadable, which
+/// fails closed as full), or `None` below the cap.
+fn session_alarm(lines: Option<usize>) -> Option<&'static str> {
+    match lines {
+        Some(n) if n < SESSION_BUY_CAP => None,
+        Some(_) => Some(FULL_TEXT),
+        None => Some(COUNT_UNREADABLE_TEXT),
+    }
+}
+
+/// A count only, never a symbol (RG-Q4).
+fn no_spec_text(n: usize) -> String {
+    format!("{n} restored positions have no instrument spec and cannot be exited until it loads")
 }
 
 /// Loop `pass` every `every` until `cancel`, then run it once more bounded by `final_timeout`;
@@ -344,7 +339,6 @@ mod tests {
 
     use bazaar_core::calendar::MarketCalendar;
     use bazaar_core::config::{CalendarConfig, load};
-    use bazaar_core::ports::LedgerEntry;
     use bazaar_core::testutil::FakeClock;
     use bazaar_execution::executor::ExecError;
     use bazaar_execution::types::{IntentId, Product};
@@ -352,6 +346,7 @@ mod tests {
     use bazaar_risk::types::Side;
     use chrono::TimeZone;
     use chrono_tz::Asia::Kolkata;
+    use rust_decimal::Decimal;
 
     use super::*;
     use crate::runtime::{Runtime, start};
@@ -382,7 +377,13 @@ mod tests {
 
     fn driver(r: &Runtime, c: &Arc<FakeClock>) -> (Driver, AlarmBoard) {
         let alarms = AlarmBoard::new();
-        let d = Driver::new(r.paper.clone(), r.handle.clone(), alarms.clone(), c.clone());
+        let d = Driver::new(
+            r.paper.clone(),
+            r.handle.clone(),
+            alarms.clone(),
+            c.clone(),
+            r.marks.clone(),
+        );
         (d, alarms)
     }
 
@@ -443,6 +444,21 @@ mod tests {
         assert_eq!(alarms.snapshot(), vec![]);
     }
 
+    /// AC-51: no alarm below the buy cap, the full text at and past it, and an unreadable count
+    /// fails closed with its own text (buys refused, exits work).
+    #[test]
+    fn session_alarm_follows_the_count_and_an_unreadable_one_alarms() {
+        assert_eq!(session_alarm(Some(0)), None);
+        assert_eq!(session_alarm(Some(SESSION_BUY_CAP - 1)), None);
+        assert_eq!(session_alarm(Some(SESSION_BUY_CAP)), Some(FULL_TEXT));
+        assert_eq!(session_alarm(Some(usize::MAX)), Some(FULL_TEXT));
+        assert_eq!(session_alarm(None), Some(COUNT_UNREADABLE_TEXT));
+        assert_eq!(
+            no_spec_text(3),
+            "3 restored positions have no instrument spec and cannot be exited until it loads"
+        );
+    }
+
     /// RISK-142-6: a pre-cancelled loop still makes the final pass, and a stalled one is cut off.
     #[tokio::test]
     async fn the_final_pass_runs_after_cancel_and_is_bounded() {
@@ -477,8 +493,14 @@ mod tests {
         let c = clock();
         let (r, dir) = rt(&c).await;
         let alarms = AlarmBoard::new();
-        let d = Driver::new(r.paper.clone(), r.handle.clone(), alarms.clone(), c.clone())
-            .with_anchor(r.store.clone());
+        let d = Driver::new(
+            r.paper.clone(),
+            r.handle.clone(),
+            alarms.clone(),
+            c.clone(),
+            r.marks.clone(),
+        )
+        .with_anchor(r.store.clone());
         d.on_timer().await;
         assert_eq!(alarms.snapshot(), vec![], "healthy anchor: no alarm");
         // The first audit row creates the anchor file; a second one then has to rewrite it.
@@ -535,8 +557,14 @@ mod tests {
             .await
             .unwrap();
         let alarms = AlarmBoard::new();
-        let d = Driver::new(r.paper.clone(), r.handle.clone(), alarms.clone(), c.clone())
-            .with_anchor(plain);
+        let d = Driver::new(
+            r.paper.clone(),
+            r.handle.clone(),
+            alarms.clone(),
+            c.clone(),
+            r.marks.clone(),
+        )
+        .with_anchor(plain);
         d.on_timer().await;
         let a = alarms.snapshot();
         assert_eq!(a.len(), 1, "{a:?}");
@@ -626,94 +654,45 @@ mod tests {
         t.abort();
     }
 
+    /// AC-28: a tick fed to the driver is kept as the breaker's mark in the runtime's mark
+    /// source; a non-positive or future-dated tick never replaces it.
+    #[tokio::test]
+    async fn on_tick_keeps_the_price_as_a_mark() {
+        let c = clock();
+        let (r, _d) = rt(&c).await;
+        let tick = |price: i64, at| Tick {
+            symbol: "ABC".into(),
+            price: Decimal::from(price),
+            volume: 1,
+            at,
+            lower_circuit: None,
+            upper_circuit: None,
+        };
+        let d = driver(&r, &c).0;
+        d.on_tick(&tick(0, c.now_ist())).await;
+        assert!(r.marks.snapshot().is_empty(), "a zero price is no mark");
+        d.on_tick(&tick(51, c.now_ist())).await;
+        let later = c.now_ist() + chrono::Duration::minutes(1);
+        for bad in [tick(-1, c.now_ist()), tick(0, c.now_ist()), tick(60, later)] {
+            d.on_tick(&bad).await;
+        }
+        assert_eq!(r.marks.snapshot().get("ABC"), Some(&Decimal::from(51)));
+    }
+
+    /// RG-Q1: `on_tick` records the mark before the executor sees the tick, so a fill the tick
+    /// books always has its mark when the breaker reads (never a false "no usable mark" trip).
+    #[test]
+    fn on_tick_records_the_mark_before_the_executor() {
+        let src = include_str!("driver.rs");
+        let body = &src[src.find("pub async fn on_tick(").unwrap()..];
+        let mark = body.find("self.marks.record(tick)").unwrap();
+        assert!(mark < body.find("self.paper.on_tick(tick)").unwrap());
+    }
+
     #[tokio::test]
     async fn stop_aborts_a_task_that_does_not_finish() {
         let mut t = tokio::spawn(std::future::pending::<()>());
         assert!(!stop(&mut t, Duration::from_millis(50)).await);
         assert!(t.await.unwrap_err().is_cancelled());
-    }
-
-    /// One booked fill: its charge line, then its `kind` line.
-    async fn booked(r: &Runtime, kind: &str, charge: i64, amount: i64, ts: String) {
-        let epoch = PaperLedgerRepo::current_epoch(&r.store).await.unwrap()[0].epoch;
-        let charge = LedgerEntry {
-            epoch,
-            kind: "charge".into(),
-            amount: Decimal::from(charge),
-            ref_id: Some(1),
-            ts_ist_rfc3339: ts,
-            fill: None,
-        };
-        let (symbol, product) = ("INFY".into(), "cnc".into());
-        let trade = LedgerEntry {
-            kind: kind.into(),
-            amount: Decimal::from(amount),
-            fill: Some(bazaar_core::ports::LedgerFill {
-                symbol,
-                qty: 1,
-                product,
-            }),
-            ..charge.clone()
-        };
-        PaperLedgerRepo::append_many(&r.store, vec![charge, trade])
-            .await
-            .unwrap();
-    }
-
-    fn pnl(r: &Runtime, c: &Arc<FakeClock>, open: bool) -> LedgerPnl {
-        LedgerPnl::new(r.store.clone(), Arc::new(move || open), c.clone())
-    }
-
-    #[tokio::test]
-    async fn ledger_pnl_splits_today_from_the_opening_base() {
-        let c = clock();
-        let (r, _d) = rt(&c).await;
-        let p = pnl(&r, &c, false);
-        let got = p.day_pnl().await.unwrap();
-        assert_eq!(got.pnl, Decimal::ZERO);
-        assert_eq!(got.equity_base, Decimal::from(250_000));
-        // Yesterday's line moves the base, today's the P&L.
-        booked(&r, "sell", -10, 1010, "2026-11-18T15:00:00+05:30".into()).await;
-        booked(&r, "buy", -10, -20, c.now_ist().to_rfc3339()).await;
-        let got = p.day_pnl().await.unwrap();
-        assert_eq!(got.pnl, Decimal::from(-30));
-        assert_eq!(got.equity_base, Decimal::from(251_000));
-    }
-
-    #[tokio::test]
-    async fn ledger_pnl_is_unavailable_on_an_unreadable_line() {
-        let c = clock();
-        let (r, _d) = rt(&c).await;
-        booked(&r, "buy", -1, -1, "2026-11-19T11:00:00+00:00".into()).await;
-        assert_eq!(
-            pnl(&r, &c, false).day_pnl().await,
-            Err(SourceError::Unavailable)
-        );
-    }
-
-    /// CR-142-1: the two other fail-closed branches.
-    #[tokio::test]
-    async fn ledger_pnl_is_unavailable_with_an_open_position_or_a_non_positive_base() {
-        let c = clock();
-        let (r, _d) = rt(&c).await;
-        assert_eq!(
-            pnl(&r, &c, true).day_pnl().await,
-            Err(SourceError::Unavailable),
-            "open position"
-        );
-        // A prior-day loss that wipes the base out.
-        booked(
-            &r,
-            "buy",
-            -1000,
-            -249_000,
-            "2026-11-18T15:00:00+05:30".into(),
-        )
-        .await;
-        assert_eq!(
-            pnl(&r, &c, false).day_pnl().await,
-            Err(SourceError::Unavailable),
-            "base is zero"
-        );
     }
 }

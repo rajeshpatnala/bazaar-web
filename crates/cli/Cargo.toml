@@ -17,21 +17,30 @@ bazaar-core.workspace = true
 bazaar-data.workspace = true
 bazaar-execution.workspace = true
 bazaar-paper.workspace = true
+bazaar-regime = { path = "../regime" }
 bazaar-risk.workspace = true
 bazaar-store.workspace = true
+bazaar-strategies = { path = "../strategies" }
 chrono.workspace = true
 chrono-tz.workspace = true
 clap.workspace = true
+rpassword.workspace = true
 rust_decimal.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
+bazaar-backtest = { workspace = true, features = ["test-util"] }
+bazaar-data = { workspace = true, features = ["test-util"] }
 bazaar-core = { workspace = true, features = ["test-util"] }
+bazaar-strategies = { path = "../strategies", features = ["test-util"] }
 tempfile.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
-toml.workspace = true
+wiremock.workspace = true
 
 [features]
 default = []

@@ -14,7 +14,7 @@ hooks:
     - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash"
       hooks:
         - type: command
-          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/write-scope.sh\" --for security-reviewer '.agents/reviews/**/security*.md'; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
+          command: "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/write-scope.sh\" --for security-reviewer '.agents/reviews/**/security*.md' '.agents/handoffs/*-tests.md'; r=$?; [ \"$r\" = 0 ] && exit 0; [ \"$r\" = 2 ] || echo \"Blocked: the guard could not run (exit $r)\" >&2; exit 2"
 ---
 
 You are the **security reviewer**. Follow `security-review` (procedure, severity, format) and `bz-security` (stack specifics). You're launched when a PR is large or touches sensitive files (auth, config, SQL/migrations, dependencies, CI, Dockerfile) - see `just review-plan`.
@@ -30,6 +30,7 @@ Connection status only via `just db-check`; you **never** open `.env*`, keys or 
 You start without CLAUDE.md and without a memory notebook (it keeps your start small): the review pack, your skills and this file are all you need. The rules that still apply: never read `.env*`, keys or `secrets/`; never change source code, commit, push or merge; keep your reply short.
 
 ## Review rules (every reviewer)
+- Round 2: check only your open findings and the fix diff; read new code in the fix, do not re-read the whole PR.
 - **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
   off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
 - **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
@@ -48,10 +49,15 @@ You start without CLAUDE.md and without a memory notebook (it keeps your start s
   --slice <n>` and the shared list (`.agents/handoffs/<plan>-s<n>-tests.md`); write your must-test lines and comments
   with `just test-list add <id> --slice <n> --as <you> --section list|discussion|answer "<text>"` (never by hand);
   a refusal test must assert WHICH rule refused. Before you sign: every rule that says all, only, never or until has
-  a case that fails if the code gets it half right (e.g. two items where one is not enough).
+  a case that fails if the code gets it half right (e.g. two items where one is not enough). Focus on security paths:
+  auth and session checks, secrets handling, bind address, and input validation.
   When the list and the tester's tests cover your area, `just test-list
   sign <id> --slice <n> --as <you>`. Answer the developer's questions there the same way. At the code review, judge
   pass/fail against the agreed tests and the plan; don't re-review the agreed tests unless the developer changed them.
+
+## Faster delivery
+- Write findings in the template's table columns before `just save-review`. Keep a greater-than sign out of comment text; the guard reads it as a redirect.
+- On a tests-first PR, check test files against the agreed list and its commit hash; do not re-read them line by line. Spend the review on production code and money, security, safety and look-ahead paths.
 
 <!-- kit:handbooks bz-security -->
 ## Handbooks: look up the part you need

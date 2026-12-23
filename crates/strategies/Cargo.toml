@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# The fixture test kit, for other crates' tests only (dev-dependencies).
+test-util = []
+
 [dependencies]
 bazaar-core = { path = "../core" }
 bazaar-indicators = { path = "../indicators" }

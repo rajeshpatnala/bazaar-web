@@ -5,6 +5,22 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The one order-margins path, as a quoted string literal.
+const MARGINS: &str = "\"/margins/orders\"";
+
+/// AC-87: margin money is never a float on the way in or out.
+#[test]
+fn ac87_margins_source_has_no_float() {
+    let all = sources();
+    let (_, code) = all
+        .iter()
+        .find(|(name, _)| name == "kite/margins.rs")
+        .expect("crates/data/src/kite/margins.rs exists");
+    for float in ["f64", "f32"] {
+        assert!(!code.contains(float), "kite/margins.rs uses {float}");
+    }
+}
+
 /// Every non-test source file of this crate, as (path under `src`, code without comment lines).
 fn sources() -> Vec<(String, String)> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -39,7 +55,8 @@ fn sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The data crate stays read-only apart from the one login POST: it can never place an order.
+/// The data crate stays read-only apart from two fixed POSTs, the login and the order-margins
+/// calculation (LIVE 8b, AC-87): it can never place an order.
 #[test]
 fn ac63_data_crate_has_no_order_write_path() {
     const WRITES: [&str; 11] = [
@@ -57,6 +74,7 @@ fn ac63_data_crate_has_no_order_write_path() {
     ];
     let mut found = Vec::new();
     let mut session_path = false;
+    let mut margin_paths = Vec::new();
     for (name, code) in sources() {
         for write in WRITES {
             for _ in 0..code.matches(write).count() {
@@ -64,19 +82,40 @@ fn ac63_data_crate_has_no_order_write_path() {
             }
         }
         session_path |= code.contains("\"/session/token\"");
+        for _ in 0..code.matches(MARGINS).count() {
+            margin_paths.push(name.clone());
+        }
+        // The margins path is the one string allowed to hold "/orders".
+        let rest = code.replace(MARGINS, "");
         for forbidden in ["/orders", "/gtt"] {
-            assert!(!code.contains(forbidden), "{name} mentions {forbidden}");
+            assert!(!rest.contains(forbidden), "{name} mentions {forbidden}");
+        }
+        // No POST is offered outside the kite module.
+        for public in [
+            "pub fn post",
+            "pub async fn post",
+            "pub(crate) fn post",
+            "pub(crate) async fn post",
+        ] {
+            assert!(!code.contains(public), "{name} has `{public}`");
         }
     }
-    assert_eq!(found.len(), 1, "exactly one write call: {found:?}");
-    let (file, write) = &found[0];
+    // One per fixed POST, or one if the two share a private helper.
     assert!(
-        file == "kite/client.rs" || file == "kite/login.rs",
-        "the write call is in {file}"
+        (1..=2).contains(&found.len()),
+        "one or two write calls: {found:?}"
     );
-    assert!(
-        *write == "Method::POST" || *write == ".post(",
-        "the write call is {write}"
+    for (file, write) in &found {
+        assert_eq!(file, "kite/client.rs", "a write call is in {file}");
+        assert!(
+            *write == "Method::POST" || *write == ".post(",
+            "a write call is {write}"
+        );
+    }
+    assert_eq!(
+        margin_paths,
+        ["kite/client.rs"],
+        "the fixed path \"/margins/orders\" is written once, in the client"
     );
     assert!(
         session_path,

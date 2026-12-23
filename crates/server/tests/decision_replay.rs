@@ -12,188 +12,19 @@
 mod common;
 mod replay_rig;
 
-use std::{
-    cell::RefCell,
-    sync::{Arc, Once, atomic::Ordering::SeqCst},
-};
+use std::sync::atomic::Ordering::SeqCst;
 
-use bazaar_cli::compose::open_store;
 use bazaar_core::{
     config::{RiskConfig, parse_str},
     ports::{ApprovalDecision, RepoError},
 };
-use bazaar_execution::{
-    executor::ExecError,
-    pipeline::{GateOutcome, Pipeline, PipelineConfig},
-    types::IntentId,
-};
-use bazaar_server::state::IDEMPOTENCY_CAP;
-use common::{ORIGIN, TestApp, body_bytes};
+use bazaar_execution::{executor::ExecError, pipeline::GateOutcome, types::IntentId};
+use common::{ORIGIN, body_bytes};
 use replay_rig::*;
 use rust_decimal::Decimal;
 use serde_json::Value;
-use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
-
-// ---- log capture (event fields only, so a request span cannot satisfy an assertion) ----------
-
-thread_local! {
-    static EVENTS: RefCell<Vec<(tracing::Level, String)>> = const { RefCell::new(Vec::new()) };
-}
-
-struct Capture;
-
-struct Line(String);
-impl tracing::field::Visit for Line {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write as _;
-        let _ = write!(self.0, "{}={value:?};", field.name());
-    }
-}
-
-impl tracing::Subscriber for Capture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut line = Line(String::new());
-        event.record(&mut line);
-        EVENTS.with(|e| e.borrow_mut().push((*event.metadata().level(), line.0)));
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-/// Start capturing on this test's thread (the current-thread runtime runs the router and the
-/// pipeline task on it).
-fn capture_logs() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        tracing::subscriber::set_global_default(Capture).expect("only subscriber in this binary");
-    });
-    EVENTS.with(|e| e.borrow_mut().clear());
-}
-
-fn events() -> Vec<(tracing::Level, String)> {
-    EVENTS.with(|e| e.borrow().clone())
-}
 
 // ---- AC-271 -----------------------------------------------------------------------------------
-
-struct Finishing {
-    name: &'static str,
-    body: &'static str,
-    arrange: fn(&Rig),
-    outcome: &'static str,
-    detail: Option<&'static str>,
-    state: &'static str,
-    placed: usize,
-    approval_rows: usize,
-}
-
-fn finishing_cases() -> Vec<Finishing> {
-    let case = |name, body, arrange, outcome, detail, state, placed, approval_rows| Finishing {
-        name,
-        body,
-        arrange,
-        outcome,
-        detail,
-        state,
-        placed,
-        approval_rows,
-    };
-    vec![
-        case(
-            "declined",
-            DECLINE,
-            |_| {},
-            "declined",
-            None,
-            "declined",
-            0,
-            1,
-        ),
-        case(
-            "expired",
-            APPROVE,
-            |r| r.clock.advance(chrono::Duration::seconds(301)),
-            "expired",
-            None,
-            "expired",
-            0,
-            0,
-        ),
-        case("placed", APPROVE, |_| {}, "placed", None, "filled", 1, 1),
-        case(
-            "placed_unrecorded",
-            APPROVE,
-            |r| r.fail_advance(Some("filled")),
-            "placed_unrecorded",
-            None,
-            "sent",
-            1,
-            1,
-        ),
-        case(
-            "blocked",
-            APPROVE,
-            |r| r.set_gate(GateOutcome::Block(BLOCK_REASON.into())),
-            "blocked",
-            Some(BLOCK_REASON),
-            "blocked",
-            0,
-            0,
-        ),
-        case(
-            "quote_drifted",
-            APPROVE,
-            |r| {
-                r.set_gate(GateOutcome::Drifted {
-                    new_risk: Decimal::new(61250, 2),
-                });
-            },
-            "quote_drifted",
-            Some("new_risk=612.50"),
-            "blocked",
-            0,
-            0,
-        ),
-        case(
-            "guard_blocked",
-            APPROVE,
-            |r| r.refuse_peek(Some(ExecError::KillSwitch)),
-            "guard_blocked",
-            Some("kill switch engaged"),
-            "blocked",
-            0,
-            1,
-        ),
-        case(
-            "exec_failed rejected",
-            APPROVE,
-            |r| r.fail_place(Some(ExecError::InsufficientFunds)),
-            "exec_failed",
-            Some("execution"),
-            "rejected",
-            1,
-            1,
-        ),
-        case(
-            "exec_failed unknown send",
-            APPROVE,
-            |r| r.fail_place(Some(ExecError::Unknown)),
-            "exec_failed",
-            Some("execution"),
-            "unknown",
-            1,
-            1,
-        ),
-    ]
-}
 
 #[tokio::test]
 async fn every_finishing_outcome_replays_under_its_key_ac271() {
@@ -277,61 +108,6 @@ async fn replay_never_calls_the_executor_again_ac271() {
 }
 
 // ---- AC-272 -----------------------------------------------------------------------------------
-
-/// A failure after the order left `pending_approval`, by the write that fails.
-struct PostPending {
-    name: &'static str,
-    arrange: fn(&Rig),
-    state: &'static str,
-    placed: usize,
-}
-
-fn post_pending_cases() -> Vec<PostPending> {
-    vec![
-        PostPending {
-            name: "send write fails",
-            arrange: |r| r.fail_advance(Some("sent")),
-            state: "approved",
-            placed: 0,
-        },
-        PostPending {
-            name: "guard refusal write fails",
-            arrange: |r| {
-                r.refuse_peek(Some(ExecError::InvalidInput("raw-guard-text-9q")));
-                r.fail_advance(Some("blocked"));
-            },
-            state: "approved",
-            placed: 0,
-        },
-        PostPending {
-            name: "kill switch refusal write fails",
-            arrange: |r| {
-                r.refuse_peek(Some(ExecError::KillSwitch));
-                r.fail_advance(Some("blocked"));
-            },
-            state: "approved",
-            placed: 0,
-        },
-        PostPending {
-            name: "reject write fails after the send",
-            arrange: |r| {
-                r.fail_place(Some(ExecError::InvalidInput("raw-exec-text-7z")));
-                r.fail_advance(Some("rejected"));
-            },
-            state: "sent",
-            placed: 1,
-        },
-        PostPending {
-            name: "unknown-outcome write fails after the send",
-            arrange: |r| {
-                r.fail_place(Some(ExecError::Unknown));
-                r.fail_advance(Some("unknown"));
-            },
-            state: "sent",
-            placed: 1,
-        },
-    ]
-}
 
 #[tokio::test]
 async fn post_pending_failure_is_unconfirmed_not_retry_ac272() {
@@ -421,7 +197,7 @@ async fn unconfirmed_replays_under_key_ac272() {
 // ---- AC-273 -----------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn requeued_storage_failure_is_not_remembered_ac273() {
+async fn requeued_storage_failure_is_not_remembered_ac273_ac2706() {
     struct Case {
         name: &'static str,
         body: &'static str,
@@ -478,6 +254,8 @@ async fn requeued_storage_failure_is_not_remembered_ac273() {
         (c.arrange)(&r);
         assert_requeued(&r.post(1, KEY, c.body).await, name);
         assert_eq!(r.state_of(1).await, "pending_approval", "{name}");
+        let rows = r.replay_rows().await;
+        assert!(rows.is_empty(), "{name}: a 503 is not stored: {rows:?}");
         let one = r.moved().await;
         assert_eq!((one.placed.len(), one.approvals.len()), (0, 0), "{name}");
 
@@ -604,14 +382,14 @@ async fn upper_case_id_replays_under_the_same_key_ac273() {
     assert_eq!(r.moved().await, before);
 }
 
-/// Refused requests are never stored, so any number of them evicts nothing.
+/// Refused requests are never stored, and none of them displaces a stored reply.
 #[tokio::test]
 async fn refused_requests_never_evict_a_remembered_reply_ac273() {
     let r = rig(&[1]).await;
     let first = r.post(1, KEY, APPROVE).await;
     assert_eq!(first.json()["outcome"], "placed");
     let before = r.moved().await;
-    for n in 0..=IDEMPOTENCY_CAP {
+    for n in 0..20 {
         let key = format!("refused-{n:08}");
         let unknown = r.post(5000, &key, APPROVE).await;
         assert_eq!(unknown.json()["code"], "not_found");
@@ -625,6 +403,12 @@ async fn refused_requests_never_evict_a_remembered_reply_ac273() {
     assert_eq!(r.post(1, KEY, APPROVE).await, first);
     assert_eq!(r.placed(), 1);
     assert_eq!(r.moved().await.ledger, before.ledger);
+    let rows = r.replay_rows().await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "404, 409, 422 and 401 are not stored: {rows:?}"
+    );
 }
 
 /// A replayed `placed` debits the paper account once.
@@ -730,8 +514,9 @@ async fn requeued_retry_rechecks_ttl_and_kill_switch_ac273() {
 // ---- AC-274 -----------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn concurrent_same_key_one_decision_ac274() {
+async fn concurrent_same_key_one_decision_ac274_ac2708() {
     let r = rig(&[1]).await;
+    let (start, _) = r.money().await;
     r.exec.0.hold.store(true, SeqCst);
     let (a, b, ()) = tokio::join!(r.post(1, KEY, APPROVE), r.post(1, KEY, APPROVE), async {
         r.exec.0.entered.notified().await;
@@ -741,6 +526,17 @@ async fn concurrent_same_key_one_decision_ac274() {
         r.exec.0.release.notify_one();
     });
     assert_one_placed_and_other_is_replay_or_409(&r, &a, &b).await;
+    assert_eq!(
+        r.money().await,
+        (start - Decimal::from(25_001), Decimal::ONE)
+    );
+    let m = r.moved().await;
+    assert_eq!(m.orders.len(), 1, "{:?}", m.orders);
+    let buys = m.ledger.iter().filter(|(kind, _)| kind == "buy").count();
+    assert_eq!(buys, 1, "500 shares bought once: {:?}", m.ledger);
+    let rows = r.replay_rows().await;
+    assert_eq!(rows.len(), 1, "one stored reply: {rows:?}");
+    assert!(rows[0].contains("'placed'"), "the winner's reply: {rows:?}");
 }
 
 async fn assert_one_placed_and_other_is_replay_or_409(r: &Rig, a: &Reply, b: &Reply) {
@@ -783,37 +579,6 @@ async fn concurrent_same_key_unconfirmed_never_says_retry_ac274() {
     assert_eq!(&r.post(1, KEY, APPROVE).await, first);
 }
 
-#[tokio::test]
-async fn evicted_key_retry_is_409_not_second_order_ac274() {
-    let fill: Vec<u128> = (0..IDEMPOTENCY_CAP as u128).map(|n| 1000 + n).collect();
-    let mut seed = vec![1, 2];
-    seed.extend(&fill);
-    let r = rig(&seed).await;
-    let placed = r.post(1, KEY, APPROVE).await;
-    assert_eq!(placed.json()["outcome"], "placed");
-    r.fail_advance(Some("sent"));
-    let lost = r.post(2, KEY, APPROVE).await;
-    assert_unconfirmed(&lost, "second order");
-    r.heal();
-    // CAP entries in all: both are still held.
-    let (within, over) = fill.split_at(IDEMPOTENCY_CAP - 2);
-    for (n, id) in within.iter().enumerate() {
-        let res = r.post(*id, &format!("evict-{n:08}"), DECLINE).await;
-        assert_eq!(res.status, 200, "fill {n}: {}", res.json());
-    }
-    assert_eq!(r.post(1, KEY, APPROVE).await, placed, "at the cap");
-    assert_eq!(r.post(2, KEY, APPROVE).await, lost, "at the cap");
-    for (n, id) in over.iter().enumerate() {
-        let res = r.post(*id, &format!("over-{n:08}"), DECLINE).await;
-        assert_eq!(res.status, 200, "over {n}: {}", res.json());
-    }
-    let before = r.moved().await;
-    assert_already_decided(&r.post(1, KEY, APPROVE).await, "evicted placed");
-    assert_already_decided(&r.post(2, KEY, APPROVE).await, "evicted unconfirmed");
-    assert_eq!(r.moved().await, before);
-    assert_eq!(before.placed, vec![IntentId(1)]);
-}
-
 // ---- AC-275 -----------------------------------------------------------------------------------
 
 #[test]
@@ -823,7 +588,7 @@ fn f10_record_marks_both_deferrals_done_ac275() {
         assert!(
             record
                 .lines()
-                .any(|l| l.contains(id) && l.contains("done in 27a; persisted keys: slice 27b")),
+                .any(|l| l.contains(id) && l.contains("done in 27a")),
             "{id} is not marked done in the F10 record"
         );
     }
@@ -924,18 +689,16 @@ async fn concurrent_pair_second_gets_the_winners_first_outcome_ac2710() {
 
 #[tokio::test]
 async fn aged_out_key_retry_names_first_outcome_ac2710() {
-    let fill: Vec<u128> = (0..IDEMPOTENCY_CAP as u128).map(|n| 1000 + n).collect();
-    let mut seed = vec![1];
-    seed.extend(&fill);
-    let r = rig(&seed).await;
+    let r = rig(&[1, 2]).await;
     assert_eq!(r.post(1, KEY, APPROVE).await.json()["outcome"], "placed");
-    for (n, id) in fill.iter().enumerate() {
-        let res = r.post(*id, &format!("evict-{n:08}"), DECLINE).await;
-        assert_eq!(res.status, 200, "fill {n}");
-    }
+    let risk: RiskConfig = parse_str(RISK).unwrap();
+    let ceiling = i64::from(risk.hard_limits.max_approval_ttl_secs);
+    r.clock.advance(chrono::Duration::seconds(ceiling + 1));
+    // The next write purges the aged row.
+    assert_eq!(r.post(2, KEY, DECLINE).await.status, 200);
     let before = r.moved().await;
     let again = r.post(1, KEY, APPROVE).await;
-    assert_already_decided(&again, "evicted");
+    assert_already_decided(&again, "aged out");
     assert_eq!(again.json()["first_outcome"], "placed");
     assert_eq!(r.moved().await, before);
 }
@@ -1107,26 +870,6 @@ async fn already_decided_is_not_stored_under_new_key_ac2710() {
     assert_eq!(r.placed(), 1);
 }
 
-impl Rig {
-    /// Advance the stored order row behind the pipeline's back (another process or an earlier
-    /// run got there first). The pipeline still holds the intent as pending.
-    async fn advance_row_directly(&self, id: u128, state: &str) {
-        let mut c = SqliteConnectOptions::new()
-            .filename(&self.db)
-            .connect()
-            .await
-            .unwrap();
-        // Test-only SQL built from constants and numbers made in this file.
-        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE orders SET state = '{state}', version = version + 1 WHERE order_id = '{id}'"
-        )))
-        .execute(&mut c)
-        .await
-        .unwrap();
-        assert_eq!(done.rows_affected(), 1);
-    }
-}
-
 /// D1: the stored row is already approved, sent or filled while the pipeline still holds the
 /// intent as pending, so the decision takes the `after_conflict` path. The 409 says
 /// `decision_unconfirmed`, never a "nothing sent" kind.
@@ -1169,58 +912,6 @@ async fn decision_after_restart_of_a_filled_order_is_404_ac2710() {
     assert_no_first_outcome(&second, "404 after restart");
     assert_eq!(r.moved().await, before);
     assert_eq!(r.placed(), 1);
-}
-
-/// A new app and pipeline over the same database, executor and gate: the in-process memory of
-/// finished decisions is gone, the stored rows stay.
-async fn restart(old: Rig) -> Rig {
-    let Rig {
-        exec,
-        gate,
-        quotes,
-        faults,
-        clock,
-        db,
-        risk_toml,
-        _dir: dir,
-        ..
-    } = old;
-    let inner = open_store(&db).await.unwrap();
-    let risk: RiskConfig = parse_str(&risk_toml).unwrap();
-    let store = FaultStore {
-        inner,
-        faults: faults.clone(),
-    };
-    let mut pipe = Pipeline::new(
-        exec.clone(),
-        gate.clone(),
-        quotes.clone(),
-        Arc::new(store.clone()),
-        store,
-        PipelineConfig::from_section(&risk.execution),
-        clock.clone(),
-    );
-    pipe.reload().await.unwrap();
-    let handle = pipe.spawn();
-    let wired = handle.clone();
-    let app = TestApp::with_state(false, |s| s.with_pipeline(wired, Arc::new(QuietKill)));
-    let cookie = app.login().await;
-    let me = common::body_json(app.get("/api/v1/auth/me", Some(&cookie)).await).await;
-    let csrf = me["csrf_token"].as_str().unwrap().to_owned();
-    Rig {
-        app,
-        cookie,
-        csrf,
-        handle,
-        exec,
-        gate,
-        quotes,
-        faults,
-        clock,
-        db,
-        risk_toml,
-        _dir: dir,
-    }
 }
 
 #[test]

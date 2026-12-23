@@ -115,6 +115,7 @@ impl Rig {
             capital: d("100000"),
             slippage_multiplier: d("1"),
             warmup: self.warmup,
+            kind: bazaar_core::segment::InstrumentKind::CashNonFno,
         }
     }
 
@@ -628,17 +629,15 @@ fn quiet(_: NaiveDate) -> EventFlags {
 }
 
 fn gate_env() -> GateEnv<'static> {
-    GateEnv {
-        evidence: EvidenceInputs {
-            oos_trades: Tri::Known(200),
-            profit_factor: Tri::Known(d("3")),
-            expectancy_r: Tri::Known(d("1")),
-            walk_forward_pass: Tri::Known(true),
-            cost_basis: Tri::Known(CostBasis::Dated),
-        },
-        sector: "IT".into(),
-        events: &quiet,
-    }
+    let evidence = EvidenceInputs {
+        oos_trades: Tri::Known(200),
+        profit_factor: Tri::Known(d("3")),
+        expectancy_r: Tri::Known(d("1")),
+        walk_forward_pass: Tri::Known(true),
+        cost_basis: Tri::Known(CostBasis::Dated),
+        instrument_basis: Tri::Known(bazaar_risk::rules::inputs::InstrumentBasis::AsOf),
+    };
+    GateEnv::new(evidence, "IT".into(), &quiet)
 }
 
 #[test]

@@ -10,7 +10,7 @@ use chrono_tz::Asia::Kolkata;
 
 use super::*;
 use crate::commands::{DB_FILE, import_instruments};
-use crate::compose::open_store;
+use crate::compose::open_store as open_verified; // test-only alias (no running server here); the lock scan skips tests.rs
 
 fn clock(d: u32) -> FakeClock {
     FakeClock::at(Kolkata.with_ymd_and_hms(2026, 1, d, 10, 0, 0).unwrap())
@@ -32,7 +32,7 @@ async fn setup(symbols: &[&str]) -> (tempfile::TempDir, tempfile::TempDir, Sqlit
     let cal: PathBuf = fixture_path("config/calendar.toml");
     std::fs::copy(cal, cfg.path().join("calendar.toml")).unwrap();
     write_watchlist(&cfg, symbols);
-    let store = open_store(&data.path().join(DB_FILE)).await.unwrap();
+    let store = open_verified(&data.path().join(DB_FILE)).await.unwrap();
     (data, cfg, store)
 }
 
@@ -73,26 +73,33 @@ async fn unknown_derivative_and_non_equity_symbols_have_no_spec() {
     for s in ["NOPE", "TESTU25JANFUT", "TESTGB", "testeq", ""] {
         assert_eq!(snap.spec(s), None, "{s}");
     }
-    assert_eq!(warnings.len(), 1);
+    // AC-505: NOPE and the future have no NSE row, so they are named as dropped, not counted.
+    let dropped = "2 watchlist symbol(s) are not in the latest instrument import and will be \
+                   refused (NOPE, TESTU25JANFUT; 0 unnamed)";
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
-        warnings[0].starts_with("3 watchlist symbol"),
+        warnings[0].starts_with("1 watchlist symbol"),
         "{warnings:?}"
     );
+    assert_eq!(warnings[1], dropped);
 }
 
-#[tokio::test]
-async fn stale_master_gives_an_empty_snapshot_with_the_check_connections_category() {
-    let (_d, cfg, store) = setup(&["TESTEQ"]).await;
-    // The same rule as `check-connections`: a week later the master is stale.
-    let (snap, warnings) = InstrumentSnapshot::load(&store, cfg.path(), &clock(20)).await;
-    assert!(snap.is_empty());
-    assert_eq!(warnings, ["instrument specs unavailable: master stale"]);
-}
+/// AC-97: the stale-master cases.
+mod stale;
+
+/// RISK-320-2/3: typed warnings and the freshness date.
+mod warnings;
+
+/// RISK-320-1: held symbols off the watchlists.
+mod held;
+
+/// CR-372-2: a dropped symbol is counted once.
+mod dropped_count;
 
 #[tokio::test]
 async fn never_fetched_master_and_missing_calendar_are_empty() {
     let data = tempfile::tempdir().unwrap();
-    let store = open_store(&data.path().join(DB_FILE)).await.unwrap();
+    let store = open_verified(&data.path().join(DB_FILE)).await.unwrap();
     let cfg = tempfile::tempdir().unwrap();
     write_watchlist(&cfg, &["TESTEQ"]);
     let (snap, w) = InstrumentSnapshot::load(&store, cfg.path(), &clock(6)).await;
@@ -145,6 +152,10 @@ async fn over_the_bound_loads_nothing_never_a_partial_set() {
     assert!(snap.is_empty());
     assert_eq!(w.len(), 1);
     assert!(w[0].contains("more than"), "{w:?}");
+    // AC-97: nor on a stale master.
+    let (snap, w) = InstrumentSnapshot::load(&store, cfg.path(), &clock(20)).await;
+    assert!(snap.is_empty());
+    assert!(w.iter().any(|w| w.contains("more than")), "{w:?}");
 }
 
 fn row() -> Instrument {
@@ -166,29 +177,62 @@ fn row() -> Instrument {
 #[test]
 fn map_row_refuses_zero_tick_zero_lot_and_non_nse_or_derivative_rows() {
     let k = InstrumentKind::CashNonFno;
-    assert!(map_row(&row(), "X", k).is_some());
+    // AC-97: the stale mark revives none of these rows.
+    let f = SpecFreshness::Stale;
+    assert!(map_row(&row(), "X", k, f).is_some());
     let mut r = row();
     r.tick_size = Decimal::ZERO;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.lot_size = 0;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.exchange = Exchange::Bse;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.instrument_type = InstrumentType::Future;
-    assert_eq!(map_row(&r, "X", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
     let mut r = row();
     r.expiry = chrono::NaiveDate::from_ymd_opt(2026, 1, 29);
-    assert_eq!(map_row(&r, "X", k), None);
-    assert_eq!(map_row(&row(), "Y", k), None);
+    assert_eq!(map_row(&r, "X", k, f), None);
+    assert_eq!(map_row(&row(), "Y", k, f), None);
 }
 
 #[test]
 fn cash_fno_kind_is_carried_from_the_master_not_defaulted() {
-    let s = map_row(&row(), "X", InstrumentKind::CashFno).unwrap();
+    let s = map_row(&row(), "X", InstrumentKind::CashFno, SpecFreshness::Fresh).unwrap();
     assert_eq!(s.kind, InstrumentKind::CashFno);
+    assert_eq!(s.freshness, SpecFreshness::Fresh);
+}
+
+/// AC-66 tripwire (RISK-373-8/9): remove only in F10 slice 3h, once its read-bound reserve lands.
+#[test]
+fn mapped_spec_freeze_qty_stays_none_until_f10_slice_3h() {
+    use SpecFreshness::{ExitOnly, Fresh, Stale};
+    let msg = "a mapped freeze_qty must stay None until F10 slice 3h (AC-67/68) merges";
+    for k in [InstrumentKind::CashNonFno, InstrumentKind::CashFno] {
+        for f in [Fresh, Stale, ExitOnly] {
+            let s = map_row(&row(), "X", k, f).unwrap();
+            assert_eq!(s.freeze_qty, None, "{msg}: {k:?} {f:?}");
+        }
+    }
+    // AC-70 (RISK-373-10): any new spec mapper must join this tripwire. A future-shaped and an
+    // option-shaped row, for both derivative kinds and every freshness mark.
+    let mut future = row();
+    future.expiry = chrono::NaiveDate::from_ymd_opt(2026, 1, 29);
+    let mut option = future.clone();
+    option.strike = Some(100.into());
+    for r in [&future, &option] {
+        for k in [
+            InstrumentKind::Derivative,
+            InstrumentKind::DerivativeExpiringIndex,
+        ] {
+            for f in [Fresh, Stale, ExitOnly] {
+                let none = map_row(r, "X", k, f).is_none_or(|s| s.freeze_qty.is_none());
+                assert!(none, "{msg}: {k:?} {f:?}");
+            }
+        }
+    }
 }
 
 type RepoErr = bazaar_core::ports::RepoError;
@@ -210,6 +254,16 @@ impl InstrumentRepo for FlakyGet<'_> {
         }
         self.0.get(ex, s).await
     }
+    async fn get_dated(
+        &self,
+        ex: &Exchange,
+        s: &str,
+    ) -> Result<Option<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        if s == self.1 {
+            return Err(RepoErr::Unavailable);
+        }
+        self.0.get_dated(ex, s).await
+    }
     async fn next_expiry(
         &self,
         ex: &Exchange,
@@ -227,6 +281,18 @@ impl InstrumentRepo for FlakyGet<'_> {
     }
     async fn ping(&self) -> Result<(), RepoErr> {
         self.0.ping().await
+    }
+}
+
+impl InstrumentHistoryRepo for FlakyGet<'_> {
+    async fn snapshots_between(
+        &self,
+        ex: &Exchange,
+        s: &str,
+        from: chrono::NaiveDate,
+        to: chrono::NaiveDate,
+    ) -> Result<Vec<bazaar_core::ports::InstrumentSnapshot>, RepoErr> {
+        self.0.snapshots_between(ex, s, from, to).await
     }
 }
 

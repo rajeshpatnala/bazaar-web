@@ -145,6 +145,8 @@ async fn migrations_after_7_apply_on_an_existing_v7_database() {
         "DROP TRIGGER audit_log_continuity",
         "DROP TABLE paper_ledger",
         "DROP TABLE paper_session_events",
+        "DROP TABLE backtest_universe_members",
+        "DROP TABLE backtest_instrument_rows",
         "DROP TABLE backtest_runs",
         "DROP TABLE backtest_folds",
         "DROP TABLE backtest_verdicts",
@@ -154,6 +156,8 @@ async fn migrations_after_7_apply_on_an_existing_v7_database() {
         "DROP TRIGGER kill_switch_events_no_replace",
         "DROP TRIGGER kill_switch_events_key_positive",
         "DROP TABLE decision_replays",
+        "DROP TABLE recommendation_snapshots",
+        "DROP TABLE ledger_block_events",
         "DELETE FROM _sqlx_migrations WHERE version >= 8",
     ] {
         sqlx::query(sql).execute(&s.pool).await.unwrap();

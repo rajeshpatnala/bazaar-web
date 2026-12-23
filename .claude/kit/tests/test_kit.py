@@ -53,6 +53,9 @@ def team_md() -> str:
     # 2026-11-30: the owner's plan OK and dependency OK are switched on by their own tests
     text = re.sub(r"^\|\s*plan \(before developers start\)\s*\|[^|]*\|", "| plan (before developers start) | no |", text, flags=re.M)
     text = re.sub(r"^\|\s*new dependency or new data store\s*\|[^|]*\|", "| new dependency or new data store | no |", text, flags=re.M)
+    # the project's live owner settings must not change what the tests expect: pin the three the tests rely on
+    for key, val in (("owner_wait", "hold-dependent"), ("owner_ok_rule_changes", "yes"), ("max_slice_changed_lines", "500")):
+        text = re.sub(rf"^\|\s*{key}\s*\|[^|]*\|", f"| {key} | {val} |", text, flags=re.M)
     return re.sub(r"^\|\s*minor_policy\s*\|[^|]*\|", "| minor_policy | fix |", text, flags=re.M)
 
 
@@ -2643,6 +2646,24 @@ class BacklogTests(Base):
         rc, out = self.r.kit("backlog", "F1", "--set", "CR-1-1", "soon")
         self.assertNotEqual(rc, 0)
 
+    def test_agents_group_accepts_backlog_list_and_set_only(self):
+        dec = "defer: backlog (minor, 2026-01-01; team.md minor_policy = backlog)"
+        self.r.write(".agents/reviews/agents/x/code-review.md", "# agents - review\n\nVerdict: APPROVE\n\n" + FINDINGS_HEAD
+                     + "| " + " | ".join(row("CR-9-1", "minor", dec=dec)) + " |\n")
+        rc, out = self.r.kit("backlog", "agents")
+        self.assertIn("CR-9-1", out)
+        rc, out = self.r.kit("backlog", "agents", "--set", "CR-9-1", "low")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.r.kit("backlog", "agents")[1], r"CR-9-1\s+low")
+        self.assertIn("CR-9-1", self.r.kit("backlog")[1])  # plain listing includes the group
+        rc, out = self.r.kit("backlog", "agents", "--done", "CR-9-1", "--pr", "1")
+        self.assertNotEqual(rc, 0)  # --done stays refused for the group, by the usage rule
+        self.assertIn("usage: kit.py backlog", out)
+        self.assertNotIn("wasn't merged", out)
+        rc, out = self.r.kit("backlog", "nonsense", "--set", "CR-9-1", "low")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("usage: kit.py backlog", out)
+
     def test_last_slice_needs_the_backlog_closed(self):
         self.r.write(".agents/plans/F1.md", PLAN_AC)
         self.write_backlog(since=str(__import__("datetime").date.today()))
@@ -3500,7 +3521,10 @@ class ShippedDefaultsTests(Base):
         if not src.exists():
             src = REPO / ".agents" / "team.md.tmpl"
         text = src.read_text().replace("{{INTEGRATION_BRANCH}}", "develop").replace("{{RELEASE_BRANCH}}", "main")
-        self.r.write(".agents/team.md", text)  # no test overrides at all
+        # only the owner's live settings are pinned, so the project's own choices don't change what the tests expect
+        for key, val in (("owner_wait", "hold-dependent"), ("owner_ok_rule_changes", "yes"), ("max_slice_changed_lines", "500")):
+            text = re.sub(rf"^\|\s*{key}\s*\|[^|]*\|", f"| {key} | {val} |", text, flags=re.M)
+        self.r.write(".agents/team.md", text)  # no other test overrides
         self.r.write(".gitignore", (self.r.dir / ".gitignore").read_text() + ".agents/owner-questions.md\n.agents/decisions.md\n")
         self.r.commit("chore: shipped team settings")
         self.r.write(".agents/plans/F1.md", PLAN_AC)
@@ -4436,6 +4460,19 @@ class Fixes20261201Tests(GuardBase):
         self.assertEqual(rc, 0, out)
         self.assertIn("slice-ten criterion", out)
         self.assertNotIn("feature-wide criterion", out.split("## Diff")[0])
+
+    def test_pre_pr_envelope_size_leaves_out_the_testers_files(self):  # the reviewer saw 1623 where Size said 327
+        self.r.git("switch", "-q", "develop")
+        self.r.write(".agents/plans/F10-s2.md", "# plan\n\n## Acceptance criteria\n- AC-1: x\n")
+        big = "".join(f"#[test] fn t{i}() {{}}\n" for i in range(800))
+        self.r.branch("test/F10-s2-acceptance", {"tests/acc.rs": big})
+        self.r.git("switch", "-q", "develop")
+        b = "feat/F10-s2-x"
+        self.r.branch(b, {"src/x.rs": "pub fn x() {}\n", "tests/acc.rs": big, "docs/features/F10-x.md": "# F10\n"})
+        rc, out = self.r.kit("pre-pr", "--branch", b, "--dry-run")
+        head = out.split("## Acceptance")[0]
+        self.assertIn("tester's 1 signed test file(s) are not part of the size cap", head, out)
+        self.assertNotIn("of 8", head)  # no "<counted> of <total incl. tester's lines>"
 
     def slice_branch(self, plans: dict, b: str = "feat/F10-s2-x") -> str:
         self.r.git("switch", "-q", "develop")

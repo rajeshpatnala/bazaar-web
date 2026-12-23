@@ -46,6 +46,10 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config")
 }
 
+fn gate() -> GateConfig {
+    GateConfig::from_toml_str(&std::fs::read_to_string(dir().join("risk.toml")).unwrap()).unwrap()
+}
+
 /// Close in ticks (0.05): a sawtooth of period 5 (+2.00 a bar) on a slow rise; some cycles fall.
 fn close_ticks(i: usize) -> i64 {
     let (phase, cycle) = (i64::try_from(i % 5).unwrap(), i64::try_from(i / 5).unwrap());
@@ -246,6 +250,7 @@ fn spec<'a>(e: &'a Env, bars: &'a [Candle], warmup: usize) -> RunSpec<'a> {
         capital: d("100000"),
         slippage_multiplier: d("1"),
         warmup,
+        kind: bazaar_core::segment::InstrumentKind::CashNonFno,
     }
 }
 
@@ -389,6 +394,7 @@ fn ac7_folds_do_not_overlap_oos_uses_the_is_choice_and_trials_are_counted() {
         capital: d("100000"),
         sets: &sets,
         cost: model(&e),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let folds = split(&bars, &e.cfg).unwrap();
     assert!(folds.len() >= 2, "got {} folds", folds.len());
@@ -400,20 +406,29 @@ fn ac7_folds_do_not_overlap_oos_uses_the_is_choice_and_trials_are_counted() {
     }
     let calls: RefCell<Vec<Call>> = RefCell::new(Vec::new());
     let ns = [5usize, 3];
-    let (res, charges) = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, _| {
-        let at = b[0].close_time();
-        let first = bars.iter().position(|x| x.close_time() == at).unwrap();
-        let s = spec(&e, b.with_history(), b.warmup());
-        let out = run(
-            &s,
-            &mut every(ns[c]),
-            &regimes(b.with_history()),
-            &mut ApproveAll,
-        )?;
-        let net = out.trades.iter().map(|t| t.net_pnl).sum();
-        calls.borrow_mut().push((w, c, first, first + b.len(), net));
-        Ok(out)
-    })
+    let (res, charges) = walk_forward_gated(
+        &e.cfg,
+        &gate(),
+        &bars,
+        &p,
+        "IT",
+        &quiet,
+        &mut |w, c, b, env| {
+            let at = b[0].close_time();
+            let first = bars.iter().position(|x| x.close_time() == at).unwrap();
+            let s = spec(&e, b.with_history(), b.warmup());
+            let out = run(
+                &s,
+                &mut every(ns[c]),
+                &regimes(b.with_history()),
+                &mut ApproveAll,
+            )?;
+            let net = out.trades.iter().map(|t| t.net_pnl).sum();
+            calls.borrow_mut().push((w, c, first, first + b.len(), net));
+            // Approve-all figures; test stamp only so the gated runner accepts the fixture.
+            Ok(out.stamped_for_test(&env))
+        },
+    )
     .unwrap();
     let calls = calls.into_inner();
     assert_eq!(res.trials, e.cfg.trials.total_trials(2));
@@ -584,6 +599,7 @@ fn ac6_walk_forward_missing_snapshot_is_error() {
         capital: d("100000"),
         sets: &sets,
         cost: model(&e),
+        instrument_basis: bazaar_core::backtest_run::InstrumentBasis::AsOf,
     };
     let row = e.history.as_of(bars[0].close_time().date_naive()).unwrap();
     let late = NaiveDate::from_ymd_opt(2099, 1, 1).unwrap();
@@ -591,26 +607,35 @@ fn ac6_walk_forward_missing_snapshot_is_error() {
     // only snapshot on its first decision bar, so its warm-up bars have none.
     let walk = |starve: Option<Window>| {
         let failed_on = RefCell::new(None);
-        let out = walk_forward_gated(&e.cfg, &bars, &p, "IT", &quiet, &mut |w, c, b, _| {
-            let on = b.with_history()[b.warmup()].close_time().date_naive();
-            let from = if starve == Some(w) {
-                failed_on.borrow_mut().get_or_insert(on);
-                late
-            } else {
-                on
-            };
-            let history = history_from(row, from);
-            let s = RunSpec {
-                history: &history,
-                ..spec(&e, b.with_history(), b.warmup())
-            };
-            run(
-                &s,
-                &mut every([5, 3][c]),
-                &regimes(b.with_history()),
-                &mut ApproveAll,
-            )
-        });
+        let out = walk_forward_gated(
+            &e.cfg,
+            &gate(),
+            &bars,
+            &p,
+            "IT",
+            &quiet,
+            &mut |w, c, b, env| {
+                let on = b.with_history()[b.warmup()].close_time().date_naive();
+                let from = if starve == Some(w) {
+                    failed_on.borrow_mut().get_or_insert(on);
+                    late
+                } else {
+                    on
+                };
+                let history = history_from(row, from);
+                let s = RunSpec {
+                    history: &history,
+                    ..spec(&e, b.with_history(), b.warmup())
+                };
+                run(
+                    &s,
+                    &mut every([5, 3][c]),
+                    &regimes(b.with_history()),
+                    &mut ApproveAll,
+                )
+                .map(|o| o.stamped_for_test(&env))
+            },
+        );
         (out, failed_on.into_inner())
     };
     let (ok, _) = walk(None);
@@ -628,4 +653,116 @@ fn ac6_walk_forward_missing_snapshot_is_error() {
             "{kind:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------- slice 10b2b (AC-123)
+//
+// Names assumed: `RunSpec.kind: InstrumentKind` (the instrument master's current kind) and
+// `RunOutput.close_method_changes: Vec<CloseMethodChange>` with `CloseMethodChange { symbol:
+// String, first_auction_date: NaiveDate }`, exported from `bazaar_backtest::engine`.
+
+fn weekday_candles_from(start: &str, n: usize) -> Vec<Candle> {
+    use chrono::{Datelike, TimeZone, Weekday};
+    let mut day = NaiveDate::from_str(start).unwrap();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let close = chrono_tz::Asia::Kolkata
+            .from_local_datetime(&day.and_hms_opt(15, 30, 0).unwrap())
+            .unwrap();
+        let (now, prev) = (close_ticks(i), close_ticks(i.saturating_sub(1)));
+        let px = |ticks: i64| Decimal::new(ticks * 5, 2);
+        let (high, low) = (prev.max(now) + 2, prev.min(now) - 2);
+        let k = [px(prev), px(high), px(low), px(now)];
+        out.push(Candle::new(close, Interval::Day, k, 1000, true).unwrap());
+        day = day.succ_opt().unwrap();
+        while matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            day = day.succ_opt().unwrap();
+        }
+    }
+    out
+}
+
+fn run_kind(start: &str, n: usize, kind: bazaar_core::segment::InstrumentKind) -> RunOutput {
+    let mut e = env();
+    let bars = weekday_candles_from(start, n);
+    e.history = history_from(
+        &Instrument {
+            instrument_token: 7,
+            exchange_token: 7,
+            tradingsymbol: "ABC".into(),
+            name: "ABC".into(),
+            exchange: Exchange::parse("NSE"),
+            instrument_type: InstrumentType::parse("EQ"),
+            segment: "NSE".into(),
+            expiry: None,
+            strike: None,
+            tick_size: d("0.05"),
+            lot_size: 1,
+        },
+        NaiveDate::from_str(start).unwrap(),
+    );
+    let mut s = spec(&e, &bars, 0);
+    s.kind = kind;
+    // These July 2026 dates predate the shipped charge rates (from 2026-11-20): approximate costs.
+    s.cost = CostModel::new(&e.charges, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    run(&s, &mut every(5), &regimes(&bars), &mut ApproveAll).unwrap()
+}
+
+#[test]
+fn daily_series_spanning_cas_switch_is_shown_not_hidden_in_the_run_output() {
+    use bazaar_core::segment::InstrumentKind::{CashFno, CashNonFno, Derivative};
+    // 27 Jul to 7 Aug: spans the 2026-08-03 start.
+    let out = run_kind("2026-07-27", 10, CashFno);
+    assert_eq!(
+        out.close_method_changes.len(),
+        1,
+        "{:?}",
+        out.close_method_changes
+    );
+    let c = &out.close_method_changes[0];
+    assert_eq!(c.symbol, "ABC");
+    assert_eq!(
+        c.first_auction_date,
+        NaiveDate::from_str("2026-08-03").unwrap()
+    );
+    // The same bars on a non-F&O kind are never labelled auction: empty list.
+    for kind in [CashNonFno, Derivative] {
+        assert_eq!(
+            run_kind("2026-07-27", 10, kind).close_method_changes.len(),
+            0,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_run_wholly_on_one_side_of_the_switch_has_no_change_entry() {
+    use bazaar_core::segment::InstrumentKind::CashFno;
+    // Ends the day before the start (Fri 31 Jul); the last pre-auction bar is not a break.
+    assert_eq!(
+        run_kind("2026-07-20", 10, CashFno)
+            .close_method_changes
+            .len(),
+        0
+    );
+    // Starts on the start day itself (all auction), and well after.
+    assert_eq!(
+        run_kind("2026-08-03", 10, CashFno)
+            .close_method_changes
+            .len(),
+        0
+    );
+    assert_eq!(
+        run_kind("2026-09-01", 10, CashFno)
+            .close_method_changes
+            .len(),
+        0
+    );
+    // Exactly two bars: the last pre-auction bar and the first auction bar is a break.
+    let two = run_kind("2026-07-31", 2, CashFno);
+    assert_eq!(two.close_method_changes.len(), 1);
+    assert_eq!(
+        two.close_method_changes[0].first_auction_date,
+        NaiveDate::from_str("2026-08-03").unwrap()
+    );
 }

@@ -47,18 +47,34 @@ pub fn build_enabled(
         let Some(table) = cfg.strategy.get(f.id()) else {
             continue;
         };
-        let config = StrategyConfig::from_table(f.id(), table)?;
-        if !config.enabled {
+        if !StrategyConfig::from_table(f.id(), table)?.enabled {
             continue;
         }
-        let input = BuildInput {
-            params: &config.params,
-            params_hash: params_hash(f.id(), table)?,
-            config: &config,
-        };
-        out.push(f.build(&input)?);
+        out.push(build_one(cfg, *f)?);
     }
     Ok(out)
+}
+
+/// Build the strategy of `f` from its own table, enabled or not (the one place that stamps the
+/// params hash on it).
+///
+/// # Errors
+/// A missing table, bad regime declaration or bad params.
+pub fn build_one(
+    cfg: &StrategiesConfig,
+    f: &dyn StrategyFactory,
+) -> Result<Box<dyn Strategy>, ParamError> {
+    let table = cfg
+        .strategy
+        .get(f.id())
+        .ok_or_else(|| ParamError::UnknownStrategy(f.id().to_owned()))?;
+    let config = StrategyConfig::from_table(f.id(), table)?;
+    let input = BuildInput {
+        params: &config.params,
+        params_hash: params_hash(f.id(), table)?,
+        config: &config,
+    };
+    f.build(&input)
 }
 
 /// `StrategyMeta` helper for factories: regime cells and penalty come from the checked config.

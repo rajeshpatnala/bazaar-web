@@ -14,3 +14,9 @@ each feature's efficiency review: add what keeps recurring, drop what stopped. L
 6. No panicking maths on money/ticks: checked add/sub/div; no unchecked `raw / tick`.
 7. Exits vs blocks: kill switch, breaker and rate limiter must treat reduce-only exits consistently, as the plan says.
 8. Every config value has bounds and is tied to its `config/*.toml` key; caller-supplied amounts get an upper bound.
+9. Lean code (owner, 2026-12-10): before opening the PR, for each new function ask "could this be shorter without losing
+   clarity?" and run `just codemap find <word>` for something that already does it. Prefer iterator chains, `?`/`From`,
+   derives and std helpers over hand-written loops, repeated `match` and copies. The handoff lists "duplicates: <found / none>".
+10. Reviewers (code-reviewer): needless length (the same job done in 5x the lines) and duplicating existing code are a
+    MINOR finding: backlog, never a blocker, never an extra fix round.
+11. Rust checklist (owner, 2026-12-10): before coding and again before the PR, read `.agents/checklists/rust-lean.md` (idioms, errors, ownership, iterators, async). The handoff says "rust-lean: <gaps fixed / none>".

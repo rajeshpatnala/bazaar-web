@@ -119,7 +119,7 @@ Plan limits (which Kite plan has market data, static IP rules) live only in `seb
 
 ## 3. `.env` fallback
 
-- Variables: `KITE_API_KEY`, `KITE_API_SECRET`, `TELEGRAM_BOT_TOKEN`, optional `TELEGRAM_CHAT_ID`. `.env.example` holds names with empty values and is the only dotenv-style file agents may read or edit; the real `.env` is untracked, mode 600, and never read by agents.
+- Variables: `TELEGRAM_BOT_TOKEN`, optional `TELEGRAM_CHAT_ID`. The Kite API key and secret are not in `.env.example`: the owner saves them with `just set-secret kite_api_key` and `just set-secret kite_api_secret` (human-only, hidden prompt) as 0600 files under `secrets/`. `.env.example` holds names with empty values and is the only dotenv-style file agents may read or edit; the real `.env` is untracked, mode 600, and never read by agents.
 - The program calls `dotenvy::dotenv().ok()` once at startup in the bin entrypoints (`crates/server/src/main.rs`, `crates/cli/src/main.rs`); library crates never read env directly except `secrets::resolve`. Scan item 3 flags any other `dotenvy` use.
 - The owner may move values from `.env` into the Keychain and delete them from `.env`; the app never edits `.env` itself.
 - `just db-check` runs `bazaar-cli check-connections`, which prints `OK kite-session` or `FAILED kite-session <category>`; it never prints tokens, key lengths or prefixes.

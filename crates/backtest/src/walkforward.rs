@@ -26,7 +26,8 @@ use std::ops::Range;
 
 use bazaar_core::backtest_run;
 use bazaar_core::candle::Candle;
-use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs};
+use bazaar_risk::config::GateConfig;
+use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs, InstrumentBasis};
 use bazaar_risk::types::Tri;
 use chrono::{Days, Months, NaiveDate};
 use rust_decimal::Decimal;
@@ -144,8 +145,10 @@ pub struct WfParams<'a> {
     /// Every parameter set the closure may run in IS. Duplicates count once; the distinct count is
     /// the trial count (the closure must run exactly these sets, nothing hidden behind an index).
     pub sets: &'a [ParamSet],
-    /// The cost model of the runs; `costs_approximate` comes from it, never the caller.
+    /// The cost model of the runs; `costs_approximate` comes from its check of the pooled OOS legs, never the caller.
     pub cost: CostModel<'a>,
+    /// Lot and tick basis of the run (from its assembly); G01 evidence carries it, never a constant.
+    pub instrument_basis: backtest_run::InstrumentBasis,
 }
 
 /// One fold's outcome.
@@ -221,13 +224,18 @@ fn run_cost_basis(cost: &CostModel<'_>) -> CostBasis {
 /// fails closed. The IS trade count is passed as `oos_trades`, so a G01 rejection line reading
 /// "N out-of-sample trades" counts IS trades here.
 #[must_use]
-pub(crate) fn measurement_evidence(is: &Metrics, basis: CostBasis) -> EvidenceInputs {
+pub(crate) fn measurement_evidence(
+    is: &Metrics,
+    basis: CostBasis,
+    instrument: InstrumentBasis,
+) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(is.r_trades),
         profit_factor: is.profit_factor.map_or(Tri::Unknown, Tri::Known),
         expectancy_r: is.expectancy_r.map_or(Tri::Unknown, Tri::Known),
         walk_forward_pass: Tri::Known(true),
         cost_basis: Tri::Known(basis),
+        instrument_basis: Tri::Known(instrument),
     }
 }
 
@@ -236,13 +244,14 @@ pub(crate) fn measurement_evidence(is: &Metrics, basis: CostBasis) -> EvidenceIn
 /// selection-only policy: IS trades are never pooled and never reach a verdict. Never reuse it.
 /// Only G01 reads these fields (a test runs the real gate on them); if another rule ever reads
 /// the evidence, these sentinels must be revisited.
-fn selection_evidence(basis: CostBasis) -> EvidenceInputs {
+fn selection_evidence(basis: CostBasis, instrument: InstrumentBasis) -> EvidenceInputs {
     EvidenceInputs {
         oos_trades: Tri::Known(u32::MAX),
         profit_factor: Tri::Known(Decimal::MAX),
         expectancy_r: Tri::Known(Decimal::MAX),
         walk_forward_pass: Tri::Known(true),
         cost_basis: Tri::Known(basis),
+        instrument_basis: Tri::Known(instrument),
     }
 }
 
@@ -256,11 +265,12 @@ pub(crate) fn window_env(
     window: Window,
     evidence: Option<EvidenceInputs>,
     basis: CostBasis,
+    instrument: InstrumentBasis,
     sector: String,
     events: EventsFor<'_>,
 ) -> Result<GateEnv<'_>, BacktestError> {
     let evidence = match (window, evidence) {
-        (Window::InSample, _) => selection_evidence(basis),
+        (Window::InSample, _) => selection_evidence(basis, instrument),
         (Window::OutOfSample, Some(e)) => e,
         (Window::OutOfSample, None) => {
             return Err(BacktestError::Invalid(
@@ -268,15 +278,62 @@ pub(crate) fn window_env(
             ));
         }
     };
-    Ok(GateEnv {
-        evidence,
-        sector,
-        events,
-    })
+    Ok(GateEnv::issued(evidence, sector, events))
+}
+
+/// The refusal of a window run the engine did not stamp under its runner-issued env (AC-115).
+pub(crate) const NOT_GATED: &str = "window run not gated";
+
+/// `out` when the engine stamped exactly it under the env whose identity is `id`, at the
+/// runner's `capital`, with every trade inside the `window` bars it was given (QUAN-417-1).
+///
+/// # Errors
+/// `Invalid(NOT_GATED)` otherwise: hand-built, edited after the run, run under another policy,
+/// spec or gate config, under another window's or member's env, at another capital, or on
+/// other bars than the window's. A gated run whose stamp records another slippage multiplier
+/// than `expected` is `SlippageMultiplierMismatch` naming `w` (AC-118).
+pub(crate) fn gated(
+    id: Option<u64>,
+    capital: Decimal,
+    (w, expected): (Window, Decimal),
+    window: &[Candle],
+    out: RunOutput,
+) -> Result<RunOutput, BacktestError> {
+    let day = |b: &Candle| trade_date(b.close_time());
+    let (first, last) = (window.first().map(day), window.last().map(day));
+    let inside = out.trades.iter().all(|t| {
+        first.is_some_and(|f| t.entry.leg.trade_date >= f)
+            && last.is_some_and(|l| t.exit.leg.trade_date <= l)
+    });
+    match out.stamped_for(id) {
+        Some(m) if out.capital == capital && inside && m == expected => Ok(out),
+        Some(stamped) if out.capital == capital && inside => {
+            Err(BacktestError::SlippageMultiplierMismatch {
+                window: w,
+                expected,
+                stamped,
+            })
+        }
+        _ => Err(BacktestError::Invalid(NOT_GATED.into())),
+    }
 }
 
 fn first_at_or_after(bars: &[Candle], day: NaiveDate) -> usize {
     bars.partition_point(|b| trade_date(b.close_time()) < day)
+}
+
+/// # Errors
+/// `Invalid` when the bars are not strictly increasing in time.
+fn check_increasing(bars: &[Candle]) -> Result<(), BacktestError> {
+    if bars
+        .windows(2)
+        .any(|p| p[0].close_time() >= p[1].close_time())
+    {
+        return Err(BacktestError::Invalid(
+            "bars must be strictly increasing in time".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The rolling folds over `bars`, starting at `bars[warmup_bars]`. Only whole windows count: a
@@ -293,14 +350,7 @@ pub fn split(bars: &[Candle], cfg: &BacktestConfig) -> Result<Vec<Fold>, Backtes
             "walk-forward step must be at least the OOS length".into(),
         ));
     }
-    if bars
-        .windows(2)
-        .any(|p| p[0].close_time() >= p[1].close_time())
-    {
-        return Err(BacktestError::Invalid(
-            "bars must be strictly increasing in time".into(),
-        ));
-    }
+    check_increasing(bars)?;
     let warm = usize::try_from(w.warmup_bars).unwrap_or(usize::MAX);
     let (Some(first), Some(last)) = (bars.get(warm), bars.last()) else {
         return Ok(Vec::new());
@@ -368,6 +418,17 @@ pub fn regimes_covered(trades: &[Trade], min_per_regime: u32) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// The trial count and the profit factor a set must reach with that many trials.
+fn trial_bar(cfg: &BacktestConfig, sets: usize) -> Result<(u32, Decimal), BacktestError> {
+    let trials = u32::try_from(sets).map_err(|_| BacktestError::Overflow("parameter set count"))?;
+    let pf = cfg
+        .evidence
+        .min_profit_factor
+        .checked_add(cfg.trials.profit_factor_penalty(trials))
+        .ok_or(BacktestError::Overflow("required profit factor"))?;
+    Ok((trials, pf))
+}
+
 fn bar_met(cfg: &BacktestConfig, m: &Metrics, required_pf: Decimal) -> bool {
     m.profit_factor.is_some_and(|pf| pf >= required_pf)
         && m.expectancy_r
@@ -399,13 +460,7 @@ pub fn walk_forward(
     if sets.is_empty() {
         return Err(BacktestError::Invalid("at least one parameter set".into()));
     }
-    let trials =
-        u32::try_from(sets.len()).map_err(|_| BacktestError::Overflow("parameter set count"))?;
-    let required_pf = cfg
-        .evidence
-        .min_profit_factor
-        .checked_add(cfg.trials.profit_factor_penalty(trials))
-        .ok_or(BacktestError::Overflow("required profit factor"))?;
+    let (trials, required_pf) = trial_bar(cfg, sets.len())?;
     let folds = split(bars, cfg)?;
     let warm = usize::try_from(cfg.walk_forward.warmup_bars).unwrap_or(usize::MAX);
     let (mut results, mut pooled) = (Vec::new(), Vec::new());
@@ -425,7 +480,11 @@ pub fn walk_forward(
             continue;
         };
         let oos = if met.is_some() {
-            let ev = Some(measurement_evidence(&is, run_cost_basis(&p.cost)));
+            let ev = Some(measurement_evidence(
+                &is,
+                run_cost_basis(&p.cost),
+                p.instrument_basis.into(),
+            ));
             let out = run(Window::OutOfSample, chosen, &oos_bars, ev)?;
             let m = Metrics::from_trades(&out.trades, p.capital, &out.equity)?;
             pooled.extend(out.trades);
@@ -444,31 +503,51 @@ pub fn walk_forward(
             thin,
         });
     }
-    let all_m = Metrics::from_trades(&pooled, p.capital, &[])?;
-    let ran = results.iter().filter(|f| f.oos.is_some()).count();
-    let facts = RunFacts {
-        folds: u32::try_from(ran).map_err(|_| BacktestError::Overflow("fold count"))?,
-        regimes: regimes_covered(&pooled, cfg.evidence.min_trades_per_regime),
-        costs_approximate: p.cost.costs_approximate(),
-        trials_in_run: trials,
-    };
-    let fold_vote = vote(cfg, &results)?;
+    let (vote, assessment, pooled_metrics) = summarize(cfg, p, &results, &pooled, trials)?;
     Ok(WalkForwardResult {
-        vote: fold_vote,
+        vote,
         folds: results,
         oos_trades: pooled,
-        assessment: assess(cfg, &all_m, &facts)?,
-        pooled: PooledMetrics {
-            trades: all_m.trades,
-            r_trades: all_m.r_trades,
-            net_pnl: all_m.net_pnl,
-            profit_factor: all_m.profit_factor,
-            expectancy_r: all_m.expectancy_r,
-        },
+        assessment,
+        pooled: pooled_metrics,
         trials: cfg.trials.total_trials(trials),
         param_sets: sets,
         gate_evidence: GATE_EVIDENCE,
     })
+}
+
+/// The vote, label and pooled figures of a run's folds and pooled OOS trades.
+fn summarize(
+    cfg: &BacktestConfig,
+    p: &WfParams<'_>,
+    results: &[FoldResult],
+    pooled: &[Trade],
+    trials: u32,
+) -> Result<(FoldVote, Assessment, PooledMetrics), BacktestError> {
+    let all_m = Metrics::from_trades(pooled, p.capital, &[])?;
+    let ran = results.iter().filter(|f| f.oos.is_some()).count();
+    // ADR 0004 decision 1: the pooled OOS legs decide, never the policy alone. Every leg is
+    // checked (no short-circuit), so a lookup error always surfaces.
+    let off_date = pooled
+        .iter()
+        .flat_map(|t| [&t.entry.leg, &t.exit.leg])
+        .try_fold(false, |any, leg| {
+            Ok::<_, BacktestError>(p.cost.leg_is_approximate(leg)? | any)
+        })?;
+    let facts = RunFacts {
+        folds: u32::try_from(ran).map_err(|_| BacktestError::Overflow("fold count"))?,
+        regimes: regimes_covered(pooled, cfg.evidence.min_trades_per_regime),
+        costs_approximate: off_date,
+        trials_in_run: trials,
+    };
+    let metrics = PooledMetrics {
+        trades: all_m.trades,
+        r_trades: all_m.r_trades,
+        net_pnl: all_m.net_pnl,
+        profit_factor: all_m.profit_factor,
+        expectancy_r: all_m.expectancy_r,
+    };
+    Ok((vote(cfg, results)?, assess(cfg, &all_m, &facts)?, metrics))
 }
 
 /// Builds and runs one window with the gate environment the runner made for it: `(window, index
@@ -479,15 +558,19 @@ pub type GatedRun<'a> =
 /// [`walk_forward`] with the gate environments built here (via `window_env`) and the charged legs
 /// of EVERY run collected: IS runs of all candidates and the OOS runs. The returned
 /// [`ChargesEvidence`] is the verified range (and the cost model's history policy) over all of them, so a rate set only an IS run used still
-/// counts (QUAN-93-3). A run with no legs says no charges were levied.
+/// counts (QUAN-93-3). A run with no legs says no charges were levied. Every run's `GatePolicy`
+/// must hold a config equal to `gate` and judge the very spec it runs, at `p.capital`. This is the
+/// base pass: every run must be stamped at slippage multiplier 1 (AC-118).
 ///
 /// # Errors
-/// As [`walk_forward`], plus a missing rate, GST or DP table for any leg, and `Invalid` when a
+/// As [`walk_forward`], plus `SlippageMultiplierMismatch` for a run stamped at another
+/// multiplier, a missing rate, GST or DP table for any leg, and `Invalid` when a
 /// trade's recorded charges differ from what `p.cost` charges that leg (the closure's engine was
 /// built from another cost model: QUAN-99-3). The depository charge is stateful per run, so it is NOT
 /// rechecked: a closure engine built from a cost model with a different `[dp]` table passes.
 pub fn walk_forward_gated(
     cfg: &BacktestConfig,
+    gate: &GateConfig,
     bars: &[Candle],
     p: &WfParams<'_>,
     sector: &str,
@@ -497,32 +580,55 @@ pub fn walk_forward_gated(
     // Running range merged per run: no leg is kept (CR-94-2).
     let mut range: Option<(NaiveDate, NaiveDate)> = None;
     let basis = run_cost_basis(&p.cost);
+    let instr = p.instrument_basis.into();
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
-        let env = window_env(w, ev, basis, sector.to_owned(), events)?;
-        let out = run(w, c, b, env)?;
-        for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
-            let want = p.cost.charges_excl_dp(&fill.leg)?;
-            let got = ChargeBreakdown {
-                dp: Decimal::ZERO,
-                ..fill.charges
-            };
-            if got != want {
-                return Err(BacktestError::Invalid(format!(
-                    "{}: recorded charges differ from the runner's cost model (the run's engine \
-                     must be built from the same CostModel)",
-                    fill.leg.symbol
-                )));
-            }
-        }
-        let legs = out.trades.iter().flat_map(|t| [&t.entry.leg, &t.exit.leg]);
-        if let Some((lo, hi)) = p.cost.used_verified_range(legs)? {
-            range = Some(range.map_or((lo, hi), |(l, h)| (l.min(lo), h.max(hi))));
-        }
+        let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?.under(gate);
+        let id = env.identity();
+        let out = gated(id, p.capital, (w, Decimal::ONE), b, run(w, c, b, env)?)?;
+        range = merge_range(range, checked_range(&p.cost, &out)?);
         Ok(out)
     })?;
     let used = ChargesEvidence::from_range(&p.cost, range);
     Ok((result, used))
 }
+
+/// Verifies every leg's recorded charges against `cost` (QUAN-99-3) and returns the verified-on
+/// range of the rate sets the run's legs used.
+pub(crate) fn checked_range(
+    cost: &CostModel<'_>,
+    out: &RunOutput,
+) -> Result<Option<(NaiveDate, NaiveDate)>, BacktestError> {
+    for fill in out.trades.iter().flat_map(|t| [&t.entry, &t.exit]) {
+        let want = cost.charges_excl_dp(&fill.leg)?;
+        let got = ChargeBreakdown {
+            dp: Decimal::ZERO,
+            ..fill.charges
+        };
+        if got != want {
+            return Err(BacktestError::Invalid(format!(
+                "{}: recorded charges differ from the runner's cost model (the run's engine \
+                 must be built from the same CostModel)",
+                fill.leg.symbol
+            )));
+        }
+    }
+    cost.used_verified_range(out.trades.iter().flat_map(|t| [&t.entry.leg, &t.exit.leg]))
+}
+
+/// Widens a running verified-on range by another run's.
+pub(crate) fn merge_range(
+    a: Option<(NaiveDate, NaiveDate)>,
+    b: Option<(NaiveDate, NaiveDate)>,
+) -> Option<(NaiveDate, NaiveDate)> {
+    match (a, b) {
+        (Some((l, h)), Some((lo, hi))) => Some((l.min(lo), h.max(hi))),
+        (x, None) | (None, x) => x,
+    }
+}
+
+pub mod pooled;
+pub mod pooled_gated;
+pub mod stress;
 
 #[cfg(test)]
 mod tests;

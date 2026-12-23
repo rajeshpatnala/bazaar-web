@@ -22,6 +22,7 @@ use bazaar_core::calendar::MarketCalendar;
 use bazaar_core::candle::{Candle, Interval};
 use bazaar_core::dataview::DataView;
 use bazaar_core::instrument::{Exchange, Instrument, InstrumentType};
+use bazaar_core::segment::InstrumentKind;
 use bazaar_risk::config::EffectiveLimits;
 use bazaar_risk::sizing::Sized;
 use bazaar_strategies::{PortfolioView, Signal, Strategy, StrategyContext};
@@ -35,10 +36,13 @@ use crate::instrument_history::InstrumentHistory;
 use crate::ledger::Ledger;
 use crate::types::{BacktestError, EquityPoint, Product, SlippageClass, Trade};
 
+mod close_method;
 mod sizing;
+pub(crate) mod stamp;
 mod state;
 mod stress;
 
+pub use close_method::CloseMethodChange;
 pub(crate) use sizing::round_trip_cost;
 use state::Engine;
 pub(crate) use state::{invalid, snap};
@@ -59,6 +63,14 @@ pub trait EntryPolicy {
     fn observe(&mut self, _closed: &[Trade]) {}
 
     fn decide(&mut self, signal: &Signal, sized: &Sized, equity: Decimal) -> EntryVerdict;
+
+    /// The identity of the runner-issued gate env this policy judges with (AC-115). Only
+    /// `GatePolicy` answers: the argument cannot be named outside this crate, so no other policy
+    /// can override (or forward) it. `spec` is the spec `run` was given.
+    #[doc(hidden)]
+    fn gate_identity(&self, _: stamp::Seal, _spec: &RunSpec<'_>) -> Option<u64> {
+        None
+    }
 }
 
 /// Builds the strategy context for a decision bar. The implementation owns the regimes and must
@@ -92,9 +104,18 @@ pub struct RunSpec<'a> {
     /// is decided, traded or marked on them (walk-forward gives each window its past bars).
     /// At most `bars.len()`; 0 for a plain run.
     pub warmup: usize,
+    /// The master's current kind of the symbol; decides the closing-price method label (AC-123).
+    pub kind: InstrumentKind,
 }
 
-/// What a run produced.
+/// What a run produced. Only [`run`] builds one: the private gate stamp (AC-115) cannot be set,
+/// copied onto other content or filled by struct update outside the engine:
+///
+/// ```compile_fail,E0451
+/// # fn f(o: bazaar_backtest::engine::RunOutput) -> bazaar_backtest::engine::RunOutput {
+/// bazaar_backtest::engine::RunOutput { skipped: 0, ..o }
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutput {
     pub trades: Vec<Trade>,
@@ -102,10 +123,19 @@ pub struct RunOutput {
     /// Signals not traded: policy reject, sizing refusal, an entry zone the open gapped past, a
     /// stale signal, or a changed lot (the last also listed in `lot_skips`).
     pub skipped: u32,
+    /// Of `skipped`: signals refused because one lot is worth more than the G16 per-order cap.
+    pub order_cap_skips: u32,
     /// Approved entries not filled because the lot changed between decision and fill.
     pub lot_skips: Vec<LotSkip>,
     /// Dates of the snapshots read, ascending and distinct (warm-up bars read none).
     pub snapshot_dates: Vec<NaiveDate>,
+    /// The closing-price method break inside the bars, if any (AC-123): shown, never hidden.
+    pub close_method_changes: Vec<CloseMethodChange>,
+    /// The starting capital this run was sized and measured from: a record's drawdown must use
+    /// this very figure (QUAN-396-10).
+    pub capital: rust_decimal::Decimal,
+    /// Set by [`run`] only, under a `GatePolicy` with a runner-issued env.
+    gate: Option<stamp::GateStamp>,
 }
 
 /// An entry sized on `signal_date` whose quantity is not a whole number of `fill_date`'s lots.
@@ -192,6 +222,7 @@ pub fn run(
         open: None,
         exit_next: false,
         skipped: 0,
+        order_cap_skips: 0,
         lot_skips: Vec::new(),
     };
     let mut snapshot_dates = BTreeSet::new();
@@ -218,9 +249,17 @@ pub fn run(
         trades: e.ledger.trades().to_vec(),
         equity: e.ledger.equity_curve().to_vec(),
         skipped: e.skipped,
+        order_cap_skips: e.order_cap_skips,
         lot_skips: e.lot_skips,
         snapshot_dates: snapshot_dates.into_iter().collect(),
-    })
+        close_method_changes: close_method::changes(spec),
+        capital: spec.capital,
+        gate: None,
+    }
+    .mint(
+        policy.gate_identity(stamp::Seal, spec),
+        spec.slippage_multiplier,
+    ))
 }
 
 #[cfg(test)]

@@ -60,25 +60,50 @@ impl RepoError {
     }
 }
 
+/// The `InvalidArgument` reason when `fetched_on` was already imported
+/// ([`InstrumentRepo::upsert_instruments_new_day`]); shared by every repo and every caller.
+pub const SAME_DAY_REASON: &str = "same_day";
+
 /// Outcome of one import into the master.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UpsertSummary {
     /// Rows written (inserted or replaced with the same key).
     pub written: u64,
+    /// Rows in the master before this import.
+    pub master_before: u64,
+    /// Rows in the master after it.
+    pub master_after: u64,
 }
 
 /// The instrument master: write once per fetch, query by data only.
 ///
 /// Rows are keyed by `(exchange, tradingsymbol)`; importing the same rows twice leaves the
-/// store identical. Each import records `fetched_on` and keeps a dated snapshot.
+/// store identical. Each import replaces the master, records `fetched_on` and keeps a dated
+/// snapshot.
 pub trait InstrumentRepo: Send + Sync {
-    /// Idempotent upsert of `rows` fetched on `fetched_on` (IST date). One transaction per
-    /// call: the caller bounds `rows` (the parser caps a master at its `max_rows`).
+    /// Replace the master with `rows`, a whole file fetched on `fetched_on` (IST date): a
+    /// symbol not in `rows` leaves the master and stays in earlier dated snapshots. Empty
+    /// `rows`, a row failing [`Instrument::validate`], a date older than the latest import, or
+    /// a same-day re-import dropping a symbol whose latest earlier snapshot is not an NSE equity
+    /// row with today's lot and tick (`rows_dropped_today`) is `InvalidArgument`, no change.
+    /// One transaction per call: the caller bounds `rows` (the parser caps it at `max_rows`).
     fn upsert_instruments(
         &self,
         rows: &[Instrument],
         fetched_on: NaiveDate,
     ) -> impl Future<Output = Result<UpsertSummary, RepoError>> + Send;
+
+    /// Like [`Self::upsert_instruments`], but `InvalidArgument("same_day")` when `fetched_on`
+    /// was already imported (by either method), decided inside the write so two calls at once
+    /// give one `Ok`. The default refuses with `same_day_unsupported`: a repo must opt in.
+    fn upsert_instruments_new_day(
+        &self,
+        rows: &[Instrument],
+        fetched_on: NaiveDate,
+    ) -> impl Future<Output = Result<UpsertSummary, RepoError>> + Send {
+        let _ = (rows, fetched_on);
+        async { Err(RepoError::InvalidArgument("same_day_unsupported")) }
+    }
 
     /// One instrument by key.
     fn get(
@@ -86,6 +111,18 @@ pub trait InstrumentRepo: Send + Sync {
         exchange: &Exchange,
         tradingsymbol: &str,
     ) -> impl Future<Output = Result<Option<Instrument>, RepoError>> + Send;
+
+    /// [`Self::get`] with the row's own `fetched_on`, read in one step; a date that cannot be
+    /// parsed is an error (AC-505). The default refuses (`get_dated_unsupported`, fail-closed):
+    /// a repo must opt in, so no repo answers "listed" by default.
+    fn get_dated(
+        &self,
+        exchange: &Exchange,
+        tradingsymbol: &str,
+    ) -> impl Future<Output = Result<Option<InstrumentSnapshot>, RepoError>> + Send {
+        let _ = (exchange, tradingsymbol);
+        async { Err(RepoError::InvalidArgument("get_dated_unsupported")) }
+    }
 
     /// Earliest expiry on or after `on_or_after` among rows of `exchange` whose `name`
     /// (the underlying) equals `underlying` (trimmed, case-insensitive) and whose type is
@@ -305,6 +342,20 @@ pub trait KillSwitchRepo: Send + Sync {
     ) -> impl Future<Output = Result<(), RepoError>> + Send;
 }
 
+/// Durable "the paper ledger refused a fill" block (F10 AC-78): append-only events, any event
+/// means the block is up. There is no way to lower it here; a read error counts as up.
+pub trait LedgerBlockRepo: Send + Sync {
+    /// Whether any refusal was ever written.
+    fn get(&self) -> impl Future<Output = Result<bool, RepoError>> + Send;
+    /// Append one refusal: the order, the refusing rule's fixed code, the time (ns since epoch).
+    fn raise(
+        &self,
+        order_id: u128,
+        rule: &str,
+        at_ns: i64,
+    ) -> impl Future<Output = Result<(), RepoError>> + Send;
+}
+
 /// Ledger line kind that opens an epoch. Only [`PaperLedgerRepo::new_epoch`] may store it.
 pub const LEDGER_OPENING_KIND: &str = "opening";
 /// Audit row kind that [`PaperLedgerRepo::new_epoch`] requires.
@@ -358,6 +409,15 @@ pub trait PaperLedgerRepo: Send + Sync {
     ) -> impl Future<Output = Result<(), RepoError>> + Send;
     /// Entries of the active session (the latest session event's, not the highest epoch) in order.
     fn current_epoch(&self) -> impl Future<Output = Result<Vec<LedgerEntry>, RepoError>> + Send;
+    /// Lines of the active session, chosen as in [`Self::current_epoch`] (never `MAX(epoch)`):
+    /// the P17 line caps read this and nothing else. A read failure is an error, never 0.
+    /// The default loads the rows; a store overrides it with a count (the SQLite store does).
+    fn active_session_line_count(&self) -> impl Future<Output = Result<u64, RepoError>> + Send {
+        async {
+            let n = self.current_epoch().await?.len();
+            u64::try_from(n).map_err(|_| RepoError::TooLarge)
+        }
+    }
     /// Every line of every epoch except those with a well-formed timestamp (RFC 3339 ending in
     /// `+05:30`) dated before `day`; malformed and other-offset lines of any date are returned
     /// so the caller can refuse them. More than 10,000 matching lines is `RepoError::TooLarge`,
@@ -456,6 +516,19 @@ pub trait CandleSink: Send + Sync {
         symbol: &str,
         candles: &[Candle],
     ) -> impl Future<Output = Result<u64, RepoError>> + Send;
+
+    /// Swap the stored series of `range` (symbol, interval, adjusted flag, close-time window) for
+    /// `candles` in one step, or change nothing. Other series and rows outside the window never
+    /// change. An empty batch, a bar outside the range, or a duplicate or out-of-order close time
+    /// is `RepoError::Conflict`. Returns the rows written. Only the explicit whole-series replace
+    /// calls this (AC-516). The default refuses, so no sink half-replaces.
+    fn replace_candles(
+        &self,
+        _range: &CandleRange,
+        _candles: &[Candle],
+    ) -> impl Future<Output = Result<u64, RepoError>> + Send {
+        async { Err(RepoError::InvalidArgument("replace_unsupported")) }
+    }
 }
 
 /// Why a margin or quote source could not answer.
@@ -600,6 +673,7 @@ mod tests {
     struct Fake {
         rows: Mutex<Vec<Instrument>>,
         fetched: Mutex<Option<NaiveDate>>,
+        days: Mutex<Vec<NaiveDate>>,
     }
 
     impl InstrumentRepo for Fake {
@@ -609,14 +683,37 @@ mod tests {
             fetched_on: NaiveDate,
         ) -> Result<UpsertSummary, RepoError> {
             let mut store = self.rows.lock().map_err(|_| RepoError::Other)?;
+            let master_before = store.len() as u64;
             for r in rows {
                 store.retain(|s| !(s.exchange == r.exchange && s.tradingsymbol == r.tradingsymbol));
                 store.push(r.clone());
             }
             *self.fetched.lock().map_err(|_| RepoError::Other)? = Some(fetched_on);
+            let mut days = self.days.lock().map_err(|_| RepoError::Other)?;
+            if !days.contains(&fetched_on) {
+                days.push(fetched_on);
+            }
+            drop(days);
             Ok(UpsertSummary {
                 written: rows.len() as u64,
+                master_before,
+                master_after: store.len() as u64,
             })
+        }
+        async fn upsert_instruments_new_day(
+            &self,
+            rows: &[Instrument],
+            fetched_on: NaiveDate,
+        ) -> Result<UpsertSummary, RepoError> {
+            if self
+                .days
+                .lock()
+                .map_err(|_| RepoError::Other)?
+                .contains(&fetched_on)
+            {
+                return Err(RepoError::InvalidArgument(SAME_DAY_REASON));
+            }
+            self.upsert_instruments(rows, fetched_on).await
         }
         async fn get(&self, e: &Exchange, s: &str) -> Result<Option<Instrument>, RepoError> {
             let store = self.rows.lock().map_err(|_| RepoError::Other)?;
@@ -689,6 +786,22 @@ mod tests {
             std::task::Poll::Ready(v) => v,
             std::task::Poll::Pending => unreachable!("fake never pends"),
         }
+    }
+
+    #[test]
+    fn in_memory_new_day_refuses_a_repeated_day_and_accepts_a_new_one() {
+        let repo = Fake::default();
+        let rows = [fut("ABC1", d(2026, 1, 29))];
+        let first = block(repo.upsert_instruments_new_day(&rows, d(2026, 1, 5))).unwrap();
+        assert_eq!((first.written, first.master_after), (1, 1));
+        let again = block(repo.upsert_instruments_new_day(&[], d(2026, 1, 5)));
+        assert_eq!(again, Err(RepoError::InvalidArgument("same_day")));
+        // a day taken by the manual path is taken too
+        block(repo.upsert_instruments(&rows, d(2026, 1, 6))).unwrap();
+        let manual = block(repo.upsert_instruments_new_day(&rows, d(2026, 1, 6)));
+        assert_eq!(manual, Err(RepoError::InvalidArgument("same_day")));
+        assert!(block(repo.upsert_instruments_new_day(&rows, d(2026, 1, 7))).is_ok());
+        assert_eq!(repo.rows.lock().unwrap().len(), 1);
     }
 
     #[test]

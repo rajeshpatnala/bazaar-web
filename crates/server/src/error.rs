@@ -140,6 +140,10 @@ pub enum ApiError {
     KillSwitchEngaged,
     /// 409 the daily-loss breaker is tripped; nothing was sent.
     BreakerTripped,
+    /// 409 before the open a holding has no price yet; new entries wait, nothing was sent.
+    AwaitingMarks,
+    /// 409 the ledger block is up: new buys are refused, exits still go through; nothing was sent.
+    LedgerRefused,
     /// 409 engaged again since the release dialog read it.
     KillSwitchChanged,
     /// 422 not enough funds; nothing was sent.
@@ -152,6 +156,14 @@ pub enum ApiError {
     StorageUnavailable,
     /// 500 a write failed after the decision was recorded; the order may have been sent.
     DecisionUnconfirmed,
+    /// 400 the reply does not match a login this app started; nothing was sent.
+    KiteCallbackRejected,
+    /// 502 the token exchange or save failed; one answer for every cause.
+    KiteLoginFailed,
+    /// 409 a token exchange is still running.
+    KiteLoginBusy,
+    /// 503 there are no Kite key files.
+    KiteNotConfigured,
     /// 500; the cause is logged once by the caller, never sent.
     Internal,
     /// 500 `internal`: the pipeline took the request but its reply was lost, so the result is
@@ -171,7 +183,8 @@ impl ApiError {
     #[must_use]
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::BadRequest => StatusCode::BAD_REQUEST,
+            Self::BadRequest | Self::KiteCallbackRejected => StatusCode::BAD_REQUEST,
+            Self::KiteLoginFailed => StatusCode::BAD_GATEWAY,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::ReleasePhraseMismatch
@@ -186,11 +199,15 @@ impl ApiError {
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Validation(_) | Self::InsufficientFunds => StatusCode::UNPROCESSABLE_ENTITY,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::AlreadyDecided(_) | Self::KillSwitchEngaged | Self::BreakerTripped => {
-                StatusCode::CONFLICT
-            }
-            Self::KillSwitchChanged => StatusCode::CONFLICT,
-            Self::PipelineClosed
+            Self::AlreadyDecided(_)
+            | Self::KillSwitchEngaged
+            | Self::BreakerTripped
+            | Self::AwaitingMarks
+            | Self::LedgerRefused
+            | Self::KillSwitchChanged
+            | Self::KiteLoginBusy => StatusCode::CONFLICT,
+            Self::KiteNotConfigured
+            | Self::PipelineClosed
             | Self::PipelineStopped
             | Self::KillSwitchNotSaved
             | Self::StorageUnavailable
@@ -226,11 +243,17 @@ impl ApiError {
             Self::KillSwitchEngaged => "kill_switch_engaged",
             Self::KillSwitchChanged => "kill_switch_changed",
             Self::BreakerTripped => "breaker_tripped",
+            Self::AwaitingMarks => "awaiting_marks",
+            Self::LedgerRefused => "ledger_refused",
             Self::InsufficientFunds => "insufficient_funds",
             Self::MarginUnavailable => "margin_unavailable",
             Self::PipelineClosed => "pipeline_closed",
             Self::StorageUnavailable => "storage_unavailable",
             Self::DecisionUnconfirmed => "decision_unconfirmed",
+            Self::KiteCallbackRejected => "kite_callback_rejected",
+            Self::KiteLoginFailed => "kite_login_failed",
+            Self::KiteLoginBusy => "kite_login_busy",
+            Self::KiteNotConfigured => "kite_not_configured",
             Self::Internal | Self::ResultUnknown(_) => "internal",
         }
     }
@@ -258,11 +281,17 @@ impl ApiError {
             Self::KillSwitchEngaged => "Kill switch engaged",
             Self::KillSwitchChanged => "Kill switch changed",
             Self::BreakerTripped => "Daily-loss breaker tripped",
+            Self::AwaitingMarks => "Waiting for today's prices",
+            Self::LedgerRefused => "New buys paused",
             Self::InsufficientFunds => "Insufficient funds",
             Self::MarginUnavailable => "Margin unavailable",
             Self::PipelineClosed => "Trading pipeline unavailable",
             Self::StorageUnavailable => "Storage unavailable",
             Self::DecisionUnconfirmed => "Decision result unconfirmed",
+            Self::KiteCallbackRejected => "Kite login reply rejected",
+            Self::KiteLoginFailed => "Kite login failed",
+            Self::KiteLoginBusy => "Kite login still running",
+            Self::KiteNotConfigured => "Kite not configured",
             Self::Internal => "Internal error",
             Self::ResultUnknown(_) => "Result unknown",
         }
@@ -297,6 +326,10 @@ impl ApiError {
                 "The kill switch was engaged again since this dialog opened. Nothing was released; it stays engaged."
             }
             Self::BreakerTripped => "The daily-loss breaker has tripped. Nothing was sent.",
+            Self::AwaitingMarks => "Waiting for today's prices. Nothing was sent.",
+            Self::LedgerRefused => {
+                "A fill could not be written to the paper ledger, so new buys are paused; exits still go through. Nothing was sent."
+            }
             Self::InsufficientFunds => "Not enough funds for this order. Nothing was sent.",
             Self::MarginUnavailable => "Margin could not be read. Nothing was sent.",
             Self::PipelineClosed => "The trading pipeline is not running. Nothing was done.",
@@ -305,6 +338,12 @@ impl ApiError {
                 "Your decision was recorded, but its result could not be saved. Do not approve again: check this order on the Orders screen."
             }
             Self::Internal => "Something went wrong on the server.",
+            Self::KiteCallbackRejected => {
+                "This reply does not belong to a waiting Kite login. Start the login again from Bazaar."
+            }
+            Self::KiteLoginFailed => "Kite login failed, try again.",
+            Self::KiteLoginBusy => "A Kite login is still running. Retry shortly.",
+            Self::KiteNotConfigured => "The Kite key files are not set up.",
             Self::ResultUnknown(Recheck::KillSwitch) => {
                 "The server lost the reply to this request, so the result is unknown. Check the kill switch state before you retry."
             }
@@ -381,13 +420,32 @@ impl From<PipelineError> for ApiError {
                 field: "order".to_owned(),
                 message: "The order failed a lot, tick, freeze or quantity rule.".to_owned(),
             }]),
+            // P17 paper refusals: the Display is fixed text, no symbol or amount.
+            PipelineError::Exec(
+                e @ (ExecError::SessionLineCap
+                | ExecError::SessionLineCapPartialExit
+                | ExecError::SessionReadBound
+                | ExecError::SessionLineCountUnavailable
+                | ExecError::WorkingOrderLimit),
+            ) => Self::Validation(vec![FieldError {
+                field: "order".to_owned(),
+                message: e.to_string(),
+            }]),
             PipelineError::Exec(ExecError::KillSwitch) => Self::KillSwitchEngaged,
             PipelineError::Exec(ExecError::BreakerTripped) => Self::BreakerTripped,
+            PipelineError::Exec(ExecError::AwaitingMarks) => Self::AwaitingMarks,
+            // Backstop: submit and send return the refusal as `Ok(GuardBlocked)`; this arm keeps
+            // the fixed 409 if a path ever returns it as an error instead.
+            PipelineError::Exec(ExecError::LedgerBlocked) => Self::LedgerRefused,
             PipelineError::Exec(ExecError::RateLimited) => Self::RateLimited,
             PipelineError::Exec(ExecError::InsufficientFunds) => Self::InsufficientFunds,
             PipelineError::Exec(ExecError::MarginUnavailable) => Self::MarginUnavailable,
             // The send outcome is unknown: reconciliation owns it; never described as a user error.
-            PipelineError::Exec(ExecError::Unknown) => Self::Internal,
+            // No route sends outcomes; a pipeline without the engine, or with a bound outside its
+            // range (a startup error), is a wiring fault.
+            PipelineError::Exec(ExecError::Unknown)
+            | PipelineError::NoOutcomes
+            | PipelineError::PendingBoundInvalid { .. } => Self::Internal,
         }
     }
 }
@@ -744,6 +802,7 @@ mod tests {
         let cases = [
             (ExecError::KillSwitch, 409, "kill_switch_engaged"),
             (ExecError::BreakerTripped, 409, "breaker_tripped"),
+            (ExecError::AwaitingMarks, 409, "awaiting_marks"),
             (ExecError::RateLimited, 429, "rate_limited"),
             (ExecError::InsufficientFunds, 422, "insufficient_funds"),
             (ExecError::MarginUnavailable, 503, "margin_unavailable"),
@@ -753,6 +812,22 @@ mod tests {
             let a = ApiError::from(PipelineError::Exec(e));
             assert_eq!((a.status().as_u16(), a.code()), (status, code));
         }
+    }
+
+    /// AC-77: a ledger-blocked buy is its own 409 `ledger_refused`, never a generic error.
+    #[test]
+    fn ledger_blocked_maps_to_fixed_status_and_code() {
+        let a = ApiError::from(PipelineError::Exec(ExecError::LedgerBlocked));
+        assert_eq!(a, ApiError::LedgerRefused);
+        assert_eq!(
+            (a.status(), a.code()),
+            (StatusCode::CONFLICT, "ledger_refused")
+        );
+        assert_eq!(a.title(), "New buys paused");
+        assert!(
+            a.detail()
+                .ends_with("exits still go through. Nothing was sent.")
+        );
     }
 
     #[test]

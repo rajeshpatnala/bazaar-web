@@ -41,6 +41,7 @@ export function Modal({
     const node = ref.current!;
     stack.push(node);
     (node.querySelector<HTMLElement>(FOCUSABLE) ?? node).focus();
+    node.scrollTop = 0; // focusing may have scrolled the title out of view; on open only
     const onKeyDown = (e: KeyboardEvent) => {
       if (stack[stack.length - 1] !== node) return;
       if (e.key === "Escape") {

@@ -6,6 +6,10 @@
 //!
 //! CR-96-5: [`check_square_off_time`] bounds the configured time to the normal session of the
 //! calendar (a time such as 00:00 is refused).
+//!
+//! AC-58, AC-59: a square-off fills (tick) or is kept (clock) only while it closes the position
+//! it was queued for (`fill::closes_net`); otherwise the clock replaces it. A carried symbol flat
+//! or flipped since holds a position opened today: nothing is queued for it before the time.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +21,7 @@ use chrono_tz::Asia::Kolkata;
 use chrono_tz::Tz;
 use thiserror::Error;
 
-use crate::fill::{WorkingBook, WorkingOrder};
+use crate::fill::{WorkingBook, WorkingOrder, closes_net};
 use bazaar_execution::types::IntentId;
 
 /// Why a square-off time is refused.
@@ -108,8 +112,8 @@ pub struct SquareOff {
     at: NaiveTime,
     done_on: Option<NaiveDate>,
     last_seen: Option<NaiveDate>,
-    /// Per MIS symbol open at the first call of a new IST date: its `WorkingBook::mis_flats`
-    /// then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
+    /// Per MIS symbol open at the first call of a new IST date, or seeded by restore as held
+    /// since an earlier IST date: its `WorkingBook::mis_flats` then. Dropped once that symbol was flat or flipped (seen by a call or a fill in between).
     carried: BTreeMap<String, u64>,
     /// Symbols that could not be queued on the last call: retried on every call until queued or
     /// flat (a replaced square-off is otherwise retried only on a due or new-date call).
@@ -128,26 +132,65 @@ impl SquareOff {
         }
     }
 
+    /// True once a clock call or a seed has set the last date seen.
+    pub(crate) const fn started(&self) -> bool {
+        self.last_seen.is_some()
+    }
+
+    /// Startup restore only (AC-57): each restored MIS symbol held since a date before `today` is
+    /// carried, so it is queued on the first clock call and stays overdue until flat; one held
+    /// since `today` is not (it waits for the square-off time). Per symbol, never the earliest
+    /// date for the book. `today` becomes the last date seen, so a first call on a later date
+    /// carries everything still open.
+    pub(crate) fn seed_mis_since(
+        &mut self,
+        since: &[(String, NaiveDate)],
+        today: NaiveDate,
+        book: &WorkingBook,
+    ) {
+        self.carried = (since.iter())
+            .filter(|(_, date)| *date < today)
+            .map(|(symbol, _)| (symbol.clone(), book.mis_flats(symbol)))
+            .collect();
+        self.last_seen = Some(today);
+    }
+
     /// Run once per IST date when `now` has reached the configured time (repeated while a symbol
     /// fails). On the first call of a new IST date any MIS position still open was carried over
     /// and is overdue: it is queued at once (it fills on the first in-session tick). Every call
-    /// replaces a square-off that no longer closes its net (CR-305-1).
+    /// replaces a square-off that no longer closes its net (CR-305-1). Before the time, a carry
+    /// dropped by its own flat or flip is replaced and waits for the time (AC-59, D2); from the
+    /// time on every stale square-off is re-queued at once.
     pub fn on_clock(&mut self, now: DateTime<Tz>, book: &mut WorkingBook) -> SquareOffRun {
         let today = now.date_naive();
         let new_day = self.last_seen.is_some_and(|d| d < today);
         self.last_seen = Some(today);
         let due = now.time() >= self.at && self.done_on != Some(today);
-        let open = book.open_positions(Product::Mis);
+        let open: Vec<(String, i64, u64)> = (book.open_positions(Product::Mis).into_iter())
+            .map(|(s, n)| {
+                let f = book.mis_flats(&s);
+                (s, n, f)
+            })
+            .collect();
         if new_day {
             // Overwrite, never keep an older count: a symbol flat and reopened since is carried anew.
-            for (symbol, _) in &open {
-                self.carried.insert(symbol.clone(), book.mis_flats(symbol));
+            for (symbol, _, flats) in &open {
+                self.carried.insert(symbol.clone(), *flats);
             }
         }
+        // AC-59: a carry dropped by its own flat or flip holds a position opened today; its stale
+        // square-off is replaced below but nothing is queued for it before the square-off time.
+        // From the time on it is re-queued at once like any other stale square-off.
+        let was_carried: Vec<String> = if now.time() < self.at {
+            self.carried.keys().cloned().collect()
+        } else {
+            Vec::new()
+        };
         self.carried
-            .retain(|s, n| *n == book.mis_flats(s) && open.iter().any(|(o, _)| o == s));
+            .retain(|s, n| open.iter().any(|(o, _, f)| o == s && f == n));
         // Working MIS orders are cancelled and every open symbol queued only on a due or new-date
-        // call; a stale square-off (below) is replaced on every call.
+        // call; a stale square-off (below) is replaced and a carried symbol (also one seeded by
+        // restore) queued on every call, cancelling that symbol's working MIS orders first.
         let full = due || new_day;
         let is_working_mis =
             |o: &crate::fill::WorkingOrder| full && o.product == Product::Mis && !o.square_off;
@@ -162,25 +205,27 @@ impl SquareOff {
             ..SquareOffRun::default()
         };
         book.orders.retain(|o| !is_working_mis(o));
-        // CR-305-1, RISK-305-1: a queued square-off counts only while its side and unfilled qty
-        // still close the net. One that no longer does (flat, side flipped, qty changed) would
-        // open or add to a position if it filled: it is cancelled, and the full net of a symbol
-        // still open is queued again at once (below).
-        let closes = |o: &WorkingOrder, net: i64| {
-            o.side == (if net > 0 { Side::Sell } else { Side::Buy })
-                && u64::from(o.qty.saturating_sub(o.filled)) == net.unsigned_abs()
-        };
+        // CR-305-1, RISK-305-1, AC-58: a queued square-off counts only while it closes the position
+        // it was queued for (`closes_net`, the rule the tick path also applies). One that no
+        // longer does (flat, reopened, side flipped, qty changed) is cancelled, and the full net
+        // of a symbol still open and not just un-carried is queued again at once (below).
         let stale = |o: &WorkingOrder| {
-            o.square_off && !open.iter().any(|(s, n)| *s == o.symbol && closes(o, *n))
+            o.square_off
+                && !open
+                    .iter()
+                    .any(|(s, n, f)| *s == o.symbol && closes_net(o, *n, *f))
         };
         let resend: Vec<String> = (book.orders.iter().filter(|o| stale(o)))
+            .filter(|o| !was_carried.contains(&o.symbol))
             .map(|o| o.symbol.clone())
             .collect();
         run.replaced
             .extend(book.orders.iter().filter(|o| stale(o)).map(|o| o.id));
         book.orders.retain(|o| !stale(o));
         for (symbol, net) in book.open_positions(Product::Mis) {
-            if (!full && !resend.contains(&symbol) && !self.retry.contains(&symbol))
+            // A carried symbol is due on every call (a restored one has no square-off yet).
+            let carried = self.carried.contains_key(&symbol);
+            if (!full && !carried && !resend.contains(&symbol) && !self.retry.contains(&symbol))
                 || book
                     .orders
                     .iter()
@@ -196,8 +241,17 @@ impl SquareOff {
                 run.failed.push(symbol);
                 continue;
             };
+            // CR-330-1: a carried symbol's own working MIS orders are cancelled before its square-off
+            // is queued, so they cannot fill beside it (a full call has cancelled them already).
+            let mine = |o: &WorkingOrder| {
+                carried && o.symbol == symbol && o.product == Product::Mis && !o.square_off
+            };
+            run.cancelled
+                .extend(book.orders.iter().filter(|o| mine(o)).map(|o| o.id));
+            book.orders.retain(|o| !mine(o));
             let side = if net > 0 { Side::Sell } else { Side::Buy };
             let id = book.synth_id();
+            let flats = book.mis_flats(&symbol);
             book.orders.push(WorkingOrder {
                 id,
                 symbol: symbol.clone(),
@@ -210,6 +264,7 @@ impl SquareOff {
                 accepted_at: now,
                 stale_flagged: false,
                 square_off: true,
+                flats,
             });
             run.queued.push((id, symbol, qty));
         }
@@ -228,8 +283,10 @@ mod tests {
     use crate::fill::{FillReason, FillSimulator, SimFill};
     use chrono::TimeZone;
 
+    mod after_time;
     mod carry;
     mod replace;
+    mod same_tick;
 
     fn mis_long(book: &mut WorkingBook, qty: u32) {
         book.specs.insert("ABC".into(), spec());

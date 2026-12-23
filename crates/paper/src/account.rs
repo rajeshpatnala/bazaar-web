@@ -22,6 +22,7 @@ use bazaar_core::ports::{
     PaperLedgerRepo, RepoError, SourceError,
 };
 use bazaar_execution::audit::chain_hash;
+use bazaar_execution::fills::{FillLedger, FillLine, LedgerFault, LedgerFut, LedgerRefusal};
 
 use crate::cost_pool::replay::{LineFault, ReplayLine, replay_pools};
 
@@ -234,7 +235,8 @@ pub fn replay(entries: &[LedgerEntry]) -> Result<Balances, AccountError> {
 }
 
 /// What replay reads of a line.
-pub(crate) fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
+#[must_use]
+pub fn replay_line(e: &LedgerEntry) -> ReplayLine<'_> {
     let fill = e.fill.as_ref();
     ReplayLine {
         session: e.epoch,
@@ -290,6 +292,18 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
             ref_id,
             ts_ist_rfc3339: self.clock.now_ist().to_rfc3339(),
             fill: None,
+        }
+    }
+
+    /// Lines of the active session (P17 caps), `None` when the count cannot be read.
+    pub async fn session_lines(&self) -> Option<usize> {
+        match self.repo.active_session_line_count().await {
+            Ok(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+            Err(e) => {
+                // The error kind only: `RepoError` text carries no row content (RISK-373-3).
+                tracing::warn!(error = %e, "paper session line count unreadable");
+                None
+            }
         }
     }
 
@@ -445,8 +459,105 @@ impl<R: PaperLedgerRepo, C: ChargeSource> PaperAccount<R, C> {
     }
 }
 
+/// Signed trade quantity of the active session's lines that `keep` selects (buy +, sell -).
+fn net_qty(lines: &[LedgerEntry], keep: impl Fn(&LedgerEntry, &LedgerFill) -> bool) -> Option<i64> {
+    lines.iter().try_fold(0i64, |acc, e| {
+        let sign = match LedgerKind::parse(&e.kind) {
+            Some(LedgerKind::Buy) => 1,
+            Some(LedgerKind::Sell) => -1,
+            _ => return Some(acc),
+        };
+        match e.fill.as_ref() {
+            Some(f) if keep(e, f) => acc.checked_add(sign * i64::from(f.qty)),
+            _ => Some(acc),
+        }
+    })
+}
+
+/// Each account error as retryable (`Unavailable`: the store failed) or a named refusal.
+fn fault(err: AccountError) -> LedgerFault {
+    use {AccountError as E, LedgerRefusal as R};
+    LedgerFault::Refused(match err {
+        E::Ledger(RepoError::Corrupt | RepoError::Schema | RepoError::TooLarge) => R::Corrupt,
+        E::Ledger(_) => return LedgerFault::Unavailable, // Other (busy, locked, disk) and unknown
+        E::InsufficientFunds => R::InsufficientFunds,
+        E::NoPosition => R::NoPosition,
+        E::InvalidFill | E::ResetRefused(_) | E::BadActor => R::InvalidFill, // reset ones: unreachable
+        E::ChargesUnavailable | E::BadCharge => R::Charges,
+        E::NotOpened => R::NotOpened,
+        E::ReplayBound(_) => R::ReplayBound,
+    })
+}
+
+/// The pipeline's outcome command books fills here (F10 AC-32, AC-19): the increment as one
+/// charge line and one trade line. Both calls hold the account's write lock, and `book` derives
+/// the held quantity, runs its checks and writes under that one lock.
+impl<R, C> FillLedger for PaperAccount<R, C>
+where
+    R: PaperLedgerRepo + Send + Sync,
+    C: ChargeSource,
+{
+    fn booked_qty(&self, ref_id: u128) -> LedgerFut<'_, u32> {
+        Box::pin(async move {
+            let _g = self.write.lock().await;
+            let lines = self
+                .repo
+                .current_epoch()
+                .await
+                .map_err(|e| fault(e.into()))?;
+            let side = |k| {
+                net_qty(&lines, |e, _| {
+                    e.ref_id == Some(ref_id) && LedgerKind::parse(&e.kind) == Some(k)
+                })
+            };
+            let n = match (side(LedgerKind::Buy), side(LedgerKind::Sell)) {
+                (Some(b), Some(0)) => b,
+                (Some(0), Some(s)) => -s,
+                (Some(_), Some(_)) => return Err(LedgerFault::Refused(LedgerRefusal::MixedSides)),
+                _ => return Err(LedgerFault::Refused(LedgerRefusal::InvalidFill)),
+            };
+            u32::try_from(n).map_err(|_| LedgerFault::Refused(LedgerRefusal::InvalidFill))
+        })
+    }
+
+    fn book(&self, l: FillLine) -> LedgerFut<'_, ()> {
+        Box::pin(async move {
+            let _g = self.write.lock().await;
+            let lines = self
+                .repo
+                .current_epoch()
+                .await
+                .map_err(|e| fault(e.into()))?;
+            if lines.first().is_some_and(|e| e.epoch != l.epoch) {
+                return Err(LedgerFault::Refused(LedgerRefusal::StaleEpoch));
+            }
+            let product = l.product.as_str();
+            let held = net_qty(&lines, |_, f| f.symbol == l.symbol && f.product == product)
+                .ok_or(LedgerFault::Refused(LedgerRefusal::InvalidFill))?;
+            let b = FillBooking {
+                ref_id: l.ref_id,
+                symbol: l.symbol,
+                is_buy: l.is_buy,
+                qty: l.qty,
+                price: l.price,
+                product: product.to_owned(),
+                // No paper shorts (open plan decision): net short holds 0, so a sell is NoPosition.
+                held_qty: u32::try_from(held.max(0)).unwrap_or(u32::MAX),
+            };
+            // Same lock, so this re-read sees the lines checked above.
+            let pair = self.check_locked(&b).await.map_err(fault)?;
+            self.repo
+                .append_many(pair)
+                .await
+                .map_err(|e| fault(e.into()))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    mod fill_ledger;
+
     use super::*;
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicBool, Ordering};

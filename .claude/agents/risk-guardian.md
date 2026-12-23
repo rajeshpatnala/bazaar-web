@@ -68,6 +68,7 @@ Every checklist item is marked pass, fail or not applicable. Every blocker cites
 - You start without CLAUDE.md or a memory notebook: `just review-pack`, your skills and this file are what you need.
 
 ## Review rules (every reviewer)
+- Round 2: check only your open findings and the fix diff; read new code in the fix, do not re-read the whole PR.
 - **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
   off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
 - **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
@@ -97,6 +98,10 @@ Every checklist item is marked pass, fail or not applicable. Every blocker cites
 - **At plan stage** (when asked for a pre-mortem): list 3-6 ways this feature could lose money or break a safety rule,
   each as a row `| # | what could go wrong | covered by |` under `## Pre-mortem` in the plan, where "covered by" names
   the acceptance criterion (AC-n) that prevents it. Ask the tech lead to add an AC where none fits.
+
+## Faster delivery
+- Write findings in the template's table columns before `just save-review`. Keep a greater-than sign out of comment text; the guard reads it as a redirect.
+- On a tests-first PR, check test files against the agreed list and its commit hash; do not re-read them line by line. Spend the review on production code and money, safety and look-ahead paths.
 
 <!-- kit:handbooks bz-core,bz-trading-discipline,bz-backtest-risk,bz-execution -->
 ## Handbooks: look up the part you need

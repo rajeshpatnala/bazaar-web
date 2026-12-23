@@ -13,14 +13,18 @@ use super::KiteError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Bucket {
     Historical,
+    Quote,
     Default,
 }
 
 impl Bucket {
-    /// Historical candle calls use their own budget; every other endpoint the default one.
+    /// Historical candles and quotes each have their own budget and queue, so a quote never
+    /// waits behind a bulk call; every other endpoint uses the default one.
     pub(super) fn for_path(path: &str) -> Self {
         if path.starts_with("/instruments/historical/") {
             Self::Historical
+        } else if path == "/quote" || path.starts_with("/quote/") {
+            Self::Quote
         } else {
             Self::Default
         }
@@ -29,6 +33,7 @@ impl Bucket {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Historical => "historical",
+            Self::Quote => "quote",
             Self::Default => "default",
         }
     }
@@ -48,6 +53,7 @@ struct Lane {
 #[derive(Debug)]
 pub(super) struct Limiter {
     historical: Mutex<Lane>,
+    quote: Mutex<Lane>,
     default: Mutex<Lane>,
     max_queued: usize,
 }
@@ -83,9 +89,17 @@ impl Limiter {
     pub(super) fn new(
         historical_per_sec: u32,
         default_per_sec: u32,
+        quote_per_sec: u32,
         max_queued: u32,
     ) -> Result<Arc<Self>, KiteError> {
-        if historical_per_sec == 0 || default_per_sec == 0 || max_queued == 0 {
+        if [
+            historical_per_sec,
+            default_per_sec,
+            quote_per_sec,
+            max_queued,
+        ]
+        .contains(&0)
+        {
             return Err(KiteError::Config("rates and queue size must be above zero"));
         }
         let now = Instant::now();
@@ -99,6 +113,7 @@ impl Limiter {
         };
         Ok(Arc::new(Self {
             historical: lane(historical_per_sec),
+            quote: lane(quote_per_sec),
             default: lane(default_per_sec),
             max_queued: usize::try_from(max_queued).unwrap_or(usize::MAX),
         }))
@@ -110,6 +125,7 @@ impl Limiter {
     pub(super) async fn acquire(&self, bucket: Bucket) -> Result<(), KiteError> {
         let lane = match bucket {
             Bucket::Historical => &self.historical,
+            Bucket::Quote => &self.quote,
             Bucket::Default => &self.default,
         };
         let (slot, mut place) = {

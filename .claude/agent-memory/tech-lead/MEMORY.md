@@ -1,7 +1,13 @@
 - [Findings table pipes](feedback_findings_table_pipes.md) — an unescaped `|` in a findings cell breaks the row (counts as open); use words or `\|`
-- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set blocked; verify-fixes refuses SEC
+- [Review file edits](feedback_review_file_edits.md) — hand edits break kit fingerprint; backlog --set works since 12-16 (bare high/normal/low); decide takes bare words; verify-fixes refuses SEC
 - [Verdict gate](feedback_verdict_gate.md) — merge-check needs exact APPROVE/PASS (APPROVE WITH MINORS fails since 12-03); deferring doesn't clear verdicts
-- [Plan OK hash](feedback_plan_ok_hash.md) — plan OK voided by any plan edit; full plan id for OKs; `LIVE` for checklist B-lines
+- [Plan OK hash](feedback_plan_ok_hash.md) — plan OK hash-bound but team.md plan=no since 12-15; full plan id for OKs; `LIVE` for checklist B-lines
 - [Inline tests not test paths](feedback_inline_tests_not_test_paths.md) — kit counts tests by path only; move tests into a `tests/` dir module
 - [checklist-learn knock-on](feedback_checklist_learn_voids_ok.md) — learned lines make pending slice checklists fail slice-ready; fixing them voids plan OK
-- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails
+- [Split arithmetic](feedback_split_arithmetic.md) — pre-pr count = prod full + tests/fixtures half; inline cfg(test) full; Cargo.toml/cli = 300 cap
+- [Split keeps reviews](feedback_split_keeps_reviews.md) — land identical hunks in new PRs first; approved PR only clean-merges develop, reviews stay fresh
+- [Helper branches](feedback_helper_branches.md) — helper/draft branches (kitAfter config) break merge-check; archive rename beats rebuild; record line after review voids reviews
+- [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta; safety defers need owner Q
+- [Plan id resolution](feedback_plan_id_resolution.md) — bare `F10` resolves to the main plan; slices in F10-slice10.md need `F10-slice10`; F9 slices 13-17 need `F9E-evidence`
+- [Checklist plan alias](feedback_slice_checklist_plan_alias.md) — --write with LIVE-and-base-webapp wipes B-line answers; use LIVE, add P-rows by hand
+- [Tester sign-off gate](feedback_tester_signoff_gate.md) — tests-*.md needs Verdict SIGN-OFF (tester re-save); no kit add for pre-pr remarks to backlog

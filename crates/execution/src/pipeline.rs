@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bazaar_core::clock::Clock;
-use bazaar_core::config::ExecutionSection;
+use bazaar_core::config::{ExecutionSection, PENDING_OUTCOMES_MAX_RANGE};
 use bazaar_core::ports::{
-    ApprovalDecision, ApprovalRepo, AuditRepo, KillSwitchRepo, OrderRecord, OrderRepo,
-    QuoteSnapshot, QuoteSource, RepoError,
+    ApprovalDecision, ApprovalRepo, AuditRepo, KillSwitchRepo, LedgerBlockRepo, OrderRecord,
+    OrderRepo, QuoteSnapshot, QuoteSource, RepoError,
 };
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -23,11 +23,14 @@ use crate::approval::{ApprovalQueue, Begin, Outcome, Pending, Track};
 use crate::audit::chain_hash;
 use crate::breaker::PnlSource;
 use crate::executor::{ApprovedOrder, ExecError, Executor};
-use crate::fills::FillHandler;
+use crate::fills::{FillHandler, FillLedger, OrderOutcome, OutcomeError, OutcomeResult, Outcomes};
 use crate::guarded::GuardedExecutor;
 use crate::killswitch::{EngageCounter, ReleaseError};
 use crate::state::{ExecEvent, OrderState};
-use crate::types::{IntentId, OrderIntent};
+use crate::types::{IntentId, OrderIntent, Side};
+
+/// Audit reason of a buy refused by the ledger block (AC-77).
+const LEDGER: Option<&str> = Some("ledger_refused");
 
 /// Longest `actor` / `reason` / typed phrase accepted at the handle edge (SEC-100-4).
 pub const MAX_TEXT: usize = 500;
@@ -133,9 +136,18 @@ pub enum PipelineError {
     /// `release_if`: an engage landed since `engage_count` was read; nothing released.
     #[error("kill switch changed since it was read")]
     CountChanged,
+    /// An outcome command reached a pipeline built without `with_outcomes`; nothing was applied.
+    #[error("outcome engine not opened")]
+    NoOutcomes,
+    /// `with_outcomes` got a held-set bound outside `PENDING_OUTCOMES_MAX_RANGE`; startup fails.
+    #[error("pending_outcomes_max {max} is outside the allowed range")]
+    PendingBoundInvalid { max: u32 },
 }
 
 type Reply<T> = oneshot::Sender<T>;
+/// One outcome's answer from the engine (F10 AC-81 b).
+pub type OutcomeAnswer = Result<OutcomeResult, OutcomeError>;
+type Retried = Vec<(IntentId, OutcomeAnswer)>;
 
 enum Cmd {
     Submit(OrderIntent, Reply<Outcome>),
@@ -154,6 +166,10 @@ enum Cmd {
         reply: Reply<Result<(), PipelineError>>,
     },
     ExpireStale(Reply<usize>),
+    /// Never gated: a sent order's outcome is taken with the kill switch or the ledger block up.
+    Outcome(OrderOutcome, Reply<Result<OutcomeAnswer, PipelineError>>),
+    RetryOutcomes(Reply<Result<Retried, PipelineError>>),
+    OutcomeAlarms(Reply<Result<Vec<String>, PipelineError>>),
 }
 
 /// Cloneable front door; there is no other way in.
@@ -272,6 +288,30 @@ impl PipelineHandle {
     pub async fn expire_stale(&self) -> Result<usize, PipelineError> {
         self.call(Cmd::ExpireStale).await
     }
+
+    /// Apply one order outcome in the actor (ledger line first, row second); a refusal is audited.
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn outcome(&self, o: OrderOutcome) -> Result<OutcomeAnswer, PipelineError> {
+        self.call(|r| Cmd::Outcome(o, r)).await?
+    }
+
+    /// Replay held outcomes in the actor; returns those answered, each refusal audited.
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn retry_outcomes(&self) -> Result<Retried, PipelineError> {
+        self.call(Cmd::RetryOutcomes).await?
+    }
+
+    /// The outcome engine's alarm codes now up.
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn outcome_alarms(&self) -> Result<Vec<String>, PipelineError> {
+        self.call(Cmd::OutcomeAlarms).await?
+    }
 }
 
 /// I/O timeout used when the supplied one is zero (RISK-109-11).
@@ -329,6 +369,8 @@ pub struct Pipeline<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: Ap
     queue: ApprovalQueue<A>,
     clock: Arc<dyn Clock>,
     io_timeout: Duration,
+    /// The outcome engine; only this actor calls it. `None` answers outcome commands `NoOutcomes`.
+    outcomes: Option<Outcomes>,
 }
 
 impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo> std::fmt::Debug
@@ -363,7 +405,63 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             queue: ApprovalQueue::new(approvals, cfg.approval_ttl_secs),
             clock,
             io_timeout: clamp_io(cfg.io_timeout),
+            outcomes: None,
         }
+    }
+
+    /// Open the outcome engine (reads the durable ledger block first; a failed read fails closed
+    /// with alarms up). `max` is `execution.pending_outcomes_max`; every call is bounded by the
+    /// pipeline's io timeout; refusals are audited to `audit`.
+    ///
+    /// # Errors
+    /// `PendingBoundInvalid` when `max` is outside `PENDING_OUTCOMES_MAX_RANGE` (the loader's
+    /// range, checked again here so no builder can open an unbounded or zero held set).
+    pub async fn with_outcomes<B: LedgerBlockRepo + 'static, R: AuditRepo + 'static>(
+        mut self,
+        ledger: Arc<dyn FillLedger>,
+        max: u32,
+        block: Arc<B>,
+        audit: Arc<R>,
+    ) -> Result<Self, PipelineError> {
+        let (lo, hi) = PENDING_OUTCOMES_MAX_RANGE;
+        let bound = usize::try_from(max)
+            .ok()
+            .filter(|_| (lo..=hi).contains(&max));
+        let bound = bound.ok_or(PipelineError::PendingBoundInvalid { max })?;
+        let mut engine = Outcomes::open(ledger, bound, self.io_timeout, block).await;
+        engine.set_audit(audit);
+        self.outcomes = Some(engine);
+        Ok(self)
+    }
+
+    /// The only caller of `Outcomes::apply`; an `Err` answer gets its audit row.
+    async fn outcome(&mut self, o: OrderOutcome) -> Result<OutcomeAnswer, PipelineError> {
+        let now = self.clock.now_ist();
+        let outcomes = self.outcomes.as_mut().ok_or(PipelineError::NoOutcomes)?;
+        let id = o.intent_id;
+        let answer = outcomes.apply(&*self.orders, o, now).await;
+        outcomes.audit_refusal(id, &answer, now).await;
+        Ok(answer)
+    }
+
+    /// The only caller of `Outcomes::retry`; each `Err` answer gets its audit row.
+    async fn retry_outcomes(&mut self) -> Result<Retried, PipelineError> {
+        let now = self.clock.now_ist();
+        let outcomes = self.outcomes.as_mut().ok_or(PipelineError::NoOutcomes)?;
+        let answered = outcomes.retry(&*self.orders, now).await;
+        for (id, answer) in &answered {
+            outcomes.audit_refusal(*id, answer, now).await;
+        }
+        Ok(answered)
+    }
+
+    fn outcome_alarms(&self) -> Result<Vec<String>, PipelineError> {
+        let outcomes = self.outcomes.as_ref().ok_or(PipelineError::NoOutcomes)?;
+        Ok(outcomes
+            .alarm_codes()
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Move the pipeline into its task; the handle is the only way to reach it.
@@ -413,6 +511,9 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                         drop(reply.send(res));
                     }
                     Cmd::ExpireStale(r) => drop(r.send(me.expire_stale().await)),
+                    Cmd::Outcome(o, r) => drop(r.send(me.outcome(o).await)),
+                    Cmd::RetryOutcomes(r) => drop(r.send(me.retry_outcomes().await)),
+                    Cmd::OutcomeAlarms(r) => drop(r.send(me.outcome_alarms())),
                 }
             }
         });
@@ -440,6 +541,13 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
     /// `None` when `f` did not finish within the I/O timeout.
     async fn bounded<T>(&self, f: impl Future<Output = T>) -> Option<T> {
         tokio::time::timeout(self.io_timeout, f).await.ok()
+    }
+
+    /// AC-77: a buy (even one flagged reduce-only) is refused while `ALARM_LEDGER_REFUSED` is up;
+    /// sells pass. Read at submit and at send. No outcome engine (tests only) is not blocked;
+    /// production must call `with_outcomes` (`every_production_pipeline_wires_outcomes`).
+    fn ledger_blocks(&self, intent: &OrderIntent) -> bool {
+        intent.side == Side::Buy && self.outcomes.as_ref().is_some_and(Outcomes::buys_blocked)
     }
 
     /// Insert, gate and queue one intent.
@@ -471,6 +579,22 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
             version: 0,
             state: OrderState::Proposed,
         };
+        // The state machine has no `Proposed -> GuardBlocked` edge, so a refusal at submit is
+        // recorded as `GateBlocked`; the audit reason (`ledger_refused`) names the rule.
+        if self.ledger_blocks(&intent) {
+            track
+                .advance_why(
+                    &*self.orders,
+                    ExecEvent::GateBlocked,
+                    now,
+                    "pipeline",
+                    LEDGER,
+                )
+                .await?;
+            let out = Outcome::GuardBlocked(ExecError::LedgerBlocked);
+            self.queue.finish(id, out.clone());
+            return Ok(out);
+        }
         // No quote, or a late one, blocks explicitly: the gate never sees `None` (SEC-109-3).
         let blocked = match self.bounded(self.quotes.quote(&intent.symbol)).await {
             Some(Ok(q)) => self.run_gate(&intent, Some(q)).await,
@@ -571,6 +695,23 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         self.send_approved(p, now, "pipeline", None).await
     }
 
+    /// AC-77: an approved buy is refused at the send while the ledger block is up; its row ends
+    /// `blocked` with the audit reason `ledger_refused`.
+    async fn ledger_refusal(
+        &self,
+        p: &mut Pending,
+        now: DateTime<Tz>,
+        actor: &str,
+    ) -> Result<Option<Outcome>, ExecError> {
+        if !self.ledger_blocks(&p.intent) {
+            return Ok(None);
+        }
+        p.track
+            .advance_why(&*self.orders, ExecEvent::GuardBlocked, now, actor, LEDGER)
+            .await?;
+        Ok(Some(Outcome::GuardBlocked(ExecError::LedgerBlocked)))
+    }
+
     /// Pre-send guards, then `Send` and the executor call, for an order already `Approved`.
     async fn send_approved(
         &self,
@@ -580,6 +721,9 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         reason: Option<&str>,
     ) -> Result<Outcome, ExecError> {
         let o = &*self.orders;
+        if let Some(out) = self.ledger_refusal(p, now, actor).await? {
+            return Ok(out);
+        }
         if let Err(e) = self.exec.peek(&p.intent, now).await {
             p.track
                 .advance_why(o, ExecEvent::GuardBlocked, now, actor, reason)
@@ -817,6 +961,11 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                 .advance_why(o, ExecEvent::GuardBlocked, now, BY, Some(&why))
                 .await?;
             return Ok(Outcome::GateBlocked(expired.into()));
+        }
+        // An expired order keeps its reason; the ledger block is read before the gate re-run, so
+        // that never names another rule (AC-77).
+        if let Some(out) = self.ledger_refusal(p, now, BY).await? {
+            return Ok(out);
         }
         let gate = self.regate(&p.intent).await;
         let now = self.clock.now_ist();
@@ -1469,6 +1618,38 @@ mod tests {
             assert_eq!(a.len(), 1, "{why}");
             assert_eq!(a[0].0, "system");
             assert!(a[0].1.contains(why), "{why}: {}", a[0].1);
+        }
+    }
+
+    /// AC-77: a resumed buy is refused while the ledger block is up (before the gate re-run);
+    /// one past its TTL keeps its expiry reason.
+    #[tokio::test]
+    async fn resume_while_ledger_blocked_names_the_block_unless_expired() {
+        struct Up;
+        #[allow(clippy::unused_async_trait_impl)] // nothing to await
+        impl bazaar_core::ports::LedgerBlockRepo for Up {
+            async fn get(&self) -> Result<bool, RepoError> {
+                Ok(true)
+            }
+            async fn raise(&self, _: u128, _: &str, _: i64) -> Result<(), RepoError> {
+                Ok(())
+            }
+        }
+        for (late, why) in [(0, "ledger_refused"), (300, "approval expired")] {
+            let mut r = rig(10, 0).await;
+            let led = Arc::new(crate::fills::NoLedger);
+            r.pipe = r
+                .pipe
+                .with_outcomes(led, 4, Arc::new(Up), r.repo.clone())
+                .await
+                .unwrap();
+            seed(&r, 1, "approved", intent(1, false).to_payload()).await;
+            *r.clock.0.lock().unwrap() += chrono::Duration::seconds(late);
+            assert_eq!(r.pipe.reload().await.unwrap().blocked, 1);
+            assert_eq!((state_of(&r, 1), ids(&r)), ("blocked".into(), vec![]));
+            assert!(r.gate.thread.lock().unwrap().is_none(), "no gate re-run");
+            let a = audits(&r, 1);
+            assert!(a.len() == 1 && a[0].1.contains(why), "{why}: {a:?}");
         }
     }
 

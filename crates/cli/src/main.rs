@@ -1,23 +1,52 @@
 //! `bazaar-cli` binary: parses the arguments and runs the offline subcommands.
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a CLI: stdout/stderr are its interface
 
+use std::ffi::OsString;
+use std::io::{self, IsTerminal};
+use std::path::Path;
 use std::process::ExitCode;
 
 use bazaar_cli::commands::{
-    AdoptOutcome, AnchorReport, CommandError, audit_anchor_adopt, audit_anchor_status,
-    check_connections, import_instruments,
+    AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CandleArgs, CommandError,
+    audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_bhavcopy_cmd,
+    fetch_candles_cmd, import_instruments,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
 use bazaar_data::instruments::ParseLimits;
+use bazaar_data::secrets::{HiddenInput, SecretName, SetSecretError, set_secret};
 use bazaar_store::AnchorFault;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 #[tokio::main(flavor = "current_thread")]
+#[allow(clippy::too_many_lines)] // one flat dispatch over the subcommands
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // clap repeats a bad argument back, and here it may be the secret itself.
+        Err(e) if e.use_stderr() && std::env::args_os().any(|a| a == "set-secret") => {
+            eprintln!("{BAD_SECRET_ARGS}");
+            return ExitCode::FAILURE;
+        }
+        // clap repeats an unexpected argument back: never echo what was typed to `backtest`.
+        Err(e) if e.use_stderr() && typed_backtest(&std::env::args_os().collect::<Vec<_>>()) => {
+            eprintln!("{}", backtest_args_text(&e));
+            return ExitCode::FAILURE;
+        }
+        Err(e) => e.exit(),
+    };
     match cli.command {
         None => ExitCode::SUCCESS,
+        Some(Command::SetSecret { name, secrets_dir }) => match save_secret(&secrets_dir, &name) {
+            Ok(name) => {
+                println!("Saved the secrets file {}.", name.file());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
         Some(Command::CheckConnections) => {
             let report = check_connections(&cli.config_dir, &cli.data_dir, &SystemClock).await;
             for line in &report.lines {
@@ -35,13 +64,17 @@ async fn main() -> ExitCode {
             {
                 Ok(s) => {
                     println!(
-                        "imported {} rows ({} accepted, {} rejected)",
-                        s.written, s.accepted, s.rejected
+                        "imported {} rows ({} accepted, {} index rows skipped)",
+                        s.written, s.accepted, s.index_rows
+                    );
+                    println!(
+                        "master rows: before {}, after {}",
+                        s.master_before, s.master_after
                     );
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("import failed: {e}");
+                    eprintln!("{}", import_failure_text(e));
                     ExitCode::FAILURE
                 }
             }
@@ -72,7 +105,137 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Some(Command::Backtest {
+            strategy,
+            from,
+            to,
+            symbols,
+        }) => {
+            let args = BacktestArgs {
+                strategy: &strategy,
+                from: &from,
+                to: &to,
+                symbols: &symbols,
+            };
+            print_backtest(backtest(&cli.config_dir, &cli.data_dir, args, &SystemClock).await)
+        }
+        Some(Command::FetchBhavcopy { from, to }) => {
+            run_fetch_bhavcopy(&cli.config_dir, &cli.data_dir, &from, to.as_deref()).await
+        }
+        Some(cmd @ Command::FetchCandles { .. }) => {
+            run_fetch_candles(&cli.config_dir, &cli.data_dir, &cmd).await
+        }
     }
+}
+
+/// Exit 0 only when every trading day of the range is kept whole.
+async fn run_fetch_bhavcopy(
+    config_dir: &Path,
+    data_dir: &Path,
+    from: &str,
+    to: Option<&str>,
+) -> ExitCode {
+    let (code, text) = fetch_bhavcopy_cmd(config_dir, data_dir, from, to, &SystemClock).await;
+    if code == 0 {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+    ExitCode::from(code)
+}
+
+/// The exit code follows the command's result alone: 0 only for a clean, complete run.
+async fn run_fetch_candles(config_dir: &Path, data_dir: &Path, cmd: &Command) -> ExitCode {
+    let Command::FetchCandles {
+        symbol,
+        interval,
+        from,
+        to,
+        secrets_dir,
+        replace_series,
+    } = cmd
+    else {
+        return ExitCode::FAILURE;
+    };
+    let args = CandleArgs {
+        symbol,
+        interval,
+        from,
+        to,
+        replace_series: *replace_series,
+    };
+    let (code, text) = fetch_candles_cmd(config_dir, data_dir, secrets_dir, &args).await;
+    if code == 0 {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+    ExitCode::from(code)
+}
+
+/// The partial run's lines on stdout, or why it did not run on stderr.
+fn print_backtest(result: Result<Vec<String>, BacktestCmdError>) -> ExitCode {
+    match result {
+        Ok(lines) => {
+            for line in &lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("not run: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Whether clap reads `backtest` as the subcommand: the arguments parsed again with errors
+/// ignored, so `import-instruments backtest` does not count. If even that parse fails, any
+/// `backtest` argument counts (fail closed: the fixed usage line, never the typed text).
+fn typed_backtest(args: &[OsString]) -> bool {
+    Cli::command()
+        .ignore_errors(true)
+        .try_get_matches_from(args)
+        .map_or_else(
+            |_| args.iter().any(|a| a == "backtest"),
+            |m| m.subcommand_name() == Some("backtest"),
+        )
+}
+
+const BAD_BACKTEST_ARGS: &str = "not run: unknown or repeated flag. Usage: backtest --strategy \
+     <id> --from <YYYY-MM-DD> --to <YYYY-MM-DD> --symbols <A,B>";
+
+/// A missing flag is named by clap from our own flag names; any other parse error may hold
+/// typed text, so it gets the fixed usage line instead.
+fn backtest_args_text(e: &clap::Error) -> String {
+    if e.kind() == clap::error::ErrorKind::MissingRequiredArgument {
+        e.render().to_string()
+    } else {
+        BAD_BACKTEST_ARGS.to_owned()
+    }
+}
+
+const BAD_SECRET_ARGS: &str = "not saved: missing or unexpected argument. Usage: set-secret \
+     <kite_api_key|kite_api_secret>. The value is typed at the prompt, never on the command line.";
+
+/// The real terminal: stdin must be one, and the value is read without echo.
+struct Terminal(SecretName);
+
+impl HiddenInput for Terminal {
+    fn is_terminal(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    fn read_hidden(&mut self) -> io::Result<String> {
+        rpassword::prompt_password(format!("Value for {} (hidden): ", self.0.file()))
+    }
+}
+
+/// The name is checked before anything is asked.
+fn save_secret(dir: &Path, name: &str) -> Result<SecretName, SetSecretError> {
+    let name = SecretName::parse(name)?;
+    set_secret(dir, name, &mut Terminal(name))?;
+    Ok(name)
 }
 
 /// Claims only what a refusal guarantees: opening the store may still migrate the database.
@@ -115,6 +278,26 @@ fn accept_success_lines(o: &AdoptOutcome) -> [String; 5] {
         format!("Last entry time: {at}"),
         "Check the new entry number and time against your own records.".to_owned(),
     ]
+}
+
+/// "Nothing was changed" is said only for refusals made before any write is committed.
+fn import_failure_text(e: CommandError) -> String {
+    use CommandError::{
+        DataDir, InvalidRow, NoValidRows, Parse, RowsDroppedToday, Store, TooLarge, Unreadable,
+    };
+    match e {
+        Store("invalid_argument") => "import failed: the store refused the file (is a later-dated \
+                                      import already stored?); nothing was changed."
+            .to_owned(),
+        DataDir
+        | Unreadable
+        | TooLarge
+        | Parse
+        | NoValidRows
+        | InvalidRow { .. }
+        | RowsDroppedToday => format!("import failed: {e}; nothing was changed."),
+        _ => format!("import failed: {e}"),
+    }
 }
 
 /// Only a refusal raised before any write may say "Not changed": an unavailable or other store
@@ -183,6 +366,71 @@ mod tests {
     use bazaar_store::AdoptReport;
 
     use super::*;
+
+    #[test]
+    fn backtest_parse_errors_never_echo_typed_text() {
+        let text = |args: &[&str]| {
+            Cli::try_parse_from(args).map_or_else(|e| backtest_args_text(&e), |_| String::new())
+        };
+        let missing = text(&[
+            "bazaar-cli",
+            "backtest",
+            "--strategy",
+            "ZZMARK",
+            "--from",
+            "a",
+        ]);
+        assert!(
+            missing.contains("--symbols") && !missing.contains("ZZMARK"),
+            "{missing}"
+        );
+        for extra in ["ZZMARK", "--universe=ZZMARK", "--ZZMARK"] {
+            let bad = text(&["bazaar-cli", "backtest", extra, "--strategy", "s"]);
+            assert_eq!(bad, BAD_BACKTEST_ARGS, "{extra}");
+        }
+    }
+
+    #[test]
+    fn backtest_guard_matches_the_parsed_subcommand_not_any_argument() {
+        let is_backtest =
+            |args: &[&str]| typed_backtest(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        for args in [
+            &["bazaar-cli", "backtest", "ZZMARK", "--strategy", "s"][..],
+            &["bazaar-cli", "backtest", "--universe=ZZMARK"],
+            &["bazaar-cli", "backtest", "--ZZMARK"],
+            &["bazaar-cli", "backtest", "--strategy"],
+            &[
+                "bazaar-cli",
+                "--data-dir",
+                "d",
+                "backtest",
+                "--strategy",
+                "s",
+            ],
+        ] {
+            assert!(is_backtest(args), "{args:?}");
+        }
+        for args in [
+            &["bazaar-cli", "import-instruments", "backtest"][..],
+            &[
+                "bazaar-cli",
+                "import-instruments",
+                "--file",
+                "backtest",
+                "--x",
+            ],
+            &[
+                "bazaar-cli",
+                "--data-dir",
+                "backtest",
+                "check-connections",
+                "--x",
+            ],
+            &["bazaar-cli", "history-checkpoint", "backtest"],
+        ] {
+            assert!(!is_backtest(args), "{args:?}");
+        }
+    }
 
     #[test]
     fn every_checkpoint_fault_has_plain_words() {
