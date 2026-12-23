@@ -50,6 +50,8 @@ Earlier blocker: resolved by 16b2b (merged, PR 424, tech lead option (a)); this 
 - CR-425-2: limits of the text scans commented in backtest_draft_visibility.rs. SEC-425-1, RISK-425-2: tests above.
 - SEC-425-2/3: no code change. `Assessed` has no derives and its Debug omits the digest; `bazaar-backtest/test-util` is
   enabled only in dev-dependencies (cli, backtest). The ad-hoc refusal names `universe_source` (the AC-60 rule's field).
+- Other changes: `.claude/skills/bz-testing/SKILL.md` copied unchanged from the main checkout (owner's edit: golden rule 16
+  and one PR-checklist line on reusing shared fixtures), at the manager's request; 2 added lines.
 
 ## Checklists
 bz-backtest-risk: Checklist; bz-core: Done checklist; risk-guardian PR checklist; KP 4,5. Self-check: the `None == None` gap fixed.
