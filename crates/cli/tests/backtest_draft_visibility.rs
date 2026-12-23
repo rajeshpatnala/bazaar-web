@@ -125,7 +125,10 @@ fn walk_forward_draft_built_only_in_walk_forward() {
             let line = text[start..].lines().next().unwrap_or("").trim();
             assert!(!line.contains("type ") && !line.contains(" as "), "{line}");
             let borrowed = text[..i].ends_with("-> &");
-            let braced = !borrowed && text[i + name.len()..].trim_start().starts_with('{');
+            // 16b2: the one move of the bundle's draft out for the seal (it builds none).
+            let moved = line == "pub fn into_draft(self) -> WalkForwardDraft {";
+            let braced =
+                !borrowed && !moved && text[i + name.len()..].trim_start().starts_with('{');
             if braced && line != "impl WalkForwardDraft {" && !line.contains("struct ") {
                 literals.push((p.clone(), i));
             }
@@ -140,8 +143,10 @@ fn walk_forward_draft_built_only_in_walk_forward() {
             // A borrow of the draft (`WalkForwardAssembled::draft`) cannot be sealed or moved.
             let ret = sig.split_once("->").map_or("", |r| r.1);
             let ret = ret.replace("&WalkForwardDraft", "");
+            let moves_out = name == "into_draft" && ret.trim() == "WalkForwardDraft";
             assert!(
                 name == "walk_forward"
+                    || moves_out
                     || !ret.contains("WalkForward") && !ret.contains("Assembled"),
                 "{}: fn {name} returns a draft: {ret}",
                 p.display()

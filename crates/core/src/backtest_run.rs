@@ -361,11 +361,33 @@ fn check_universe(i: &BacktestRunInput) -> Result<(), RunRecordError> {
 }
 
 impl BacktestRunRecord {
-    /// Validate `input` and stamp `created_at` from `clock` (IST).
+    /// Validate a plain-run `input` and stamp `created_at` from `clock` (IST). A walk-forward
+    /// input is refused whatever its verdict: it is built only by [`Self::new_walk_forward`],
+    /// whose one caller is the cli seal (it re-assesses the draft before calling).
     ///
     /// # Errors
-    /// [`RunRecordError`] naming the first field that is missing or inconsistent.
+    /// [`RunRecordError`] naming `kind` for a walk-forward input, else the first field that is
+    /// missing or inconsistent.
     pub fn new(input: BacktestRunInput, clock: &dyn Clock) -> Result<Self, RunRecordError> {
+        if input.kind != RunKind::Plain {
+            return Err(RunRecordError::new("kind", "walk-forward needs new_walk_forward"));
+        }
+        Self::from_stored(input, clock.now_ist())
+    }
+
+    /// Validate a walk-forward `input` (every rule of [`Self::new`]) and stamp `created_at`
+    /// from `clock` (IST). Only the cli seal calls this, after its own fresh assessment.
+    ///
+    /// # Errors
+    /// [`RunRecordError`] naming `kind` for a plain input, else the first field that is missing
+    /// or inconsistent.
+    pub fn new_walk_forward(
+        input: BacktestRunInput,
+        clock: &dyn Clock,
+    ) -> Result<Self, RunRecordError> {
+        if input.kind != RunKind::WalkForward {
+            return Err(RunRecordError::new("kind", "plain run needs new"));
+        }
         Self::from_stored(input, clock.now_ist())
     }
 

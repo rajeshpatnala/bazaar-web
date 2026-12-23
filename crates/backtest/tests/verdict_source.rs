@@ -650,14 +650,15 @@ fn assessed_has_no_public_way_to_be_built() {
             );
         }
         if imp[i].0 == "fn" {
+            // 16b2: the two read-only checks against given inputs join the accessor.
             let name = &imp[i + 1].0;
             assert!(
-                name == "verdict",
+                matches!(name.as_str(), "verdict" | "fingerprint_check" | "is_for"),
                 "impl Assessed holds a fn other than the accessor: {name}"
             );
         }
     }
-    // Exactly one fn in the file returns Assessed, and it is build_verdict.
+    // Only build_verdict returns Assessed, plus the 16b2 no-argument test-util hook.
     let returns: Vec<&str> = (0..t.len())
         .filter(|&i| t[i].0 == "-" && is(&t, i + 1, ">") && is(&t, i + 2, "Assessed"))
         .map(|i| {
@@ -669,8 +670,8 @@ fn assessed_has_no_public_way_to_be_built() {
         .collect();
     assert_eq!(
         returns,
-        vec!["build_verdict"],
-        "only build_verdict returns Assessed"
+        vec!["missing_fingerprint_for_test", "build_verdict"],
+        "only build_verdict (and the test-util hook) returns Assessed"
     );
 }
 
@@ -687,7 +688,10 @@ fn assessed_has_no_default_from_or_other_impl_anywhere() {
                     .find(|&k| is(&t, k, "{") || is(&t, k, ";"))
                     .unwrap_or(t.len());
                 let head: Vec<&str> = t[i..head_end].iter().map(|x| x.0.as_str()).collect();
-                let for_assessed = head.windows(2).any(|w| w == ["for", "Assessed"]);
+                // 16b2 (AC-117 c): the one hand-written Debug that hides the fingerprint.
+                let debug = path == "crates/backtest/src/verdict.rs"
+                    && head == ["impl", "std", ":", ":", "fmt", ":", ":", "Debug", "for", "Assessed"];
+                let for_assessed = !debug && head.windows(2).any(|w| w == ["for", "Assessed"]);
                 assert!(
                     !for_assessed,
                     "{path}:{}: trait impl for Assessed (Default/From forbidden): {head:?}",
@@ -1525,7 +1529,9 @@ fn fingerprint_never_leaves_the_process() {
         );
     }
     for (path, text) in files_under(&root().join("crates/cli/src")) {
-        if is_test_code(&path) || path == RECORD || path.ends_with("crates/cli/src/backtest.rs") {
+        // files_under gives paths relative to crates/cli/src, so compare on the full path.
+        let full = format!("crates/cli/src/{path}");
+        if is_test_code(&path) || full == RECORD || full == "crates/cli/src/backtest.rs" {
             continue;
         }
         let t = without_test_modules(&tokens(&text));
