@@ -286,5 +286,9 @@ fn new_walk_forward_has_one_non_test_caller() {
         }
     }
     assert_eq!(callers.len(), 1, "new_walk_forward callers: {callers:?}");
-    assert!(callers[0].ends_with("cli/src/backtest/record.rs"), "{:?}", callers[0]);
+    assert!(
+        callers[0].ends_with("cli/src/backtest/record.rs"),
+        "{:?}",
+        callers[0]
+    );
 }
