@@ -36,7 +36,6 @@ Full detail, examples and patterns: `references/tools.md` - read it before chang
 1. A test never depends on wall-clock time, the current date, the network, env vars, a fixed port or test order. Inject `Clock`; load calendars, expiries and lot sizes from fixtures (`bz-india-markets`).
 2. Money is `Decimal`. Assert exact equality on Decimal results; tolerances only for f64 indicator/Greeks math (`bz-quant`). In the UI money is a decimal string and is asserted as a string.
 3. Indicators and pricing are verified against external reference values, not against the implementation.
-- Lean tests: one table-driven test with a case list instead of many near-identical tests; shared fixtures and a base case with only the differences stated; one assertion per behaviour that matters (money, refusal rule named, look-ahead); no tests for wording or layout. Target tests at most about 3 times the production lines.
 4. Every strategy and the backtester carry a look-ahead property test named with the `lookahead_` prefix (5.2); `just lookahead` fails when nothing matches.
 5. Every DecisionGate rule has a passing and a failing test, and a test that no path skips the gate (`bz-trading-discipline`).
 6. Config keys behave: a test per `risk.toml`/`charges.toml` key proving the value is read (change it in a test config, behaviour changes).
@@ -49,6 +48,7 @@ Full detail, examples and patterns: `references/tools.md` - read it before chang
 13. Each security check gets its own test where every other check passes (valid session, CSRF and Origin, then break one thing). A test that fails for two reasons proves neither.
 14. The UI test network is closed: MSW runs with unhandled requests set to `error`, so a call nobody anticipated fails the test.
 15. Mock handlers and fixtures are typed from the generated `schema.d.ts`; never hand-write a DTO shape in a test.
+16. Lean tests: one table-driven test with a case list instead of many near-identical tests; shared fixtures and a base case with only the differences stated; one assertion per behaviour that matters (money, refusal rule named, look-ahead); no tests for wording or layout. Target tests at most about 3 times the production lines, counted in full; money, safety and look-ahead tests are exempt from the ratio.
 
 ## 4. Fixtures, fakes and the test kit
 
