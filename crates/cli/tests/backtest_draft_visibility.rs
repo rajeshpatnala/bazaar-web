@@ -196,3 +196,53 @@ fn params_helpers_are_pub_super_only() {
         }
     }
 }
+
+/// RG-D10: no fn in an impl of `WalkForwardDraft` or `WalkForwardAssembled` takes `&mut self` or
+/// `mut self` or returns a `&mut`, so nothing can swap the draft's config, pooled result or
+/// stress figure after the walk. Returns the first offending signature.
+fn mut_access(text: &str) -> Option<String> {
+    for (i, _) in text.match_indices("impl") {
+        let line_end = text[i..].find('{').map_or(text.len(), |e| i + e);
+        let head = &text[i..line_end];
+        if !head.contains("WalkForwardDraft") && !head.contains("WalkForwardAssembled") {
+            continue;
+        }
+        let body = &text[line_end..];
+        let body = &body[..body.find("\n}").unwrap_or(body.len())];
+        for (j, _) in body.match_indices("fn ") {
+            let sig = &body[j..];
+            let sig = &sig[..sig.find(['{', ';']).unwrap_or(sig.len())];
+            if sig.contains("mut ") {
+                return Some(sig.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn walk_forward_draft_has_no_mut_access() {
+    // Planted forms, each refused.
+    for planted in [
+        "impl WalkForwardDraft {\n    pub fn config_mut(&mut self) -> &mut BacktestConfig {\n        &mut self.config\n    }\n}\n",
+        "impl WalkForwardDraft {\n    pub fn set_stress(&mut self, s: Option<Decimal>) {\n        self.stress = s;\n    }\n}\n",
+        "impl WalkForwardAssembled {\n    pub fn draft_mut(&mut self) -> &mut WalkForwardDraft {\n        &mut self.draft\n    }\n}\n",
+        "impl WalkForwardDraft {\n    pub fn take(mut self) -> Self {\n        self\n    }\n}\n",
+        "impl WalkForwardDraft {\n    pub fn pooled_result(\n        &mut self,\n    ) -> &PooledWalkForwardResult {\n        &self.pooled\n    }\n}\n",
+    ] {
+        assert!(mut_access(planted).is_some(), "not refused: {planted}");
+    }
+    // Controls: shared-reference and copy accessors pass.
+    let ok = "impl WalkForwardDraft {\n    pub const fn config(&self) -> &BacktestConfig {\n        &self.config\n    }\n    pub fn stress_expectancy_r(&self) -> Option<Decimal> {\n        self.stress\n    }\n}\n";
+    assert_eq!(mut_access(ok), None);
+
+    // The real sources.
+    for (p, text) in &src() {
+        assert_eq!(
+            mut_access(text),
+            None,
+            "{}: mutable access to the draft (RG-D10)",
+            p.display()
+        );
+    }
+}

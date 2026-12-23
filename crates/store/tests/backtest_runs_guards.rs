@@ -39,7 +39,7 @@ fn record(verdict: Verdict) -> BacktestRunRecord {
 
 fn build(input: BacktestRunInput) -> BacktestRunRecord {
     let clock = FakeClock::at(Kolkata.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap());
-    BacktestRunRecord::new(input, &clock).unwrap()
+    make_record(input, &clock).unwrap()
 }
 
 fn input(verdict: Verdict) -> BacktestRunInput {
@@ -256,4 +256,18 @@ async fn walk_forward_not_assessed_newest_is_corrupt_not_skipped() {
     .unwrap();
     let r = store.latest_assessed("orb", 1, &sha(TEXT)).await;
     assert!(matches!(r, Err(RepoError::Corrupt)), "{r:?}");
+}
+
+/// 16b2 (AC-91): a walk-forward record is built only by `new_walk_forward`, a plain one by `new`.
+/// Fixtures keep calling this one name; the constructor follows the input's kind.
+fn make_record(
+    i: bazaar_core::backtest_run::BacktestRunInput,
+    clock: &dyn bazaar_core::clock::Clock,
+) -> Result<bazaar_core::backtest_run::BacktestRunRecord, bazaar_core::backtest_run::RunRecordError>
+{
+    if i.kind == bazaar_core::backtest_run::RunKind::WalkForward {
+        bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward(i, clock)
+    } else {
+        bazaar_core::backtest_run::BacktestRunRecord::new(i, clock)
+    }
 }
