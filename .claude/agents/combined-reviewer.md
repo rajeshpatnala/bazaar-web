@@ -33,6 +33,7 @@ Never read `.env*`, keys or `secrets/`; never change source code, commit, push o
 the `--save` command printed (verdicts and open counts), nothing more.
 
 ## Review rules (every reviewer)
+- Round 2: check only your open findings and the fix diff; read new code in the fix, do not re-read the whole PR.
 - **Look one step wider in round one:** for each control or rule the change touches, ask "what else turns this on or
   off, or reads this value?" and check those paths now. A finding raised only in round two costs a whole extra round.
 - **Behaviour blockers and majors carry a test name:** end the suggested fix with ``Verify by: `test_name` `` (the test
