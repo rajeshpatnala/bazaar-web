@@ -26,4 +26,4 @@ pub use types::{
     BacktestError, ChargeBreakdown, EquityPoint, EvidenceLabel, Fill, FillKind, HistoryPolicy, Leg,
     LegInstrument, LegSide, OptionRight, Product, Provenance, SlippageClass, Trade,
 };
-pub use verdict::{Assessed, build_verdict};
+pub use verdict::{Assessed, CostBasis, build_verdict};

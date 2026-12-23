@@ -6,11 +6,14 @@
 use std::fmt::{Debug, Write};
 use std::hash::{DefaultHasher, Hasher};
 
+use rust_decimal::Decimal;
+
 use super::RunOutput;
 
-/// The stamp itself: private to the engine.
+/// The stamp itself, private to the engine: the hash, and the slippage multiplier of the spec
+/// the engine ran (AC-118), which the hash covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct GateStamp(u64);
+pub(super) struct GateStamp(u64, Decimal);
 
 /// Sealed argument of `EntryPolicy::gate_identity`: unnameable outside this crate, so no policy
 /// but `GatePolicy` can claim (or forward) an identity.
@@ -30,10 +33,11 @@ pub(crate) fn hash_debug(h: &mut DefaultHasher, value: &dyn Debug) -> Option<()>
 }
 
 impl RunOutput {
-    /// The stamp of the env `identity` over every field but the stamp.
-    fn stamp_of(&self, identity: u64) -> Option<GateStamp> {
+    /// The stamp of the env `identity` at `multiplier` over every field but the stamp.
+    fn stamp_of(&self, identity: u64, multiplier: Decimal) -> Option<GateStamp> {
         let mut h = DefaultHasher::new();
         h.write_u64(identity);
+        hash_debug(&mut h, &multiplier)?;
         let content = (
             &self.trades,
             &self.equity,
@@ -45,19 +49,21 @@ impl RunOutput {
             self.capital,
         );
         hash_debug(&mut h, &content)?;
-        Some(GateStamp(h.finish()))
+        Some(GateStamp(h.finish(), multiplier))
     }
 
-    /// Stamps the output with the policy's env identity, if it has one (only `run` calls this).
-    pub(super) fn mint(mut self, identity: Option<u64>) -> Self {
-        self.gate = identity.and_then(|id| self.stamp_of(id));
+    /// Stamps the output with the policy's env identity, if it has one, and the slippage
+    /// multiplier of the spec it ran (only `run` calls this).
+    pub(super) fn mint(mut self, identity: Option<u64>, multiplier: Decimal) -> Self {
+        self.gate = identity.and_then(|id| self.stamp_of(id, multiplier));
         self
     }
 
-    /// True only when the engine stamped exactly this content under the env whose identity is
-    /// `identity` (an unstamped output, or no identity, is never gated).
-    pub(crate) fn stamped_for(&self, identity: Option<u64>) -> bool {
-        self.gate.is_some() && identity.and_then(|id| self.stamp_of(id)) == self.gate
+    /// The stamped slippage multiplier, only when the engine stamped exactly this content under
+    /// the env whose identity is `identity` (an unstamped output, or no identity, is `None`).
+    pub(crate) fn stamped_for(&self, identity: Option<u64>) -> Option<Decimal> {
+        let GateStamp(_, m) = self.gate?;
+        (identity.and_then(|id| self.stamp_of(id, m)) == self.gate).then_some(m)
     }
 }
 
@@ -81,9 +87,20 @@ impl RunOutput {
         }
     }
 
-    /// This output stamped as the engine would under `env` (call it after the last edit).
+    /// This output stamped as the engine would under `env` at multiplier 1 (call it after the
+    /// last edit).
     #[must_use]
     pub fn stamped_for_test(self, env: &crate::gate_policy::GateEnv<'_>) -> Self {
-        self.mint(env.identity())
+        self.stamped_for_test_at(env, Decimal::ONE)
+    }
+
+    /// As [`Self::stamped_for_test`], as if the spec ran at slippage `multiplier`.
+    #[must_use]
+    pub fn stamped_for_test_at(
+        self,
+        env: &crate::gate_policy::GateEnv<'_>,
+        multiplier: Decimal,
+    ) -> Self {
+        self.mint(env.identity(), multiplier)
     }
 }

@@ -19,6 +19,7 @@ use std::path::Path;
 
 use bazaar_backtest::engine::{EntryPolicy, RegimeProvider, RunOutput, RunSpec};
 use bazaar_backtest::provenance::hash_hex;
+use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult as PooledResult;
 use bazaar_backtest::{
     BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
 };
@@ -595,13 +596,26 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
 
 /// An unassessed walk-forward: every figure of the run record except a verdict and a creation
 /// time, read-only. Only [`Assembly::walk_forward`] builds one; nothing turns it into a record,
-/// an input or a store row (AC-90): its one field is private and no method hands it out.
+/// an input or a store row (AC-90): its fields are private and no method hands the input out.
 #[derive(Debug)]
 pub struct WalkForwardDraft {
     input: BacktestRunInput,
+    result: PooledResult,
+    stress_expectancy_r: Option<Decimal>,
 }
 
 impl WalkForwardDraft {
+    /// The walk-forward result the verdict is built from (AC-118).
+    #[must_use]
+    pub const fn pooled_result(&self) -> &PooledResult {
+        &self.result
+    }
+    /// Pooled expectancy in R of the stress pass's OOS trades at the config multiplier (AC-118);
+    /// `None` when no stress trade has an R multiple.
+    #[must_use]
+    pub const fn stress_expectancy_r(&self) -> Option<Decimal> {
+        self.stress_expectancy_r
+    }
     /// Canonical text of the strategy table (AC-89).
     #[must_use]
     pub fn params_text(&self) -> &str {

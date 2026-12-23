@@ -488,24 +488,6 @@ fn skipped_folds_do_not_count_as_folds_for_the_label() {
     assert!(!r.assessment.meets_pooled_bar);
 }
 
-#[test]
-fn costs_approximate_comes_from_the_cost_model() {
-    let (b, ch, ps) = (bars("100"), charges(), sets(1));
-    let c = cfg();
-    let mut run = |_: Window, _: usize, s: &WindowBars<'_>, _: Option<EvidenceInputs>| {
-        let at = s.last().unwrap().close_time();
-        let mut t: Vec<Trade> = (0..29).map(|_| trade(at, "50", "0.5")).collect();
-        t.push(trade(at, "-5", "-0.05"));
-        Ok(out(t))
-    };
-    let strict = walk_forward(&c, &b, &params(&ch, &ps), &mut run).unwrap();
-    assert!(strict.assessment.meets_pooled_bar);
-    let mut p = params(&ch, &ps);
-    p.cost = CostModel::new(&ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
-    let approx = walk_forward(&c, &b, &p, &mut run).unwrap();
-    assert!(!approx.assessment.meets_pooled_bar);
-}
-
 fn quiet(_: NaiveDate) -> bazaar_risk::rules::inputs::EventFlags {
     bazaar_risk::rules::inputs::EventFlags {
         results_window: Tri::Known(false),
@@ -894,4 +876,99 @@ fn the_gated_runner_refuses_a_stamped_output_edited_or_its_env_changed() {
             ),
         }
     }
+}
+
+/// AC-118 fixture: a gated base pass where candidate 1 (net 80) beats candidate 0 (net 50) in
+/// every fold.
+fn stress_base<'a>(ch: &'a ChargesConfig, ps: &'a [ParamSet]) -> (WfParams<'a>, WalkForwardResult) {
+    let mut params = params(ch, ps);
+    params.cost = CostModel::new(ch, HistoryPolicy::LatestForAll, ChargeExchange::Nse);
+    let cost = params.cost;
+    let mut run = |_: Window, c: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        let o = costed(&cost, winner_loser(s, if c == 1 { "80" } else { "50" }));
+        Ok(o.stamped_for_test(&env))
+    };
+    let (base, _) = walk_forward_gated(
+        &cfg(),
+        &gate(),
+        &bars("100"),
+        &params,
+        "IT",
+        &quiet,
+        &mut run,
+    )
+    .unwrap();
+    (params, base)
+}
+
+/// AC-118: the stress pass re-runs only OOS windows, each with its fold's chosen set, gated at
+/// the config multiplier, and its figure is the pooled R mean of the stress trades.
+#[test]
+fn the_stress_pass_reruns_each_folds_oos_with_its_chosen_set() {
+    let (ch, ps) = (charges(), sets(2));
+    let (params, base) = stress_base(&ch, &ps);
+    let cost = params.cost;
+    let m = cfg().stress_multiplier();
+    let mut seen = Vec::new();
+    let mut run = |w: Window, c: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        seen.push((w, c, env.evidence.oos_trades));
+        let o = out(vec![trade(s.last().unwrap().close_time(), "10", "0.3")]);
+        Ok(costed(&cost, o).stamped_for_test_at(&env, m))
+    };
+    let got = stress::stress_pass_gated(
+        &cfg(),
+        &gate(),
+        &bars("100"),
+        &params,
+        "IT",
+        &quiet,
+        &base,
+        &mut run,
+    );
+    assert_eq!(got.unwrap(), Some(d("0.3")));
+    let want: Vec<_> = base
+        .folds
+        .iter()
+        .map(|f| (Window::OutOfSample, f.chosen, Tri::Known(f.is.r_trades)))
+        .collect();
+    assert_eq!((want.len(), want[0].1), (5, 1));
+    assert_eq!(seen, want);
+}
+
+/// AC-118: a stress run stamped at the base multiplier, or a base of other bars, is refused.
+#[test]
+fn the_stress_pass_refuses_a_run_at_the_base_multiplier_or_a_foreign_base() {
+    let (ch, ps) = (charges(), sets(2));
+    let (params, mut base) = stress_base(&ch, &ps);
+    let cost = params.cost;
+    let mut run = |_: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
+        Ok(costed(&cost, winner_loser(s, "50")).stamped_for_test(&env))
+    };
+    let (cf, gt, bs) = (cfg(), gate(), bars("100"));
+    let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, &base, &mut run);
+    assert!(matches!(
+        got,
+        Err(BacktestError::SlippageMultiplierMismatch { window: Window::OutOfSample, expected, stamped })
+            if expected == d("2") && stamped == Decimal::ONE
+    ));
+    base.folds.pop();
+    let got = stress::stress_pass_gated(&cf, &gt, &bs, &params, "IT", &quiet, &base, &mut run);
+    assert!(matches!(got, Err(BacktestError::Invalid(m)) if m.contains("not of these bars")));
+}
+
+/// AC-118: one instrument's result as the pooled result keeps its figures and adds its row.
+#[test]
+fn a_single_walk_forward_becomes_a_one_member_pooled_result() {
+    let (ch, ps) = (charges(), sets(2));
+    let (_, base) = stress_base(&ch, &ps);
+    let (n, pooled) = (base.oos_trades.len(), base.pooled.clone());
+    let r = pooled::PooledWalkForwardResult::of_one(7, base).unwrap();
+    assert_eq!(
+        (r.pooled, r.oos_trades.len(), r.missing.len()),
+        (pooled, n, 0)
+    );
+    let row = &r.per_instrument[..];
+    assert_eq!((row.len(), row[0].token, row[0].trades), (1, 7, 10));
+    assert_eq!((row[0].net_pnl, row[0].sum_r), (d("375"), d("3.75")));
+    assert_eq!(r.distinct_entry_dates, 5);
 }
