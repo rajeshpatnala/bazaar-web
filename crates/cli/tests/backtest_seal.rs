@@ -319,7 +319,9 @@ fn fail_reasons(v: &Verdict) -> Vec<String> {
 }
 
 /// AC-117 a: each draft is judged by the seal's own `build_verdict` over its own figures. A seal
-/// that always passes, or always copies the Assessed's Pass, fails one of the two drafts.
+/// that always passes fails the failing draft. The stored verdict is the seal's own
+/// `build_verdict`; once the fingerprint check says `Same`, a verdict copied from the Assessed
+/// is equal by construction, so this test cannot tell the two apart (defence in depth).
 #[tokio::test]
 async fn seal_assesses_its_own_draft() {
     let x = world().await;
