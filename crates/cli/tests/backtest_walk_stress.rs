@@ -161,6 +161,8 @@ fn tbl() -> toml::Table {
 struct Calls {
     /// `(window, candidate, set text)` of every run.
     runs: Vec<(Window, usize, String)>,
+    /// First and last bar date of each run, parallel to `runs`.
+    bounds: Vec<(NaiveDate, NaiveDate)>,
 }
 
 /// Runs the walk-forward with a scripted closure. Candidate 0 clears the in-sample bar except in
@@ -172,6 +174,22 @@ fn scripted_pass(
     a: &Assembly,
     folds: &[Fold],
     miss: Option<usize>,
+    base: impl Fn(usize) -> Vec<(&'static str, &'static str)>,
+    stress: impl Fn(usize) -> Vec<(&'static str, &'static str)>,
+    stamp: impl Fn(bool) -> Option<Decimal>,
+) -> (Result<Assembled, AssembleError>, Calls) {
+    scripted_pass_ex(w, a, folds, miss, None, base, stress, stamp)
+}
+
+/// As `scripted_pass`; in fold `cand1_fold` candidate 1 (n=2) is the in-sample winner instead of
+/// candidate 0, so a stress pass that re-selected (always candidate 0) would be caught.
+#[allow(clippy::too_many_arguments)]
+fn scripted_pass_ex(
+    w: &World,
+    a: &Assembly,
+    folds: &[Fold],
+    miss: Option<usize>,
+    cand1_fold: Option<usize>,
     base: impl Fn(usize) -> Vec<(&'static str, &'static str)>,
     stress: impl Fn(usize) -> Vec<(&'static str, &'static str)>,
     stamp: impl Fn(bool) -> Option<Decimal>,
@@ -204,6 +222,9 @@ fn scripted_pass(
                 set.iter().map(|(k, v)| format!("{k}={v}")).collect(),
             ));
             let first = bar_date(&bars[0]);
+            calls
+                .bounds
+                .push((first, bar_date(bars.last().expect("a window has bars"))));
             let k = folds
                 .iter()
                 .position(|f| {
@@ -219,7 +240,7 @@ fn scripted_pass(
                 oos_seen += 1;
             }
             let rows: Vec<(&str, &str)> = match window {
-                Window::InSample if c == 0 && miss != Some(k) => {
+                Window::InSample if c == usize::from(cand1_fold == Some(k)) && miss != Some(k) => {
                     vec![("100", "1"), ("-5", "-0.05")]
                 }
                 Window::InSample => vec![("-5", "-0.05")],
@@ -334,32 +355,120 @@ async fn walk_forward_stress_pass_keeps_a_skipped_fold_skipped() {
     assert_eq!(got.draft().stress_expectancy_r(), Some(d("0.35")));
 }
 
-/// Multiplier 1 in config still runs a separate stamped pass (the stamp is 1 on both).
+/// A config stress multiplier below the floor (2) is refused at load, never run: 1 would make the
+/// stress pass a copy of the base pass. The refusal names the file and the key.
 #[tokio::test]
-async fn walk_forward_with_config_multiplier_one_still_runs_a_stress_pass() {
-    let mut w = World::with_config(multi_year_config());
-    w.add_over("ABC", A, B);
-    edit(
-        w.config.path(),
-        "backtest.toml",
-        "stress_slippage_multiplier = \"2\"",
-        "stress_slippage_multiplier = \"1\"",
-    );
-    let a = w.ok(&request_over(&["ABC"], A, B)).await;
-    let cfg = BacktestConfig::load(w.config.path()).unwrap();
-    let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap();
-    assert_eq!(stress_multiplier(&w), d("1"));
-    let (got, calls) = scripted_pass(&w, &a, &folds, None, base_rows, stress_rows, |_| {
-        Some(Decimal::ONE)
-    });
+async fn walk_forward_refuses_a_config_stress_multiplier_below_two() {
+    for low in ["1", "1.9"] {
+        let w = World::with_config(multi_year_config());
+        edit(
+            w.config.path(),
+            "backtest.toml",
+            "stress_slippage_multiplier = \"2\"",
+            &format!("stress_slippage_multiplier = \"{low}\""),
+        );
+        let e = err(w.assemble(&request_over(&["ABC"], A, B)).await);
+        assert!(
+            matches!(&e, AssembleError::Config(msg)
+                if msg.contains("backtest.toml")
+                    && msg.contains("fills.stress_slippage_multiplier")),
+            "multiplier {low}: {e:?}"
+        );
+        // The loader itself refuses it, so no later code can see a lowered floor.
+        assert!(BacktestConfig::load(w.config.path()).is_err(), "{low}");
+    }
+}
+
+/// The stress pass runs at the CONFIG multiplier, not a hard-coded 2: at 3 the stress windows
+/// stamped 3 build a draft (8 OOS runs, figure 0.38), the same windows stamped 2 are refused
+/// naming expected 3 and stamped 2, and the base windows are still held to 1.
+#[tokio::test]
+async fn walk_forward_stress_uses_the_config_multiplier() {
+    let world = || async {
+        let mut w = World::with_config(multi_year_config());
+        w.add_over("ABC", A, B);
+        edit(
+            w.config.path(),
+            "backtest.toml",
+            "stress_slippage_multiplier = \"2\"",
+            "stress_slippage_multiplier = \"3\"",
+        );
+        let a = w.ok(&request_over(&["ABC"], A, B)).await;
+        let cfg = BacktestConfig::load(w.config.path()).unwrap();
+        let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap();
+        (w, a, folds)
+    };
+    let (w, a, folds) = world().await;
+    assert_eq!(stress_multiplier(&w), d("3"));
+    let (got, calls) = scripted_pass(&w, &a, &folds, None, base_rows, stress_rows, win_stamp(&w));
     let got = done(got);
+    assert_eq!(got.draft().stress_expectancy_r(), Some(d("0.38")));
     let oos = calls
         .runs
         .iter()
         .filter(|r| r.0 == Window::OutOfSample)
         .count();
     assert_eq!(oos, 8);
-    assert_eq!(got.draft().stress_expectancy_r(), Some(d("0.38")));
+
+    // Stress windows stamped 2 while the config says 3.
+    let (w, a, folds) = world().await;
+    let (got, _) = scripted_pass(&w, &a, &folds, None, base_rows, stress_rows, |s| {
+        Some(if s { d("2") } else { Decimal::ONE })
+    });
+    let e = err(got);
+    assert!(
+        matches!(
+            &e,
+            AssembleError::Backtest(BacktestError::SlippageMultiplierMismatch {
+                window: Window::OutOfSample,
+                expected,
+                stamped,
+            }) if *expected == d("3") && *stamped == d("2")
+        ),
+        "{e:?}"
+    );
+
+    // Base windows stamped at the stress multiplier: expected 1, stamped 3.
+    let (w, a, folds) = world().await;
+    let (got, _) = scripted_pass(&w, &a, &folds, None, base_rows, stress_rows, |_| {
+        Some(d("3"))
+    });
+    let e = err(got);
+    assert!(
+        matches!(
+            &e,
+            AssembleError::Backtest(BacktestError::SlippageMultiplierMismatch { expected, stamped, .. })
+                if *expected == d("1") && *stamped == d("3")
+        ),
+        "{e:?}"
+    );
+}
+
+/// A stress pass with no trades has NO figure: `None`, not `Some(0)` and not the base figure; and
+/// the verdict over it fails with the stress reason. Trades without an R multiple are the same.
+#[tokio::test]
+async fn walk_forward_stress_none_is_a_fail() {
+    use bazaar_backtest::CostBasis;
+    use bazaar_backtest::verdict::{Verdict, build_verdict};
+    let (w, a, folds) = long_world(&[]).await;
+    let none_rows = |_: usize| Vec::<(&'static str, &'static str)>::new();
+    let (got, _) = scripted_pass(&w, &a, &folds, None, base_rows, none_rows, win_stamp(&w));
+    let got = done(got);
+    assert_eq!(got.draft().stress_expectancy_r(), None);
+    let cfg = BacktestConfig::load(w.config.path()).unwrap();
+    let a = build_verdict(
+        &cfg,
+        got.draft().pooled_result(),
+        got.draft().stress_expectancy_r(),
+        CostBasis::Dated,
+    );
+    let Verdict::Fail { reasons } = a.verdict() else {
+        panic!("a missing stress figure must fail: {:?}", a.verdict());
+    };
+    assert!(
+        reasons.iter().any(|r| r == "stress expectancy n/a R <= 0"),
+        "{reasons:?}"
+    );
 }
 
 /// The stress closure that ran at 1x: refused naming the window and both values, no draft.
@@ -480,4 +589,57 @@ async fn walk_forward_stress_pass_failure_builds_no_draft() {
         "{e:?}"
     );
     assert_eq!(oos, 6, "nothing ran after the failed stress window");
+}
+
+/// Fold 2's in-sample winner is candidate 1 (n=2). The stress pass must reuse each fold's own
+/// chosen set (no re-selection, never "candidate 0 everywhere") on exactly that fold's
+/// out-of-sample bars, and pool the stress trades of each fold as returned.
+#[tokio::test]
+async fn walk_forward_stress_reuses_each_folds_own_set_and_oos_window() {
+    let (w, a, folds) = long_world(&[]).await;
+    let stress = |k: usize| -> Vec<(&'static str, &'static str)> {
+        match k {
+            0 => vec![("10", "0.1"), ("30", "0.3")],
+            2 => vec![("20", "0.2")],
+            _ => vec![("50", "0.5")],
+        }
+    };
+    let (got, calls) = scripted_pass_ex(
+        &w,
+        &a,
+        &folds,
+        None,
+        Some(2),
+        base_rows,
+        stress,
+        win_stamp(&w),
+    );
+    let got = done(got);
+    // Hand computed: (0.1 + 0.3 + 0.5 + 0.2 + 0.5) / 5 = 1.6 / 5 = 0.32.
+    assert_eq!(got.draft().stress_expectancy_r(), Some(d("0.32")));
+    let is = calls
+        .runs
+        .iter()
+        .filter(|r| r.0 == Window::InSample)
+        .count();
+    assert_eq!(is, 8, "no in-sample run in the stress pass");
+    let oos: Vec<usize> = (0..calls.runs.len())
+        .filter(|i| calls.runs[*i].0 == Window::OutOfSample)
+        .collect();
+    assert_eq!(oos.len(), 8);
+    for k in 0..4 {
+        let (base_i, stress_i) = (oos[k], oos[4 + k]);
+        let want = if k == 2 { (1, "n=2") } else { (0, "n=1.5") };
+        for i in [base_i, stress_i] {
+            assert_eq!(
+                (calls.runs[i].1, calls.runs[i].2.as_str()),
+                want,
+                "fold {k} run {i} used the wrong set"
+            );
+        }
+        assert_eq!(
+            calls.bounds[stress_i], calls.bounds[base_i],
+            "fold {k}: the stress window is the base fold's out-of-sample window"
+        );
+    }
 }
