@@ -39,7 +39,11 @@ const API_SECRET: &str = "SECRET-canary-333";
 const TOKEN: &str = "TOKEN-canary-222";
 
 fn clock(day: u32, hour: u32, min: u32) -> FakeClock {
-    FakeClock::at(Kolkata.with_ymd_and_hms(2031, 1, day, hour, min, 0).unwrap())
+    FakeClock::at(
+        Kolkata
+            .with_ymd_and_hms(2031, 1, day, hour, min, 0)
+            .unwrap(),
+    )
 }
 
 /// A config dir holding only the shipped `data.toml`, or nothing when `shipped` is false.
@@ -110,7 +114,9 @@ async fn master(data: &Path) -> Option<Vec<String>> {
     if !data.join(DB_FILE).exists() {
         return None;
     }
-    let store = SqliteStore::open_read_only(&data.join(DB_FILE)).await.ok()?;
+    let store = SqliteStore::open_read_only(&data.join(DB_FILE))
+        .await
+        .ok()?;
     let last = store.last_fetched_on().await.unwrap();
     let infy = store.get(&Exchange::Nse, "INFY").await.unwrap();
     Some(vec![format!("{last:?}"), format!("{infy:?}")])
@@ -161,12 +167,25 @@ async fn instrument_cli_exit_codes_config_credentials_and_login_steps() {
         config.join("data.toml"),
     )
     .unwrap();
-    refused(&config, &data, &tmp.path().join("none"), &now, (3, "credentials")).await;
-    std::fs::set_permissions(dir.join("kite_api_key"), std::fs::Permissions::from_mode(0o644))
-        .unwrap();
+    refused(
+        &config,
+        &data,
+        &tmp.path().join("none"),
+        &now,
+        (3, "credentials"),
+    )
+    .await;
+    std::fs::set_permissions(
+        dir.join("kite_api_key"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
     refused(&config, &data, &dir, &now, (3, "credentials")).await;
-    std::fs::set_permissions(dir.join("kite_api_key"), std::fs::Permissions::from_mode(0o600))
-        .unwrap();
+    std::fs::set_permissions(
+        dir.join("kite_api_key"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
 
     // login: a valid token that is expired at the clock (the 7th, 06:00 IST) is refused too.
     refused(&config, &data, &dir, &clock(7, 6, 0), (4, "login")).await;
@@ -209,7 +228,14 @@ async fn instrument_cli_exit_codes_before_publish_is_a_refusal_that_writes_nothi
     seed_refresh_on_the_6th(&data).await;
     // The 7th at 00:30 IST is before the configured publish time: code 1, step `refresh`, the
     // master and the day unchanged (nothing is requested, so the day is not used up).
-    refused(&config, &data, &dir, &clock(7, 0, 30), (1, "before_publish")).await;
+    refused(
+        &config,
+        &data,
+        &dir,
+        &clock(7, 0, 30),
+        (1, "before_publish"),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -254,7 +280,12 @@ fn binary(cwd: &Path, config: &Path, data: &Path, args: &[&str]) -> Output {
 fn ac93_command_takes_no_url_host_key_or_token_argument() {
     let tmp = tempfile::tempdir().unwrap();
     let config = config_dir(tmp.path(), true);
-    let help = binary(tmp.path(), &config, tmp.path(), &["refresh-instruments", "--help"]);
+    let help = binary(
+        tmp.path(),
+        &config,
+        tmp.path(),
+        &["refresh-instruments", "--help"],
+    );
     assert_eq!(help.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&help.stdout).contains("HUMAN-ONLY"));
     for flag in [
