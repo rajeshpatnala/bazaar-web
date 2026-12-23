@@ -18,13 +18,17 @@ use crate::types::{BacktestError, Trade};
 
 /// Re-runs the OOS window of every fold of `base` that ran one, in fold order, with that fold's
 /// chosen set, its gate env built here from the fold's IS metrics (as the base pass did), and
-/// pools the stress trades. `None` when no stress trade carries an R multiple.
+/// pools the stress trades. `None` when no stress trade carries an R multiple. The caller must
+/// pass the base it just computed from these bars (its `chosen` sets and IS metrics are trusted,
+/// SEC-422-1); the 16b2 seal binds the draft, the base and the stress figure. The stress legs'
+/// charges range and approximate flag are only checked here, not returned: the caller records
+/// that provenance itself (as `Assembly::walk_forward` does, RISK-422-3).
 ///
 /// # Errors
-/// `Invalid` when `base` is not a walk-forward of these bars under `cfg`; as `walk_forward_gated`
-/// for each run (not gated, charges mismatch); `SlippageMultiplierMismatch` naming the OOS window
-/// for a run not stamped at the config multiplier; any error of `run`. Nothing runs after an
-/// error.
+/// `Invalid` when `base` has a different fold count than these bars under `cfg`; as
+/// `walk_forward_gated` for each run (not gated, charges mismatch); `SlippageMultiplierMismatch`
+/// naming the OOS window for a run not stamped at the config multiplier; any error of `run`.
+/// Nothing runs after an error.
 #[expect(
     clippy::too_many_arguments,
     reason = "the gated runner's inputs plus the base result it re-runs"
