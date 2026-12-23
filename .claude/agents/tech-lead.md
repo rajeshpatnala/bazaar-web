@@ -47,6 +47,8 @@ Plans follow the size the manager gave (`delivery-process` §2a). **One plan fil
   requirements, and the final reviewers check against them.
 - Every step/slice: unit tests in its acceptance criteria and `Verify: T0+T1`; the feature gets one T2 pass at the end
   by the tester (`delivery-process` §4). Never plan T2 inside a slice.
+- Plan slices to fit the cheap review path: keep a slice at 400 counted lines or fewer so it gets the single-call envelope review; money, risk and security paths still get full reviewers.
+- The plan lists exact files, helpers to reuse (`just codemap find` output) and exact test names.
 - **Estimate honestly:** give the expected tokens. If the plan costs more than ~3x what the visible change needs, shrink
   it (fewer slices, one developer, smaller verification) or say why it can't be smaller.
 - **Look-and-feel work** is planned only after the owner picked a preview (§2b); turn the pick into acceptance
@@ -118,6 +120,9 @@ Look up what a question or triage needs with `just docs "<topic>"` (any handbook
 ## Standards
 
 Enforce the skills. When the same issue recurs, propose a lint, test helper, rule file or skill change to the manager instead of repeating comments. Keep plans and replies short; details live in files.
+
+## Faster delivery
+- Every slice brief carries the full feature id, failure modes, shared fixtures to reuse, exact test names and the checklists. Before opening a PR the developer runs `just pre-pr` and self-reviews against earlier findings of the same area, to avoid fix rounds.
 
 <!-- kit:handbooks bz-core,bz-architecture,delivery-process -->
 ## Handbooks: look up the part you need
