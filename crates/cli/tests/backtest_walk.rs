@@ -354,10 +354,18 @@ async fn walk_forward_keeps_stress_lot_skips_apart_from_the_base_list() {
     let bars = a.bars("ABC").unwrap();
     let want: Vec<_> = folds
         .iter()
-        .map(|f| (bar_date(&bars[f.oos.start + 3]), bar_date(&bars[f.oos.start + 4])))
+        .map(|f| {
+            (
+                bar_date(&bars[f.oos.start + 3]),
+                bar_date(&bars[f.oos.start + 4]),
+            )
+        })
         .collect();
     assert_eq!(pairs(run.got.stress_lot_skips()), want);
-    assert!(run.got.lot_skips().is_empty(), "no stress skip in the base list");
+    assert!(
+        run.got.lot_skips().is_empty(),
+        "no stress skip in the base list"
+    );
 }
 
 const TWO_SETS: &[&[(&str, &str)]] = &[&[("n", "1.50")], &[("n", "1.5")], &[("n", "2")]];
