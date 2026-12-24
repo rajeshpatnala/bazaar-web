@@ -72,7 +72,7 @@ async fn served(body: Vec<u8>) -> (MockServer, KiteClient) {
 }
 
 #[tokio::test]
-async fn ac93_success_writes_the_master_and_exits_zero() {
+async fn instrument_cli_refresh_success_replaces_master() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = secrets(tmp.path()).await;
     let data = tmp.path().join("data");
