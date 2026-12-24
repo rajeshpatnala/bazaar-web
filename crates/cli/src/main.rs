@@ -9,12 +9,12 @@ use std::process::ExitCode;
 use bazaar_cli::commands::{
     AdoptOutcome, AnchorReport, BacktestArgs, BacktestCmdError, CandleArgs, CommandError,
     audit_anchor_adopt, audit_anchor_status, backtest, check_connections, fetch_bhavcopy_cmd,
-    fetch_candles_cmd, import_instruments,
+    fetch_candles_cmd, import_instruments, refresh_instruments_cmd,
 };
 use bazaar_cli::{AuditAnchorCommand, Cli, Command};
 use bazaar_core::clock::SystemClock;
 use bazaar_data::instruments::ParseLimits;
-use bazaar_data::secrets::{HiddenInput, SecretName, SetSecretError, set_secret};
+use bazaar_data::secrets::{HiddenInput, SECRETS_DIR, SecretName, SetSecretError, set_secret};
 use bazaar_store::AnchorFault;
 use clap::{CommandFactory, Parser};
 
@@ -121,6 +121,18 @@ async fn main() -> ExitCode {
         }
         Some(Command::FetchBhavcopy { from, to }) => {
             run_fetch_bhavcopy(&cli.config_dir, &cli.data_dir, &from, to.as_deref()).await
+        }
+        Some(Command::RefreshInstruments) => {
+            let secrets = Path::new(SECRETS_DIR);
+            let (code, text) =
+                refresh_instruments_cmd(&cli.config_dir, &cli.data_dir, secrets, &SystemClock)
+                    .await;
+            if code == 0 {
+                println!("{text}");
+            } else {
+                eprintln!("{text}");
+            }
+            ExitCode::from(code)
         }
         Some(cmd @ Command::FetchCandles { .. }) => {
             run_fetch_candles(&cli.config_dir, &cli.data_dir, &cmd).await

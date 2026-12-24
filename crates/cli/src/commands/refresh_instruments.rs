@@ -1,0 +1,134 @@
+//! `refresh-instruments` (HUMAN-ONLY): download Kite's instrument list and replace the master
+//! through the data crate's `refresh_instruments`. It adds no check of its own: it loads the
+//! config, the key files and the stored login, takes the data-folder lock, and calls the
+//! refresh. Any refusal names its step and writes nothing. The host, keys and token cannot be
+//! given as arguments: they come from `data.toml` and the secrets folder only.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use bazaar_core::clock::Clock;
+use bazaar_core::config::{DataConfig, load};
+use bazaar_core::ports::TokenStore;
+use bazaar_data::instruments::{ParseLimits, RefreshError, refresh_instruments};
+use bazaar_data::kite::{KiteClient, KiteCredentials};
+use bazaar_data::secrets::{FileTokenStore, read_credentials};
+use chrono::DateTime;
+use chrono_tz::Tz;
+
+use super::{DB_FILE, ensure_data_dir};
+use crate::data_lock::{DataDirLock, open_store_under};
+
+/// The command's one reading of "now", handed to the token store as an owned clock.
+struct Frozen(DateTime<Tz>);
+
+impl Clock for Frozen {
+    fn now_ist(&self) -> DateTime<Tz> {
+        self.0
+    }
+}
+
+/// A refusal: the exit code, the step word and a short, secret-free reason.
+fn refused(code: u8, step: &str, why: impl std::fmt::Display) -> (u8, String) {
+    (code, format!("refresh-instruments: {step}: {why}"))
+}
+
+/// Run the refresh. Returns the exit code (0 only on success) and the line to print; prints
+/// nothing itself. Codes: 2 config, 3 credentials, 4 login, 5 `same_day`, 1 any other refusal.
+pub async fn refresh_instruments_cmd(
+    config_dir: &Path,
+    data_dir: &Path,
+    secrets_dir: &Path,
+    clock: &dyn Clock,
+) -> (u8, String) {
+    let Some(kite) = load::<DataConfig>(config_dir).ok().and_then(|d| d.kite) else {
+        return refused(2, "config", "data.toml unreadable or has no kite section");
+    };
+    let Ok(client) = KiteClient::new(&kite) else {
+        return refused(2, "config", "kite client settings invalid");
+    };
+    let Ok(keys) = read_credentials(secrets_dir) else {
+        return refused(3, "credentials", "key files missing, blank or not private");
+    };
+    // The login is checked here, without a request; the client reads the same session itself.
+    let held = FileTokenStore::new(secrets_dir.to_path_buf(), Arc::new(Frozen(clock.now_ist())))
+        .load()
+        .await;
+    let session = match held {
+        Ok(Some(t)) if t.is_valid_at(clock.now_ist()) => t,
+        _ => return refused(4, "login", "no valid login; log in again"),
+    };
+    if ensure_data_dir(data_dir).is_err() {
+        return refused(1, "store", "data folder unavailable");
+    }
+    let lock = match DataDirLock::acquire(data_dir) {
+        Ok(l) => l,
+        Err(e) => return refused(1, "lock", e),
+    };
+    let Ok(store) = open_store_under(&lock, &data_dir.join(DB_FILE)).await else {
+        return refused(1, "store", "store unavailable");
+    };
+    let credentials = KiteCredentials {
+        api_key: keys.api_key(),
+        access_token: session.secret(),
+    };
+    match refresh_instruments(&client, credentials, &store, clock, &ParseLimits::default()).await {
+        Ok(report) => (0, format!("refresh-instruments: ok: {report}")),
+        Err(e @ RefreshError::SameDay(_)) => refused(5, "same_day", e),
+        Err(e) => refused(1, "refresh", e),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use bazaar_core::testutil::FakeClock;
+    use chrono::TimeZone;
+    use chrono_tz::Asia::Kolkata;
+
+    use super::*;
+
+    /// A blank key file and a key file that is a symlink both stop at `credentials` (exit 3),
+    /// before any login read, lock or store; nothing is created in the data folder.
+    #[tokio::test]
+    async fn blank_or_symlinked_key_file_stops_at_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/data.toml"),
+            config.join("data.toml"),
+        )
+        .unwrap();
+        let data = tmp.path().join("data");
+        let now = FakeClock::at(Kolkata.with_ymd_and_hms(2031, 1, 6, 18, 0, 0).unwrap());
+        for symlinked in [false, true] {
+            let dir = tmp.path().join(format!("secrets{symlinked}"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let real = tmp.path().join(format!("real{symlinked}"));
+            std::fs::write(&real, if symlinked { "KEY" } else { "\n" }).unwrap();
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+            if symlinked {
+                symlink(&real, dir.join("kite_api_key")).unwrap();
+            } else {
+                std::fs::rename(&real, dir.join("kite_api_key")).unwrap();
+            }
+            std::fs::write(dir.join("kite_api_secret"), "S").unwrap();
+            std::fs::set_permissions(
+                dir.join("kite_api_secret"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            let (code, text) = refresh_instruments_cmd(&config, &data, &dir, &now).await;
+            assert_eq!(code, 3, "symlinked={symlinked}: {text}");
+            assert!(
+                text.starts_with("refresh-instruments: credentials"),
+                "{text}"
+            );
+            assert!(!data.exists(), "a refusal created the data folder");
+        }
+    }
+}

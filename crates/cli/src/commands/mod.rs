@@ -13,6 +13,7 @@ pub mod bhavcopy_kept;
 mod candle_fetch;
 mod check_connections;
 mod import_instruments;
+mod refresh_instruments;
 
 use std::path::Path;
 
@@ -32,6 +33,7 @@ pub use candle_fetch::{
 pub(crate) use check_connections::instruments_state;
 pub use check_connections::{CheckReport, check_connections};
 pub use import_instruments::{ImportSummary, import_instruments};
+pub use refresh_instruments::refresh_instruments_cmd;
 
 /// File name of the SQLite database inside the data directory.
 pub const DB_FILE: &str = "bazaar.sqlite";
