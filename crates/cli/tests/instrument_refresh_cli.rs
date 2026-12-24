@@ -261,6 +261,16 @@ fn binary(cwd: &Path, config: &Path, data: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bazaar-cli"))
         .current_dir(cwd)
         .env_clear()
+        // Linux CI finds libduckdb through the loader path; without it the binary exits 127.
+        .envs(
+            [
+                "LD_LIBRARY_PATH",
+                "DYLD_FALLBACK_LIBRARY_PATH",
+                "LLVM_PROFILE_FILE",
+            ]
+            .iter()
+            .filter_map(|k| Some((k, std::env::var_os(k)?))),
+        )
         .env("HOME", cwd)
         .arg("--config-dir")
         .arg(config)
