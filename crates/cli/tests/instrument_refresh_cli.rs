@@ -208,10 +208,6 @@ async fn instrument_cli_exit_codes_second_run_on_one_day_is_same_day() {
     seed_refresh_on_the_6th(&data).await;
     // After the shipped ready time on the same IST day: refused before any request.
     refused(&config, &data, &dir, &clock(6, 18, 0), (5, "same_day")).await;
-    // A different code from every other refusal: the day after is not same_day.
-    let (code, _) =
-        refresh_instruments_cmd(&config, &data, &dir, &clock(6, 18, 0) as &dyn Clock).await;
-    assert_ne!(code, 1);
 }
 
 #[tokio::test]
@@ -349,7 +345,7 @@ fn ac93_no_server_or_other_crate_calls_the_instrument_refresh() {
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap();
             assert!(
-                !text.contains("refresh_instruments"),
+                !text.contains("refresh_instruments") && !text.contains("refresh_with_client"),
                 "{} calls the refresh",
                 file.display()
             );

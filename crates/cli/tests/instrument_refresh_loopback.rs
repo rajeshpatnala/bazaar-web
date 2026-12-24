@@ -17,6 +17,7 @@ use bazaar_data::secrets::FileTokenStore;
 use bazaar_store::SqliteStore;
 use chrono::TimeZone;
 use chrono_tz::Asia::Kolkata;
+use rust_decimal::Decimal;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -93,6 +94,17 @@ async fn ac93_success_writes_the_master_and_exits_zero() {
     assert_eq!(store.last_fetched_on().await.unwrap(), Some(day));
     let eq = store.get(&Exchange::Nse, "TESTEQ").await.unwrap().unwrap();
     assert_eq!((eq.instrument_token, eq.lot_size), (1001, 1));
+    // The facts sizing and rounding read: the NFO lot, a 0.05 tick, the expiry, a non-0.05 tick.
+    let fut = store
+        .get(&Exchange::Nfo, "TESTU25JANFUT")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fut.lot_size, 50);
+    assert_eq!(fut.tick_size, Decimal::new(5, 2));
+    assert_eq!(fut.expiry, chrono::NaiveDate::from_ymd_opt(2031, 1, 29));
+    let gb = store.get(&Exchange::Nse, "TESTGB").await.unwrap().unwrap();
+    assert_eq!(gb.tick_size, Decimal::new(25, 4));
 }
 
 #[tokio::test]

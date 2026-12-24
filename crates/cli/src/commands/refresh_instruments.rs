@@ -20,7 +20,7 @@ use chrono_tz::Tz;
 use super::{DB_FILE, ensure_data_dir};
 use crate::data_lock::DataDirLock;
 
-/// The command's one reading of "now", handed to the token store as an owned clock.
+/// The login check's one reading of "now", handed to the token store as an owned clock.
 struct Frozen(DateTime<Tz>);
 
 impl Clock for Frozen {
@@ -63,11 +63,12 @@ pub async fn refresh_with_client(
         return refused(3, "credentials", "key files missing, blank or not private");
     };
     // The login is checked here, without a request; the client reads the same session itself.
-    let held = FileTokenStore::new(secrets_dir.to_path_buf(), Arc::new(Frozen(clock.now_ist())))
+    let now = clock.now_ist();
+    let held = FileTokenStore::new(secrets_dir.to_path_buf(), Arc::new(Frozen(now)))
         .load()
         .await;
     let session = match held {
-        Ok(Some(t)) if t.is_valid_at(clock.now_ist()) => t,
+        Ok(Some(t)) if t.is_valid_at(now) => t,
         _ => return refused(4, "login", "no valid login; log in again"),
     };
     if ensure_data_dir(data_dir).is_err() {
@@ -107,6 +108,7 @@ fn refusal_for(e: &RefreshError) -> (u8, String) {
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    use bazaar_core::ports::RepoError;
     use bazaar_core::testutil::FakeClock;
     use chrono::TimeZone;
     use chrono_tz::Asia::Kolkata;
@@ -132,6 +134,21 @@ mod tests {
                 text.starts_with(&format!("refresh-instruments: {step}")),
                 "{text}"
             );
+        }
+    }
+
+    /// The store refusals print only a category (no path, SQL or row text).
+    #[test]
+    fn store_refusal_text_has_no_path() {
+        for e in [
+            RefreshError::StoreRefused("duplicate day"),
+            RefreshError::StoreWrite(RepoError::Unavailable),
+            RefreshError::StoreWrite(RepoError::Conflict),
+        ] {
+            let (code, text) = refusal_for(&e);
+            assert_eq!(code, 1, "{text}");
+            assert!(text.starts_with("refresh-instruments: refresh"), "{text}");
+            assert!(!text.contains('/') && !text.contains(".db"), "{text}");
         }
     }
 
