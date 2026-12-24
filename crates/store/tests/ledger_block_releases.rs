@@ -716,6 +716,66 @@ async fn raise_between_check_and_insert_gives_conflict() {
 /// no other production source of any crate names the table (the migration registration names the
 /// `.sql` file only), and the store adapter has no literal reason bound (the core constant is the
 /// one source, L10).
+/// The one line `audit_tests.rs` may carry (it rewinds the schema, so it must drop the table).
+const AUDIT_TESTS_DROP: &str = "\"DROP TABLE ledger_block_releases\",";
+
+/// Code before the first `#[cfg(test)]`, line comments cut.
+fn prod_code(src: &str) -> String {
+    src.split("#[cfg(test)]")
+        .next()
+        .unwrap()
+        .lines()
+        .map(|l| l.split("//").next().unwrap().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Files `(path, source, is_adapter)` that name the release table in production code (a line
+/// naming `.sql` is exempt), other than the adapter. Tech lead 2026-12-22: `audit_tests.rs` is
+/// exempt for exactly one line, `AUDIT_TESTS_DROP`, only while `lib.rs` mounts it under
+/// `#[cfg(test)]`; that line is dropped and the rest is scanned like any file.
+fn release_table_hits(
+    files: &[(String, String, bool)],
+    lib_src: &str,
+) -> Result<Vec<String>, String> {
+    if !lib_src.contains("#[cfg(test)]\nmod audit_tests;") {
+        return Err("lib.rs must mount audit_tests under #[cfg(test)]".into());
+    }
+    let mut hits = Vec::new();
+    for (name, src, is_adapter) in files {
+        let mut text = src.clone();
+        if name.ends_with("store/src/audit_tests.rs") {
+            let n = text
+                .lines()
+                .filter(|l| l.trim() == AUDIT_TESTS_DROP)
+                .count();
+            if n != 1 {
+                return Err("audit_tests.rs must hold exactly one DROP line".into());
+            }
+            // The whole file is test code; scan all of it, minus that one line.
+            text = text
+                .lines()
+                .filter(|l| l.trim() != AUDIT_TESTS_DROP)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let named = text
+                .lines()
+                .any(|l| l.contains("ledger_block_releases") && !l.contains(".sql"));
+            if named {
+                hits.push(name.clone());
+            }
+            continue;
+        }
+        let named = prod_code(&text)
+            .lines()
+            .any(|l| l.contains("ledger_block_releases") && !l.contains(".sql"));
+        if named && !is_adapter {
+            hits.push(name.clone());
+        }
+    }
+    Ok(hits)
+}
+
 #[test]
 fn only_the_block_adapter_names_the_release_table() {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -741,25 +801,64 @@ fn only_the_block_adapter_names_the_release_table() {
         .canonicalize()
         .unwrap();
     assert!(files.iter().any(|f| f.canonicalize().unwrap() == adapter));
-    let code = |src: &str| -> String {
-        src.split("#[cfg(test)]")
-            .next()
-            .unwrap()
-            .lines()
-            .map(|l| l.split("//").next().unwrap().to_owned())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let mut hits = Vec::new();
+    let mut named_files = Vec::new();
     for f in &files {
         let src = std::fs::read_to_string(f).unwrap();
-        let named = code(&src)
-            .lines()
-            .any(|l| l.contains("ledger_block_releases") && !l.contains(".sql"));
-        if named && f.canonicalize().unwrap() != adapter {
-            hits.push(f.display().to_string());
-        }
+        let is_adapter = f.canonicalize().unwrap() == adapter;
+        named_files.push((f.display().to_string(), src, is_adapter));
     }
+    let lib_src = std::fs::read_to_string(crates.join("store/src/lib.rs")).unwrap();
+    let hits = release_table_hits(&named_files, &lib_src).expect("pins hold");
+    // Planted copies: a second DROP line, a mention elsewhere, and lib.rs without the cfg(test).
+    let drop_line = format!("        {AUDIT_TESTS_DROP}\n");
+    let audit_tests = |extra: &str| {
+        let mut f = named_files.clone();
+        let i = f
+            .iter()
+            .position(|(n, _, _)| n.ends_with("store/src/audit_tests.rs"))
+            .expect("audit_tests.rs is walked");
+        f[i].1.push_str(extra);
+        f
+    };
+    let real = audit_tests("");
+    assert!(
+        real.iter()
+            .any(|(n, s, _)| n.ends_with("audit_tests.rs") && s.contains(AUDIT_TESTS_DROP)),
+        "the one DROP line exists"
+    );
+    assert_eq!(
+        release_table_hits(&audit_tests(&drop_line), &lib_src),
+        Err("audit_tests.rs must hold exactly one DROP line".into()),
+        "a second DROP line"
+    );
+    let other = audit_tests("\n    let _ = \"SELECT 1 FROM ledger_block_releases\";\n");
+    assert!(
+        release_table_hits(&other, &lib_src)
+            .unwrap()
+            .iter()
+            .any(|n| n.ends_with("audit_tests.rs")),
+        "a mention elsewhere in audit_tests.rs"
+    );
+    assert!(
+        release_table_hits(&named_files, "mod audit_tests;\n").is_err(),
+        "lib.rs without the cfg(test)"
+    );
+    let mut elsewhere = named_files.clone();
+    let lib_at = elsewhere
+        .iter()
+        .position(|(n, _, _)| n.ends_with("store/src/lib.rs"))
+        .expect("lib.rs is walked");
+    elsewhere[lib_at]
+        .1
+        .push_str("\nconst X: &str = \"ledger_block_releases\";\n");
+    assert!(
+        release_table_hits(&elsewhere, &lib_src)
+            .unwrap()
+            .iter()
+            .any(|n| n.ends_with("lib.rs")),
+        "a mention in another file"
+    );
+    let code = |src: &str| -> String { prod_code(src) };
     assert_eq!(
         hits,
         Vec::<String>::new(),
