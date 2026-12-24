@@ -13,6 +13,8 @@ Seen 2026-12-18 (F10 3i): paper `pad_ledger` padded to even counts (lone charge 
 
 Seen 2026-12-22 (F10 5a3c): a store test planted audit seq 7 in an empty log (0008 continuity trigger refuses), a signed integration test file failed fmt and clippy (no outside expect possible), and an older slice's signed scan pinned the port's fn count. Run fmt --check and clippy on the signed files at once, before coding.
 
+Seen 2026-12-24 (F10 5a3c, cd12d15b): a source scan planted its "mention" by appending to the end of lib.rs, but the scan cuts everything after the first `#[cfg(test)]`, so the plant could never be seen. Also `just take-tests` refuses when the test branch touches Cargo.lock, even when that change matches the dev branch byte for byte.
+
 **Why:** the tests were only compiled against a signature stub, never run against the merged constructors they call.
 
 **How to apply:** right after `just take-tests` + a first build, run the slice's tests; a failure inside a test helper (not an assertion) is a test bug: post it with `just test-list add ... --section question`, prove the code passes with a local uncommitted helper fix, restore the file, and hand back `blocked` (gate cannot pass, so no pre-pr/PR).
