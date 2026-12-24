@@ -1,7 +1,8 @@
 //! `refresh-instruments` (HUMAN-ONLY): download Kite's instrument list and replace the master
 //! through the data crate's `refresh_instruments`. It adds no check of its own: it loads the
 //! config, the key files and the stored login, takes the data-folder lock, and calls the
-//! refresh. Any refusal names its step and writes nothing. The host, keys and token cannot be
+//! refresh. Any refusal names its step and leaves the master and its snapshots untouched (the
+//! data folder, its lock file and an empty store may be created once the login step has passed). The host, keys and token cannot be
 //! given as arguments: they come from `data.toml` and the secrets folder only.
 
 use std::path::Path;
@@ -11,7 +12,7 @@ use bazaar_core::clock::Clock;
 use bazaar_core::config::{DataConfig, load};
 use bazaar_core::ports::TokenStore;
 use bazaar_data::instruments::{ParseLimits, RefreshError, refresh_instruments};
-use bazaar_data::kite::{KiteClient, KiteCredentials};
+use bazaar_data::kite::{KiteClient, KiteCredentials, KiteError};
 use bazaar_data::secrets::{FileTokenStore, read_credentials};
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -85,8 +86,19 @@ pub async fn refresh_with_client(
     };
     match refresh_instruments(client, credentials, &store, clock, &ParseLimits::default()).await {
         Ok(report) => (0, format!("refresh-instruments: ok: {report}")),
-        Err(e @ RefreshError::SameDay(_)) => refused(5, "same_day", e),
-        Err(e) => refused(1, "refresh", e),
+        Err(e) => refusal_for(&e),
+    }
+}
+
+/// The exit code and line for a refused refresh: `same_day` is 5, a login the broker rejected
+/// during the download is 4 (as when no login is stored), anything else is 1.
+fn refusal_for(e: &RefreshError) -> (u8, String) {
+    match e {
+        RefreshError::SameDay(_) => refused(5, "same_day", e),
+        RefreshError::Download {
+            error: KiteError::LoginRequired,
+        } => refused(4, "login", "the broker rejected the login; log in again"),
+        _ => refused(1, "refresh", e),
     }
 }
 
@@ -100,6 +112,28 @@ mod tests {
     use chrono_tz::Asia::Kolkata;
 
     use super::*;
+
+    /// Download errors map to exit codes: a rejected login is 4 (step `login`), the same day is
+    /// 5, a rate limit or any other download failure is 1 (step `refresh`).
+    #[test]
+    fn download_errors_map_to_exit_codes() {
+        let day = chrono::NaiveDate::from_ymd_opt(2031, 1, 6).unwrap();
+        let download = |error| RefreshError::Download { error };
+        for (e, code, step) in [
+            (download(KiteError::LoginRequired), 4, "login"),
+            (download(KiteError::RateLimited), 1, "refresh"),
+            (download(KiteError::Timeout), 1, "refresh"),
+            (RefreshError::Interrupted, 1, "refresh"),
+            (RefreshError::SameDay(day), 5, "same_day"),
+        ] {
+            let (got, text) = refusal_for(&e);
+            assert_eq!(got, code, "{text}");
+            assert!(
+                text.starts_with(&format!("refresh-instruments: {step}")),
+                "{text}"
+            );
+        }
+    }
 
     /// A blank key file and a key file that is a symlink both stop at `credentials` (exit 3),
     /// before any login read, lock or store; nothing is created in the data folder.
