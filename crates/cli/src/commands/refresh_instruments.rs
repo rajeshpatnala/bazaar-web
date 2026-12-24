@@ -1,7 +1,8 @@
 //! `refresh-instruments` (HUMAN-ONLY): download Kite's instrument list and replace the master
 //! through the data crate's `refresh_instruments`. It adds no check of its own: it loads the
 //! config, the key files and the stored login, takes the data-folder lock, and calls the
-//! refresh. Any refusal names its step and writes nothing. The host, keys and token cannot be
+//! refresh. Any refusal names its step and leaves the master and its snapshots untouched (the
+//! data folder, its lock file and an empty store may be created once the login step has passed). The host, keys and token cannot be
 //! given as arguments: they come from `data.toml` and the secrets folder only.
 
 use std::path::Path;
