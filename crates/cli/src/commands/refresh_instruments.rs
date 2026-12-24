@@ -17,7 +17,7 @@ use chrono::DateTime;
 use chrono_tz::Tz;
 
 use super::{DB_FILE, ensure_data_dir};
-use crate::data_lock::{DataDirLock, open_store_under};
+use crate::data_lock::DataDirLock;
 
 /// The command's one reading of "now", handed to the token store as an owned clock.
 struct Frozen(DateTime<Tz>);
@@ -65,7 +65,7 @@ pub async fn refresh_instruments_cmd(
         Ok(l) => l,
         Err(e) => return refused(1, "lock", e),
     };
-    let Ok(store) = open_store_under(&lock, &data_dir.join(DB_FILE)).await else {
+    let Ok(store) = crate::data_lock::open_store_under(&lock, &data_dir.join(DB_FILE)).await else {
         return refused(1, "store", "store unavailable");
     };
     let credentials = KiteCredentials {
