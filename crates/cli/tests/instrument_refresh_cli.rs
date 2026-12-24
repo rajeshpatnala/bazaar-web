@@ -192,10 +192,7 @@ async fn instrument_cli_exit_codes_config_credentials_and_login_steps() {
     std::fs::remove_file(dir.join("kite_access_token")).ok();
     let bare = tmp.path().join("bare");
     std::fs::create_dir(&bare).unwrap();
-    let bare_dir = {
-        let d = secrets(&bare);
-        d
-    };
+    let bare_dir = secrets(&bare);
     refused(&config, &data, &bare_dir, &now, (4, "login")).await;
     assert_eq!(master(&data).await, None, "a failed step created a store");
 }
@@ -257,7 +254,10 @@ async fn instrument_cli_exit_codes_lock_held_stops_before_anything_is_read() {
 fn ac93_shipped_data_toml_has_the_publish_time_the_command_relies_on() {
     let text = include_str!("../../../config/data.toml");
     let kite = parse_str::<DataConfig>(text).unwrap().kite.unwrap();
-    assert!(!kite.api_base.is_empty());
+    assert!(
+        !kite.api_base.is_empty(),
+        "data.toml kite api_base is empty"
+    );
     assert!(text.contains("instruments_ready_after_ist"));
 }
 
@@ -318,7 +318,7 @@ fn ac93_binary_exits_non_zero_naming_the_step_and_writes_nothing() {
     assert_eq!(o.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("config"), "{stderr}");
-    assert!(o.stdout.is_empty());
+    assert!(o.stdout.is_empty(), "a refused run wrote to stdout");
     assert!(!data.join(DB_FILE).exists());
 }
 
