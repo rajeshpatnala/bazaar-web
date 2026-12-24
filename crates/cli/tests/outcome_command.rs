@@ -943,21 +943,227 @@ fn lowering_hits(src: &str) -> Vec<&'static str> {
     .collect()
 }
 
-/// AC-80 (a): no code path of the engine lowers an alarm; the scan cannot pass vacuously.
+/// The one permitted lowering, as `code_lines` writes it (spaces removed).
+const RELEASE_LOWERING: &str = "self.alarms.remove(ALARM_LEDGER_REFUSED)";
+
+/// True when `code` (as `code_lines` writes it) has exactly one lowering line and it sits inside
+/// `fn release`, before the next fn item.
+fn lowering_position_ok(code: &str) -> bool {
+    if code.matches(RELEASE_LOWERING).count() != 1 {
+        return false;
+    }
+    let at = code.find(RELEASE_LOWERING).unwrap();
+    let Some(fn_at) = code.find("fnrelease(") else {
+        return false;
+    };
+    if fn_at >= at {
+        return false;
+    }
+    let next = ["\npub(crate)", "\nfn", "\nasyncfn", "\npubfn"]
+        .iter()
+        .filter_map(|m| code[fn_at..].find(m))
+        .min()
+        .map_or(code.len(), |i| fn_at + i);
+    at < next
+}
+
+/// RG T11: in production code of every `crates/execution/src` file, the owner constant and a block
+/// `.release(` call appear only inside `fn release` of `outcomes.rs`. The actor's
+/// `outcomes.release(` is exempt, and so are the kill-switch releases, by their exact 2-argument
+/// shape on one line, pinned per file in `KILL_RELEASES`. `files` is `(rel path, code_lines text)`;
+/// true when the rule holds and the scan saw both needles (not vacuous).
+const KILL_RELEASES: [(&str, usize); 2] = [
+    ("execution/src/pipeline.rs", 2),
+    ("execution/src/killswitch.rs", 1),
+];
+
+/// True when the call starting at `rest` (just after `.release(`) closes on the same line with
+/// exactly two arguments, like `(typed,actor)`.
+fn two_arg_call(rest: &str) -> bool {
+    let Some(close) = rest.find(')') else {
+        return false;
+    };
+    let args = &rest[..close];
+    !args.contains('(') && args.matches(',').count() == 1 && !args.ends_with(',')
+}
+
+fn release_needles_only_in_release(files: &[(String, String)]) -> bool {
+    let (mut calls, mut consts) = (0, 0);
+    for (name, code) in files {
+        let span = if name.ends_with("outcomes.rs") {
+            code.find("fnrelease(").map(|a| {
+                let next = ["\npub(crate)", "\nfn", "\nasyncfn", "\npubfn"]
+                    .iter()
+                    .filter_map(|m| code[a..].find(m))
+                    .min()
+                    .map_or(code.len(), |i| a + i);
+                (a, next)
+            })
+        } else {
+            None
+        };
+        let mut kill = 0;
+        let mut from = 0;
+        for line in code.split('\n') {
+            let at = from;
+            from += line.len() + 1;
+            if line.starts_with("use") || line.starts_with("pubuse") {
+                continue;
+            }
+            for (needle, n) in [
+                (".release(", &mut calls),
+                ("LEDGER_BLOCK_RELEASE_ACTOR", &mut consts),
+            ] {
+                for (i, _) in line.match_indices(needle) {
+                    if needle == ".release(" {
+                        if line[..i].ends_with("outcomes") {
+                            continue;
+                        }
+                        if two_arg_call(&line[i + needle.len()..]) {
+                            kill += 1;
+                            continue;
+                        }
+                    }
+                    *n += 1;
+                    if !span.is_some_and(|(a, b)| a <= at + i && at + i < b) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let allowed = KILL_RELEASES
+            .iter()
+            .find(|(f, _)| name.ends_with(f))
+            .map_or(0, |(_, c)| *c);
+        if kill != allowed {
+            return false;
+        }
+    }
+    calls >= 1 && consts >= 1
+}
+
+/// Every production `.rs` file under `crates/execution/src` (test directories skipped).
+fn execution_files() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "tests") {
+                    walk(&path, out);
+                }
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../execution/src");
+    let mut paths = Vec::new();
+    walk(&base, &mut paths);
+    paths.sort();
+    paths
+        .iter()
+        .map(|p| {
+            let rel = format!(
+                "execution/src/{}",
+                p.strip_prefix(&base).unwrap().to_string_lossy()
+            );
+            (rel.clone(), code_lines(&crate_src(&rel)))
+        })
+        .collect()
+}
+
 #[test]
-fn ac78_alarms_have_no_lowering_path_in_outcomes() {
-    let src = crate_src("execution/src/fills/outcomes.rs");
+fn ac80_release_call_and_owner_constant_only_inside_fn_release() {
+    let real = execution_files();
+    assert!(real.len() >= 15, "walked every file: {}", real.len());
     assert!(
-        code_lines(&src).contains("self.alarms.insert"),
+        release_needles_only_in_release(&real),
+        "the real engine passes"
+    );
+    let pos = |suffix: &str| real.iter().position(|(n, _)| n.ends_with(suffix)).unwrap();
+    // Planted copies must fail: a 6-argument block release in `apply`, in another module, a stray
+    // owner constant outside `fn release`, a third kill-switch-shaped call in the pipeline, a
+    // kill-shaped call in a module with none, and a multi-line call.
+    for (suffix, plant) in [
+        (
+            "fills/outcomes.rs",
+            "\nfnapply_x(){self.block.release(LEDGER_BLOCK_RELEASE_ACTOR,r,1,2,&d,chain_hash);}",
+        ),
+        ("guarded.rs", "\nfnx(){block.release(a,b,1,2,&d,c);}"),
+        ("lib.rs", "\nfnx(){letw=LEDGER_BLOCK_RELEASE_ACTOR;}"),
+        ("sink.rs", "\nfnx(){self.store.release(a,b,1,2,&d,c);}"),
+        ("pipeline.rs", "\nfnx(){k.release(typed,actor);}"),
+        ("approval.rs", "\nfnx(){k.release(typed,actor);}"),
+        (
+            "breaker.rs",
+            "\nfnx(){self.block\n.release(\na,b,1,2,&d,c);}",
+        ),
+    ] {
+        let mut mutated = real.clone();
+        let i = pos(suffix);
+        mutated[i].1.push_str(plant);
+        assert!(
+            !release_needles_only_in_release(&mutated),
+            "planted in {suffix}"
+        );
+    }
+    // A removed kill-switch call also fails (the count is pinned exactly).
+    let mut fewer = real.clone();
+    let i = pos("pipeline.rs");
+    fewer[i].1 = fewer[i].1.replacen(".release(&text,&actor)", ".other()", 1);
+    assert!(!release_needles_only_in_release(&fewer));
+    // Removing the real call leaves nothing to scan: the check is not vacuous.
+    let mut empty = real.clone();
+    let i = pos("fills/outcomes.rs");
+    empty[i].1 = empty[i].1.replace(".release(", ".other(");
+    assert!(!release_needles_only_in_release(&empty));
+}
+
+/// AC-80 (a) narrowed by AC-82: the only lowering path of an alarm is the owner's release, which
+/// removes `ALARM_LEDGER_REFUSED` inside `fn release`; any other lowering, or a second use of the
+/// allowed line, fails. The scan cannot pass vacuously.
+#[test]
+fn ac80_alarms_lowered_only_by_release_event() {
+    let src = crate_src("execution/src/fills/outcomes.rs");
+    let code = code_lines(&src);
+    assert!(
+        code.contains("self.alarms.insert"),
         "the scan reads the engine"
     );
-    assert_eq!(lowering_hits(&src), Vec::<&str>::new());
+    assert!(
+        lowering_position_ok(&code),
+        "the real engine passes the scan"
+    );
+    // Mutated copies must fail the scan (the check is not vacuous).
+    let moved = code.replacen(RELEASE_LOWERING, "ok", 1)
+        + "\nfnsomething_else(){"
+        + RELEASE_LOWERING
+        + ";}";
+    assert!(
+        !lowering_position_ok(&moved),
+        "the allowed remove moved into another fn must fail"
+    );
+    let doubled = format!("{code}\n{RELEASE_LOWERING};");
+    assert!(
+        !lowering_position_ok(&doubled),
+        "a second identical remove must fail"
+    );
+    assert!(
+        !lowering_position_ok(&code.replacen(RELEASE_LOWERING, "ok", 1)),
+        "no remove at all must fail"
+    );
+    // Everything else is still a hit; the allowed line alone is not.
+    assert_eq!(
+        lowering_hits(&src.replace(RELEASE_LOWERING, "ok")),
+        Vec::<&str>::new()
+    );
     for planted in [
         "self.alarms.clear();",
         "self . alarms . retain(|_| false);",
         "self.alarms = BTreeSet::new();",
         "*self = Self::fresh();",
         "let a = std::mem::take(&mut self.alarms);",
+        "self.alarms.remove(ALARM_OUTCOME_AUDIT_UNSAVED);",
         "self.alarms.remove(X);",
         "self.alarms.pop_first();",
         "self.alarms.take(X);",
@@ -971,10 +1177,25 @@ fn ac78_alarms_have_no_lowering_path_in_outcomes() {
             "{planted}"
         );
     }
+    assert!(lowering_hits("// self.alarms.clear();\nfn f(){}").is_empty());
+    // The struct doc no longer points at a later slice; it names the owner's release.
+    let head = src.split("pub(crate) struct Outcomes").next().unwrap();
     assert!(
-        lowering_hits("// self.alarms.clear();\nfn f(){}").is_empty(),
-        "comments are not code"
+        head.contains("release") && !head.contains("slice 5a3"),
+        "the Outcomes doc names the owner's release"
     );
+    // The release is reached only through the handle method, inside the actor.
+    let pipeline = code_lines(&crate_src("execution/src/pipeline.rs"));
+    let handle = pipeline
+        .split("implPipelineHandle")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
+    assert!(handle.contains("release_ledger_block("), "handle method");
+    assert!(!handle.contains("outcomes.release("), "handle only sends");
+    assert!(pipeline.contains("outcomes.release("), "the actor calls it");
 }
 
 /// L6: only the pipeline actor calls the engine; the handle methods only send commands, no other

@@ -203,6 +203,13 @@ fn migrations_from_13() -> Vec<Migration> {
             SqlStr::from_static(include_str!("../migrations/0017_ledger_block_events.sql")),
             false,
         ),
+        Migration::new(
+            18,
+            Cow::Borrowed("ledger_block_release"),
+            MigrationType::Simple,
+            SqlStr::from_static(include_str!("../migrations/0018_ledger_block_releases.sql")),
+            false,
+        ),
     ]
 }
 

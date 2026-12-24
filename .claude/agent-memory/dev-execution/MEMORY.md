@@ -11,3 +11,4 @@
 - [core alone nextest](project_core_alone_nextest.md) — -p bazaar-core alone fails on testutil; add -p bazaar-paper
 - [Branch held by another worktree](project_branch_held_by_other_worktree.md) — push HEAD:<branch>; pre-pr records under the local name, report it
 - [just fmt rewrites signed files](project_just_fmt_rewrites_signed.md) — fmt touches signed tests and web/; diff signed files before commit
+- [Backlog writes are tech-lead only](project_decide_blocked_for_dev.md) — the decision command is guarded; record in feature Deferred, give the manager the exact lines

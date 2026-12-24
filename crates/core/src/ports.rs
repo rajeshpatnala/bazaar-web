@@ -342,11 +342,34 @@ pub trait KillSwitchRepo: Send + Sync {
     ) -> impl Future<Output = Result<(), RepoError>> + Send;
 }
 
-/// Durable "the paper ledger refused a fill" block (F10 AC-78): append-only events, any event
-/// means the block is up. There is no way to lower it here; a read error counts as up.
+/// The only actor that may release the ledger-refused block (F10 AC-82, owner Q335).
+pub const LEDGER_BLOCK_RELEASE_ACTOR: &str = "owner";
+/// Longest release reason, in characters.
+pub const LEDGER_BLOCK_RELEASE_REASON_MAX: usize = 200;
+/// Audit row kind that [`LedgerBlockRepo::release`] requires.
+pub const LEDGER_BLOCK_RELEASED_KIND: &str = "ledger_block_released";
+
+/// Durable "the paper ledger refused a fill" block (F10 AC-78): append-only refusal events and
+/// owner releases (AC-82); a read error counts as up.
 pub trait LedgerBlockRepo: Send + Sync {
-    /// Whether any refusal was ever written.
+    /// Up when some refusal id is above the latest release's `through_id`. A release without its
+    /// matching audit row is `Corrupt`, never down.
     fn get(&self) -> impl Future<Output = Result<bool, RepoError>> + Send;
+    /// The owner's release of every refusal up to `through_id` (the highest refusal id seen),
+    /// with its audit row in the same transaction. `InvalidArgument("actor" | "reason" |
+    /// "audit")` before any query; `Conflict` unless `through_id` is the highest refusal id and
+    /// above the latest release. A store without a release path refuses it (fail closed).
+    fn release(
+        &self,
+        _actor: &str,
+        _reason: &str,
+        _through_id: i64,
+        _at_ns: i64,
+        _audit: &AuditDraft,
+        _chain: ChainFn,
+    ) -> impl Future<Output = Result<(), RepoError>> + Send {
+        async { Err(RepoError::Other) }
+    }
     /// Append one refusal: the order, the refusing rule's fixed code, the time (ns since epoch).
     fn raise(
         &self,

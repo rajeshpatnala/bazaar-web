@@ -170,7 +170,12 @@ enum Cmd {
     Outcome(OrderOutcome, Reply<Result<OutcomeAnswer, PipelineError>>),
     RetryOutcomes(Reply<Result<Retried, PipelineError>>),
     OutcomeAlarms(Reply<Result<Vec<String>, PipelineError>>),
+    /// The owner's release of the ledger-refused block, through the newest raise id seen.
+    ReleaseLedgerBlock(String, i64, Reply<Result<Released, PipelineError>>),
 }
+
+/// The engine's answer to the owner's release (AC-82).
+pub type Released = Result<(), OutcomeError>;
 
 /// Cloneable front door; there is no other way in.
 #[derive(Debug, Clone)]
@@ -181,6 +186,20 @@ pub struct PipelineHandle {
 }
 
 impl PipelineHandle {
+    /// The owner's release of the ledger-refused buy block through `through_id`, the newest raise
+    /// the owner saw; the engine checks and writes it in the actor (AC-82).
+    ///
+    /// # Errors
+    /// `Closed`, `ReplyLost`, or `NoOutcomes` when the engine was not opened.
+    pub async fn release_ledger_block(
+        &self,
+        reason: String,
+        through_id: i64,
+    ) -> Result<Released, PipelineError> {
+        self.call(|r| Cmd::ReleaseLedgerBlock(reason, through_id, r))
+            .await?
+    }
+
     /// The opaque `engage_count` (boot id + count), read straight from the shared counter.
     #[must_use]
     pub fn engage_count(&self) -> String {
@@ -455,6 +474,17 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
         Ok(answered)
     }
 
+    /// The only caller of `Outcomes::release`; the time comes from the Clock.
+    async fn release_ledger_block(
+        &mut self,
+        reason: &str,
+        through_id: i64,
+    ) -> Result<Released, PipelineError> {
+        let now = self.clock.now_ist();
+        let outcomes = self.outcomes.as_mut().ok_or(PipelineError::NoOutcomes)?;
+        Ok(outcomes.release(reason, through_id, now).await)
+    }
+
     fn outcome_alarms(&self) -> Result<Vec<String>, PipelineError> {
         let outcomes = self.outcomes.as_ref().ok_or(PipelineError::NoOutcomes)?;
         Ok(outcomes
@@ -514,6 +544,9 @@ impl<X: Guarded, G: GatePort, Q: QuoteSource, O: OrderRepo, A: ApprovalRepo>
                     Cmd::Outcome(o, r) => drop(r.send(me.outcome(o).await)),
                     Cmd::RetryOutcomes(r) => drop(r.send(me.retry_outcomes().await)),
                     Cmd::OutcomeAlarms(r) => drop(r.send(me.outcome_alarms())),
+                    Cmd::ReleaseLedgerBlock(why, through_id, r) => {
+                        drop(r.send(me.release_ledger_block(&why, through_id).await));
+                    }
                 }
             }
         });
