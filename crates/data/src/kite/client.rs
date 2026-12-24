@@ -43,7 +43,7 @@ pub struct KiteCredentials<'a> {
 pub(super) enum Scheme {
     Https,
     /// Plain HTTP to a mock server on 127.0.0.1; does not exist outside this crate's tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     LoopbackHttp,
 }
 
@@ -78,6 +78,16 @@ impl KiteClient {
     /// A production client for `[kite]`. HTTPS only.
     pub fn new(config: &KiteSection) -> Result<Self, KiteError> {
         Self::build(config, Scheme::Https)
+    }
+
+    /// Test door for other crates' tests (feature `test-util`, never default): plain HTTP to a
+    /// mock server on 127.0.0.1.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[cfg(feature = "test-util")]
+    pub fn for_loopback(config: &KiteSection) -> Result<Self, KiteError> {
+        Self::build(config, Scheme::LoopbackHttp)
     }
 
     pub(super) fn build(config: &KiteSection, scheme: Scheme) -> Result<Self, KiteError> {
@@ -138,7 +148,7 @@ impl KiteClient {
             Scheme::Https => {
                 url.scheme() == "https" && url.port().is_none() && host.ends_with(API_DOMAIN_SUFFIX)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-util"))]
             Scheme::LoopbackHttp => url.scheme() == "http" && host == "127.0.0.1",
         };
         let ok = transport_ok

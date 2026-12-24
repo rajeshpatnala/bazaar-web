@@ -237,7 +237,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn test_door_is_called_only_from_tests() {
     let root = workspace_root();
-    let definition = root.join("crates/data/src/bhavcopy/mod.rs");
+    let definitions = [
+        root.join("crates/data/src/bhavcopy/mod.rs"),
+        root.join("crates/data/src/kite/client.rs"),
+    ];
     let crates = root.join("crates");
     let mut files = Vec::new();
     let rd = std::fs::read_dir(&crates)
@@ -259,7 +262,10 @@ fn test_door_is_called_only_from_tests() {
     for f in &files {
         let text = std::fs::read_to_string(f)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", f.display()));
-        let in_definition_file = f.canonicalize().ok().as_deref() == Some(definition.as_path());
+        let canon = f.canonicalize().ok();
+        let in_definition_file = definitions
+            .iter()
+            .any(|d| canon.as_deref() == Some(d.as_path()));
         for (i, line) in text.lines().enumerate() {
             if !has_word(line, "for_loopback") {
                 continue;
