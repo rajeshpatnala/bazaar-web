@@ -19,6 +19,7 @@ use std::path::Path;
 
 use bazaar_backtest::engine::{EntryPolicy, RegimeProvider, RunOutput, RunSpec};
 use bazaar_backtest::provenance::hash_hex;
+use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult as PooledResult;
 use bazaar_backtest::{
     BacktestConfig, BacktestError, CostModel, HistoryPolicy, InstrumentHistory, Product,
 };
@@ -43,7 +44,7 @@ use rust_decimal::Decimal;
 
 pub use error::{AssembleError, ParamRule, SourceKind};
 pub use params::{params_sha256, params_text};
-pub use record::{Assembled, WalkForwardAssembled, WindowRun};
+pub use record::{Assembled, SealError, WalkForwardAssembled, WindowRun, seal};
 
 /// End of the read that looks for the earliest snapshot after the range. A four-digit year, so
 /// its text form still compares as a date in the store (`NaiveDate::MAX` would not).
@@ -73,6 +74,8 @@ pub struct Assembly {
     config: BacktestConfig,
     charges: ChargesConfig,
     exchange: ChargeExchange,
+    /// `risk.toml` itself: every walk-forward window's gate must hold an equal config (RISK-417-1).
+    gate: GateConfig,
     /// From `risk.toml`, no baseline: the G16 per-order cap holds in every run (AC-17).
     limits: EffectiveLimits,
     /// The requested range, inclusive: the record's data range.
@@ -304,12 +307,13 @@ fn read_hashed(dir: &Path, file: &'static str) -> Result<(String, String), Assem
 
 /// The limits a run sizes with: `risk.toml` as written, no baseline. Read through the capped
 /// config read, so a FIFO in its place is refused, not waited on (SEC-338-1).
-fn read_limits(config_dir: &Path) -> Result<EffectiveLimits, AssembleError> {
+fn read_limits(config_dir: &Path) -> Result<(GateConfig, EffectiveLimits), AssembleError> {
     let file = "risk.toml";
     let text =
         config::read_text(config_dir, file).map_err(|e| AssembleError::Config(e.to_string()))?;
     let gate = GateConfig::from_toml_str(&text).map_err(|e| config_error(file, e))?;
-    Ok(gate.effective(&Baseline::none()))
+    let limits = gate.effective(&Baseline::none());
+    Ok((gate, limits))
 }
 
 /// Longest trading symbol a request accepts (AC-82).
@@ -555,7 +559,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
     let (text, backtest_sha256) = read_hashed(config_dir, "backtest.toml")?;
     let backtest =
         BacktestConfig::parse_str(&text).map_err(|e| config_error("backtest.toml", e))?;
-    let limits = read_limits(config_dir)?;
+    let (gate, limits) = read_limits(config_dir)?;
     let exchange = match req.exchange {
         Exchange::Nse => ChargeExchange::Nse,
         Exchange::Bse => ChargeExchange::Bse,
@@ -580,6 +584,7 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
         config: backtest,
         charges,
         exchange,
+        gate,
         limits,
         from: req.from,
         to: req.to,
@@ -590,14 +595,30 @@ pub async fn assemble<C: CandleSource, H: InstrumentHistoryRepo>(
 }
 
 /// An unassessed walk-forward: every figure of the run record except a verdict and a creation
-/// time, read-only. Only [`Assembly::walk_forward`] builds one; nothing turns it into a record,
-/// an input or a store row (AC-90): its one field is private and no method hands it out.
+/// time, read-only. Only [`Assembly::walk_forward`] builds one; only [`seal`] turns it into a
+/// record, after its own assessment (AC-90, AC-117): its fields are private, no method hands the
+/// input out and none takes `&mut self`. `config` is the one parsed from the hashed
+/// `backtest.toml` at walk time; the seal judges with it, never with a caller's.
 #[derive(Debug)]
 pub struct WalkForwardDraft {
     input: BacktestRunInput,
+    result: PooledResult,
+    stress_expectancy_r: Option<Decimal>,
+    config: BacktestConfig,
 }
 
 impl WalkForwardDraft {
+    /// The walk-forward result the verdict is built from (AC-118).
+    #[must_use]
+    pub const fn pooled_result(&self) -> &PooledResult {
+        &self.result
+    }
+    /// Pooled expectancy in R of the stress pass's OOS trades at the config multiplier (AC-118);
+    /// `None` when no stress trade has an R multiple.
+    #[must_use]
+    pub const fn stress_expectancy_r(&self) -> Option<Decimal> {
+        self.stress_expectancy_r
+    }
     /// Canonical text of the strategy table (AC-89).
     #[must_use]
     pub fn params_text(&self) -> &str {

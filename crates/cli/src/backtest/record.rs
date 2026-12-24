@@ -6,7 +6,10 @@
 //! run is never evidence). Nothing is stored here; the insert is slice 15b1.
 //!
 //! A walk-forward (slice 15a) yields a `WalkForwardDraft`, never a record (AC-90, RG-280-1);
-//! slice 16b2 seals it with the 16b1 verdict through `BacktestRunRecord::new`.
+//! [`seal`] alone turns it into one, through `BacktestRunRecord::new_walk_forward` (slice 16b2,
+//! AC-91, AC-117). The seal takes the `Assessed` that `bazaar_backtest::verdict::build_verdict`
+//! returned, never a bare `Verdict`, assesses the draft itself with the draft's own config and
+//! figures, and refuses an `Assessed` that is not of exactly those inputs.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,11 +19,15 @@ use bazaar_backtest::gate_policy::{EventsFor, GateEnv};
 use bazaar_backtest::ledger::max_drawdown;
 use bazaar_backtest::metrics::Metrics;
 use bazaar_backtest::provenance::hash_hex;
+use bazaar_backtest::verdict::{Assessed, FingerprintCheck, build_verdict};
+use bazaar_backtest::walkforward::pooled::PooledWalkForwardResult;
+use bazaar_backtest::walkforward::stress::stress_pass_gated;
 use bazaar_backtest::walkforward::{ParamSet, WfParams, Window, WindowBars, walk_forward_gated};
 use bazaar_backtest::{BacktestError, CostModel, DpLedger, Leg, Trade};
 use bazaar_core::backtest_run::{
     BacktestRunInput, BacktestRunRecord, ChargesRange, CostBasis, FoldRow, InstrumentRow,
-    MAX_LABEL_LEN, Pooled, RunInterval, RunKind, UniverseSource, Verdict, WorstDrawdown,
+    MAX_LABEL_LEN, Pooled, RunInterval, RunKind, RunRecordError, UniverseSource, Verdict,
+    WorstDrawdown,
 };
 use bazaar_core::candle::Candle;
 use bazaar_core::clock::Clock;
@@ -30,6 +37,7 @@ use bazaar_risk::rules::inputs::EventFlags;
 use bazaar_strategies::canonical_params_text;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use thiserror::Error;
 
 use super::params::{canonical, canonical_sets};
 use super::{AssembleError, Assembly, WalkForwardDraft, params_sha256, trade_date};
@@ -41,6 +49,7 @@ pub struct WalkForwardAssembled {
     draft: WalkForwardDraft,
     snapshot_dates: Vec<NaiveDate>,
     lot_skips: Vec<LotSkip>,
+    stress_lot_skips: Vec<LotSkip>,
     tried_params: String,
 }
 
@@ -49,6 +58,11 @@ impl WalkForwardAssembled {
     #[must_use]
     pub const fn draft(&self) -> &WalkForwardDraft {
         &self.draft
+    }
+    /// The draft itself, for [`seal`] (which takes it by value: one walk-forward, one record).
+    #[must_use]
+    pub fn into_draft(self) -> WalkForwardDraft {
+        self.draft
     }
     /// Real stored dates of every snapshot any run read, in- and out-of-sample, ascending and
     /// distinct (AC-58, AC-85).
@@ -61,6 +75,12 @@ impl WalkForwardAssembled {
     pub fn lot_skips(&self) -> &[LotSkip] {
         &self.lot_skips
     }
+    /// Entries the stress pass skipped for a lot change, in fold order: its sample can be
+    /// smaller than the base pass's (RISK-422-4).
+    #[must_use]
+    pub fn stress_lot_skips(&self) -> &[LotSkip] {
+        &self.stress_lot_skips
+    }
     /// The distinct tried sets' canonical texts joined by `;` (`n=1.5;n=2`): display and
     /// provenance only, never hashed as the record key.
     #[must_use]
@@ -71,6 +91,56 @@ impl WalkForwardAssembled {
 
 /// The name the agreed tests and AC-89 use for [`WalkForwardAssembled`].
 pub type Assembled = WalkForwardAssembled;
+
+/// Why [`seal`] refused. No text shows a figure or a digest (QUAN-419-3).
+#[derive(Error)]
+pub enum SealError {
+    /// The `Assessed` was built from other inputs than this draft's (config, pooled result,
+    /// stress figure or cost basis).
+    #[error("the assessment is not of this walk-forward draft")]
+    AssessedNotForThisDraft,
+    /// The `Assessed` (or the draft side) has no digest to compare: never accepted.
+    #[error("the assessment cannot be tied to any inputs")]
+    NoFingerprint,
+    /// The record itself was refused.
+    #[error(transparent)]
+    Record(#[from] RunRecordError),
+}
+
+/// The variant's text only, so no `{:?}` shows more than `{}` (QUAN-419-3).
+impl std::fmt::Debug for SealError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SealError({self})")
+    }
+}
+
+/// Seals a walk-forward draft into its record (AC-91, AC-117). The verdict is the seal's own
+/// `build_verdict` over the draft's own config, pooled result, stress figure and cost basis;
+/// `assessed` must be of exactly those inputs. A failing draft seals as a Fail: failed trials
+/// count. The creation time comes from `clock`. Once the fingerprint is `Same`, `assessed`'s
+/// verdict equals the seal's own by construction (`build_verdict` is pure over the hashed
+/// inputs); the own call stays so the stored verdict never comes from the caller's value.
+///
+/// # Errors
+/// `NoFingerprint` when either side has no digest, `AssessedNotForThisDraft` when `assessed` was
+/// built from any other input, `Record` when the record's own rules refuse.
+pub fn seal(
+    draft: WalkForwardDraft,
+    assessed: &Assessed,
+    clock: &dyn Clock,
+) -> Result<BacktestRunRecord, SealError> {
+    let (cfg, result, stress) = (&draft.config, &draft.result, draft.stress_expectancy_r);
+    let basis = draft.input.cost_basis;
+    match assessed.fingerprint_check(cfg, result, stress, basis) {
+        FingerprintCheck::Same => {}
+        FingerprintCheck::Differs => return Err(SealError::AssessedNotForThisDraft),
+        FingerprintCheck::Missing => return Err(SealError::NoFingerprint),
+    }
+    let own = build_verdict(cfg, result, stress, basis);
+    let mut input = draft.input;
+    input.verdict = own.verdict().clone();
+    Ok(BacktestRunRecord::new_walk_forward(input, clock)?)
+}
 
 /// Runs one walk-forward window: `(window, candidate index, that candidate's canonical set, the
 /// window's bars with warm-up history, gate environment)`. The strategy must be built from the
@@ -214,7 +284,9 @@ impl Assembly {
     /// refused key of a tried set. Then the first error of `run` itself (AC-94), or any error of
     /// `walk_forward_gated` as `Backtest`, including an entry on a window's first bar, which only
     /// a signal from a warm-up bar can fill (RISK-351-1), or a window run whose entries the gate
-    /// did not judge (`window run not gated`, RISK-370-2). No draft on any error.
+    /// did not judge (`window run not gated`: the runner refuses an output without the engine's
+    /// gate stamp, AC-115; fewer calendar reads than entries is a second check, RISK-370-2).
+    /// No draft on any error.
     #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
@@ -262,6 +334,7 @@ impl Assembly {
         let counted = counting(&asked, events);
         let gated = walk_forward_gated(
             &self.config,
+            &self.gate,
             &inputs.bars,
             &p,
             sector,
@@ -273,21 +346,7 @@ impl Assembly {
                     w.failed.get_or_insert(e);
                     BacktestError::Invalid("a window run failed".into())
                 })?;
-                if asked.get().saturating_sub(before) < out.trades.len() {
-                    return Err(BacktestError::Invalid("window run not gated".into()));
-                }
-                // RISK-351-1: a signal decided in the window fills on its second bar at the
-                // earliest; an entry on or before the first came from a warm-up bar.
-                let first = bars.first().map(trade_date);
-                if out
-                    .trades
-                    .iter()
-                    .any(|t| Some(t.entry.leg.trade_date) <= first)
-                {
-                    return Err(BacktestError::Invalid(
-                        "entry signalled before its window".into(),
-                    ));
-                }
+                let out = screened(out, bars, asked.get().saturating_sub(before))?;
                 // Widened entries report the real stored date (AC-85), never the run's start.
                 w.dates.extend(out.snapshot_dates.iter().map(|d| {
                     inputs
@@ -326,6 +385,33 @@ impl Assembly {
             return Err(e);
         }
         let (result, _) = gated?;
+        // AC-118: every OOS window again with its fold's chosen set at the config multiplier.
+        let stress = stress_pass_gated(
+            &self.config,
+            &self.gate,
+            &inputs.bars,
+            &p,
+            sector,
+            &counted,
+            &result,
+            &mut |window, c, bars, env| {
+                let set = tried.get(c).ok_or(BacktestError::Overflow("candidate"))?;
+                let before = asked.get();
+                let out = run(window, c, &set.1, bars, env).map_err(|e| {
+                    w.failed.get_or_insert(e);
+                    BacktestError::Invalid("a window run failed".into())
+                })?;
+                let out = screened(out, bars, asked.get().saturating_sub(before))?;
+                w.note_legs(&cost, &out.trades)?;
+                w.stress_lot_skips.extend_from_slice(&out.lot_skips);
+                Ok(out)
+            },
+        );
+        if let Some(e) = w.failed.take() {
+            return Err(e);
+        }
+        let stress_expectancy_r = stress?;
+        let token = u32::try_from(inputs.history.token()).map_err(|_| invalid("universe"))?;
         let tried_params: Vec<&str> = tried.iter().map(|(t, _)| t.as_str()).collect();
         let outcome =
             Outcome {
@@ -358,9 +444,13 @@ impl Assembly {
         Ok(WalkForwardAssembled {
             draft: WalkForwardDraft {
                 input: self.run_input(strategy_id, strategy_version, outcome),
+                result: PooledWalkForwardResult::of_one(token, result)?,
+                stress_expectancy_r,
+                config: self.config.clone(),
             },
             snapshot_dates: w.dates.into_iter().collect(),
             lot_skips: w.lot_skips,
+            stress_lot_skips: w.stress_lot_skips,
             tried_params: tried_params.join(";"),
         })
     }
@@ -593,6 +683,7 @@ struct Walked {
     folds: Vec<FoldRow>,
     dates: BTreeSet<NaiveDate>,
     lot_skips: Vec<LotSkip>,
+    stress_lot_skips: Vec<LotSkip>,
     charges: Option<(NaiveDate, NaiveDate)>,
     approximate: bool,
     failed: Option<AssembleError>,
@@ -616,6 +707,26 @@ impl Walked {
         }
         Ok(())
     }
+}
+
+/// `out` when the gate judged each of its entries (no fewer calendar reads, `asked`, than
+/// trades: RISK-370-2) and no entry filled on or before the window's first bar, which only a
+/// warm-up bar's signal can (RISK-351-1). Base and stress windows alike.
+fn screened(out: RunOutput, bars: &[Candle], asked: usize) -> Result<RunOutput, BacktestError> {
+    if asked < out.trades.len() {
+        return Err(BacktestError::Invalid("window run not gated".into()));
+    }
+    let first = bars.first().map(trade_date);
+    if out
+        .trades
+        .iter()
+        .any(|t| Some(t.entry.leg.trade_date) <= first)
+    {
+        return Err(BacktestError::Invalid(
+            "entry signalled before its window".into(),
+        ));
+    }
+    Ok(out)
 }
 
 /// One out-of-sample run's row: its window's dates and the sums over its trades, each of whose

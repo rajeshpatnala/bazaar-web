@@ -26,6 +26,7 @@ use std::ops::Range;
 
 use bazaar_core::backtest_run;
 use bazaar_core::candle::Candle;
+use bazaar_risk::config::GateConfig;
 use bazaar_risk::rules::inputs::{CostBasis, EvidenceInputs, InstrumentBasis};
 use bazaar_risk::types::Tri;
 use chrono::{Days, Months, NaiveDate};
@@ -144,7 +145,7 @@ pub struct WfParams<'a> {
     /// Every parameter set the closure may run in IS. Duplicates count once; the distinct count is
     /// the trial count (the closure must run exactly these sets, nothing hidden behind an index).
     pub sets: &'a [ParamSet],
-    /// The cost model of the runs; `costs_approximate` comes from it, never the caller.
+    /// The cost model of the runs; `costs_approximate` comes from its check of the pooled OOS legs, never the caller.
     pub cost: CostModel<'a>,
     /// Lot and tick basis of the run (from its assembly); G01 evidence carries it, never a constant.
     pub instrument_basis: backtest_run::InstrumentBasis,
@@ -277,11 +278,44 @@ pub(crate) fn window_env(
             ));
         }
     };
-    Ok(GateEnv {
-        evidence,
-        sector,
-        events,
-    })
+    Ok(GateEnv::issued(evidence, sector, events))
+}
+
+/// The refusal of a window run the engine did not stamp under its runner-issued env (AC-115).
+pub(crate) const NOT_GATED: &str = "window run not gated";
+
+/// `out` when the engine stamped exactly it under the env whose identity is `id`, at the
+/// runner's `capital`, with every trade inside the `window` bars it was given (QUAN-417-1).
+///
+/// # Errors
+/// `Invalid(NOT_GATED)` otherwise: hand-built, edited after the run, run under another policy,
+/// spec or gate config, under another window's or member's env, at another capital, or on
+/// other bars than the window's. A gated run whose stamp records another slippage multiplier
+/// than `expected` is `SlippageMultiplierMismatch` naming `w` (AC-118).
+pub(crate) fn gated(
+    id: Option<u64>,
+    capital: Decimal,
+    (w, expected): (Window, Decimal),
+    window: &[Candle],
+    out: RunOutput,
+) -> Result<RunOutput, BacktestError> {
+    let day = |b: &Candle| trade_date(b.close_time());
+    let (first, last) = (window.first().map(day), window.last().map(day));
+    let inside = out.trades.iter().all(|t| {
+        first.is_some_and(|f| t.entry.leg.trade_date >= f)
+            && last.is_some_and(|l| t.exit.leg.trade_date <= l)
+    });
+    match out.stamped_for(id) {
+        Some(m) if out.capital == capital && inside && m == expected => Ok(out),
+        Some(stamped) if out.capital == capital && inside => {
+            Err(BacktestError::SlippageMultiplierMismatch {
+                window: w,
+                expected,
+                stamped,
+            })
+        }
+        _ => Err(BacktestError::Invalid(NOT_GATED.into())),
+    }
 }
 
 fn first_at_or_after(bars: &[Candle], day: NaiveDate) -> usize {
@@ -492,10 +526,18 @@ fn summarize(
 ) -> Result<(FoldVote, Assessment, PooledMetrics), BacktestError> {
     let all_m = Metrics::from_trades(pooled, p.capital, &[])?;
     let ran = results.iter().filter(|f| f.oos.is_some()).count();
+    // ADR 0004 decision 1: the pooled OOS legs decide, never the policy alone. Every leg is
+    // checked (no short-circuit), so a lookup error always surfaces.
+    let off_date = pooled
+        .iter()
+        .flat_map(|t| [&t.entry.leg, &t.exit.leg])
+        .try_fold(false, |any, leg| {
+            Ok::<_, BacktestError>(p.cost.leg_is_approximate(leg)? | any)
+        })?;
     let facts = RunFacts {
         folds: u32::try_from(ran).map_err(|_| BacktestError::Overflow("fold count"))?,
         regimes: regimes_covered(pooled, cfg.evidence.min_trades_per_regime),
-        costs_approximate: p.cost.costs_approximate(),
+        costs_approximate: off_date,
         trials_in_run: trials,
     };
     let metrics = PooledMetrics {
@@ -516,15 +558,19 @@ pub type GatedRun<'a> =
 /// [`walk_forward`] with the gate environments built here (via `window_env`) and the charged legs
 /// of EVERY run collected: IS runs of all candidates and the OOS runs. The returned
 /// [`ChargesEvidence`] is the verified range (and the cost model's history policy) over all of them, so a rate set only an IS run used still
-/// counts (QUAN-93-3). A run with no legs says no charges were levied.
+/// counts (QUAN-93-3). A run with no legs says no charges were levied. Every run's `GatePolicy`
+/// must hold a config equal to `gate` and judge the very spec it runs, at `p.capital`. This is the
+/// base pass: every run must be stamped at slippage multiplier 1 (AC-118).
 ///
 /// # Errors
-/// As [`walk_forward`], plus a missing rate, GST or DP table for any leg, and `Invalid` when a
+/// As [`walk_forward`], plus `SlippageMultiplierMismatch` for a run stamped at another
+/// multiplier, a missing rate, GST or DP table for any leg, and `Invalid` when a
 /// trade's recorded charges differ from what `p.cost` charges that leg (the closure's engine was
 /// built from another cost model: QUAN-99-3). The depository charge is stateful per run, so it is NOT
 /// rechecked: a closure engine built from a cost model with a different `[dp]` table passes.
 pub fn walk_forward_gated(
     cfg: &BacktestConfig,
+    gate: &GateConfig,
     bars: &[Candle],
     p: &WfParams<'_>,
     sector: &str,
@@ -536,8 +582,9 @@ pub fn walk_forward_gated(
     let basis = run_cost_basis(&p.cost);
     let instr = p.instrument_basis.into();
     let result = walk_forward(cfg, bars, p, &mut |w, c, b, ev| {
-        let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?;
-        let out = run(w, c, b, env)?;
+        let env = window_env(w, ev, basis, instr, sector.to_owned(), events)?.under(gate);
+        let id = env.identity();
+        let out = gated(id, p.capital, (w, Decimal::ONE), b, run(w, c, b, env)?)?;
         range = merge_range(range, checked_range(&p.cost, &out)?);
         Ok(out)
     })?;
@@ -581,6 +628,7 @@ pub(crate) fn merge_range(
 
 pub mod pooled;
 pub mod pooled_gated;
+pub mod stress;
 
 #[cfg(test)]
 mod tests;

@@ -17,7 +17,8 @@ fn metadata() -> Value {
     serde_json::from_slice(&out.stdout).expect("metadata json")
 }
 
-/// Workspace (`bazaar-*`) edges per crate, dev-dependencies included.
+/// Workspace (`bazaar-*`) edges per crate, dev-dependencies included. A crate's dev-dependency
+/// on itself (to turn on its own `test-util` kit for its integration tests) is no edge.
 fn edges(meta: &Value) -> BTreeMap<String, Vec<String>> {
     let mut map = BTreeMap::new();
     for pkg in meta["packages"].as_array().unwrap() {
@@ -26,6 +27,7 @@ fn edges(meta: &Value) -> BTreeMap<String, Vec<String>> {
             .as_array()
             .unwrap()
             .iter()
+            .filter(|d| !(d["kind"] == "dev" && d["name"] == name.as_str()))
             .filter_map(|d| d["name"].as_str())
             .filter(|n| n.starts_with("bazaar-"))
             .map(str::to_string)
@@ -233,4 +235,57 @@ fn cli_depends_on_backtest_and_paper_for_the_cost_adapters() {
             .filter(|(n, _)| allowed(n).is_some())
             .all(|(_, d)| !d.iter().any(|x| x == "bazaar-cli"))
     );
+}
+
+/// RISK-417-2 / SEC-417-1: `package -> dependency` (or `package[feature]`) wherever a `test-util`
+/// kit is switched on outside a dev-dependency: a normal or build dependency asking for it, or a
+/// package feature (other than its own `test-util`) that pulls it in.
+fn test_util_enablers(meta: &Value) -> Vec<String> {
+    let mut hits = Vec::new();
+    for pkg in meta["packages"].as_array().unwrap() {
+        let name = pkg["name"].as_str().unwrap();
+        for d in pkg["dependencies"].as_array().unwrap() {
+            let wants = d["features"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|x| x == "test-util"));
+            if d["kind"] != "dev" && wants {
+                hits.push(format!("{name} -> {}", d["name"].as_str().unwrap_or("?")));
+            }
+        }
+        for (feat, list) in pkg["features"].as_object().unwrap() {
+            let mut pulls = list.as_array().unwrap().iter().filter_map(Value::as_str);
+            if feat != "test-util" && pulls.any(|e| e == "test-util" || e.ends_with("/test-util")) {
+                hits.push(format!("{name}[{feat}]"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_normal_dependency_enables_backtest_test_util() {
+    let hits = test_util_enablers(&metadata());
+    assert!(
+        !hits
+            .iter()
+            .any(|h| h.ends_with("-> bazaar-backtest") || h.starts_with("bazaar-backtest[")),
+        "bazaar-backtest/test-util reachable outside tests: {hits:?}"
+    );
+}
+
+#[test]
+fn architecture_test_util_only_in_dev_dependencies() {
+    let hits = test_util_enablers(&metadata());
+    assert!(
+        hits.is_empty(),
+        "test-util enabled outside dev-dependencies: {hits:?}"
+    );
+    // The check sees a normal, a build and a feature-borne enabler, and lets a dev one by.
+    let bad = serde_json::json!({"packages": [{"name": "x",
+        "features": {"default": ["y/test-util"], "test-util": ["z/test-util"]},
+        "dependencies": [
+            {"name": "a", "kind": null, "features": ["test-util"]},
+            {"name": "b", "kind": "build", "features": ["test-util"]},
+            {"name": "c", "kind": "dev", "features": ["test-util"]}]}]});
+    assert_eq!(test_util_enablers(&bad), ["x -> a", "x -> b", "x[default]"]);
 }

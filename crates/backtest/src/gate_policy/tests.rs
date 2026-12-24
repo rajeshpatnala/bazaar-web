@@ -144,11 +144,7 @@ fn results_day(_: NaiveDate) -> EventFlags {
 }
 
 fn env(evidence: EvidenceInputs, events: EventsFor<'_>) -> GateEnv<'_> {
-    GateEnv {
-        evidence,
-        sector: "IT".into(),
-        events,
-    }
+    GateEnv::new(evidence, "IT".into(), events)
 }
 
 /// Fires at the listed decision indexes with a 100-101 zone and a 96 stop.
@@ -262,6 +258,25 @@ fn a_clean_entry_passes_the_real_gate_and_trades() {
     assert_eq!(p.rejections(), &[]);
     assert_eq!(out.trades.len(), 1);
     assert_eq!(out.skipped, 0);
+}
+
+/// AC-115: only a runner-issued env stamps the output, and each issue is a different identity.
+#[test]
+fn only_a_runner_issued_env_stamps_the_output() {
+    let r = rig(&[FLAT, FLAT, FLAT, FLAT, FLAT, FLAT]);
+    let spec = r.spec();
+    let issued = || GateEnv::issued(good_evidence(), "IT".into(), &quiet).under(&r.gate);
+    let (a, b) = (issued(), issued());
+    let (id_a, id_b) = (a.identity(), b.identity());
+    assert!(id_a.is_some() && id_a != id_b);
+    assert_eq!(env(good_evidence(), &quiet).identity(), None);
+    let (out, _) = go(&r, &spec, &[1], a);
+    let (plain, _) = go(&r, &spec, &[1], env(good_evidence(), &quiet));
+    assert_eq!(out.trades, plain.trades);
+    // AC-118: the stamp records the multiplier the engine's fills used (the spec's).
+    assert_eq!(out.stamped_for(id_a), Some(spec.slippage_multiplier));
+    assert!(out.stamped_for(id_b).is_none() && out.stamped_for(None).is_none());
+    assert!(plain.stamped_for(id_a).is_none());
 }
 
 #[test]

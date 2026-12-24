@@ -107,7 +107,8 @@ impl Metrics {
 pub struct RunFacts {
     pub folds: u32,
     pub regimes: u32,
-    /// True for a `latest_for_all` run.
+    /// True when a pooled OOS trade's entry or exit leg was charged with a rate set not in force
+    /// on its trade date (`CostModel::leg_is_approximate`, ADR 0004 decision 1); never for `Strict`.
     pub costs_approximate: bool,
     /// Distinct parameter sets evaluated in-sample in this run (prior trials are added from config).
     pub trials_in_run: u32,

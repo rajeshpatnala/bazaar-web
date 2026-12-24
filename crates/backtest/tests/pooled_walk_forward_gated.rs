@@ -54,6 +54,11 @@ fn config_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config")
 }
 
+fn gate() -> bazaar_risk::config::GateConfig {
+    let text = std::fs::read_to_string(config_dir().join("risk.toml")).unwrap();
+    bazaar_risk::config::GateConfig::from_toml_str(&text).unwrap()
+}
+
 /// 4 months in-sample, 2 out, step 2, no warm-up: 5 whole folds over Jan 2024 - Feb 2025.
 fn cfg() -> BacktestConfig {
     let mut c = BacktestConfig::load(&config_dir()).unwrap();
@@ -172,16 +177,7 @@ fn trade(token: u32, at: DateTime<Tz>, net: &str, r: &str) -> Trade {
 }
 
 fn out(trades: Vec<Trade>) -> RunOutput {
-    RunOutput {
-        trades,
-        equity: Vec::new(),
-        skipped: 0,
-        lot_skips: Vec::new(),
-        snapshot_dates: Vec::new(),
-        order_cap_skips: 0,
-        close_method_changes: Vec::new(),
-        capital: rust_decimal::Decimal::ZERO,
-    }
+    RunOutput::hand_built(trades, d("100000"))
 }
 
 /// A winner and a small loser at the window's last bar; nothing when the window has no bars.
@@ -289,12 +285,18 @@ fn pooled_ac23_gated_runner_builds_each_members_gate_env() {
         } else {
             ("50", "0.5")
         };
-        Ok(costed(
-            &p.cost,
-            winner_loser(members[m].token, s, net.0, net.1),
-        ))
+        Ok(costed(&p.cost, winner_loser(members[m].token, s, net.0, net.1)).stamped_for_test(&env))
     };
-    let (r, _) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
+    let (r, _) = walk_forward_pooled_gated(
+        &cfg(),
+        &gate(),
+        &members,
+        &p,
+        &quiet,
+        Decimal::ONE,
+        &mut run,
+    )
+    .unwrap();
     assert!(r.folds[1].skipped_in_is);
     let seen = seen.into_inner();
     // 5 IS runs and 4 OOS runs per member: the skipped fold runs OOS for nobody.
@@ -329,16 +331,24 @@ fn pooled_ac48_gated_runner_refuses_another_cost_models_charges_naming_the_membe
         (Window::InSample, is_windows()[2].1),
         (Window::OutOfSample, oos_windows()[2].1),
     ] {
-        let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
+        let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
             let mut o = costed(&p.cost, winner_loser(members[m].token, s, "50", "0.5"));
             if m == 1 && w == window && date_of(s.last().unwrap()) == last {
                 o.trades[0].exit.charges.stt += d("1");
             }
-            Ok(o)
+            Ok(o.stamped_for_test(&env))
         };
-        let err = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run)
-            .map(|_| ())
-            .expect_err("tampered charges");
+        let err = walk_forward_pooled_gated(
+            &cfg(),
+            &gate(),
+            &members,
+            &p,
+            &quiet,
+            Decimal::ONE,
+            &mut run,
+        )
+        .map(|_| ())
+        .expect_err("tampered charges");
         match err {
             BacktestError::PooledRun {
                 token,
@@ -397,15 +407,24 @@ fn pooled_ac23_gated_charges_range_covers_every_members_runs() {
         t.exit.leg.side = side;
         t
     };
-    let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, _: GateEnv<'_>| {
+    let mut run = |m: usize, w: Window, _: usize, s: &WindowBars<'_>, env: GateEnv<'_>| {
         let trades = match (m, w) {
             (0, _) => vec![one_sided(1, LegSide::Buy, s)],
             (_, Window::InSample) => vec![one_sided(2, LegSide::Sell, s)],
             _ => Vec::new(),
         };
-        Ok(costed(&p.cost, out(trades)))
+        Ok(costed(&p.cost, out(trades)).stamped_for_test(&env))
     };
-    let (_, used) = walk_forward_pooled_gated(&cfg(), &members, &p, &quiet, &mut run).unwrap();
+    let (_, used) = walk_forward_pooled_gated(
+        &cfg(),
+        &gate(),
+        &members,
+        &p,
+        &quiet,
+        Decimal::ONE,
+        &mut run,
+    )
+    .unwrap();
     let legs = [LegSide::Buy, LegSide::Sell]
         .map(|side| fill(1, side, FillKind::Entry, ist(day(2024, 5, 7), 15, 30)).leg);
     assert_eq!(used, ChargesEvidence::from_legs(&p.cost, &legs).unwrap());

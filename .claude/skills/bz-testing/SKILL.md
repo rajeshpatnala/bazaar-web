@@ -48,6 +48,7 @@ Full detail, examples and patterns: `references/tools.md` - read it before chang
 13. Each security check gets its own test where every other check passes (valid session, CSRF and Origin, then break one thing). A test that fails for two reasons proves neither.
 14. The UI test network is closed: MSW runs with unhandled requests set to `error`, so a call nobody anticipated fails the test.
 15. Mock handlers and fixtures are typed from the generated `schema.d.ts`; never hand-write a DTO shape in a test.
+16. Lean tests: one table-driven test with a case list instead of many near-identical tests; shared fixtures and a base case with only the differences stated; one assertion per behaviour that matters (money, refusal rule named, look-ahead); no tests for wording or layout. Target tests at most about 3 times the production lines, counted in full; money, safety and look-ahead tests are exempt from the ratio. Shared fixtures: Reuse shared fixtures. Before writing a helper (config builder, fake clock, trade or bar maker, world or draft builder), look in the crate's shared test folder (for example `crates/cli/tests/backtest_support/`) and reuse it. Never copy a helper into a second test file; move it to the shared folder and call it from both. A new test states only what differs from the base case. Add tests beyond the agreed list only for money, safety or look-ahead risk; wording and code-layout checks go to the backlog.
 
 ## 4. Fixtures, fakes and the test kit
 
@@ -115,3 +116,4 @@ Reject in review (ripgrep patterns): `reqwest::get\(|api\.kite\.trade|kite\.zero
 - [ ] UI: component test with MSW (typed handlers, unhandled requests error); disclaimer, stale badge and approval assertions where touched; en-IN and IST formatting checked.
 - [ ] Snapshots reviewed line by line; fixtures scrubbed and provenance noted.
 - [ ] `just gate` green; `just check` green for features.
+- [ ] No helper copied from another test file; shared fixtures reused; no test added only to check wording or code layout.

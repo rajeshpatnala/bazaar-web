@@ -120,7 +120,7 @@ fn build(mut i: BacktestRunInput) -> Result<BacktestRunRecord, RunRecordError> {
             max_drawdown_pct: Decimal::ONE,
         });
     }
-    BacktestRunRecord::new(i, &clock())
+    make_record(i, &clock())
 }
 
 /// Assert the refusal names exactly `field` (the rule that refused), not just any error.
@@ -133,7 +133,7 @@ fn refused_naming(input: BacktestRunInput, field: &str) {
 
 #[test]
 fn ac8_valid_record_holds_every_field_and_uses_the_callers_clock() {
-    let r = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let r = make_record(base(), &clock()).unwrap();
     assert_eq!(r.strategy_id(), "orb");
     assert_eq!(r.strategy_version(), 3);
     assert_eq!(r.params_text(), "k=1.5;n=20");
@@ -440,7 +440,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 #[test]
 fn ac10_port_insert_then_latest_assessed_round_trips() {
     let repo = Fake::default();
-    let rec = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let rec = make_record(base(), &clock()).unwrap();
     let _id: RunId = block_on(repo.insert_run(&rec)).unwrap();
     let got = block_on(repo.latest_assessed("orb", 3, &"a".repeat(64))).unwrap();
     assert_eq!(got.expect("row").params_sha256(), "a".repeat(64));
@@ -476,7 +476,7 @@ fn ac10_not_assessed_run_is_not_returned_as_assessed() {
 #[test]
 fn ac10_other_version_or_params_hash_is_no_evidence() {
     let repo = Fake::default();
-    let rec = BacktestRunRecord::new(base(), &clock()).unwrap();
+    let rec = make_record(base(), &clock()).unwrap();
     block_on(repo.insert_run(&rec)).unwrap();
     assert!(
         block_on(repo.latest_assessed("orb", 4, &"a".repeat(64)))
@@ -647,4 +647,49 @@ fn label_with_newline_refused() {
         reasons: vec!["a\r\nb".into()],
     };
     refused_naming(i, "verdict");
+}
+
+/// Security allow-list pin: `backtest_run.rs` may mention `Verdict::Pass` only at the two existing
+/// reads (the "is it a pass" check and the basis read). A third site could mint a pass: fail loudly.
+#[test]
+fn verdict_pass_sites_in_backtest_run_are_pinned_to_the_two_reads() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/backtest_run.rs"))
+        .unwrap();
+    let prod = src.split("#[cfg(test)]").next().unwrap();
+    // One entry per occurrence (not per line), so two uses on one line count twice.
+    let sites: Vec<(usize, &str)> = prod
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+        .flat_map(|(n, l)| {
+            std::iter::repeat_n((n + 1, l.trim()), l.matches("Verdict::Pass").count())
+        })
+        .collect();
+    assert_eq!(
+        sites.len(),
+        2,
+        "Verdict::Pass sites in backtest_run.rs changed (expected 2 reads): {sites:?}"
+    );
+    assert!(
+        sites.iter().all(|(_, l)| {
+            (l.matches("Verdict::Pass").count() == 1)
+                && (l.contains("matches!(i.verdict, Verdict::Pass { .. })")
+                    || l.starts_with("Verdict::Pass { basis } =>"))
+        }),
+        "a Verdict::Pass site is not one of the two known reads (no construction allowed): {sites:?}"
+    );
+}
+
+/// 16b2 (AC-91): a walk-forward record is built only by `new_walk_forward`, a plain one by `new`.
+/// Fixtures keep calling this one name; the constructor follows the input's kind.
+fn make_record(
+    i: bazaar_core::backtest_run::BacktestRunInput,
+    clock: &dyn bazaar_core::clock::Clock,
+) -> Result<bazaar_core::backtest_run::BacktestRunRecord, bazaar_core::backtest_run::RunRecordError>
+{
+    if i.kind == bazaar_core::backtest_run::RunKind::WalkForward {
+        bazaar_core::backtest_run::BacktestRunRecord::new_walk_forward(i, clock)
+    } else {
+        bazaar_core::backtest_run::BacktestRunRecord::new(i, clock)
+    }
 }

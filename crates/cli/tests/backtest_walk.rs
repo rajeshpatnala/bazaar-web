@@ -218,6 +218,8 @@ struct Walk {
     sets_seen: Vec<(usize, Vec<(String, String)>)>,
     /// Lot skips handed out by OOS runs, in fold order.
     oos_skips: Vec<(NaiveDate, NaiveDate)>,
+    /// The instrument basis every window run (base and stress) received in its evidence.
+    bases: Vec<Tri<bazaar_risk::rules::inputs::InstrumentBasis>>,
 }
 
 /// Candidate 0 clears the IS bar (+100, -5) unless its fold is `miss`; every other candidate loses.
@@ -240,7 +242,12 @@ fn walk(
         option_on_own_expiry: Tri::Known(false),
     };
     let (mut oos, mut candidates, mut oos_skips) = (Vec::new(), Vec::new(), Vec::new());
-    let mut sets_seen = Vec::new();
+    let (mut sets_seen, mut bases) = (Vec::new(), Vec::new());
+    // AC-118: OOS runs after the base pass's are the stress pass, stamped at the config multiplier.
+    let (stress_m, mut base_oos) = (
+        stress_multiplier(w),
+        folds.len() - usize::from(miss.is_some()),
+    );
     let got = a.walk_forward(
         "ABC",
         ID,
@@ -251,6 +258,13 @@ fn walk(
         "it",
         &events,
         &mut |window, c, set, bars, env| {
+            bases.push(env.evidence.instrument_basis);
+            if window == Window::OutOfSample {
+                if base_oos == 0 {
+                    return Ok(stress_run(&cost, bars, &env, stress_m));
+                }
+                base_oos -= 1;
+            }
             candidates.push(c);
             sets_seen.push((c, set.to_vec()));
             let first = bar_date(&bars[0]);
@@ -290,16 +304,12 @@ fn walk(
             if e.skip && window == Window::OutOfSample {
                 oos_skips.push((skip.signal_date, skip.fill_date));
             }
-            Ok(RunOutput {
-                trades,
-                equity: Vec::new(),
-                skipped: u32::from(e.skip) + e.capped,
-                order_cap_skips: e.capped,
-                lot_skips,
-                snapshot_dates: e.dates,
-                close_method_changes: Vec::new(),
-                capital: rust_decimal::Decimal::ZERO,
-            })
+            let mut out = RunOutput::hand_built(trades, d("500000"));
+            out.skipped = u32::from(e.skip) + e.capped;
+            out.order_cap_skips = e.capped;
+            out.lot_skips = lot_skips;
+            out.snapshot_dates = e.dates;
+            Ok(out.stamped_for_test(&env))
         },
         &w.clock,
     );
@@ -309,7 +319,57 @@ fn walk(
         candidates,
         sets_seen,
         oos_skips,
+        bases,
     }
+}
+
+/// The config's stress slippage multiplier (AC-118).
+fn stress_multiplier(w: &World) -> Decimal {
+    BacktestConfig::load(w.config.path())
+        .unwrap()
+        .stress_multiplier()
+}
+
+/// A stress-pass window run (AC-118): one gated trade and a lot skip between window bars 3 and 4
+/// (RISK-422-4), stamped at multiplier `m`.
+fn stress_run(
+    cost: &CostModel<'_>,
+    bars: &[Candle],
+    env: &bazaar_backtest::gate_policy::GateEnv<'_>,
+    m: Decimal,
+) -> RunOutput {
+    let t = trade(cost, bars, "40", "0.4");
+    let _asked = (env.events)(t.entry.leg.trade_date);
+    let mut out = RunOutput::hand_built(vec![t], d("500000"));
+    out.lot_skips = vec![LotSkip {
+        signal_date: bar_date(&bars[3]),
+        fill_date: bar_date(&bars[4]),
+    }];
+    out.stamped_for_test_at(env, m)
+}
+
+/// RISK-422-4: the stress pass's lot skips are kept, in fold order, apart from the base list.
+#[tokio::test]
+async fn walk_forward_keeps_stress_lot_skips_apart_from_the_base_list() {
+    let (w, a, folds) = long_world(&[]).await;
+    let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| {
+        Extra::default()
+    });
+    let bars = a.bars("ABC").unwrap();
+    let want: Vec<_> = folds
+        .iter()
+        .map(|f| {
+            (
+                bar_date(&bars[f.oos.start + 3]),
+                bar_date(&bars[f.oos.start + 4]),
+            )
+        })
+        .collect();
+    assert_eq!(pairs(run.got.stress_lot_skips()), want);
+    assert!(
+        run.got.lot_skips().is_empty(),
+        "no stress skip in the base list"
+    );
 }
 
 const TWO_SETS: &[&[(&str, &str)]] = &[&[("n", "1.50")], &[("n", "1.5")], &[("n", "2")]];
@@ -509,6 +569,27 @@ async fn cr_l5_walk_forward_on_a_widened_date_is_approximate() {
     );
 }
 
+/// QUAN-380-2: the basis every window (base and stress) judges with is the one the assembly
+/// stores, on a widened and on an unwidened world; no caller picks it.
+#[tokio::test]
+async fn walk_forward_instrument_basis_comes_from_assembly() {
+    let late = date(2023, 1, 2);
+    for (rows, want) in [
+        (vec![], InstrumentBasis::AsOf),
+        (vec![(late, "EQ", "0.05", 1)], InstrumentBasis::Approximate),
+    ] {
+        let (w, a, folds) = long_world(&rows).await;
+        let run = walk(&w, &a, &folds, &tbl(), TWO_SETS, None, |_, _, _| {
+            Extra::default()
+        });
+        assert_eq!(run.got.draft().instrument_basis(), want);
+        assert!(run.bases.len() > folds.len(), "base and stress windows ran");
+        for b in &run.bases {
+            assert_eq!(*b, Tri::Known(want.into()), "a window judged with {b:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn walk_forward_closure_gets_the_canonical_set_per_candidate() {
     let (w, a, folds) = long_world(&[]).await;
@@ -570,16 +651,7 @@ fn refused_walk(
         &events,
         &mut |_window, _c, _set, _bars, _env| {
             calls += 1;
-            Ok(RunOutput {
-                trades: Vec::new(),
-                equity: Vec::new(),
-                skipped: 0,
-                order_cap_skips: 0,
-                lot_skips: Vec::new(),
-                snapshot_dates: Vec::new(),
-                close_method_changes: Vec::new(),
-                capital: rust_decimal::Decimal::ZERO,
-            })
+            Ok(RunOutput::hand_built(Vec::new(), Decimal::ZERO))
         },
         &w.clock,
     ));
@@ -699,16 +771,7 @@ fn refused_with(
         &events,
         &mut |_window, _c, _set, _bars, _env| {
             calls += 1;
-            Ok(RunOutput {
-                trades: Vec::new(),
-                equity: Vec::new(),
-                skipped: 0,
-                order_cap_skips: 0,
-                lot_skips: Vec::new(),
-                snapshot_dates: Vec::new(),
-                close_method_changes: Vec::new(),
-                capital: rust_decimal::Decimal::ZERO,
-            })
+            Ok(RunOutput::hand_built(Vec::new(), Decimal::ZERO))
         },
         &w.clock,
     ));
@@ -917,15 +980,16 @@ fn scripted(
     capital: &str,
     oos: impl FnMut(usize, &[Candle], &CostModel<'_>) -> Result<Vec<Trade>, AssembleError>,
 ) -> Result<Assembled, AssembleError> {
-    scripted_gated(w, a, capital, true, oos)
+    scripted_gated(w, a, capital, (true, true), oos)
 }
 
-/// [`scripted`] whose fake gate reads the calendar per entry only when `gated`.
+/// [`scripted`] whose fake gate reads the calendar per entry only when `gated.0`, and whose
+/// output carries the engine's gate stamp only when `gated.1`.
 fn scripted_gated(
     w: &World,
     a: &Assembly,
     capital: &str,
-    gated: bool,
+    gated: (bool, bool),
     mut oos: impl FnMut(usize, &[Candle], &CostModel<'_>) -> Result<Vec<Trade>, AssembleError>,
 ) -> Result<Assembled, AssembleError> {
     let charges = config::load::<ChargesConfig>(w.config.path()).unwrap();
@@ -937,6 +1001,9 @@ fn scripted_gated(
     };
     let mut k = 0;
     let sets = [params(&[("n", "1.5")])];
+    let cfg = BacktestConfig::load(w.config.path()).unwrap();
+    // AC-118: every fold runs OOS here, so runs after the fold count are the stress pass.
+    let folds = split(a.bars("ABC").unwrap(), &cfg).unwrap().len();
     a.walk_forward(
         "ABC",
         ID,
@@ -947,6 +1014,9 @@ fn scripted_gated(
         "it",
         &events,
         &mut |window, _c, _set, bars, env| {
+            if window == Window::OutOfSample && k == folds {
+                return Ok(stress_run(&cost, bars, &env, cfg.stress_multiplier()));
+            }
             let trades = if window == Window::InSample {
                 vec![
                     trade(&cost, bars, "100", "1"),
@@ -956,19 +1026,15 @@ fn scripted_gated(
                 k += 1;
                 oos(k - 1, bars, &cost)?
             };
-            let asked = trades.iter().filter(|_| gated);
+            let asked = trades.iter().filter(|_| gated.0);
             let _asked: Vec<_> = asked
                 .map(|t| (env.events)(t.entry.leg.trade_date))
                 .collect();
-            Ok(RunOutput {
-                trades,
-                equity: Vec::new(),
-                skipped: 0,
-                order_cap_skips: 0,
-                lot_skips: Vec::new(),
-                snapshot_dates: Vec::new(),
-                close_method_changes: Vec::new(),
-                capital: rust_decimal::Decimal::ZERO,
+            let out = RunOutput::hand_built(trades, d(capital));
+            Ok(if gated.1 {
+                out.stamped_for_test(&env)
+            } else {
+                out
             })
         },
         &w.clock,
@@ -1069,12 +1135,36 @@ async fn walk_forward_without_positive_capital_or_with_bad_strategy_id_is_refuse
 async fn walk_forward_refuses_ungated_window_run() {
     let (w, a, _) = long_world(&[]).await;
     // Entries that never reached the gate's event check were not judged by `GatePolicy`.
-    let e = err(scripted_gated(&w, &a, "500000", false, |_, bars, cost| {
-        Ok(vec![trade(cost, bars, "50", "0.5")])
-    }));
+    let e = err(scripted_gated(
+        &w,
+        &a,
+        "500000",
+        (false, true),
+        |_, bars, cost| Ok(vec![trade(cost, bars, "50", "0.5")]),
+    ));
     assert!(
         matches!(&e, AssembleError::Backtest(bazaar_backtest::BacktestError::Invalid(m))
             if m == "window run not gated"),
         "{e:?}"
     );
+}
+
+/// AC-115: calendar reads per entry are not enough; an output without the engine's gate stamp
+/// refuses the whole walk-forward and yields no draft.
+#[tokio::test]
+async fn walk_forward_refuses_unstamped_window_run_and_yields_no_draft() {
+    let (w, a, _) = long_world(&[]).await;
+    let mut oos_runs = 0;
+    let got = scripted_gated(&w, &a, "500000", (true, false), |_, bars, cost| {
+        oos_runs += 1;
+        Ok(vec![trade(cost, bars, "50", "0.5")])
+    });
+    assert!(
+        matches!(&got, Err(AssembleError::Backtest(bazaar_backtest::BacktestError::Invalid(m)))
+            if m == "window run not gated"),
+        "{:?}",
+        got.as_ref().err()
+    );
+    // Refused at the first window run: no out-of-sample run was reached.
+    assert_eq!(oos_runs, 0);
 }
