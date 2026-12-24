@@ -47,6 +47,17 @@ pub async fn refresh_instruments_cmd(
     let Ok(client) = KiteClient::new(&kite) else {
         return refused(2, "config", "kite client settings invalid");
     };
+    refresh_with_client(&client, data_dir, secrets_dir, clock).await
+}
+
+/// The steps after the config: [`refresh_instruments_cmd`] with the client already built, so a
+/// test can hand in a loopback one.
+pub async fn refresh_with_client(
+    client: &KiteClient,
+    data_dir: &Path,
+    secrets_dir: &Path,
+    clock: &dyn Clock,
+) -> (u8, String) {
     let Ok(keys) = read_credentials(secrets_dir) else {
         return refused(3, "credentials", "key files missing, blank or not private");
     };
@@ -72,7 +83,7 @@ pub async fn refresh_instruments_cmd(
         api_key: keys.api_key(),
         access_token: session.secret(),
     };
-    match refresh_instruments(&client, credentials, &store, clock, &ParseLimits::default()).await {
+    match refresh_instruments(client, credentials, &store, clock, &ParseLimits::default()).await {
         Ok(report) => (0, format!("refresh-instruments: ok: {report}")),
         Err(e @ RefreshError::SameDay(_)) => refused(5, "same_day", e),
         Err(e) => refused(1, "refresh", e),
