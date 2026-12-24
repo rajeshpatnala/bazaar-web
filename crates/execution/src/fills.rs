@@ -115,7 +115,9 @@ pub enum ReleaseRefusal {
     StaleView,
     /// The store refused this input field (`reason`, `actor` or `audit`).
     BadInput(&'static str),
-    /// The store failed or did not answer within the io timeout.
+    /// The store failed or did not answer within the io timeout, or the clock time has no
+    /// nanosecond form (then the store is never called). After a timeout the store may still
+    /// have committed the release: the block stays up in this process and is down after a restart.
     StoreFailed,
 }
 

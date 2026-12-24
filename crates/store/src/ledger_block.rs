@@ -24,10 +24,11 @@ const STATE: &str = "SELECT \
       AND CASE WHEN json_valid(a.payload) THEN json_extract(a.payload, '$.through_id') END \
           = r.through_id))";
 
-/// 1..=max characters (not bytes), no control or hidden character.
+/// 1..=max characters (not bytes), not only whitespace, no control or hidden character.
 fn reason_ok(reason: &str) -> bool {
     let n = reason.chars().count();
     (1..=LEDGER_BLOCK_RELEASE_REASON_MAX).contains(&n)
+        && !reason.trim().is_empty()
         && !reason.chars().any(|c| c.is_control() || is_hidden(c))
 }
 

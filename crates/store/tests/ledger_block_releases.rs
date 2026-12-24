@@ -323,6 +323,32 @@ async fn release_reason_refuses_control_chars() {
     }
 }
 
+/// RISK-432-1: a reason that is only whitespace (ASCII, NBSP, ideographic space) is refused with
+/// nothing written; "a" and " a " still pass.
+#[tokio::test]
+async fn release_reason_refuses_a_blank_reason() {
+    let (_dir, path, s) = fresh().await;
+    s.raise(1, "no_position", 10).await.unwrap();
+    let raw = raw_pool(&path).await;
+    let before = world(&raw).await;
+    for reason in [" ", "   ", "\u{00A0}", "\u{3000}"] {
+        assert_eq!(
+            s.release(OWNER, reason, 1, 20, &draft(reason, 1), chain)
+                .await,
+            Err(RepoError::InvalidArgument("reason")),
+            "{reason:?}"
+        );
+        assert_eq!(world(&raw).await, before, "{reason:?}: nothing written");
+        assert_eq!(s.get().await, Ok(true));
+    }
+    for ok in ["a", " a "] {
+        let (_d, _p, s) = fresh().await;
+        s.raise(1, "no_position", 10).await.unwrap();
+        assert_eq!(s.release(OWNER, ok, 1, 20, &draft(ok, 1), chain).await, Ok(()), "{ok:?}");
+        assert_eq!(s.get().await, Ok(false));
+    }
+}
+
 /// AC-82 (C6): UPDATE, DELETE and REPLACE on the release table are refused by name and leave
 /// every row as it was; the block stays down.
 #[tokio::test]
