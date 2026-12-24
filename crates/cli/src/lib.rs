@@ -45,6 +45,11 @@ pub enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// HUMAN-ONLY: download Kite's instrument list and replace the master (read-only market
+    /// data, no orders). Takes no argument: the host comes from `data.toml`, the keys and the
+    /// stored login from the secrets folder. Exits non-zero naming the step, writing nothing.
+    #[command(name = "refresh-instruments")]
+    RefreshInstruments,
     /// HUMAN-ONLY: type a broker credential at a hidden prompt and save it to a private file.
     SetSecret {
         /// `kite_api_key` or `kite_api_secret`.
