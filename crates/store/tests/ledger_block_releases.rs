@@ -344,7 +344,11 @@ async fn release_reason_refuses_a_blank_reason() {
     for ok in ["a", " a "] {
         let (_d, _p, s) = fresh().await;
         s.raise(1, "no_position", 10).await.unwrap();
-        assert_eq!(s.release(OWNER, ok, 1, 20, &draft(ok, 1), chain).await, Ok(()), "{ok:?}");
+        assert_eq!(
+            s.release(OWNER, ok, 1, 20, &draft(ok, 1), chain).await,
+            Ok(()),
+            "{ok:?}"
+        );
         assert_eq!(s.get().await, Ok(false));
     }
 }
