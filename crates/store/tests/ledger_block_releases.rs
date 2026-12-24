@@ -850,7 +850,7 @@ fn only_the_block_adapter_names_the_release_table() {
         .expect("lib.rs is walked");
     elsewhere[lib_at]
         .1
-        .push_str("\nconst X: &str = \"ledger_block_releases\";\n");
+        .insert_str(0, "const X: &str = \"ledger_block_releases\";\n");
     assert!(
         release_table_hits(&elsewhere, &lib_src)
             .unwrap()
