@@ -56,9 +56,11 @@ impl FillLedger for Led {
     }
 }
 
-/// Block store: `raise` hangs past `io` while `hang` is set; logs every raise and release call.
+/// Block store: `raise` errs while `down` and hangs past `io` while `hang`; logs every raise and
+/// release call.
 #[derive(Default)]
 struct Block {
+    down: AtomicBool,
     hang: AtomicBool,
     calls: Mutex<Vec<Raise>>,
     saved: Mutex<Vec<Raise>>,
@@ -73,6 +75,9 @@ impl LedgerBlockRepo for Block {
     async fn raise(&self, id: u128, rule: &str, at_ns: i64) -> Result<(), RepoError> {
         let ev = (id, rule.to_owned(), at_ns);
         self.calls.lock().unwrap().push(ev.clone());
+        if self.down.load(SeqCst) {
+            return Err(RepoError::Unavailable);
+        }
         if self.hang.load(SeqCst) {
             std::future::pending::<()>().await;
         }
@@ -338,16 +343,20 @@ async fn synthetic_square_off_without_row_does_not_block() {
     }
 }
 
-/// AC-86 for a mismatch raise: a stalled block write keeps REFUSED and UNSAVED up and the release
+/// AC-86 for a mismatch raise: a failed or stalled block write keeps REFUSED and UNSAVED up and the release
 /// refused; the re-attempt keeps order id, rule and original time although the `Clock` moved.
 #[tokio::test]
 async fn mismatch_block_write_failure_keeps_unsaved_up() {
-    for m in mismatches(1) {
+    for (stall, m) in [false, true]
+        .into_iter()
+        .flat_map(|stall| mismatches(1).into_iter().map(move |m| (stall, m)))
+    {
         let (orders, _led, block, mut o) = engine(4).await;
         if let Some(state) = m.row {
             row(&orders, 1, state).await;
         }
-        block.hang.store(true, SeqCst);
+        let fault = if stall { &block.hang } else { &block.down };
+        fault.store(true, SeqCst);
         assert_eq!(
             o.apply(&orders, m.outcome, at(7)).await,
             m.answer,
@@ -365,7 +374,7 @@ async fn mismatch_block_write_failure_keeps_unsaved_up() {
         assert_eq!(LEDGER_BLOCK_RELEASE_ACTOR, "owner");
         assert_eq!(o.retry(&orders, at(3600)).await, [], "{}", m.name);
         assert_eq!(o.alarm_codes(), up, "a failed re-attempt lowers nothing");
-        block.hang.store(false, SeqCst);
+        fault.store(false, SeqCst);
         assert_eq!(o.retry(&orders, at(7200)).await, [], "{}", m.name);
         let first: Raise = (1, m.rule.into(), ns(7));
         assert_eq!(
