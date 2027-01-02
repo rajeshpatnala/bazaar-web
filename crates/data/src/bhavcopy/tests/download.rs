@@ -270,6 +270,10 @@ fn sources() -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(&src.join("bhavcopy"), &mut out);
     out.extend(Some(src.join("bhavcopy.rs")).filter(|p| p.is_file()));
+    // Slice 12a (AC-1208): the shared NSE archive module is part of what these scans cover.
+    let nse_archive = src.join("nse_archive.rs");
+    assert!(nse_archive.is_file(), "src/nse_archive.rs must exist");
+    out.push(nse_archive);
     out
 }
 
@@ -353,8 +357,19 @@ fn attrs_above(lines: &[&str], at: usize) -> Vec<String> {
 
 #[test]
 fn bhavcopy_url_from_template_only_loopback_door_is_test_only_ac111() {
-    let mod_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bhavcopy/mod.rs");
-    let text = fs::read_to_string(mod_rs).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // Slice 12a (AC-1208): the door may live in bhavcopy/mod.rs or the shared nse_archive.rs;
+    // both are read, and the file must have been scanned.
+    let nse_text = fs::read_to_string(src.join("nse_archive.rs"))
+        .expect("src/nse_archive.rs must exist and be scanned");
+    let mod_text = fs::read_to_string(src.join("bhavcopy/mod.rs")).unwrap();
+    let total = mod_text.matches("fn for_loopback_test").count()
+        + nse_text.matches("fn for_loopback_test").count();
+    let text = if nse_text.contains("fn for_loopback_test") {
+        nse_text
+    } else {
+        mod_text
+    };
     let lines: Vec<&str> = text.lines().collect();
     let at = lines
         .iter()
@@ -368,11 +383,7 @@ fn bhavcopy_url_from_template_only_loopback_door_is_test_only_ac111() {
         on_fn || on_impl,
         "for_loopback_test must sit under #[cfg(test)] (fn or its impl block)"
     );
-    assert_eq!(
-        text.matches("fn for_loopback_test").count(),
-        1,
-        "one loopback constructor"
-    );
+    assert_eq!(total, 1, "one loopback constructor");
 }
 
 /// Config whose address ends in `tail`, to drive the `zip_file_name` guard.

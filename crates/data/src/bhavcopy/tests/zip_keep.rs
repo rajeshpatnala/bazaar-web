@@ -356,7 +356,14 @@ fn every_loopback_constructor_is_test_only() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
     rs_files(&root.join("src/bhavcopy"), &mut sources);
+    // Slice 12a (AC-1208): the shared module the address checks and fetch moved to is scanned too.
+    let nse_archive = root.join("src/nse_archive.rs");
+    sources.push(nse_archive.clone());
     assert!(sources.len() >= 3, "scan found too few files: {sources:?}");
+    assert!(
+        sources.contains(&nse_archive) && nse_archive.is_file(),
+        "src/nse_archive.rs must exist and be scanned"
+    );
     let mut found = 0;
     for path in &sources {
         for d in doors(&std::fs::read_to_string(path).unwrap()) {
