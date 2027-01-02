@@ -436,10 +436,12 @@ fn mod_decls(parent: &std::path::Path, text: &str) -> Vec<(bool, Vec<std::path::
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
-        let t = t
-            .strip_prefix("pub(crate) ")
-            .or(t.strip_prefix("pub "))
-            .unwrap_or(t);
+        // Any visibility: `pub`, `pub(crate)`, `pub(super)`, `pub(in ..)`.
+        let t = match t.strip_prefix("pub") {
+            Some(r) if r.starts_with('(') => r.split_once(')').map_or(t, |(_, m)| m.trim_start()),
+            Some(r) if r.starts_with(' ') => r.trim_start(),
+            _ => t,
+        };
         let Some(m) = t.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')) else {
             continue;
         };
@@ -551,6 +553,8 @@ fn skipped_test_modules_are_cfg_test() {
         "#[allow(clippy::unwrap_used)]\nmod tests;\n",
         "#[path = \"tests/acc.rs\"]\nmod acc;\n",
         "pub(crate) mod tests;\n",
+        "pub(super) mod tests;\n",
+        "pub(in crate::x) mod tests;\n",
         "const T: &str = include!(\"tests/data.rs\");\n",
         "#[cfg(test)]\nmod t {\n}\ninclude!(\"a/tests/x.rs\");\n",
     ];
@@ -565,6 +569,8 @@ fn skipped_test_modules_are_cfg_test() {
         "#[cfg(test)]\n#[allow(clippy::unwrap_used)]\nmod tests;\n",
         "#[cfg(test)]\n#[path = \"tests/acc.rs\"]\nmod acc;\n",
         "mod plain;\n",
+        "#[cfg(test)]\npub(super) mod tests;\n",
+        "#[cfg(test)]\npub(in crate::x) mod tests;\n",
     ];
     for (n, text) in good.iter().enumerate() {
         assert!(
@@ -678,6 +684,18 @@ fn gated_decls_never_hide_production_files() {
                 ("/x/src/kite/limiter.rs", ""),
             ],
             "/x/src/kite/limiter.rs",
+        ),
+        // (5) RISK-439-3: the ungated #[path] declaration is `pub(super)`
+        (
+            vec![
+                ("/x/src/kite/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+                (
+                    "/x/src/kite/other.rs",
+                    "#[path = \"tests.rs\"]\npub(super) mod t;\n",
+                ),
+                ("/x/src/kite/tests.rs", ""),
+            ],
+            "/x/src/kite/tests.rs",
         ),
     ] {
         assert!(!skipped_of(&files, target), "{target} wrongly skipped");

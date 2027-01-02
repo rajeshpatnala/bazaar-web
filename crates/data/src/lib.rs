@@ -1,5 +1,6 @@
 //! `MarketData` port adapters: Kite read-only client, bhavcopy, instrument master.
 
+pub mod banlist;
 pub mod bars;
 pub mod bhavcopy;
 pub mod instruments;
