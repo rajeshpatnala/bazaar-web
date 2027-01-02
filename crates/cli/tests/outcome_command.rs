@@ -700,7 +700,9 @@ async fn outcome_alarms_snapshot_lists_codes_exactly() {
     codes.sort();
     assert_eq!(
         codes,
+        // AC-87: a missing order row also raises the ledger block.
         vec![
+            ALARM_LEDGER_REFUSED.to_string(),
             ALARM_OUTCOME_NO_ORDER_ROW.to_string(),
             ALARM_OUTCOME_ON_UNSENT_ROW.to_string()
         ]

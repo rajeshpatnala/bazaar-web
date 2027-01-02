@@ -35,10 +35,14 @@ use bazaar_core::ports::{ApprovalDecision, AuditRepo};
 use bazaar_execution::approval::Outcome;
 use bazaar_execution::executor::ExecError;
 use bazaar_execution::fills::{
+    ALARM_FILL_ON_TERMINAL_ROW, ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_UNLIKE_ROW,
+};
+use bazaar_execution::fills::{
     ALARM_LEDGER_BLOCK_UNREADABLE, ALARM_LEDGER_BLOCK_UNSAVED, ALARM_LEDGER_REFUSED,
-    ALARM_ORDER_ROW_PENDING, LedgerRefusal,
+    ALARM_ORDER_ROW_PENDING, LedgerRefusal, ReleaseRefusal,
 };
 use bazaar_execution::pipeline::{PipelineError, PipelineHandle};
+use bazaar_execution::state::OrderState;
 use bazaar_execution::types::IntentId;
 use bazaar_risk::types::Side;
 use outcome_support::*;
@@ -598,6 +602,182 @@ async fn unsaved_raise_does_not_block_another_orders_retry() {
     assert_eq!(state(&store, 1).await, "partially_filled");
     assert!(alarm_up(&h, ALARM_LEDGER_BLOCK_UNSAVED).await);
     assert!(!alarm_up(&h, ALARM_ORDER_ROW_PENDING).await);
+}
+
+// ---- AC-87 (slice 5a3c2): a mismatched trade result also stops new buys ------------------------
+
+/// (state, version) of a row, `None` when there is no row.
+async fn row_of(s: &bazaar_store::SqliteStore, id: u128) -> Option<(String, u32)> {
+    bazaar_core::ports::OrderRepo::get(s, id)
+        .await
+        .unwrap()
+        .map(|r| (r.state, r.version))
+}
+
+#[derive(Clone, Copy)]
+enum Mismatch {
+    UnlikeRow,
+    FillOnTerminal,
+    NoRow,
+}
+
+/// Before the mismatch buys pass; after it the alarm set is exactly its own alarm plus
+/// `ledger_refused`, one block row holds the fixed code and the `Clock` time, nothing is booked or
+/// moved, buys are refused (also after a re-open) while a sent order's fill and a reduce-only exit
+/// still go through.
+async fn mismatch_blocks_and_survives(case: Mismatch) {
+    let env = Env::new();
+    let (store, h) = boot_with(&env, RISK).await;
+    buy_sent(&env, &h, 1).await;
+    buy_sent(&env, &h, 2).await;
+    let (id, outcome, answer, alarm, rule): (u128, _, Answer, _, _) = match case {
+        Mismatch::UnlikeRow => {
+            let mut o = fill(1, 50, "50");
+            // Hostile text: nothing of the outcome may reach the stored rule.
+            o.symbol = "EVIL\n'; DROP".into();
+            (
+                1,
+                o,
+                Err(OutcomeError::OutcomeUnlikeRow { id: 1 }),
+                ALARM_OUTCOME_UNLIKE_ROW,
+                "outcome_unlike_row",
+            )
+        }
+        Mismatch::FillOnTerminal => {
+            assert_eq!(
+                send(&h, plain(1, OutcomeKind::Reject)).await,
+                Ok(OutcomeResult::Applied)
+            );
+            (
+                1,
+                fill(1, 50, "50"),
+                Err(OutcomeError::FillOnTerminalRow {
+                    state: OrderState::Rejected,
+                }),
+                ALARM_FILL_ON_TERMINAL_ROW,
+                "fill_on_terminal_row",
+            )
+        }
+        Mismatch::NoRow => (
+            99,
+            fill(99, 50, "50"),
+            Ok(OutcomeResult::NoOp),
+            ALARM_OUTCOME_NO_ORDER_ROW,
+            "outcome_no_order_row",
+        ),
+    };
+    assert!(alarm_set(&h).await.is_empty());
+    assert!(block_rows(&env).await.is_empty());
+    let r = h.submit(env.intent(5, Side::Buy, ORDER_QTY, false)).await;
+    assert!(matches!(r, Ok(Outcome::Queued)), "buys pass before: {r:?}");
+    env.advance(2);
+    let (lines, row) = (ledger(&store).await, row_of(&store, id).await);
+
+    let at = env.clock.now_ist().timestamp_nanos_opt().unwrap();
+    // Only an `Err` answer writes a refusal audit row; "no order row" answers `Ok(NoOp)`.
+    let audits: Vec<(String, String)> = answer
+        .as_ref()
+        .err()
+        .map(|_| (id.to_string(), rule.to_string()))
+        .into_iter()
+        .collect();
+    assert_eq!(send(&h, outcome).await, answer);
+    assert_eq!(alarm_set(&h).await, set(&[alarm, ALARM_LEDGER_REFUSED]));
+    let block = vec![(id.to_string(), rule.to_string(), at)];
+    assert_eq!(block_rows(&env).await, block);
+    assert_eq!(refusal_audits(&store).await, audits);
+    assert_eq!(ledger(&store).await, lines, "nothing booked");
+    assert_eq!(row_of(&store, id).await, row, "the row is not written");
+    let r = h.submit(env.intent(10, Side::Buy, ORDER_QTY, false)).await;
+    assert!(is_blocked(&r), "{r:?}");
+    // The fill of an order already sent still books and moves its row.
+    assert_eq!(
+        send(&h, fill(2, 50, "50")).await,
+        Ok(OutcomeResult::Applied)
+    );
+    assert_eq!(traded_qty(&ledger(&store).await, 2), 50);
+    assert_eq!(state(&store, 2).await, "partially_filled");
+
+    drop(h);
+    drop(store);
+    let (_store, h) = boot_with(&env, RISK).await;
+    assert_eq!(alarm_set(&h).await, set(&[ALARM_LEDGER_REFUSED]));
+    assert_eq!(block_rows(&env).await, block);
+    env.advance(2);
+    let r = h.submit(env.intent(11, Side::Buy, ORDER_QTY, false)).await;
+    assert!(is_blocked(&r), "refused after the re-open: {r:?}");
+    hold_long(&env);
+    let r = h
+        .submit(env.intent(20, Side::Sell, SELL_QTY, true))
+        .await
+        .unwrap();
+    assert_eq!(r, Outcome::Queued);
+    env.advance(2);
+    let r = h
+        .decide(IntentId(20), ApprovalDecision::Approve, OWNER)
+        .await;
+    assert!(matches!(r, Ok(Outcome::Placed(_))), "{r:?}");
+}
+
+#[tokio::test]
+async fn outcome_unlike_row_blocks_buys_and_survives_restart() {
+    mismatch_blocks_and_survives(Mismatch::UnlikeRow).await;
+}
+
+#[tokio::test]
+async fn fill_on_terminal_row_blocks_buys_and_survives_restart() {
+    mismatch_blocks_and_survives(Mismatch::FillOnTerminal).await;
+}
+
+#[tokio::test]
+async fn outcome_with_no_order_row_blocks_buys_and_survives_restart() {
+    mismatch_blocks_and_survives(Mismatch::NoRow).await;
+}
+
+/// The owner's release (AC-82) is the only way down: an id older than the newest mismatch raise is
+/// refused `StaleView`; through the newest one the block drops and buys pass while the mismatch's
+/// own alarm stays as the record; a later mismatch raises it again.
+#[tokio::test]
+async fn owner_release_lowers_mismatch_block() {
+    let env = Env::new();
+    let (_store, h) = boot_with(&env, RISK).await;
+    for id in [98, 99] {
+        assert_eq!(send(&h, fill(id, 50, "50")).await, Ok(OutcomeResult::NoOp));
+        env.advance(2);
+    }
+    let mut c = read_conn(&env).await;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM ledger_block_events ORDER BY id")
+        .fetch_all(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 2, "one raise per mismatch");
+
+    assert_eq!(
+        h.release_ledger_block("seen".into(), ids[0]).await.unwrap(),
+        Err(OutcomeError::ReleaseRefused {
+            reason: ReleaseRefusal::StaleView
+        })
+    );
+    let r = h.submit(env.intent(10, Side::Buy, ORDER_QTY, false)).await;
+    assert!(is_blocked(&r), "{r:?}");
+
+    assert_eq!(
+        h.release_ledger_block("seen".into(), ids[1]).await.unwrap(),
+        Ok(())
+    );
+    assert_eq!(alarm_set(&h).await, set(&[ALARM_OUTCOME_NO_ORDER_ROW]));
+    env.advance(2);
+    let r = h.submit(env.intent(11, Side::Buy, ORDER_QTY, false)).await;
+    assert!(matches!(r, Ok(Outcome::Queued)), "{r:?}");
+
+    env.advance(2);
+    assert_eq!(send(&h, fill(97, 50, "50")).await, Ok(OutcomeResult::NoOp));
+    assert_eq!(
+        alarm_set(&h).await,
+        set(&[ALARM_OUTCOME_NO_ORDER_ROW, ALARM_LEDGER_REFUSED])
+    );
+    let r = h.submit(env.intent(12, Side::Buy, ORDER_QTY, false)).await;
+    assert!(is_blocked(&r), "{r:?}");
 }
 
 // ---- source scans -------------------------------------------------------------------------
