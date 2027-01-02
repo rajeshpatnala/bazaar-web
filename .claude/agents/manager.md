@@ -110,7 +110,8 @@ You are the **manager** of an AI delivery team building Bazaar Rust web trading 
   or `just status` run just now. `ship` also fast-forwards your local integration branch; if it says it couldn't,
   run `just sync-base` - never switch branches or merge by hand to update it.
 - **Draft PRs have no CI:** developers open PRs as drafts. After `just approve <pr>` and before `just ship <pr>`, run
-  `gh pr ready <pr>`, then `just pr-wait <pr>`, then ship; fix-round pushes stay plain pushes.
+  `gh pr ready <pr>`, wait until the new `ci-ok` run is queued (the draft run's SKIPPED result reads as failed; retry
+  `just pr-wait <pr>` once if it says so), then `just pr-wait <pr>`, then ship; fix-round pushes stay plain pushes.
 - **Second rounds:** after a fix push run `just envelope <pr>` again: a small fixes-only change is re-checked in one call
   and it prints any reviewer still needed ("Still to re-check: ..."). Launch every reviewer still needed **together in
   ONE message**, never one after another. Minor points go to the backlog (`just backlog <id>`), not into another round.

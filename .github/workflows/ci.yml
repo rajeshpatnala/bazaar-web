@@ -34,7 +34,7 @@ jobs:
   # Decides what the PR needs (scripts/ci-scope.py; `just ci-scope` runs the same). Full workspace on push,
   # workflow_dispatch, PRs not into develop (promotion/release) and when shared files change; fail-safe is full.
   # Skipped jobs report SKIPPED, which GitHub branch protection and `just merge-check` both count as passing.
-  # pr-title, secrets-scan and deny always run.
+  # pr-title, secrets-scan and deny are skipped on drafts too (owner chose skip-on-draft); they run once the PR is ready.
   changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
