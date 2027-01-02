@@ -16,7 +16,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::BhavcopyClient;
-use kit::{CSV, day, file_date};
+use kit::{day, file_date, CSV};
 
 const PATH: &str = "/cm/BhavCopy_NSE_CM_0_0_0_20260305_F_0000.csv.zip";
 
@@ -133,9 +133,14 @@ fn doors(text: &str) -> Vec<Door> {
     for i in 0..lines.len() {
         let code = lines[i].trim();
         if code.starts_with("//")
-            || ["fn build(", "fn build_url(", "fn checked_url(", "fn http_client("]
-                .iter()
-                .any(|sig| code.contains(sig))
+            || [
+                "fn build(",
+                "fn build_url(",
+                "fn checked_url(",
+                "fn http_client(",
+            ]
+            .iter()
+            .any(|sig| code.contains(sig))
         {
             continue;
         }
