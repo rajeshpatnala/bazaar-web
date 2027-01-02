@@ -2664,6 +2664,20 @@ class BacklogTests(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("usage: kit.py backlog", out)
 
+    def test_review_group_without_a_feature_record_accepts_backlog_set(self):
+        dec = "defer: backlog (minor, 2026-01-01; team.md minor_policy = backlog)"
+        self.r.write(".agents/reviews/DEPS/x/code-review.md", "# DEPS - review\n\nVerdict: APPROVE\n\n" + FINDINGS_HEAD
+                     + "| " + " | ".join(row("CR-9-2", "minor", dec=dec)) + " |\n")
+        rc, out = self.r.kit("backlog", "DEPS", "--set", "CR-9-2", "low")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.r.kit("backlog", "DEPS")[1], r"CR-9-2\s+low")
+        rc, out = self.r.kit("backlog", "DEPS", "--done", "CR-9-2", "--pr", "1")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("usage: kit.py backlog", out)
+        rc, out = self.r.kit("backlog", "NOREVIEWS", "--set", "CR-9-2", "low")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("usage: kit.py backlog", out)
+
     def test_last_slice_needs_the_backlog_closed(self):
         self.r.write(".agents/plans/F1.md", PLAN_AC)
         self.write_backlog(since=str(__import__("datetime").date.today()))
