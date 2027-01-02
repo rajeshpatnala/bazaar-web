@@ -16,7 +16,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::BhavcopyClient;
-use kit::{day, file_date, CSV};
+use kit::{CSV, day, file_date};
 
 const PATH: &str = "/cm/BhavCopy_NSE_CM_0_0_0_20260305_F_0000.csv.zip";
 
