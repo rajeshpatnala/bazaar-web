@@ -46,6 +46,7 @@ use bazaar_execution::state::OrderState;
 use bazaar_execution::types::IntentId;
 use bazaar_risk::types::Side;
 use outcome_support::*;
+use rust_decimal::Decimal;
 use sqlx::ConnectOptions;
 use sqlx::sqlite::SqliteConnectOptions;
 use std::sync::Arc;
@@ -696,12 +697,41 @@ async fn mismatch_blocks_and_survives(case: Mismatch) {
         .await;
     assert!(is_blocked(&r), "refused at send: {r:?}");
     assert_eq!(state(&store, 5).await, "blocked");
+    assert!(
+        !env.placed().contains(&5) && !env.placed().contains(&10),
+        "nothing reached the executor: {:?}",
+        env.placed()
+    );
     // The fill of an order already sent still books and moves its row.
+    let before = ledger(&store).await.len();
     assert_eq!(
         send(&h, fill(2, 50, "50")).await,
         Ok(OutcomeResult::Applied)
     );
-    assert_eq!(traded_qty(&ledger(&store).await, 2), 50);
+    let all = ledger(&store).await;
+    let added = &all[before..];
+    assert_eq!(
+        added.len(),
+        2,
+        "one buy line and one charge line: {added:?}"
+    );
+    let buy = added.iter().find(|e| e.kind == "buy").expect("a buy line");
+    let charge = added
+        .iter()
+        .find(|e| e.kind == "charge")
+        .expect("a charge line");
+    assert_eq!(buy.ref_id, Some(2));
+    assert_eq!(buy.amount, -(Decimal::from(50) * Decimal::from(50)));
+    assert_eq!(buy.epoch, EPOCH);
+    let f = buy.fill.as_ref().unwrap();
+    assert_eq!(
+        (f.symbol.as_str(), f.qty, f.product.as_str()),
+        ("ABC", 50, "mis")
+    );
+    assert_eq!(charge.ref_id, Some(2));
+    assert_eq!(charge.amount, -Decimal::ONE);
+    assert_eq!(charge.epoch, EPOCH);
+    assert_eq!(traded_qty(&all, 2), 50);
     assert_eq!(state(&store, 2).await, "partially_filled");
 
     drop(h);

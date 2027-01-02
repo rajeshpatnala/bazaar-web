@@ -317,6 +317,20 @@ async fn no_order_row_read_timeout_holds_and_does_not_block() {
         assert_eq!(o.alarm_codes(), vec![ALARM_ORDER_ROW_PENDING]);
         assert!(!o.buys_blocked(), "fault {fault}");
         assert!(block.calls.lock().unwrap().is_empty(), "fault {fault}");
+
+        // No room: one fill held on a down ledger, then the unreadable row of another order.
+        let (orders, led, block, mut o) = engine(1).await;
+        row(&orders, 1, "sent").await;
+        led.qty_down.store(true, SeqCst);
+        assert_eq!(
+            o.apply(&orders, fill(1, 1), at(1)).await,
+            Ok(OutcomeResult::Pending)
+        );
+        orders.read.store(fault, SeqCst);
+        let full = o.apply(&orders, fill(9, 1), at(2)).await;
+        assert_eq!(full, Err(OutcomeError::PendingFull { max: 1 }), "{fault}");
+        assert!(!o.buys_blocked(), "full, fault {fault}");
+        assert!(block.calls.lock().unwrap().is_empty(), "full, {fault}");
     }
 }
 
