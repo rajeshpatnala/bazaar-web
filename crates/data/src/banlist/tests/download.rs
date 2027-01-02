@@ -330,7 +330,7 @@ fn banlist_has_no_caller_yet() {
             let path = entry.unwrap().path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if path.is_dir() {
-                if !matches!(name, "target" | ".git" | "node_modules" | "tests" | "banlist") {
+                if !matches!(name, "target" | ".git" | "node_modules" | "banlist") {
                     walk(&path, out);
                 }
             } else if path.extension().is_some_and(|x| x == "rs") {
@@ -342,10 +342,33 @@ fn banlist_has_no_caller_yet() {
     assert!(files.len() > 20, "test bug: found {} sources", files.len());
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
-        for word in ["BanListClient", "ban_list_read", "banlist_url", "parse_banlist"] {
-            assert!(!text.contains(word), "{} uses {word}", file.display());
+        assert_eq!(banned_name(&text), None, "{} uses a ban list name", file.display());
+    }
+}
+
+/// The first of the four names found as a whole identifier (not touching `[A-Za-z0-9_]`).
+fn banned_name(text: &str) -> Option<&'static str> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for name in ["BanListClient", "ban_list_read", "banlist_url", "parse_banlist"] {
+        for (at, _) in text.match_indices(name) {
+            let before = text[..at].chars().next_back().is_some_and(word);
+            let after = text[at + name.len()..].chars().next().is_some_and(word);
+            if !before && !after {
+                return Some(name);
+            }
         }
     }
+    None
+}
+
+#[test]
+fn banlist_no_caller_matcher_self_check() {
+    assert_eq!(banned_name("let u = banlist_url(&c, d);"), Some("banlist_url"));
+    assert_eq!(banned_name("use x::banlist_url;"), Some("banlist_url"));
+    assert_eq!(banned_name("let f = banlist_url;"), Some("banlist_url"));
+    assert_eq!(banned_name("pub banlist_url_template: String,"), None);
+    assert_eq!(banned_name("x.banlist_url_template.replace(a, b)"), None);
+    assert_eq!(banned_name("MyBanListClient2"), None);
 }
 
 #[test]
