@@ -61,9 +61,11 @@ pub enum Command {
     /// The history checkpoint that protects the activity history (ADR 0003).
     #[command(name = "history-checkpoint", subcommand)]
     AuditAnchor(AuditAnchorCommand),
-    /// HUMAN-ONLY: a print-only partial backtest on the stored daily prices. It opens the store
-    /// read-only and writes nothing; regimes come from the stored `[regime] market_index` and
-    /// symbol bars, and every entry is refused. Not evidence.
+    /// HUMAN-ONLY: a backtest on the stored daily prices, kept as one `not assessed` run record.
+    /// Stop the server first; it cannot start again until the backtest ends. Run it outside
+    /// market hours or with no open position: stops are not watched while the server is down.
+    /// Regimes come from the stored `[regime] market_index` and symbol bars, and every entry is
+    /// refused. Not evidence.
     Backtest {
         /// Strategy id, as in `strategies.toml`.
         #[arg(long)]
@@ -221,6 +223,16 @@ mod tests {
             .unwrap();
         let flag = flag.get_help().unwrap().to_string();
         assert!(flag.contains("even a matching one"), "{flag}");
+        let backtest = cmd.find_subcommand("backtest").unwrap();
+        let help = backtest.get_about().unwrap().to_string();
+        for want in [
+            "HUMAN-ONLY",
+            "Stop the server first; it cannot start again until the backtest ends.",
+            "Run it outside market hours or with no open position: stops are not watched while \
+             the server is down.",
+        ] {
+            assert!(help.contains(want), "{want}: {help}");
+        }
         let verify = group.find_subcommand("verify").unwrap();
         let help = verify.get_long_about().unwrap().to_string();
         assert!(help.contains("not strictly read-only"), "{help}");

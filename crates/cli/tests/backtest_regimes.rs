@@ -551,13 +551,29 @@ async fn backtest_cmd_partial_run_with_regimes_drops_the_not_wired_line() {
     let o = cli(cfg.path(), tmp.path(), &run_args());
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(0), "stderr: {err}");
-    assert_eq!(out.lines().next(), Some(BANNER));
+    // 15b1: the banner is replaced by the stored-record line.
+    assert!(!out.contains(BANNER), "the PARTIAL banner is still printed");
+    assert!(
+        out.lines()
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains("stored")
+    );
     assert!(
         !out.to_lowercase().contains("not wired"),
         "the regimes-not-wired line is still there:\n{out}"
     );
     assert!(out.contains("ABC: trades 0"), "no symbol line:\n{out}");
-    assert_eq!(counts(tmp.path()).await, before, "a stored row changed");
+    // Only the run tables may grow (one record); every other table is unchanged.
+    let after = counts(tmp.path()).await;
+    for (t, n) in &before {
+        if t.starts_with("backtest_") {
+            continue;
+        }
+        assert_eq!(after.get(t), Some(n), "table {t} changed");
+    }
+    assert_eq!(after["backtest_runs"], before["backtest_runs"] + 1);
 }
 
 #[tokio::test]

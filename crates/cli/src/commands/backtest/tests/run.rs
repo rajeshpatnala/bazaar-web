@@ -1,8 +1,8 @@
 //! Tests first for slice 15b0c (AC-109): the run helpers of the backtest command. Written from
 //! the acceptance criterion. Names assumed (see the shared list): `build_strategy(&StrategiesConfig,
 //! &str)`, `probe_no_bars(&source, &[String], from, to, plain: AssembleError) -> BacktestCmdError`
-//! (async), `RefuseAllEntries` (unit struct), `NoStore` and `UnknownSymbol`
-//! unit variants, `NoBars(String)`, `Store(&'static str)`.
+//! (async), `RefuseAllEntries` (unit struct), `NoStore`
+//! (unit variant), `UnknownSymbol(String)`, `NoBars(String)`, `Store(&'static str)`.
 #![allow(
     clippy::panic,
     clippy::unused_async_trait_impl,
@@ -336,12 +336,12 @@ async fn ac109_a_store_read_error_is_store_category_and_never_the_price_fetch() 
 #[test]
 fn store_and_master_refusals_name_what_to_fix() {
     let no_store = BacktestCmdError::NoStore.to_string();
-    let unknown = BacktestCmdError::UnknownSymbol.to_string();
+    let unknown = BacktestCmdError::UnknownSymbol("INFY".into()).to_string();
     let store = BacktestCmdError::Store("unavailable").to_string();
     let no_bars = BacktestCmdError::NoBars("INFY".into()).to_string();
 
     assert!(no_store.to_lowercase().contains("store"), "{no_store}");
-    assert!(unknown.to_lowercase().contains("symbol"), "{unknown}");
+    assert!(unknown.starts_with("--symbols: INFY "), "{unknown}");
     assert!(store.contains("unavailable"), "{store}");
     // a read error is not a data gap: it never says to run the price fetch
     for t in [&no_store, &unknown, &store] {

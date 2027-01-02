@@ -119,7 +119,6 @@ fn data_errors_point_at_the_price_fetch_and_others_do_not() {
     }
     assert_eq!(parse_day("2026-11-23"), Some(date));
     assert_eq!(parse_day("23-11-2026"), None);
-    assert!(PARTIAL_BANNER.contains("not evidence"));
 }
 
 #[test]
@@ -176,7 +175,7 @@ fn report_refuses_totals_that_would_overflow() {
     let mut run = RunOutput::hand_built(Vec::new(), Decimal::ZERO);
     run.skipped = u32::MAX;
     let day = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
-    let runs = [("ABC", run.clone()), ("XYZ", run.clone())];
+    let runs = ["ABC", "XYZ"].map(|s| (s.to_owned(), run.clone()));
     let err = report("x", (day, day), Decimal::ONE, "r", &runs).unwrap_err();
     assert!(
         matches!(
@@ -194,7 +193,14 @@ fn report_refuses_totals_that_would_overflow() {
         signal_date: day,
         fill_date: day,
     }];
-    let err = report("x", (day, day), Decimal::ONE, "r", &[("ABC", unfilled)]).unwrap_err();
+    let err = report(
+        "x",
+        (day, day),
+        Decimal::ONE,
+        "r",
+        &[("ABC".to_owned(), unfilled)],
+    )
+    .unwrap_err();
     assert!(
         matches!(&err, BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Invalid(r)))
             if r == ENTRY_LET_THROUGH),
@@ -213,7 +219,10 @@ fn a_symbol_with_no_snapshot_at_all_is_unknown_but_one_too_early_is_a_run_error(
         })
     };
     let none: BacktestCmdError = snap(None).into();
-    assert!(matches!(none, BacktestCmdError::UnknownSymbol), "{none:?}");
+    assert!(
+        matches!(&none, BacktestCmdError::UnknownSymbol(s) if s == "ABC"),
+        "{none:?}"
+    );
     let later: BacktestCmdError = snap(Some(day.succ_opt().unwrap())).into();
     assert!(
         matches!(

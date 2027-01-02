@@ -1,5 +1,5 @@
 //! Offline subcommands, one file each: `import-instruments`, `check-connections`,
-//! `history-checkpoint` and the print-only `backtest`.
+//! `history-checkpoint` and `backtest`, which stores one `NotAssessed` run.
 //!
 //! No secret is touched, and no network except `bhavcopy_fetch`, which asks only hosts in
 //! `nse.allowed_hosts`. Failures are reported as short categories only (no
