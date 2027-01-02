@@ -6,6 +6,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::items_after_statements,
     unreachable_pub,
     dead_code
 )]
@@ -71,7 +72,9 @@ async fn requests(server: &MockServer) -> usize {
 }
 
 async fn fetch(config: &NseSection) -> Result<BanListFile, BanListError> {
-    BanListClient::for_loopback_test(config)?.download(day()).await
+    BanListClient::for_loopback_test(config)?
+        .download(day())
+        .await
 }
 
 async fn failed(config: &NseSection) -> BanListError {
@@ -124,7 +127,10 @@ fn banlist_url_refuses_other_hosts_and_schemes() {
     ];
     for template in cases {
         let e = banlist_url(&prod(template), day()).expect_err(template);
-        assert!(matches!(e, BanListError::DisallowedUrl { .. }), "{template}: {e:?}");
+        assert!(
+            matches!(e, BanListError::DisallowedUrl { .. }),
+            "{template}: {e:?}"
+        );
     }
     // Each rule names a different reason, so removing one guard changes the answer.
     let reason = |t: &str| match banlist_url(&prod(t), day()) {
@@ -174,7 +180,10 @@ fn sources(dir: &str) -> Vec<PathBuf> {
         }
     }
     let mut out = Vec::new();
-    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(dir), &mut out);
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(dir),
+        &mut out,
+    );
     out
 }
 
@@ -195,14 +204,28 @@ fn bhavcopy_and_banlist_share_one_address_check() {
     // Source: the check text lives once, in nse_archive.rs, and neither client copies it.
     let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/nse_archive.rs");
     let text = fs::read_to_string(&archive).expect("nse_archive.rs must exist");
-    assert!(text.contains("only https is allowed"));
+    let checks = [
+        "only https is allowed",
+        "host is not in nse.allowed_hosts",
+        "a login in the address",
+    ];
+    for check in checks {
+        assert!(
+            text.contains(check),
+            "nse_archive.rs lacks the check: {check}"
+        );
+    }
     for dir in ["bhavcopy", "banlist"] {
         let files = sources(dir);
         assert!(!files.is_empty(), "test bug: no sources in {dir}");
         for file in files {
             let text = fs::read_to_string(&file).unwrap();
-            for copy in ["only https is allowed", "nse.allowed_hosts", "a login in the address"] {
-                assert!(!text.contains(copy), "{} repeats the check: {copy}", file.display());
+            for copy in checks {
+                assert!(
+                    !text.contains(copy),
+                    "{} repeats the check: {copy}",
+                    file.display()
+                );
             }
         }
     }
@@ -229,7 +252,10 @@ async fn banlist_download_returns_symbols_with_one_plain_request() {
 async fn banlist_404_is_not_published_never_empty() {
     let server = serve(ResponseTemplate::new(404)).await;
     let e = failed(&cfg(&server.uri())).await;
-    assert!(matches!(e, BanListError::NotPublished { date } if date == day()), "{e:?}");
+    assert!(
+        matches!(e, BanListError::NotPublished { date } if date == day()),
+        "{e:?}"
+    );
     assert_eq!(requests(&server).await, 1);
     // A 200 with an empty body is the parser's refusal, not an empty list.
     let server = serve(ok("")).await;
@@ -240,9 +266,13 @@ async fn banlist_404_is_not_published_never_empty() {
 #[tokio::test]
 async fn banlist_other_status_is_status_and_not_retried() {
     for status in [204, 206, 403, 429, 500, 503] {
-        let server = serve(ResponseTemplate::new(status).set_body_bytes(BODY.as_bytes().to_vec())).await;
+        let server =
+            serve(ResponseTemplate::new(status).set_body_bytes(BODY.as_bytes().to_vec())).await;
         let e = failed(&cfg(&server.uri())).await;
-        assert!(matches!(e, BanListError::Status(s) if s == status), "{status}: {e:?}");
+        assert!(
+            matches!(e, BanListError::Status(s) if s == status),
+            "{status}: {e:?}"
+        );
         assert_eq!(requests(&server).await, 1, "{status}: no retry");
     }
 }
@@ -267,13 +297,19 @@ async fn banlist_download_bounds_refuse() {
     let mut config = cfg(&raw_server(reply, Duration::from_secs(10)));
     config.max_download_bytes = 1000;
     let e = failed(&config).await;
-    assert!(matches!(e, BanListError::DownloadTooLarge { max: 1000 }), "{e:?}");
+    assert!(
+        matches!(e, BanListError::DownloadTooLarge { max: 1000 }),
+        "{e:?}"
+    );
     // A Content-Length over the cap is refused by the header alone.
     let head = b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n".to_vec();
     let mut config = cfg(&raw_server(head, Duration::from_secs(10)));
     config.max_download_bytes = 1000;
     let e = failed(&config).await;
-    assert!(matches!(e, BanListError::DownloadTooLarge { max: 1000 }), "{e:?}");
+    assert!(
+        matches!(e, BanListError::DownloadTooLarge { max: 1000 }),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
@@ -321,35 +357,61 @@ async fn banlist_cut_connection_is_transport_and_bad_body_returns_no_symbols() {
 
 // ---- AC-1206, AC-1207 ----
 
-#[test]
-fn banlist_has_no_caller_yet() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = Vec::new();
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        for entry in fs::read_dir(dir).into_iter().flatten() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if path.is_dir() {
-                if !matches!(name, "target" | ".git" | "node_modules" | "banlist") {
-                    walk(&path, out);
-                }
-            } else if path.extension().is_some_and(|x| x == "rs") {
-                out.push(path);
+/// Every `.rs` file under `dir`, leaving out only the folder `skip`, compared by full path.
+fn rs_files_except(dir: &Path, skip: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path != skip {
+                rs_files_except(&path, skip, out);
             }
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
         }
     }
-    walk(&root.join("crates"), &mut files);
+}
+
+#[test]
+fn banlist_has_no_caller_yet() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates = data.parent().expect("crates folder");
+    let mut files = Vec::new();
+    rs_files_except(crates, &data.join("src/banlist"), &mut files);
     assert!(files.len() > 20, "test bug: found {} sources", files.len());
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
-        assert_eq!(banned_name(&text), None, "{} uses a ban list name", file.display());
+        assert_eq!(
+            banned_name(&text),
+            None,
+            "{} uses a ban list name",
+            file.display()
+        );
     }
+}
+
+#[test]
+fn banlist_no_caller_scan_skips_only_the_module_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let own = root.path().join("data/src/banlist");
+    let other = root.path().join("server/src/banlist");
+    for dir in [&own, &other] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("mod.rs"), "use x::BanListClient;\n").unwrap();
+    }
+    let mut files = Vec::new();
+    rs_files_except(root.path(), &own, &mut files);
+    assert_eq!(files, [other.join("mod.rs")]);
 }
 
 /// The first of the four names found as a whole identifier (not touching `[A-Za-z0-9_]`).
 fn banned_name(text: &str) -> Option<&'static str> {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    for name in ["BanListClient", "ban_list_read", "banlist_url", "parse_banlist"] {
+    for name in [
+        "BanListClient",
+        "ban_list_read",
+        "banlist_url",
+        "parse_banlist",
+    ] {
         for (at, _) in text.match_indices(name) {
             let before = text[..at].chars().next_back().is_some_and(word);
             let after = text[at + name.len()..].chars().next().is_some_and(word);
@@ -363,7 +425,10 @@ fn banned_name(text: &str) -> Option<&'static str> {
 
 #[test]
 fn banlist_no_caller_matcher_self_check() {
-    assert_eq!(banned_name("let u = banlist_url(&c, d);"), Some("banlist_url"));
+    assert_eq!(
+        banned_name("let u = banlist_url(&c, d);"),
+        Some("banlist_url")
+    );
     assert_eq!(banned_name("use x::banlist_url;"), Some("banlist_url"));
     assert_eq!(banned_name("let f = banlist_url;"), Some("banlist_url"));
     assert_eq!(banned_name("pub banlist_url_template: String,"), None);
@@ -396,8 +461,16 @@ fn banlist_reads_no_wall_clock_writes_no_file() {
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
         for banned in [
-            "Utc::now", "Local::now", "SystemTime::now", "Instant::now", "std::fs", "tokio::fs",
-            "File::create", "OpenOptions", "Default for BanListRead", "Default,",
+            "Utc::now",
+            "Local::now",
+            "SystemTime::now",
+            "Instant::now",
+            "std::fs",
+            "tokio::fs",
+            "File::create",
+            "OpenOptions",
+            "Default for BanListRead",
+            "Default,",
         ] {
             assert!(!text.contains(banned), "{} has {banned}", file.display());
         }

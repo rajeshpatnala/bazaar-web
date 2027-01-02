@@ -6,6 +6,13 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
+    clippy::len_zero,
+    clippy::const_is_empty,
+    clippy::bool_assert_comparison,
+    clippy::manual_assert,
+    clippy::format_push_string,
+    clippy::type_complexity,
+    clippy::match_wildcard_for_single_variants,
     unreachable_pub,
     dead_code
 )]
@@ -77,7 +84,7 @@ fn banlist_file_dated_after_the_asked_day_refused_and_lowercase_month_is_bad_hea
 fn banlist_header_only_is_empty_but_valid() {
     let f = parse_banlist(&file(&[]), day()).unwrap();
     assert_eq!(f.trade_date, day());
-    assert!(f.symbols.is_empty());
+    assert_eq!(f.symbols, Vec::<String>::new());
 }
 
 #[test]
@@ -102,25 +109,54 @@ fn banlist_malformed_rows_refused_by_rule() {
         "Something else 05-MAR-2026:",
     ] {
         let e = header(text);
-        assert!(matches!(e, BanListError::BadHeader { line: 1 }), "{text}: {e:?}");
+        assert!(
+            matches!(e, BanListError::BadHeader { line: 1 }),
+            "{text}: {e:?}"
+        );
     }
     // Row rules, each on line 3 after one good row, so a half-right parser that checks
     // only the first row fails.
     let long = "A".repeat(MAX_FIELD_LEN + 1);
     let cases: Vec<(String, fn(&BanListError) -> bool)> = vec![
-        ("3,BRAVO".into(), |e| matches!(e, BanListError::BadRowNumber { line: 3 })),
-        ("x,BRAVO".into(), |e| matches!(e, BanListError::BadRowNumber { line: 3 })),
-        ("1,BRAVO".into(), |e| matches!(e, BanListError::BadRowNumber { line: 3 })),
-        ("2,ALPHA".into(), |e| matches!(e, BanListError::DuplicateSymbol { line: 3 })),
-        ("2, alpha".into(), |e| matches!(e, BanListError::DuplicateSymbol { line: 3 })),
-        ("2,BRA VO".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        ("2,BRA_VO".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        ("2,BRA\u{7}VO".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        ("2,BRÄVO".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        ("2,".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        ("2".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        ("2,BRAVO,EXTRA".into(), |e| matches!(e, BanListError::BadSymbol { line: 3 })),
-        (format!("2,{long}"), |e| matches!(e, BanListError::FieldTooLong { line: 3 })),
+        ("3,BRAVO".into(), |e| {
+            matches!(e, BanListError::BadRowNumber { line: 3 })
+        }),
+        ("x,BRAVO".into(), |e| {
+            matches!(e, BanListError::BadRowNumber { line: 3 })
+        }),
+        ("1,BRAVO".into(), |e| {
+            matches!(e, BanListError::BadRowNumber { line: 3 })
+        }),
+        ("2,ALPHA".into(), |e| {
+            matches!(e, BanListError::DuplicateSymbol { line: 3 })
+        }),
+        ("2, alpha".into(), |e| {
+            matches!(e, BanListError::DuplicateSymbol { line: 3 })
+        }),
+        ("2,BRA VO".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        ("2,BRA_VO".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        ("2,BRA\u{7}VO".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        ("2,BRÄVO".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        ("2,".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        ("2".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        ("2,BRAVO,EXTRA".into(), |e| {
+            matches!(e, BanListError::BadSymbol { line: 3 })
+        }),
+        (format!("2,{long}"), |e| {
+            matches!(e, BanListError::FieldTooLong { line: 3 })
+        }),
     ];
     for (row, is_expected) in cases {
         let e = err(format!("{HEADER}\n1,ALPHA\n{row}\n").as_bytes());
@@ -150,7 +186,10 @@ fn banlist_row_and_field_bounds_exact_at_cap_and_one_over() {
         }
         text.into_bytes()
     };
-    assert_eq!(parse_banlist(&rows(MAX_ROWS), day()).unwrap().symbols.len(), MAX_ROWS);
+    assert_eq!(
+        parse_banlist(&rows(MAX_ROWS), day()).unwrap().symbols.len(),
+        MAX_ROWS
+    );
     let e = err(&rows(MAX_ROWS + 1));
     assert!(matches!(e, BanListError::TooManyRows), "{e:?}");
 }
@@ -190,7 +229,11 @@ fn ban_list_read_available_for_today_within_age() {
     let now = at(9, 0);
     let read = ban_list_read(Ok((list(day()), fetched)), now, MAX_AGE);
     match read {
-        BanListRead::Available { trade_date, symbols, fetched_at } => {
+        BanListRead::Available {
+            trade_date,
+            symbols,
+            fetched_at,
+        } => {
             assert_eq!(trade_date, day());
             assert_eq!(symbols, ["ALPHA", "BRAVO"]);
             assert_eq!(fetched_at, fetched);
@@ -201,10 +244,17 @@ fn ban_list_read_available_for_today_within_age() {
 
 #[test]
 fn ban_list_read_unavailable_on_error() {
-    let read = ban_list_read(Err(BanListError::NotPublished { date: day() }), at(9, 0), MAX_AGE);
+    let read = ban_list_read(
+        Err(BanListError::NotPublished { date: day() }),
+        at(9, 0),
+        MAX_AGE,
+    );
     assert!(matches!(read, BanListRead::Unavailable { .. }), "{read:?}");
     // An empty-but-valid list is Available, never confused with an error.
-    let empty = BanListFile { trade_date: day(), symbols: vec![] };
+    let empty = BanListFile {
+        trade_date: day(),
+        symbols: vec![],
+    };
     let read = ban_list_read(Ok((empty, at(8, 0))), at(9, 0), MAX_AGE);
     assert!(
         matches!(&read, BanListRead::Available { symbols, .. } if symbols.is_empty()),
@@ -218,7 +268,10 @@ fn ban_list_read_stale_fetch_unavailable() {
     let now = at(12, 0);
     let limit = Duration::hours(i64::from(MAX_AGE));
     let at_limit = ban_list_read(Ok((list(day()), now - limit)), now, MAX_AGE);
-    assert!(matches!(at_limit, BanListRead::Available { .. }), "{at_limit:?}");
+    assert!(
+        matches!(at_limit, BanListRead::Available { .. }),
+        "{at_limit:?}"
+    );
     let over = ban_list_read(
         Ok((list(day()), now - limit - Duration::seconds(1))),
         now,
@@ -227,7 +280,10 @@ fn ban_list_read_stale_fetch_unavailable() {
     assert!(matches!(over, BanListRead::Unavailable { .. }), "{over:?}");
     // A fetch stamped in the future is not fresh either.
     let future = ban_list_read(Ok((list(day()), now + Duration::hours(1))), now, MAX_AGE);
-    assert!(matches!(future, BanListRead::Unavailable { .. }), "{future:?}");
+    assert!(
+        matches!(future, BanListRead::Unavailable { .. }),
+        "{future:?}"
+    );
 }
 
 #[test]
@@ -248,17 +304,43 @@ fn ban_list_read_reasons_name_which_rule() {
         other => panic!("{other:?}"),
     };
     let yesterday = day().pred_opt().unwrap();
-    let error = reason(ban_list_read(Err(BanListError::Status(500)), at(9, 0), MAX_AGE));
-    let date = reason(ban_list_read(Ok((list(yesterday), at(8, 55))), at(9, 0), MAX_AGE));
-    let old = reason(ban_list_read(Ok((list(day()), at(0, 0) - Duration::hours(30))), at(9, 0), MAX_AGE));
+    let error = reason(ban_list_read(
+        Err(BanListError::Status(500)),
+        at(9, 0),
+        MAX_AGE,
+    ));
+    let date = reason(ban_list_read(
+        Ok((list(yesterday), at(8, 55))),
+        at(9, 0),
+        MAX_AGE,
+    ));
+    let old = reason(ban_list_read(
+        Ok((list(day()), at(0, 0) - Duration::hours(30))),
+        at(9, 0),
+        MAX_AGE,
+    ));
     let tomorrow = day().succ_opt().unwrap();
-    let next_day = reason(ban_list_read(Ok((list(tomorrow), at(8, 55))), at(9, 0), MAX_AGE));
-    let future_fetch = reason(ban_list_read(Ok((list(day()), at(10, 0))), at(9, 0), MAX_AGE));
-    assert!(error != date && date != old && error != old, "{error} {date} {old}");
+    let next_day = reason(ban_list_read(
+        Ok((list(tomorrow), at(8, 55))),
+        at(9, 0),
+        MAX_AGE,
+    ));
+    let future_fetch = reason(ban_list_read(
+        Ok((list(day()), at(10, 0))),
+        at(9, 0),
+        MAX_AGE,
+    ));
+    assert!(
+        error != date && date != old && error != old,
+        "{error} {date} {old}"
+    );
     assert_ne!(future_fetch, old, "future fetch must not read as stale");
     assert_ne!(future_fetch, error);
     assert_ne!(future_fetch, date);
-    assert_eq!(next_day, date, "tomorrow's list is a date-rule refusal like yesterday's");
+    assert_eq!(
+        next_day, date,
+        "tomorrow's list is a date-rule refusal like yesterday's"
+    );
 }
 
 #[test]
@@ -283,7 +365,10 @@ fn ban_list_read_unavailable_on_every_error() {
         BanListError::DownloadTooLarge { max: 1 },
         BanListError::Timeout { secs: 1 },
         BanListError::Transport { reason: "x" },
-        BanListError::DateMismatch { asked: day(), found: day().succ_opt().unwrap() },
+        BanListError::DateMismatch {
+            asked: day(),
+            found: day().succ_opt().unwrap(),
+        },
         BanListError::EmptyBody,
         BanListError::BadHeader { line: 1 },
         BanListError::BadRowNumber { line: 2 },
@@ -295,7 +380,10 @@ fn ban_list_read_unavailable_on_every_error() {
     for e in errors {
         let label = format!("{e:?}");
         let read = ban_list_read(Err(e), at(9, 0), MAX_AGE);
-        assert!(matches!(read, BanListRead::Unavailable { .. }), "{label}: {read:?}");
+        assert!(
+            matches!(read, BanListRead::Unavailable { .. }),
+            "{label}: {read:?}"
+        );
     }
 }
 
