@@ -54,7 +54,8 @@ def team_md() -> str:
     text = re.sub(r"^\|\s*plan \(before developers start\)\s*\|[^|]*\|", "| plan (before developers start) | no |", text, flags=re.M)
     text = re.sub(r"^\|\s*new dependency or new data store\s*\|[^|]*\|", "| new dependency or new data store | no |", text, flags=re.M)
     # the project's live owner settings must not change what the tests expect: pin the three the tests rely on
-    for key, val in (("owner_wait", "hold-dependent"), ("owner_ok_rule_changes", "yes"), ("max_slice_changed_lines", "500")):
+    for key, val in (("owner_wait", "hold-dependent"), ("owner_ok_rule_changes", "yes"), ("max_slice_changed_lines", "500"),
+                     ("risky_slice_max_lines", "300")):  # the project moved both to 450; tests pin their own
         text = re.sub(rf"^\|\s*{key}\s*\|[^|]*\|", f"| {key} | {val} |", text, flags=re.M)
     return re.sub(r"^\|\s*minor_policy\s*\|[^|]*\|", "| minor_policy | fix |", text, flags=re.M)
 
@@ -6351,6 +6352,8 @@ class KitMergeTests(unittest.TestCase):
         self.assertTrue(any("permissions" in e for e in res.get("errors", [])), res)
         self.assertEqual(ag.read_text(), "---\nname: dev\ntools: Read\n---\nbetter body\n")
 
+    OWNER_MOVED = {"max_slice_changed_lines"}  # owner set 450 (Sonnet 5.6 change); the log records 400 -> 500
+
     def test_the_shipped_upgrade_log_matches_the_files_it_changes(self):
         log = KIT / "UPGRADES.json"
         if not log.exists() or not json.loads(log.read_text()):
@@ -6364,6 +6367,11 @@ class KitMergeTests(unittest.TestCase):
                     orig = shipped if shipped.exists() else REPO / a["file"]
                     if orig.exists():  # the owner's version this kit was built from (or the file as shipped)
                         text = orig.read_text()
+                        # a setting the owner later moved on purpose only has to still have its row
+                        moved = re.match(r"\| (\w+) \|", a["match"])
+                        if moved and moved.group(1) in self.OWNER_MOVED:
+                            self.assertRegex(text, rf"(?m)^\|\s*{moved.group(1)}\s*\|", a["file"])
+                            continue
                         self.assertTrue(a["match"] in text or a["text"] in text, a["file"])
                 if a["type"] == "owner_rule_remove" and a.get("match_re"):
                     for nm in near_misses:
