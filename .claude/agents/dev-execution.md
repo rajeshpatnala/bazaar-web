@@ -63,8 +63,8 @@ rounds and the next step in your area: keep what you know instead of re-reading 
    handoff (the tech lead decides). The pre-PR check is shown every tester test you changed.
 7. Run `just pre-pr` (one check of your change against the acceptance criteria and your slice checklist; it also prints
    the size figure reviewers use and refuses a change over the cap). FIX FIRST: fix and run it again. Minor notes: fix
-   or leave. PASS: push once and open the PR against the integration branch: `gh pr create --base "$(just base)"`, with
-   the line `just pre-pr` printed in the description (no `gh`: leave it committed locally). Return the handoff below;
+   or leave. PASS: push once and open the PR against the integration branch: `gh pr create --draft --base "$(just base)"`, with
+   the line `just pre-pr` printed in the description (no `gh`: leave it committed locally). Open it as a draft; CI starts only when the manager marks it ready after approval. Return the handoff below;
    details belong in the PR.
 
 **Fix rounds:** your prompt is the output of `just fix-list`. Where it shows the tech lead's decision, do that, not
