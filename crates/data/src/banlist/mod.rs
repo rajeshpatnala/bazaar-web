@@ -44,6 +44,8 @@ pub enum BanListError {
     BadSymbol { line: u64 },
     #[error("ban list line {line} has a field longer than {MAX_FIELD_LEN} bytes")]
     FieldTooLong { line: u64 },
+    #[error("ban list ends on line {line} without a line ending (cut short)")]
+    Truncated { line: u64 },
     #[error("ban list has more than {MAX_ROWS} rows")]
     TooManyRows,
 }

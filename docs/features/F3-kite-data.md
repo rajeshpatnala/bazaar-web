@@ -44,7 +44,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - 2027-01-02: LIVE slice 12 (AC-1201..AC-1207): `data::banlist` downloads and strictly reads one trade date's F&O ban list over the shared `nse_archive` checks. 404 is `NotPublished`, a header-only file is a valid empty list, and any other shape refuses the whole file with no cell value in the error. `ban_list_read` is `Available` only for today's IST date, fetched no later than now and at most the age ago (the limit itself counts); every other case is `Unavailable` with its rule. No caller yet (slices 21 and 23 wire it); nothing is written.
 
 ## Known limits
-- The ban list URL and file format: confirm before first real use (O13); `nse.banlist_url_template` stays in `unverified`. Slices 21 and 23 must not let `staleness.ban_list_max_age_hours` exceed the risk.toml G06 ceiling.
+- The ban list URL and file format: confirm before first real use (O13); `nse.banlist_url_template` stays in `unverified`. Slices 21 and 23 must not let `staleness.ban_list_max_age_hours` exceed the risk.toml G06 ceiling. Confirm also that the file ends with a line ending (O13): a body without one is refused as `Truncated { line }` (a header alone is line 1), and a cut exactly after a full row cannot be detected. Non-UTF-8 bytes on line 1 are `BadHeader`. G06 still blocks on an empty list and on one fetched the previous day, although `ban_list_read` calls an empty list `Available`; G06 is unchanged (RISK-443-2).
 - The A3 block on a stale bhavcopy is not wired yet; `newest_kept_bhavcopy_date` reads the kept date, but nothing in the gate calls it yet.
 - The bhavcopy column list and the printable-ASCII rule for symbol and series are from memory; the owner compares them with a real file (O13) before first real use. `BizDt` is not checked until then.
 - `kite.quote_per_sec` is from memory and listed in `unverified` until the owner confirms Kite's quote limit (O13), before first real use.
@@ -60,6 +60,7 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 
 ## Deferred
 - AC-128 gate refusal on a stale kept bhavcopy: `defer: slice 22 (bhavcopy_stale_kept_date_blocks_under_a3)`
+- QUAN-443-2: `defer: slice 21 (ban_list_read_and_g06_agree_on_empty_and_fetch_day)`
 - QUAN-322-2 "defer: slice 10a (candle_resume_no_duplicates_drops_unclosed)": closed in slice 10a.
 - QUAN-322-3 "defer: slice 10b (daily_series_spanning_cas_switch_is_labelled)"
 - QUAN-322-4 "defer: slice 10b (intraday_auction_window_candle_skipped_and_counted)"

@@ -34,9 +34,12 @@ fn header_date(line: &str) -> Option<NaiveDate> {
 pub fn parse_banlist(body: &[u8], asked: NaiveDate) -> Result<BanListFile, BanListError> {
     let text = std::str::from_utf8(body).map_err(|e| {
         let before = body.get(..e.valid_up_to()).unwrap_or_default();
-        let lines = String::from_utf8_lossy(before).split('\n').count();
-        BanListError::BadSymbol {
-            line: u64::try_from(lines).unwrap_or(u64::MAX),
+        let lines = before.split(|&b| b == b'\n').count();
+        let line = u64::try_from(lines).unwrap_or(u64::MAX);
+        if line == 1 {
+            BanListError::BadHeader { line }
+        } else {
+            BanListError::BadSymbol { line }
         }
     })?;
     if text.trim().is_empty() {
@@ -50,7 +53,15 @@ pub fn parse_banlist(body: &[u8], asked: NaiveDate) -> Result<BanListFile, BanLi
     if found != asked {
         return Err(BanListError::DateMismatch { asked, found });
     }
-    let mut rows: Vec<&str> = lines.collect();
+    // A cut exactly after a full row cannot be seen; a cut inside a row or the header can.
+    if body.last() != Some(&b'\n') {
+        let count = text.split('\n').count();
+        return Err(BanListError::Truncated {
+            line: u64::try_from(count).unwrap_or(u64::MAX),
+        });
+    }
+    // Bounded: one past the row limit (and the empty tail) is enough to refuse.
+    let mut rows: Vec<&str> = lines.take(MAX_ROWS + 2).collect();
     if rows.last() == Some(&"") {
         rows.pop();
     }
@@ -61,7 +72,7 @@ pub fn parse_banlist(body: &[u8], asked: NaiveDate) -> Result<BanListFile, BanLi
     let mut seen = HashSet::new();
     for (i, row) in rows.iter().enumerate() {
         let line = u64::try_from(i).unwrap_or(0).saturating_add(2);
-        let fields: Vec<&str> = row.split(',').collect();
+        let fields: Vec<&str> = row.splitn(4, ',').collect();
         // Spaces are the only padding; "+1", "01" and tabs are not the known shape.
         let number = fields.first().map(|f| f.trim_matches(' '));
         if number != Some((i + 1).to_string().as_str()) {

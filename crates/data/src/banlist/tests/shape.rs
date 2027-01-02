@@ -27,3 +27,43 @@ fn banlist_near_miss_header_and_row_shapes_are_refused() {
         assert_eq!(got, Err(BanListError::BadSymbol { line: 2 }), "{row:?}");
     }
 }
+
+const HEAD: &str = "Securities in Ban For the Trade Date 05-MAR-2026:";
+
+#[test]
+fn banlist_body_cut_mid_row_is_refused() {
+    let day = NaiveDate::from_ymd_opt(2026, 3, 5).expect("date");
+    for (body, line) in [
+        (format!("{HEAD}\n1,ALPHA\n2,BRA"), 3),
+        (format!("{HEAD}\r\n1,ALPHA\r\n2,BAJAJ-AU"), 3),
+        (format!("{HEAD}\n1,ALPHA"), 2),
+    ] {
+        let got = parse_banlist(body.as_bytes(), day);
+        assert_eq!(got, Err(BanListError::Truncated { line }), "{body:?}");
+    }
+}
+
+#[test]
+fn banlist_truncated_body_refused() {
+    let day = NaiveDate::from_ymd_opt(2026, 3, 5).expect("date");
+    let got = parse_banlist(HEAD.as_bytes(), day);
+    assert_eq!(got, Err(BanListError::Truncated { line: 1 }));
+    assert!(parse_banlist(format!("{HEAD}\n").as_bytes(), day).is_ok());
+}
+
+#[test]
+fn banlist_non_utf8_on_header_line_is_bad_header() {
+    let day = NaiveDate::from_ymd_opt(2026, 3, 5).expect("date");
+    let mut body = b"Securities in Ban \xff\xfe".to_vec();
+    body.extend_from_slice(b"\n1,ALPHA\n");
+    assert_eq!(
+        parse_banlist(&body, day),
+        Err(BanListError::BadHeader { line: 1 })
+    );
+    let mut row = format!("{HEAD}\n1,AL").into_bytes();
+    row.extend_from_slice(b"\xffPHA\n");
+    assert_eq!(
+        parse_banlist(&row, day),
+        Err(BanListError::BadSymbol { line: 2 })
+    );
+}
