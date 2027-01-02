@@ -2676,6 +2676,7 @@ class BacklogTests(Base):
         self.assertIn("usage: kit.py backlog", out)
         rc, out = self.r.kit("backlog", "NOREVIEWS", "--set", "CR-9-2", "low")
         self.assertNotEqual(rc, 0)
+        self.assertIn("usage: kit.py backlog", out)
 
     def test_last_slice_needs_the_backlog_closed(self):
         self.r.write(".agents/plans/F1.md", PLAN_AC)

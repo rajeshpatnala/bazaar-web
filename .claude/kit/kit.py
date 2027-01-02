@@ -2943,7 +2943,7 @@ def backlog_known(fid: str) -> bool:
     if fid == "agents" or known_feature(fid):
         return True
     # a review group with review files but no feature record (DEPS): a plain name that has a reviews folder
-    return bool(re.fullmatch(FEATURE_TOKEN, fid)) and any((shared("reviews") / fid).rglob("*.md"))
+    return bool(re.fullmatch(FEATURE_TOKEN, fid)) and next((shared("reviews") / fid).rglob("*.md"), None) is not None
 
 
 def backlog_cmd(argv: list) -> int:
