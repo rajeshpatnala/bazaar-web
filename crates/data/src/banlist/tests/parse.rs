@@ -337,8 +337,16 @@ fn ban_list_read_reasons_name_which_rule() {
     assert_ne!(future_fetch, old, "future fetch must not read as stale");
     assert_ne!(future_fetch, error);
     assert_ne!(future_fetch, date);
+    // The same rule refused both; the reason may also carry the dates it saw.
+    let rule = |r: &str| {
+        r.split([' ', '{', '('])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
     assert_eq!(
-        next_day, date,
+        rule(&next_day),
+        rule(&date),
         "tomorrow's list is a date-rule refusal like yesterday's"
     );
 }
