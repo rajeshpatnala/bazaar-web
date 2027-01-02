@@ -39,6 +39,7 @@ a branch type to get past a check: the type follows the change's content; report
 the security reviewer's re-check and save, so give the decision to the manager for that reviewer. To undo an edit,
 restore the exact bytes: the file must match `.saved/` (cmp) for the fingerprint to pass again. Check whether these kit bugs are fixed before relying on it.
 Related: [[verdict-gate]], [[findings-table-pipes]].
+2026-12-24 (DEPS PRs 427-429): reviewers wrote their files without `just save-review`; triage and approve both refuse ("not saved by the kit"). Ask the manager for reviewer re-saves first; don't triage. Offline crate check: ~/.cargo/registry/index/*/.cache/<xx>/<yy>/<crate> lists versions and checksums (match against Cargo.lock).
 2026-12-06 (PR 254, LIVE): still no decision writer; decisions put in a handoff brief for the fix round.
 Round 6 of PR 254: the manager asked me to write decision cells, and the files were already unsaved (envelope rounds), so I used the Edit tool (Bash writes are blocked by write-scope). Triage then refuses "changed by hand" until the reviewer re-saves.
 2026-12-06 (PR 245, KIT): decisions recorded with `just approve 245 --feature KIT --note "..."` worked (APPROVE/PASS, no blockers).

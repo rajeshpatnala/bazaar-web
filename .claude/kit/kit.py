@@ -2940,7 +2940,10 @@ def backlog_checks(feature: str, head: str) -> list:
 
 def backlog_known(fid: str) -> bool:
     """Backlog ids: any known feature, plus the "agents" records group (owner Q271, 2026-12-15); only for `backlog`."""
-    return fid == "agents" or known_feature(fid)
+    if fid == "agents" or known_feature(fid):
+        return True
+    # a review group with review files but no feature record (DEPS): a plain name that has a reviews folder
+    return bool(re.fullmatch(FEATURE_TOKEN, fid)) and next((shared("reviews") / fid).rglob("*.md"), None) is not None
 
 
 def backlog_cmd(argv: list) -> int:
@@ -2954,7 +2957,7 @@ def backlog_cmd(argv: list) -> int:
             sys.exit('usage: kit.py backlog <F> --set <id> high|normal|low|"won\'t fix: <reason>"')
         return backlog_edit(feats[0], [argv[i + 1]], priority=argv[i + 2])
     if "--done" in argv:
-        if not feats or "--pr" not in argv or "agents" in feats:  # the agents group: listing and --set only
+        if not feats or "--pr" not in argv or not known_feature(feats[0]):  # review groups without a feature record (agents, DEPS): listing and --set only
             sys.exit("usage: kit.py backlog <F> --done <id> [<id> ...] --pr <n>")
         pr = argv[argv.index("--pr") + 1]
         ids = [a for a in argv[argv.index("--done") + 1:] if re.match(r"^[A-Z]+-[\w]+-\d+$", a)]
