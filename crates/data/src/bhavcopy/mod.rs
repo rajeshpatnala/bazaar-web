@@ -122,8 +122,10 @@ impl BhavcopyClient {
     }
 
     fn build(config: &NseSection, loopback: bool) -> Result<Self, BhavcopyError> {
-        let http = nse_archive::http_client(config, loopback)
-            .map_err(|e| archive_error(&e, NaiveDate::MIN))?;
+        let http =
+            nse_archive::http_client(config, loopback).map_err(|_| BhavcopyError::Transport {
+                reason: "http client could not be built",
+            })?;
         Ok(Self {
             http,
             config: config.clone(),
