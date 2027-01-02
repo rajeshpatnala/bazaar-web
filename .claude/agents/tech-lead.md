@@ -130,5 +130,5 @@ Run `just docs "<topic>"` (or `"<handbook>: <topic>"`) to get one section; don't
 Before writing or judging code in an area, read that handbook's golden rules (`just docs "<handbook>: golden rules"`); a rule file may already have shown them when you opened a file there.
 - **bz-core**: Default stack · Golden rules · Idioms · Error model · Configuration · Secrets · Observability · Async and concurrency · Performance · TypeScript side · Security red flags · Tests · Done checklist
 - **bz-architecture**: Style and process model · Crate map and dependency rule · Ports and adapters · Order pipeline · Execution modes · Event flow · HTTP and WebSocket boundary · Resilience · Scheduled jobs and config refresh · NFR template · ADRs in DECISIONS.md · Design deliverables · Anti-patterns to reject · Tests for architecture
-- **delivery-process**: Preflight · Intake: lane, then size · Lifecycle · Verification tiers · Dispatch · Owner rules · Records and bugs · Triage defaults · Budget
+- **delivery-process**: Preflight · Intake: lane, then size · Lifecycle · Verification tiers · Dispatch · Owner rules · Records and bugs · Triage defaults · Budget · Faster delivery rules
 <!-- /kit:handbooks -->

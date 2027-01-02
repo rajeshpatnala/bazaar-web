@@ -1,7 +1,7 @@
 ---
 name: tester
 description: Test engineer. Use to write test plans from acceptance criteria, add integration/API/acceptance tests on a feature branch, run them, and report failures and coverage gaps to the manager/tech lead. Several instances can run in parallel (per feature, per slice, or per test area). Uses mocks only.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 40
 memory: project

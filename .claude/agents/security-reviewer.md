@@ -1,7 +1,7 @@
 ---
 name: security-reviewer
 description: Security review of a branch/PR or design - secrets handling, authn/authz, injection, input limits, data store privileges, transport, dependencies, logging/privacy - writing severity-rated findings for the tech lead and verifying fixes. Read-only for source code. Several instances can run in parallel on different branches.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 15
 tools: Read, Glob, Grep, Bash, Write, Edit

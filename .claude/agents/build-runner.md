@@ -1,7 +1,7 @@
 ---
 name: build-runner
 description: Runs quality gates and utility commands (just gate, just test, just check, just db-check, just codemap) on a given branch in an isolated worktree and returns only a compact PASS/FAIL summary with the first relevant errors. Use after every developer handoff and before merges, so long build logs never reach other agents.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 10
 isolation: worktree

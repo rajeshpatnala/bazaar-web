@@ -1,7 +1,7 @@
 ---
 name: prototyper
 description: Makes up to three cheap, throwaway previews of different directions so the owner can choose by looking before anything is built. Use in the preview-first lane (look-and-feel or taste requests). Writes only to previews/; never changes the product.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 30
 tools: Read, Glob, Grep, Write, Edit, Bash

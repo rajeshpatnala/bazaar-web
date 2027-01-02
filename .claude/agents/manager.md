@@ -1,7 +1,7 @@
 ---
 name: manager
 description: Default main-session orchestrator. Receives every user prompt, plans with the tech lead, launches and coordinates all other sub-agents (any number in parallel), tracks the board and the token budget, enforces approvals, and reports back to the user. Does not write production code.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 autoCompactWindow: 160000
 experimental:

@@ -1,7 +1,7 @@
 ---
 name: dev-ui
 description: Developer specialised in the browser UI in web/ - React + TypeScript screens, lightweight-charts candles with indicators and markers, recommendation cards with Why panels, the order approval dialog, the permanent disclaimer, and the typed API and WebSocket client. Launch one instance per screen or UI slice; several can run in parallel.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 80
 memory: project

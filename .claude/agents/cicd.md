@@ -1,7 +1,7 @@
 ---
 name: cicd
 description: CI/CD engineer. Use for GitHub Actions workflows, PR checks, caching, Dockerfiles and image builds, automatic CHANGELOG and release tags (release-please / git-cliff), image publishing, environments and deploy approvals, Dependabot, and keeping justfile recipes in sync with CI. Works on its own branch and opens PRs; never deploys to production.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 40
 memory: project

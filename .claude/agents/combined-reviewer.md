@@ -1,7 +1,7 @@
 ---
 name: combined-reviewer
 description: One lean reviewer that applies every required checklist (code, security and the stack's domain reviews) to a SMALL PR in one pass, from `just envelope <pr> --pack`. Used when the one-call envelope review can't run on this machine. Writes findings through the kit; never edits code.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 6
 tools: Bash, Read, Write

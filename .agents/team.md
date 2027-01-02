@@ -10,28 +10,28 @@ New agents you hire get their rows here automatically.
 
 | agent | model | effort | max_turns | max_tokens_per_run |
 |---|---|---|---|---|
-| manager | claude-sonnet-5-5 | medium | - | - |
+| manager | claude-sonnet-5-6 | medium | - | - |
 | tech-lead | opus | high | 40 | 200,000 |
 | architect | opus | high | 30 | 200,000 |
-| dev-data | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-quant | claude-sonnet-5-5 | medium | 80 | 400,000 |
+| dev-data | claude-sonnet-5-6 | medium | 80 | 400,000 |
+| dev-quant | claude-sonnet-5-6 | medium | 80 | 400,000 |
 | dev-backtest | opus | high | 80 | 400,000 |
 | dev-execution | opus | high | 80 | 400,000 |
-| dev-api | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-ui | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| dev-core | claude-sonnet-5-5 | medium | 80 | 400,000 |
-| tester | claude-sonnet-5-5 | medium | 40 | 300,000 |
-| code-reviewer | claude-sonnet-5-5 | medium | 15 | 150,000 |
-| security-reviewer | claude-sonnet-5-5 | medium | 15 | 150,000 |
-| cicd | claude-sonnet-5-5 | medium | 40 | 300,000 |
-| build-runner | claude-sonnet-5-5 | medium | 10 | 100,000 |
+| dev-api | claude-sonnet-5-6 | medium | 80 | 400,000 |
+| dev-ui | claude-sonnet-5-6 | medium | 80 | 400,000 |
+| dev-core | claude-sonnet-5-6 | medium | 80 | 400,000 |
+| tester | claude-sonnet-5-6 | medium | 40 | 300,000 |
+| code-reviewer | claude-sonnet-5-6 | medium | 15 | 150,000 |
+| security-reviewer | claude-sonnet-5-6 | medium | 15 | 150,000 |
+| cicd | claude-sonnet-5-6 | medium | 40 | 300,000 |
+| build-runner | claude-sonnet-5-6 | medium | 10 | 100,000 |
 | market-strategist | opus | high | 40 | 250,000 |
 | risk-guardian | opus | high | 40 | 200,000 |
 | quant-reviewer | opus | high | 40 | 200,000 |
-| prototyper | claude-sonnet-5-5 | medium | 30 | 150,000 |
-| combined-reviewer | claude-sonnet-5-5 | medium | 6 | 80,000 |
+| prototyper | claude-sonnet-5-6 | medium | 30 | 150,000 |
+| combined-reviewer | claude-sonnet-5-6 | medium | 6 | 80,000 |
 
-- `model`: sonnet, opus, haiku, fable, a full model id (e.g. claude-sonnet-5-5), or inherit.
+- `model`: sonnet, opus, haiku, fable, a full model id (e.g. claude-sonnet-5-6), or inherit.
 - `effort`: low | medium | high | xhigh | max - how hard the agent thinks per step.
 - `max_turns`: most steps (file reads, commands, edits) per task; the agent is stopped there. The hard limit.
 - `max_tokens_per_run`: token cap per launch. Claude Code can't stop an agent mid-run on tokens, so the
@@ -107,7 +107,7 @@ then there is no fixed cap on developers - the budget is the governor.
 |---|---|
 | work_mode | worktrees |
 | max_review_rounds | 0 |
-| max_slice_changed_lines | 400 |
+| max_slice_changed_lines | 450 |
 | small_max_files | 3 |
 | checkpoint_commits | yes |
 | preview_first | yes |
@@ -132,7 +132,7 @@ then there is no fixed cap on developers - the budget is the governor.
 | worktree_idle_hours | 2 |
 | reuse_idle_minutes | 5 |
 | read_max_lines | 400 |
-| risky_slice_max_lines | 300 |
+| risky_slice_max_lines | 450 |
 | risky_slice_fix_buffer_lines | 75 |
 | approve_with_minors | pass |
 | light_rounds_count | no |

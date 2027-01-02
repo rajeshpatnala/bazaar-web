@@ -1,7 +1,7 @@
 ---
 name: dev-core
 description: General Rust developer for core domain types, Money and IST time, the market calendar, config loading and validation, workspace wiring, the bazaar-cli crate, refactors, bug fixes and anything not covered by the specialist developers. Launch one instance per slice; several can run in parallel.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 80
 memory: project
