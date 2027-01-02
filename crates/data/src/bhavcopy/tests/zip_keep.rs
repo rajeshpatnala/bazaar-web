@@ -124,35 +124,102 @@ fn call_args(lines: &[&str], i: usize, open: usize) -> Vec<String> {
     }
 }
 
+/// A bare `loopback` argument is a pass-through only inside one of the four sinks whose own
+/// signature declares `loopback: bool`; anywhere else it is a door.
+fn sink_passes_own_flag(lines: &[&str], i: usize) -> bool {
+    let Some(fn_at) = lines[..=i].iter().rposition(|l| l.contains("fn ")) else {
+        return false;
+    };
+    let name = lines[fn_at]
+        .split("fn ")
+        .nth(1)
+        .and_then(|r| r.split(['(', '<']).next())
+        .unwrap_or("")
+        .trim();
+    if !["build", "build_url", "checked_url", "http_client"].contains(&name) {
+        return false;
+    }
+    let mut sig = String::new();
+    for l in &lines[fn_at..] {
+        sig.push_str(l);
+        sig.push(' ');
+        if l.contains('{') || l.contains(';') {
+            break;
+        }
+    }
+    sig.contains("loopback: bool")
+}
+
+/// True when a sink call on line `i` passes anything but an allowed value as the loopback flag.
+fn risky_call(lines: &[&str], i: usize) -> bool {
+    let mut risky = false;
+    for (name, idx, allow_self) in [
+        ("build(", 1usize, false),
+        ("build_url(", 2, true),
+        ("checked_url(", 2, true),
+        ("http_client(", 1, true),
+    ] {
+        let mut at = 0;
+        while let Some(k) = lines[i][at..].find(name) {
+            let pos = at + k;
+            at = pos + name.len();
+            let before = lines[i][..pos].chars().last();
+            // A builder's `.build()` or `rebuild(` is not a call to ours.
+            if before == Some('.') || before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let args = call_args(lines, i, pos + name.len() - 1);
+            if let Some(a) = args.get(idx) {
+                let passes = a == "false"
+                    || (allow_self && a == "self.loopback")
+                    || (a == "loopback" && sink_passes_own_flag(lines, i));
+                risky |= !passes;
+            }
+        }
+    }
+    risky
+}
+
+/// Struct literal field `loopback: X` or shorthand `loopback` (after `{`, `,` or line start).
+fn risky_field(code: &str) -> bool {
+    let mut risky = false;
+    let mut at = 0;
+    while let Some(k) = code[at..].find("loopback") {
+        let pos = at + k;
+        at = pos + "loopback".len();
+        let prev = code[..pos].trim_end().chars().last();
+        if !matches!(prev, None | Some('{' | ',')) {
+            continue;
+        }
+        let rest = code[at..].trim_start();
+        if let Some(v) = rest.strip_prefix(':') {
+            let v = v.split([',', '}']).next().unwrap_or("").trim();
+            risky |= v != "bool" && v != "false";
+        } else if rest.is_empty() || rest.starts_with([',', '}']) {
+            risky = true;
+        }
+    }
+    risky
+}
+
+/// Only the attribute/doc lines directly above the fn at `fn_at` count (not an earlier fn's gate).
+fn fn_is_gated(lines: &[&str], fn_at: usize) -> bool {
+    lines[..fn_at]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
+        .any(|l| {
+            l == "#[cfg(test)]"
+                || l == "#[cfg(feature = \"test-util\")]"
+                || l == "#[cfg(any(test, feature = \"test-util\"))]"
+        })
+}
+
 /// Every fn (except `fn build` itself, which only stores what it is given) that passes anything
 /// but the literal `false` as the loopback value: `build(c, X)`, `Self::build(c, X)`,
 /// `build_url(c, d, X)` (X may be `self.loopback`), or a struct literal `loopback: X` / shorthand.
 fn doors(text: &str) -> Vec<Door> {
-    // A bare `loopback` argument is a pass-through only inside one of the four sinks whose own
-    // signature declares `loopback: bool`; anywhere else it is a door.
-    let sink_passes_own_flag = |lines: &[&str], i: usize| -> bool {
-        let Some(fn_at) = lines[..=i].iter().rposition(|l| l.contains("fn ")) else {
-            return false;
-        };
-        let name = lines[fn_at]
-            .split("fn ")
-            .nth(1)
-            .and_then(|r| r.split(['(', '<']).next())
-            .unwrap_or("")
-            .trim();
-        if !["build", "build_url", "checked_url", "http_client"].contains(&name) {
-            return false;
-        }
-        let mut sig = String::new();
-        for l in &lines[fn_at..] {
-            sig.push_str(l);
-            sig.push(' ');
-            if l.contains('{') || l.contains(';') {
-                break;
-            }
-        }
-        sig.contains("loopback: bool")
-    };
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Door> = Vec::new();
     for i in 0..lines.len() {
@@ -169,48 +236,8 @@ fn doors(text: &str) -> Vec<Door> {
         {
             continue;
         }
-        let mut risky = false;
-        for (name, idx, allow_self) in [
-            ("build(", 1usize, false),
-            ("build_url(", 2, true),
-            ("checked_url(", 2, true),
-            ("http_client(", 1, true),
-        ] {
-            let mut at = 0;
-            while let Some(k) = lines[i][at..].find(name) {
-                let pos = at + k;
-                at = pos + name.len();
-                let before = lines[i][..pos].chars().last();
-                // A builder's `.build()` or `rebuild(` is not a call to ours.
-                if before == Some('.') || before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                    continue;
-                }
-                let args = call_args(&lines, i, pos + name.len() - 1);
-                if let Some(a) = args.get(idx) {
-                    let passes = a == "false"
-                        || (allow_self && a == "self.loopback")
-                        || (a == "loopback" && sink_passes_own_flag(&lines, i));
-                    risky |= !passes;
-                }
-            }
-        }
-        // Struct literal field `loopback: X` or shorthand `loopback` (after `{`, `,` or line start).
-        let mut at = 0;
-        while let Some(k) = code[at..].find("loopback") {
-            let pos = at + k;
-            at = pos + "loopback".len();
-            let prev = code[..pos].trim_end().chars().last();
-            if !matches!(prev, None | Some('{' | ',')) {
-                continue;
-            }
-            let rest = code[at..].trim_start();
-            if let Some(v) = rest.strip_prefix(':') {
-                let v = v.split([',', '}']).next().unwrap_or("").trim();
-                risky |= v != "bool" && v != "false";
-            } else if rest.is_empty() || rest.starts_with([',', '}']) {
-                risky = true;
-            }
-        }
+        let mut risky = risky_call(&lines, i);
+        risky |= risky_field(code);
         if !risky {
             continue;
         }
@@ -233,17 +260,7 @@ fn doors(text: &str) -> Vec<Door> {
         if name == "build" {
             continue;
         }
-        // Only the attribute/doc lines directly above this fn count (not an earlier fn's gate).
-        let gated = lines[..fn_at]
-            .iter()
-            .rev()
-            .map(|l| l.trim())
-            .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
-            .any(|l| {
-                l == "#[cfg(test)]"
-                    || l == "#[cfg(feature = \"test-util\")]"
-                    || l == "#[cfg(any(test, feature = \"test-util\"))]"
-            });
+        let gated = fn_is_gated(&lines, fn_at);
         if !out.iter().any(|d| d.fn_name == name) {
             out.push(Door {
                 line: fn_at + 1,
