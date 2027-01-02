@@ -128,6 +128,31 @@ fn call_args(lines: &[&str], i: usize, open: usize) -> Vec<String> {
 /// but the literal `false` as the loopback value: `build(c, X)`, `Self::build(c, X)`,
 /// `build_url(c, d, X)` (X may be `self.loopback`), or a struct literal `loopback: X` / shorthand.
 fn doors(text: &str) -> Vec<Door> {
+    // A bare `loopback` argument is a pass-through only inside one of the four sinks whose own
+    // signature declares `loopback: bool`; anywhere else it is a door.
+    let sink_passes_own_flag = |lines: &[&str], i: usize| -> bool {
+        let Some(fn_at) = lines[..=i].iter().rposition(|l| l.contains("fn ")) else {
+            return false;
+        };
+        let name = lines[fn_at]
+            .split("fn ")
+            .nth(1)
+            .and_then(|r| r.split(['(', '<']).next())
+            .unwrap_or("")
+            .trim();
+        if !["build", "build_url", "checked_url", "http_client"].contains(&name) {
+            return false;
+        }
+        let mut sig = String::new();
+        for l in &lines[fn_at..] {
+            sig.push_str(l);
+            sig.push(' ');
+            if l.contains('{') || l.contains(';') {
+                break;
+            }
+        }
+        sig.contains("loopback: bool")
+    };
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Door> = Vec::new();
     for i in 0..lines.len() {
@@ -162,7 +187,10 @@ fn doors(text: &str) -> Vec<Door> {
                 }
                 let args = call_args(&lines, i, pos + name.len() - 1);
                 if let Some(a) = args.get(idx) {
-                    risky |= !(a == "false" || (allow_self && a == "self.loopback"));
+                    let passes = a == "false"
+                        || (allow_self && a == "self.loopback")
+                        || (a == "loopback" && sink_passes_own_flag(&lines, i));
+                    risky |= !passes;
                 }
             }
         }
@@ -291,6 +319,10 @@ fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
         "#[cfg(test)]\nfn a() {}\npub fn one_line() -> R { Self::build(c, true) }\n",
         "pub fn url2(c: &C, t: &str) -> R {\n    checked_url(c, t, true)\n}\n",
         "pub fn cl(c: &C) -> R {\n    http_client(c, true)\n}\n",
+        "fn build_url(c: &C, d: D, loopback: bool) -> R {\n    checked_url(c, t, true)\n}\n",
+        "fn build_url(c: &C, d: D, loopback: bool) -> R {\n    checked_url(c, t, allow)\n}\n",
+        "pub fn with_http(c: &C, loopback: bool) -> R {\n    Self::build(c, loopback)\n}\n",
+        "fn other(c: &C, t: &str, loopback: bool) -> R {\n    checked_url(c, t, loopback)\n}\n",
     ];
     for (n, text) in bad.iter().enumerate() {
         let d = doors(text);
@@ -308,6 +340,8 @@ fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
         "pub fn http_client(c: &C, loopback: bool) -> R {\n    Ok(())\n}\n",
         "fn f(&self, t: &str) -> R {\n    checked_url(&self.c, t, self.loopback)\n}\n",
         "fn g(&self) -> R {\n    http_client(&self.c, false)\n}\n",
+        "fn build_url(c: &C, d: D, loopback: bool) -> R {\n    checked_url(c, t, loopback)\n}\n",
+        "fn build(c: &C, loopback: bool) -> R {\n    http_client(c, loopback)\n}\n",
         "#[cfg(feature = \"test-util\")]\npub fn for_loopback(c: &C) -> R {\n    Self::build(c, true)\n}\n",
     ];
     for (n, text) in good.iter().enumerate() {
