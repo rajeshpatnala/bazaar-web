@@ -61,6 +61,19 @@ fn banlist_for_another_trade_date_refused() {
 }
 
 #[test]
+fn banlist_file_dated_after_the_asked_day_refused_and_lowercase_month_is_bad_header() {
+    let asked = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
+    let e = parse_banlist(&file(&["1,ALPHA"]), asked).expect_err("later day");
+    assert!(
+        matches!(e, BanListError::DateMismatch { asked: a, found } if a == asked && found == day()),
+        "{e:?}"
+    );
+    let lower = b"Securities in Ban For the Trade Date 05-mar-2026:\n1,ALPHA\n";
+    let e = err(lower);
+    assert!(matches!(e, BanListError::BadHeader { line: 1 }), "{e:?}");
+}
+
+#[test]
 fn banlist_header_only_is_empty_but_valid() {
     let f = parse_banlist(&file(&[]), day()).unwrap();
     assert_eq!(f.trade_date, day());
@@ -238,7 +251,14 @@ fn ban_list_read_reasons_name_which_rule() {
     let error = reason(ban_list_read(Err(BanListError::Status(500)), at(9, 0), MAX_AGE));
     let date = reason(ban_list_read(Ok((list(yesterday), at(8, 55))), at(9, 0), MAX_AGE));
     let old = reason(ban_list_read(Ok((list(day()), at(0, 0) - Duration::hours(30))), at(9, 0), MAX_AGE));
+    let tomorrow = day().succ_opt().unwrap();
+    let next_day = reason(ban_list_read(Ok((list(tomorrow), at(8, 55))), at(9, 0), MAX_AGE));
+    let future_fetch = reason(ban_list_read(Ok((list(day()), at(10, 0))), at(9, 0), MAX_AGE));
     assert!(error != date && date != old && error != old, "{error} {date} {old}");
+    assert_ne!(future_fetch, old, "future fetch must not read as stale");
+    assert_ne!(future_fetch, error);
+    assert_ne!(future_fetch, date);
+    assert_eq!(next_day, date, "tomorrow's list is a date-rule refusal like yesterday's");
 }
 
 #[test]
@@ -247,4 +267,9 @@ fn ban_list_read_uses_the_ist_date_of_now() {
     let now = Kolkata.with_ymd_and_hms(2026, 3, 6, 0, 30, 0).unwrap();
     let read = ban_list_read(Ok((list(day()), now - Duration::hours(1))), now, MAX_AGE);
     assert!(matches!(read, BanListRead::Unavailable { .. }), "{read:?}");
+    // The positive half: a 06-MAR list fetched 00:10 IST, read 00:30 IST on 06-MAR.
+    let sixth = day().succ_opt().unwrap();
+    let fetched = Kolkata.with_ymd_and_hms(2026, 3, 6, 0, 10, 0).unwrap();
+    let read = ban_list_read(Ok((list(sixth), fetched)), now, MAX_AGE);
+    assert!(matches!(read, BanListRead::Available { .. }), "{read:?}");
 }
