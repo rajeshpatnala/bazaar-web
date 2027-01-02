@@ -170,7 +170,9 @@ fn risky_call(lines: &[&str], i: usize) -> bool {
             }
             let args = call_args(lines, i, pos + name.len() - 1);
             if let Some(a) = args.get(idx) {
+                // `Scheme::Https` is the Kite client's production-only scheme.
                 let passes = a == "false"
+                    || a == "Scheme::Https"
                     || (allow_self && a == "self.loopback")
                     || (a == "loopback" && sink_passes_own_flag(lines, i));
                 risky |= !passes;
@@ -419,25 +421,308 @@ fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
     }
 }
 
+/// What a `mod x;` line in `parent` pulls in: whether it sits under `#[cfg(test)]` (other
+/// attributes may sit above it), and the files it can mean. `#[path = ".."]` is relative to the
+/// parent's own directory; otherwise `x.rs` or `x/mod.rs` under the parent's module directory.
+fn mod_decls(parent: &std::path::Path, text: &str) -> Vec<(bool, Vec<std::path::PathBuf>)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let name = parent.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let own_dir = parent.parent().unwrap_or(parent);
+    let mod_dir = if ["mod.rs", "lib.rs", "main.rs"].contains(&name) {
+        own_dir.to_path_buf()
+    } else {
+        own_dir.join(name.trim_end_matches(".rs"))
+    };
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        let t = t
+            .strip_prefix("pub(crate) ")
+            .or(t.strip_prefix("pub "))
+            .unwrap_or(t);
+        let Some(m) = t.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')) else {
+            continue;
+        };
+        let attrs: Vec<&str> = lines[..i]
+            .iter()
+            .rev()
+            .map(|l| l.trim())
+            .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
+            .collect();
+        let path_attr = attrs.iter().find_map(|a| {
+            let r = a.strip_prefix("#[path = \"")?;
+            Some(r.trim_end_matches(']').trim_end_matches('"'))
+        });
+        let targets = match path_attr {
+            Some(p) => vec![own_dir.join(p)],
+            // A file reached through `#[path]` resolves children next to itself, so a
+            // non-mod-rs parent also tries its own directory.
+            None => vec![
+                mod_dir.join(format!("{m}.rs")),
+                mod_dir.join(m).join("mod.rs"),
+                own_dir.join(format!("{m}.rs")),
+            ],
+        };
+        out.push((attrs.contains(&"#[cfg(test)]"), targets));
+    }
+    out
+}
+
+/// Files that build only under `#[cfg(test)]`: declared by a gated `mod x;` line, directly or
+/// through another test-only file. A file merely named `tests.rs`, or kept in `tests/`, is not
+/// trusted unless its parent declares it gated.
+///
+/// A file is skipped only when ALL hold: it is a tests file by name (`tests.rs` or under a
+/// `tests/` folder below `src`), a gated declaration reaches it, and no declaration in a file
+/// that is not itself skipped names it ungated. A gated `mod client;` or `#[path]` that merely
+/// shares a name or path with a production file never removes that file from the scan.
+fn test_only_files(
+    texts: &[(std::path::PathBuf, String)],
+) -> std::collections::HashSet<std::path::PathBuf> {
+    let by_name = |p: &std::path::PathBuf| {
+        let comps: Vec<_> = p
+            .components()
+            .map(std::path::Component::as_os_str)
+            .collect();
+        let below = comps.iter().rposition(|c| *c == "src").map_or(0, |i| i + 1);
+        p.file_name().is_some_and(|n| n == "tests.rs")
+            || comps[below..].iter().any(|c| *c == "tests")
+    };
+    let mut set = std::collections::HashSet::new();
+    loop {
+        let before = set.len();
+        for (path, text) in texts {
+            for (gated, targets) in mod_decls(path, text) {
+                if gated || set.contains(path) {
+                    set.extend(targets.into_iter().filter(by_name));
+                }
+            }
+        }
+        if set.len() == before {
+            break;
+        }
+    }
+    // Drop any file a non-skipped file also declares ungated; repeat until stable.
+    loop {
+        let ungated: Vec<std::path::PathBuf> = texts
+            .iter()
+            .filter(|(p, _)| !set.contains(p))
+            .flat_map(|(p, t)| mod_decls(p, t))
+            .filter(|(gated, _)| !gated)
+            .flat_map(|(_, targets)| targets)
+            .collect();
+        let before = set.len();
+        set.retain(|p| !ungated.contains(p));
+        if set.len() == before {
+            return set;
+        }
+    }
+}
+
+/// Lines in `parent` that point at a tests file (`tests.rs`, or anything under `tests/`)
+/// without `#[cfg(test)]` on the declaration, plus any `include!` of a `tests/` file.
+fn ungated_test_refs(parent: &std::path::Path, text: &str) -> Vec<String> {
+    let own_dir = parent.parent().unwrap_or(parent);
+    let is_tests_file = |p: &std::path::PathBuf| {
+        let rel = p.strip_prefix(own_dir).unwrap_or(p);
+        rel.file_name().is_some_and(|n| n == "tests.rs")
+            || rel.components().any(|c| c.as_os_str() == "tests")
+    };
+    let mut bad: Vec<String> = mod_decls(parent, text)
+        .into_iter()
+        .filter(|(gated, targets)| !gated && targets.iter().any(is_tests_file))
+        .map(|(_, targets)| format!("ungated mod declaration for {targets:?}"))
+        .collect();
+    bad.extend(
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("//") && l.contains("include!(") && l.contains("tests/"))
+            .map(|l| format!("include! of a tests/ file: {l}")),
+    );
+    bad
+}
+
+#[test]
+fn skipped_test_modules_are_cfg_test() {
+    // Fixtures: each shape lacks `#[cfg(test)]` (or is an `include!`) and is flagged.
+    let p = std::path::Path::new("/x/src/a.rs");
+    let bad = [
+        "mod tests;\n",
+        "#[allow(clippy::unwrap_used)]\nmod tests;\n",
+        "#[path = \"tests/acc.rs\"]\nmod acc;\n",
+        "pub(crate) mod tests;\n",
+        "const T: &str = include!(\"tests/data.rs\");\n",
+        "#[cfg(test)]\nmod t {\n}\ninclude!(\"a/tests/x.rs\");\n",
+    ];
+    for (n, text) in bad.iter().enumerate() {
+        assert!(
+            !ungated_test_refs(p, text).is_empty(),
+            "case {n} not flagged: {text}"
+        );
+    }
+    let good = [
+        "#[cfg(test)]\nmod tests;\n",
+        "#[cfg(test)]\n#[allow(clippy::unwrap_used)]\nmod tests;\n",
+        "#[cfg(test)]\n#[path = \"tests/acc.rs\"]\nmod acc;\n",
+        "mod plain;\n",
+    ];
+    for (n, text) in good.iter().enumerate() {
+        assert!(
+            ungated_test_refs(p, text).is_empty(),
+            "good {n} flagged: {text}"
+        );
+    }
+    // The real tree: every declaration of a tests file is gated, in every non-test-only file.
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rs_files(&src, &mut files);
+    let texts: Vec<_> = files
+        .into_iter()
+        .map(|f| {
+            let t = std::fs::read_to_string(&f).unwrap();
+            (f, t)
+        })
+        .collect();
+    let test_only = test_only_files(&texts);
+    for (f, text) in texts.iter().filter(|(f, _)| !test_only.contains(f)) {
+        let bad = ungated_test_refs(f, text);
+        assert!(bad.is_empty(), "{}: {bad:?}", f.display());
+    }
+    gated_decls_never_hide_production_files();
+}
+
+/// The scan reaches beyond bhavcopy: `nse_archive.rs`, the Kite client and `instruments/` are in it.
+fn assert_scans_all_of_src(sources: &[std::path::PathBuf]) {
+    let has = |part: &str| sources.iter().any(|p| p.to_string_lossy().contains(part));
+    assert!(sources.len() >= 10, "scan found too few files: {sources:?}");
+    assert!(
+        has("src/nse_archive.rs"),
+        "src/nse_archive.rs is not scanned"
+    );
+    assert!(has("kite/client.rs"), "kite/client.rs is not scanned");
+    assert!(has("src/instruments/"), "instruments/ is not scanned");
+    assert!(has("src/bhavcopy/"), "bhavcopy/ is not scanned");
+}
+
+#[test]
+fn loopback_sink_scan_covers_all_of_data_src() {
+    // Fixture text as if a production file outside bhavcopy turned loopback on: it is flagged.
+    let fixtures = [
+        (
+            "kite/client.rs",
+            "pub fn url(c: &C, t: &str) -> R {\n    nse_archive::checked_url(c, t, true)\n}\n",
+        ),
+        (
+            "instruments/refresh.rs",
+            "pub fn cl(c: &C) -> R {\n    http_client(c, true)\n}\n",
+        ),
+    ];
+    for (file, text) in fixtures {
+        let d = doors(text);
+        assert!(d.iter().any(|d| !d.gated), "{file}: not flagged: {d:?}");
+    }
+    let mut sources = Vec::new();
+    rs_files(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut sources,
+    );
+    assert_scans_all_of_src(&sources);
+
+    gated_decls_never_hide_production_files();
+}
+
+/// A gated declaration must not take a production file out of the scan (RISK-439-1/-2).
+fn gated_decls_never_hide_production_files() {
+    let at = |p: &str| std::path::PathBuf::from(p);
+    let skipped_of = |files: &[(&str, &str)], target: &str| {
+        let texts: Vec<_> = files
+            .iter()
+            .map(|(p, t)| (at(p), (*t).to_owned()))
+            .collect();
+        test_only_files(&texts).contains(&at(target))
+    };
+    for (files, target) in [
+        // (1) a gated `mod client;` in kite/session.rs leaves kite/client.rs scanned
+        (
+            vec![
+                ("/x/src/kite/session.rs", "#[cfg(test)]\nmod client;\n"),
+                ("/x/src/kite/client.rs", ""),
+            ],
+            "/x/src/kite/client.rs",
+        ),
+        // (2) a gated #[path] to nse_archive.rs leaves it scanned
+        (
+            vec![
+                (
+                    "/x/src/session.rs",
+                    "#[cfg(test)]\n#[path = \"nse_archive.rs\"]\nmod na;\n",
+                ),
+                ("/x/src/nse_archive.rs", ""),
+            ],
+            "/x/src/nse_archive.rs",
+        ),
+        // (3) kite/tests.rs gated in mod.rs but declared ungated through #[path] elsewhere
+        (
+            vec![
+                ("/x/src/kite/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+                ("/x/src/kite/other.rs", "#[path = \"tests.rs\"]\nmod t;\n"),
+                ("/x/src/kite/tests.rs", ""),
+            ],
+            "/x/src/kite/tests.rs",
+        ),
+        // (4) RISK-439-2: gated `mod limiter;` in quote.rs, production limiter.rs via mod.rs
+        (
+            vec![
+                ("/x/src/kite/mod.rs", "mod limiter;\n"),
+                ("/x/src/kite/quote.rs", "#[cfg(test)]\nmod limiter;\n"),
+                ("/x/src/kite/limiter.rs", ""),
+            ],
+            "/x/src/kite/limiter.rs",
+        ),
+    ] {
+        assert!(!skipped_of(&files, target), "{target} wrongly skipped");
+    }
+    // A `tests.rs` under an ungated `mod tests;` is NOT skipped; under `#[cfg(test)]` it is.
+    let child = (at("/x/src/kite/tests.rs"), String::new());
+    for (parent_text, skipped) in [
+        ("mod tests;\n", false),
+        ("#[allow(dead_code)]\nmod tests;\n", false),
+        ("#[cfg(test)]\nmod tests;\n", true),
+    ] {
+        let texts = [
+            (at("/x/src/kite/mod.rs"), parent_text.to_owned()),
+            child.clone(),
+        ];
+        assert_eq!(
+            test_only_files(&texts).contains(&child.0),
+            skipped,
+            "{parent_text}"
+        );
+    }
+}
+
 #[test]
 fn every_loopback_constructor_is_test_only() {
-    // Slice 11b0b (AC-519): every fn under src/bhavcopy (all folders) that can turn loopback on
-    // (literal, pass-through or config-driven) carries #[cfg(test)] or a test-util gate; and no
-    // manifest enables bazaar-data/test-util outside [dev-dependencies] or through [features].
+    // Slice 11b0b (AC-519), widened in 12a (RISK-439-1): every fn under crates/data/src (all
+    // folders) that can turn loopback on (literal, pass-through or config-driven) carries
+    // #[cfg(test)] or a test-util gate; and no manifest enables bazaar-data/test-util outside
+    // [dev-dependencies] or through [features].
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
-    rs_files(&root.join("src/bhavcopy"), &mut sources);
-    // Slice 12a (AC-1208): the shared module the address checks and fetch moved to is scanned too.
-    let nse_archive = root.join("src/nse_archive.rs");
-    sources.push(nse_archive.clone());
-    assert!(sources.len() >= 3, "scan found too few files: {sources:?}");
-    assert!(
-        sources.contains(&nse_archive) && nse_archive.is_file(),
-        "src/nse_archive.rs must exist and be scanned"
-    );
+    rs_files(&root.join("src"), &mut sources);
+    assert_scans_all_of_src(&sources);
     let mut found = 0;
-    for path in &sources {
-        for d in doors(&std::fs::read_to_string(path).unwrap()) {
+    let texts: Vec<_> = sources
+        .iter()
+        .map(|p| (p.clone(), std::fs::read_to_string(p).unwrap()))
+        .collect();
+    let test_only = test_only_files(&texts);
+    for (path, text) in &texts {
+        // Only a file a parent declares under `#[cfg(test)]` is test-only; a name proves nothing.
+        if test_only.contains(path) {
+            continue;
+        }
+        for d in doors(text) {
             found += 1;
             assert!(
                 d.gated,
