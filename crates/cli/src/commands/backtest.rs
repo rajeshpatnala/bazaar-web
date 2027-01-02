@@ -52,8 +52,8 @@ pub struct BacktestArgs<'a> {
     pub symbols: &'a str,
 }
 
-/// Why nothing was stored. The text names the flag, never the raw value typed; a symbol is named only
-/// once it has passed the allow-list.
+/// Why nothing was stored. The text names the flag, never the raw value typed; a symbol is
+/// named only once it has passed the allow-list.
 #[derive(Debug, Error)]
 pub enum BacktestCmdError {
     /// `--strategy` failed its allow-list or names no usable `strategies.toml` table.
@@ -311,7 +311,8 @@ pub(crate) const ENTRY_LET_THROUGH: &str =
 
 /// The run: the lines to print, the stored record's run id first. The store is read through a
 /// read-only open and never created; the one write is the record, last. With every entry refused,
-/// it shows only totals at today's charges; it is never evidence. The regimes are [`CliRegimes`] over the stored bars of
+/// it shows only totals at today's charges; it is never evidence. The
+/// regimes are [`CliRegimes`] over the stored bars of
 /// `[regime] market_index` and of each symbol; missing or unadjusted index bars refuse the run
 /// (never an Unknown fallback). After the stored line come those of `report` (slice
 /// 15b0d): the regimes line, the basis line with capital `paper_starting_cash_inr` and product
@@ -550,8 +551,8 @@ impl Totals {
     }
 }
 
-/// The printed result below the stored line: the regimes line, the range and basis, one line per symbol and
-/// their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any trade or
+/// The printed result below the stored line: the regimes line, the range and basis, one line
+/// per symbol and their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any trade or
 /// lot-skipped entry in a run is [`ENTRY_LET_THROUGH`], never a figure (`partial_run` also
 /// refuses any approval, filled or not).
 fn report(
