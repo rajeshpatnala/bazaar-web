@@ -273,3 +273,39 @@ fn ban_list_read_uses_the_ist_date_of_now() {
     let read = ban_list_read(Ok((list(sixth), fetched)), now, MAX_AGE);
     assert!(matches!(read, BanListRead::Available { .. }), "{read:?}");
 }
+
+#[test]
+fn ban_list_read_unavailable_on_every_error() {
+    let errors = vec![
+        BanListError::DisallowedUrl { reason: "x" },
+        BanListError::NotPublished { date: day() },
+        BanListError::Status(500),
+        BanListError::DownloadTooLarge { max: 1 },
+        BanListError::Timeout { secs: 1 },
+        BanListError::Transport { reason: "x" },
+        BanListError::DateMismatch { asked: day(), found: day().succ_opt().unwrap() },
+        BanListError::EmptyBody,
+        BanListError::BadHeader { line: 1 },
+        BanListError::BadRowNumber { line: 2 },
+        BanListError::DuplicateSymbol { line: 2 },
+        BanListError::BadSymbol { line: 2 },
+        BanListError::FieldTooLong { line: 2 },
+        BanListError::TooManyRows,
+    ];
+    for e in errors {
+        let label = format!("{e:?}");
+        let read = ban_list_read(Err(e), at(9, 0), MAX_AGE);
+        assert!(matches!(read, BanListRead::Unavailable { .. }), "{label}: {read:?}");
+    }
+}
+
+#[test]
+fn banlist_errors_never_carry_an_overlong_or_cr_cell_value() {
+    let long = format!("SECRETSYM{}", "X".repeat(MAX_FIELD_LEN));
+    let e = err(format!("{HEADER}\n1,ALPHA\n2,{long}\n").as_bytes());
+    assert!(matches!(e, BanListError::FieldTooLong { line: 3 }), "{e:?}");
+    assert!(!format!("{e} {e:?}").contains("SECRETSYM"));
+    let e = err(format!("{HEADER}\n1,ALPHA\n2,SECRET\rSYM\n").as_bytes());
+    assert!(matches!(e, BanListError::BadSymbol { line: 3 }), "{e:?}");
+    assert!(!format!("{e} {e:?}").contains("SECRET"));
+}

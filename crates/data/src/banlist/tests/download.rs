@@ -284,6 +284,7 @@ async fn banlist_redirect_not_followed() {
     let e = failed(&cfg(&server.uri())).await;
     assert!(matches!(e, BanListError::Status(302)), "{e:?}");
     assert_eq!(requests(&elsewhere).await, 0);
+    assert_eq!(requests(&server).await, 1);
 }
 
 #[tokio::test]
@@ -293,6 +294,8 @@ async fn banlist_timeout_refuses() {
     config.request_timeout_secs = 1;
     let e = failed(&config).await;
     assert!(matches!(e, BanListError::Timeout { secs: 1 }), "{e:?}");
+    // No retry on timeout: the mock saw exactly one request.
+    assert_eq!(requests(&server).await, 1);
     // A body that stalls after the headers times out too.
     let stalled = b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\nSec".to_vec();
     let mut config = cfg(&raw_server(stalled, Duration::from_secs(8)));
@@ -360,4 +363,20 @@ fn banlist_url_key_stays_unverified() {
         .filter_map(|e| fs::read_to_string(e.unwrap().path()).ok())
         .find(|t| t.contains("ban list URL and file format: confirm before first real use (O13)"));
     assert!(record.is_some(), "the F3 record must list the O13 line");
+}
+
+#[test]
+fn banlist_reads_no_wall_clock_writes_no_file() {
+    let mut files = sources("banlist");
+    files.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/nse_archive.rs"));
+    assert!(files.len() >= 3, "test bug: {files:?}");
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        for banned in [
+            "Utc::now", "Local::now", "SystemTime::now", "Instant::now", "std::fs", "tokio::fs",
+            "File::create", "OpenOptions", "Default for BanListRead", "Default,",
+        ] {
+            assert!(!text.contains(banned), "{} has {banned}", file.display());
+        }
+    }
 }
