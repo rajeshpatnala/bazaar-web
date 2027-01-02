@@ -1,7 +1,7 @@
 ---
 name: dev-quant
 description: Developer specialised in quantitative code - streaming and batch indicators, options pricing (Black-76, IV, Greeks, PCR, max pain, OI build-up, payoff), market regime detection, strategy modules, scanner scoring and recommendations. Launch one instance per quant slice; several can run in parallel.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 80
 memory: project

@@ -1,7 +1,7 @@
 ---
 name: dev-data
 description: Developer specialised in market data and storage - Kite Connect REST/WebSocket adapters with reconnects, NSE/BSE bhavcopy import, instrument master, corporate-action adjustment, SQLite/Parquet/DuckDB store crate. Launch one instance per data slice; several can run in parallel.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 80
 memory: project

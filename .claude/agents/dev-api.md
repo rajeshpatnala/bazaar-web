@@ -1,7 +1,7 @@
 ---
 name: dev-api
 description: Developer specialised in the web server - axum REST endpoints under /api/v1, the WebSocket feed, localhost hardening (loopback bind, launch-token session, Host/Origin checks, CSRF), OpenAPI generation, problem+json errors, and serving the built UI. Launch one instance per API slice; several can run in parallel.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 80
 memory: project

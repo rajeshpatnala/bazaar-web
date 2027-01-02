@@ -1,7 +1,7 @@
 ---
 name: code-reviewer
 description: Reviews a branch/PR diff against the repo's standards (correctness, errors, async, API, database, parsing, performance, tests, architecture) and writes findings for the tech lead. Read-only for source code. Several instances can review different branches in parallel.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 maxTurns: 15
 tools: Read, Glob, Grep, Bash, Write, Edit
