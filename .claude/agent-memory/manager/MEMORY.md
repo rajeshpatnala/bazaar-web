@@ -25,3 +25,6 @@
 - [Daily plan table](feedback_daily_plan_table.md) — save a dated plan table in board.md each day: planned, finished, status (owner, 2026-12-18)
 - [Offline defaults](feedback_offline_defaults.md) — offline: never ask to /clear, park money/risk questions, recommended only on routine choices (2026-12-20)
 - [Terse, just continue](feedback_terse_just_continue.md) — no explanations, only approval asks; keep developing (owner, permanent, 2026-12-20)
+- [Ignore slice-cap reset](feedback_ignore_slice_caps_reset.md) — owner: don't remind about resetting slice line caps (2026-12-24)
+- [Test volume](feedback_test_volume.md) — shared fixtures, no copied helpers; do seal-test cleanup after PR 425 merges (owner, 2026-12-24)
+- [Speed, tokens, complete briefs](feedback_speed_tokens_complete_briefs.md) — terse, no explaining back, delete worktrees, complete briefs to avoid PR rounds, recommended options (owner, 2026-12-24)
