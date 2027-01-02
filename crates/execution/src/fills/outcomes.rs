@@ -23,7 +23,7 @@ use super::{
     ALARM_LEDGER_REFUSED, ALARM_ORDER_ROW_PENDING, ALARM_OUTCOME_AUDIT_UNSAVED,
     ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_ON_UNKNOWN_ROW, ALARM_OUTCOME_ON_UNSENT_ROW,
     ALARM_OUTCOME_UNLIKE_ROW, ALARM_OVERFILL_REFUSED, ALARM_SYNTHETIC_ID_HAS_ROW, FillLedger,
-    FillLine, LedgerFault, LedgerRefusal, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
+    FillLine, LedgerFault, OrderOutcome, OutcomeError, OutcomeKind, OutcomeResult,
     ReleaseRefusal,
 };
 use crate::approval::Track;
@@ -48,13 +48,15 @@ type AuditFn = Box<
 /// Outcome engine. Alarms other than `ALARM_ORDER_ROW_PENDING` and a derived
 /// `ALARM_LEDGER_BLOCK_UNSAVED` stay up once raised: the engine has no clear path
 /// (`ALARM_LEDGER_REFUSED` is lowered only by the owner's release, once the store has saved it).
+/// That alarm, and so the block on new buys, goes up with one raise for a ledger refusal and for
+/// each mismatch (AC-87): an outcome unlike its row, a fill on a terminal row, no order row.
 pub(crate) struct Outcomes {
     ledger: Arc<dyn FillLedger>,
     /// Held-set bound, from `execution.pending_outcomes_max`.
     max: usize,
     /// Bound of every ledger, row and block call, from the pipeline's io timeout.
     io: Duration,
-    /// The durable ledger-refused block; every refusal is written here before it is answered.
+    /// The durable ledger-refused block; every raise is tried here before the outcome is answered.
     raise: RaiseFn,
     /// The same block, for the owner's release only (AC-82), called only in `release`.
     block: Box<dyn BlockRelease>,
@@ -265,8 +267,9 @@ impl Outcomes {
         answered
     }
 
-    /// One outcome through `check`; a ledger refusal is queued for the block at `now` and
-    /// written (`flush`) before `apply` or `retry` answers.
+    /// One outcome through `check`; a ledger refusal or a mismatch (`check` itself queues the one
+    /// with no order row) is queued for the block at `now` and written (`flush`) before `apply`
+    /// or `retry` answers. No other refusal blocks buys (AC-87).
     async fn step<O: OrderRepo>(
         &mut self,
         orders: &O,
@@ -276,20 +279,26 @@ impl Outcomes {
         behind: bool,
     ) -> Answer {
         let answer = self.check(orders, o, now, room, behind).await;
-        if let Err(OutcomeError::LedgerRefused { rule }) = answer {
-            self.queue_block(o.intent_id, rule, now);
-        }
+        let rule = match answer {
+            Err(OutcomeError::LedgerRefused { rule }) => rule.code(),
+            Err(OutcomeError::OutcomeUnlikeRow { .. }) => ALARM_OUTCOME_UNLIKE_ROW,
+            Err(OutcomeError::FillOnTerminalRow { .. }) => ALARM_FILL_ON_TERMINAL_ROW,
+            _ => return answer,
+        };
+        self.queue_block(o.intent_id, rule, now);
         answer
     }
 
-    /// Queues a raise with its own time. Past `max` the overflow slot keeps the latest raise; a
-    /// time with no ns form can never be written, so `ALARM_LEDGER_BLOCK_UNSAVED` stays up.
-    fn queue_block(&mut self, id: IntentId, rule: LedgerRefusal, now: DateTime<Tz>) {
+    /// Blocks new buys and queues a raise (`rule`: a fixed code) with its own time. Past `max` the
+    /// overflow slot keeps the latest raise; a time with no ns form can never be written, so
+    /// `ALARM_LEDGER_BLOCK_UNSAVED` stays up.
+    fn queue_block(&mut self, id: IntentId, rule: &'static str, now: DateTime<Tz>) {
+        self.alarms.insert(ALARM_LEDGER_REFUSED);
         let Some(at_ns) = now.timestamp_nanos_opt() else {
             self.alarms.insert(ALARM_LEDGER_BLOCK_UNSAVED);
             return;
         };
-        let raise = (id.0, rule.code(), at_ns);
+        let raise = (id.0, rule, at_ns);
         let full = self.unsaved.len() > self.max;
         if let Some(last) = self.unsaved.back_mut().filter(|_| full) {
             *last = raise;
@@ -327,6 +336,7 @@ impl Outcomes {
         let Some(row) = row else {
             if !o.synthetic_square_off {
                 self.alarms.insert(ALARM_OUTCOME_NO_ORDER_ROW);
+                self.queue_block(id, ALARM_OUTCOME_NO_ORDER_ROW, now);
             }
             return Ok(OutcomeResult::NoOp);
         };

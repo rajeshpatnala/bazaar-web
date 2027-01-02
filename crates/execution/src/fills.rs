@@ -20,7 +20,8 @@ pub(crate) use outcomes::Outcomes;
 
 /// Alarm: a fill beyond the booked quantity reached a sent order already terminal; never booked.
 pub const ALARM_FILL_ON_TERMINAL_ROW: &str = "fill_on_terminal_row";
-/// Alarm: the paper ledger refused a fill; sticky, the engine never clears it.
+/// Alarm: new buys are blocked (the paper ledger refused a fill, or an outcome did not match its
+/// order); only the owner's release lowers it.
 pub const ALARM_LEDGER_REFUSED: &str = "ledger_refused";
 /// Alarm: a refusal's `outcome_refused` audit row was not written (failed or passed `io`); the
 /// answer is unchanged and the engine never clears it.
@@ -302,6 +303,7 @@ mod tests {
     #[rustfmt::skip]
     mod ledger_block;
     mod ledger_block_dev;
+    mod ledger_block_mismatch;
     // Signed 5a3c file, kept as signed; each lint it trips is named.
     #[expect(clippy::doc_markdown, reason = "signed file: through_id in docs")]
     #[rustfmt::skip]
