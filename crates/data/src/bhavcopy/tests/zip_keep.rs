@@ -471,19 +471,45 @@ fn mod_decls(parent: &std::path::Path, text: &str) -> Vec<(bool, Vec<std::path::
 /// Files that build only under `#[cfg(test)]`: declared by a gated `mod x;` line, directly or
 /// through another test-only file. A file merely named `tests.rs`, or kept in `tests/`, is not
 /// trusted unless its parent declares it gated.
+///
+/// A file is skipped only when ALL hold: it is a tests file by name (`tests.rs` or under a
+/// `tests/` folder below `src`), a gated declaration reaches it, and no declaration in a file
+/// that is not itself skipped names it ungated. A gated `mod client;` or `#[path]` that merely
+/// shares a name or path with a production file never removes that file from the scan.
 fn test_only_files(
     texts: &[(std::path::PathBuf, String)],
 ) -> std::collections::HashSet<std::path::PathBuf> {
+    let by_name = |p: &std::path::PathBuf| {
+        let comps: Vec<_> = p.components().map(std::path::Component::as_os_str).collect();
+        let below = comps.iter().rposition(|c| *c == "src").map_or(0, |i| i + 1);
+        p.file_name().is_some_and(|n| n == "tests.rs")
+            || comps[below..].iter().any(|c| *c == "tests")
+    };
     let mut set = std::collections::HashSet::new();
     loop {
         let before = set.len();
         for (path, text) in texts {
             for (gated, targets) in mod_decls(path, text) {
                 if gated || set.contains(path) {
-                    set.extend(targets);
+                    set.extend(targets.into_iter().filter(by_name));
                 }
             }
         }
+        if set.len() == before {
+            break;
+        }
+    }
+    // Drop any file a non-skipped file also declares ungated; repeat until stable.
+    loop {
+        let ungated: Vec<std::path::PathBuf> = texts
+            .iter()
+            .filter(|(p, _)| !set.contains(p))
+            .flat_map(|(p, t)| mod_decls(p, t))
+            .filter(|(gated, _)| !gated)
+            .flat_map(|(_, targets)| targets)
+            .collect();
+        let before = set.len();
+        set.retain(|p| !ungated.contains(p));
         if set.len() == before {
             return set;
         }
@@ -559,6 +585,7 @@ fn skipped_test_modules_are_cfg_test() {
         let bad = ungated_test_refs(f, text);
         assert!(bad.is_empty(), "{}: {bad:?}", f.display());
     }
+    gated_decls_never_hide_production_files();
 }
 
 /// The scan reaches beyond bhavcopy: `nse_archive.rs`, the Kite client and `instruments/` are in it.
@@ -598,8 +625,61 @@ fn loopback_sink_scan_covers_all_of_data_src() {
     );
     assert_scans_all_of_src(&sources);
 
-    // A `tests.rs` under an ungated `mod tests;` is NOT skipped; under `#[cfg(test)]` it is.
+    gated_decls_never_hide_production_files();
+}
+
+/// A gated declaration must not take a production file out of the scan (RISK-439-1/-2).
+fn gated_decls_never_hide_production_files() {
     let at = |p: &str| std::path::PathBuf::from(p);
+    let skipped_of = |files: &[(&str, &str)], target: &str| {
+        let texts: Vec<_> = files
+            .iter()
+            .map(|(p, t)| (at(p), (*t).to_owned()))
+            .collect();
+        test_only_files(&texts).contains(&at(target))
+    };
+    for (files, target) in [
+        // (1) a gated `mod client;` in kite/session.rs leaves kite/client.rs scanned
+        (
+            vec![
+                ("/x/src/kite/session.rs", "#[cfg(test)]\nmod client;\n"),
+                ("/x/src/kite/client.rs", ""),
+            ],
+            "/x/src/kite/client.rs",
+        ),
+        // (2) a gated #[path] to nse_archive.rs leaves it scanned
+        (
+            vec![
+                (
+                    "/x/src/session.rs",
+                    "#[cfg(test)]\n#[path = \"nse_archive.rs\"]\nmod na;\n",
+                ),
+                ("/x/src/nse_archive.rs", ""),
+            ],
+            "/x/src/nse_archive.rs",
+        ),
+        // (3) kite/tests.rs gated in mod.rs but declared ungated through #[path] elsewhere
+        (
+            vec![
+                ("/x/src/kite/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+                ("/x/src/kite/other.rs", "#[path = \"tests.rs\"]\nmod t;\n"),
+                ("/x/src/kite/tests.rs", ""),
+            ],
+            "/x/src/kite/tests.rs",
+        ),
+        // (4) RISK-439-2: gated `mod limiter;` in quote.rs, production limiter.rs via mod.rs
+        (
+            vec![
+                ("/x/src/kite/mod.rs", "mod limiter;\n"),
+                ("/x/src/kite/quote.rs", "#[cfg(test)]\nmod limiter;\n"),
+                ("/x/src/kite/limiter.rs", ""),
+            ],
+            "/x/src/kite/limiter.rs",
+        ),
+    ] {
+        assert!(!skipped_of(&files, target), "{target} wrongly skipped");
+    }
+    // A `tests.rs` under an ungated `mod tests;` is NOT skipped; under `#[cfg(test)]` it is.
     let child = (at("/x/src/kite/tests.rs"), String::new());
     for (parent_text, skipped) in [
         ("mod tests;\n", false),
