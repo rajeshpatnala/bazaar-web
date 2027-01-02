@@ -41,8 +41,10 @@ Owner area: `crates/data`, `config/data.toml`, `core/src/{config/data,secret,por
 - `data.toml` `verified_on` means "checked against the provider docs": while `unverified` is non-empty it is only the authoring date, the file is reported UNVERIFIED (never fresh) by `stale_warnings` and `check-connections` until the owner check (BZ-490/BZ-491) clears the list.
 - Token storage: file under `secrets/`, 0600, atomic write, never read by agents: `docs/adr/0002-kite-token-storage.md`.
 - Read-only client, REST polling for M1, host allowlist from config. The only non-GET calls are two fixed `POST`s, login and order margins; neither places an order and neither is retried.
+- 2027-01-02: LIVE slice 12 (AC-1201..AC-1207): `data::banlist` downloads and strictly reads one trade date's F&O ban list over the shared `nse_archive` checks. 404 is `NotPublished`, a header-only file is a valid empty list, and any other shape refuses the whole file with no cell value in the error. `ban_list_read` is `Available` only for today's IST date, fetched no later than now and at most the age ago (the limit itself counts); every other case is `Unavailable` with its rule. No caller yet (slices 21 and 23 wire it); nothing is written.
 
 ## Known limits
+- The ban list URL and file format: confirm before first real use (O13); `nse.banlist_url_template` stays in `unverified`. Slices 21 and 23 must not let `staleness.ban_list_max_age_hours` exceed the risk.toml G06 ceiling.
 - The A3 block on a stale bhavcopy is not wired yet; `newest_kept_bhavcopy_date` reads the kept date, but nothing in the gate calls it yet.
 - The bhavcopy column list and the printable-ASCII rule for symbol and series are from memory; the owner compares them with a real file (O13) before first real use. `BizDt` is not checked until then.
 - `kite.quote_per_sec` is from memory and listed in `unverified` until the owner confirms Kite's quote limit (O13), before first real use.
