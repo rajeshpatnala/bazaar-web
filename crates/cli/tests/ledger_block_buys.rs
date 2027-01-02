@@ -672,6 +672,7 @@ async fn mismatch_blocks_and_survives(case: Mismatch) {
     assert!(matches!(r, Ok(Outcome::Queued)), "buys pass before: {r:?}");
     env.advance(2);
     let (lines, row) = (ledger(&store).await, row_of(&store, id).await);
+    // Buy 5 stays queued: it is refused at send after the mismatch.
 
     let at = env.clock.now_ist().timestamp_nanos_opt().unwrap();
     // Only an `Err` answer writes a refusal audit row; "no order row" answers `Ok(NoOp)`.
@@ -690,6 +691,11 @@ async fn mismatch_blocks_and_survives(case: Mismatch) {
     assert_eq!(row_of(&store, id).await, row, "the row is not written");
     let r = h.submit(env.intent(10, Side::Buy, ORDER_QTY, false)).await;
     assert!(is_blocked(&r), "{r:?}");
+    let r = h
+        .decide(IntentId(5), ApprovalDecision::Approve, OWNER)
+        .await;
+    assert!(is_blocked(&r), "refused at send: {r:?}");
+    assert_eq!(state(&store, 5).await, "blocked");
     // The fill of an order already sent still books and moves its row.
     assert_eq!(
         send(&h, fill(2, 50, "50")).await,
@@ -741,10 +747,16 @@ async fn outcome_with_no_order_row_blocks_buys_and_survives_restart() {
 async fn owner_release_lowers_mismatch_block() {
     let env = Env::new();
     let (_store, h) = boot_with(&env, RISK).await;
-    for id in [98, 99] {
-        assert_eq!(send(&h, fill(id, 50, "50")).await, Ok(OutcomeResult::NoOp));
-        env.advance(2);
-    }
+    buy_sent(&env, &h, 1).await;
+    assert_eq!(send(&h, fill(98, 50, "50")).await, Ok(OutcomeResult::NoOp));
+    env.advance(2);
+    let mut unlike = fill(1, 50, "50");
+    unlike.symbol = "XYZ".into();
+    assert_eq!(
+        send(&h, unlike).await,
+        Err(OutcomeError::OutcomeUnlikeRow { id: 1 })
+    );
+    env.advance(2);
     let mut c = read_conn(&env).await;
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM ledger_block_events ORDER BY id")
         .fetch_all(&mut c)
@@ -765,7 +777,8 @@ async fn owner_release_lowers_mismatch_block() {
         h.release_ledger_block("seen".into(), ids[1]).await.unwrap(),
         Ok(())
     );
-    assert_eq!(alarm_set(&h).await, set(&[ALARM_OUTCOME_NO_ORDER_ROW]));
+    let own = [ALARM_OUTCOME_NO_ORDER_ROW, ALARM_OUTCOME_UNLIKE_ROW];
+    assert_eq!(alarm_set(&h).await, set(&own));
     env.advance(2);
     let r = h.submit(env.intent(11, Side::Buy, ORDER_QTY, false)).await;
     assert!(matches!(r, Ok(Outcome::Queued)), "{r:?}");
@@ -774,7 +787,7 @@ async fn owner_release_lowers_mismatch_block() {
     assert_eq!(send(&h, fill(97, 50, "50")).await, Ok(OutcomeResult::NoOp));
     assert_eq!(
         alarm_set(&h).await,
-        set(&[ALARM_OUTCOME_NO_ORDER_ROW, ALARM_LEDGER_REFUSED])
+        set(&[own[0], own[1], ALARM_LEDGER_REFUSED])
     );
     let r = h.submit(env.intent(12, Side::Buy, ORDER_QTY, false)).await;
     assert!(is_blocked(&r), "{r:?}");

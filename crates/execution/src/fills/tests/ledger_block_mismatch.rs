@@ -4,7 +4,7 @@
 //! `fills.rs` test module. Uses only names that exist today; real time, as there.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::SeqCst};
 use std::time::Duration;
 
 use bazaar_core::ports::{ChainFn, LEDGER_BLOCK_RELEASE_ACTOR};
@@ -21,12 +21,15 @@ const PRICE: Decimal = Decimal::from_parts(5025, 0, 0, false, 2);
 type Raise = (u128, String, i64);
 type Answer = Result<OutcomeResult, OutcomeError>;
 
-/// Books lines; `qty_down` answers `Unavailable`, `qty_hang` never returns.
+/// Books lines; `qty_down` answers `Unavailable`, `qty_hang` never returns, `refuse` makes `book`
+/// refuse `NoPosition`, `extra` is added to every booked quantity.
 #[derive(Default)]
 struct Led {
     lines: Mutex<Vec<FillLine>>,
     qty_down: AtomicBool,
     qty_hang: AtomicBool,
+    refuse: AtomicBool,
+    extra: AtomicU32,
 }
 
 impl FillLedger for Led {
@@ -39,10 +42,15 @@ impl FillLedger for Led {
                 return Err(LedgerFault::Unavailable);
             }
             let lines = self.lines.lock().unwrap();
-            Ok(lines.iter().filter(|l| l.ref_id == id).map(|l| l.qty).sum())
+            let booked: u32 = lines.iter().filter(|l| l.ref_id == id).map(|l| l.qty).sum();
+            Ok(booked + self.extra.load(SeqCst))
         })
     }
     fn book(&self, line: FillLine) -> LedgerFut<'_, ()> {
+        if self.refuse.load(SeqCst) {
+            let no = LedgerFault::Refused(LedgerRefusal::NoPosition);
+            return Box::pin(async move { Err(no) });
+        }
         self.lines.lock().unwrap().push(line);
         Box::pin(async { Ok(()) })
     }
@@ -201,21 +209,32 @@ fn mismatches(id: u128) -> Vec<Mismatch> {
         alarm: ALARM_FILL_ON_TERMINAL_ROW,
         rule: "fill_on_terminal_row",
     };
+    let no_row = |name, kind| Mismatch {
+        name,
+        row: None,
+        outcome: OrderOutcome {
+            kind,
+            ..fill(id, 1)
+        },
+        answer: Ok(OutcomeResult::NoOp),
+        alarm: ALARM_OUTCOME_NO_ORDER_ROW,
+        rule: "outcome_no_order_row",
+    };
     vec![
         unlike("symbol", |o| o.symbol = "XYZ".into()),
         unlike("side", |o| o.is_buy = false),
         unlike("product", |o| o.product = Product::Cnc),
+        unlike("non-fill", |o| {
+            o.kind = OutcomeKind::Reject;
+            o.symbol = "XYZ".into();
+        }),
         terminal("filled", "filled", OrderState::Filled),
         terminal("rejected", "rejected", OrderState::Rejected),
         terminal("cancelled", "cancelled", OrderState::Cancelled),
-        Mismatch {
-            name: "no row",
-            row: None,
-            outcome: fill(id, 1),
-            answer: Ok(OutcomeResult::NoOp),
-            alarm: ALARM_OUTCOME_NO_ORDER_ROW,
-            rule: "outcome_no_order_row",
-        },
+        no_row("no row, fill", OutcomeKind::Fill { cumulative_qty: 1 }),
+        no_row("no row, reject", OutcomeKind::Reject),
+        no_row("no row, square-off cancel", OutcomeKind::SquareOffCancel),
+        no_row("no row, expiry", OutcomeKind::Expiry),
     ]
 }
 
@@ -296,17 +315,27 @@ async fn no_order_row_read_timeout_holds_and_does_not_block() {
     }
 }
 
+/// The flag decides, never the id: the same id unflagged right after does block.
 #[tokio::test]
 async fn synthetic_square_off_without_row_does_not_block() {
-    let (orders, led, block, mut o) = engine(4).await;
-    let mut square_off = fill(9, 1);
-    square_off.synthetic_square_off = true;
-    let got = o.apply(&orders, square_off, at(1)).await;
-    assert_eq!(got, Ok(OutcomeResult::NoOp));
-    assert!(o.alarm_codes().is_empty(), "{:?}", o.alarm_codes());
-    assert!(!o.buys_blocked());
-    assert!(block.calls.lock().unwrap().is_empty());
-    assert!(led.lines.lock().unwrap().is_empty());
+    for kind in [
+        OutcomeKind::Fill { cumulative_qty: 1 },
+        OutcomeKind::SquareOffCancel,
+    ] {
+        let (orders, led, block, mut o) = engine(4).await;
+        let plain = OrderOutcome { kind, ..fill(9, 1) };
+        let mut square_off = plain.clone();
+        square_off.synthetic_square_off = true;
+        let got = o.apply(&orders, square_off, at(1)).await;
+        assert_eq!(got, Ok(OutcomeResult::NoOp), "{kind:?}");
+        assert!(o.alarm_codes().is_empty(), "{:?}", o.alarm_codes());
+        assert!(!o.buys_blocked(), "{kind:?}");
+        assert!(block.calls.lock().unwrap().is_empty(), "{kind:?}");
+        assert!(led.lines.lock().unwrap().is_empty(), "{kind:?}");
+        let got = o.apply(&orders, plain, at(2)).await;
+        assert_eq!(got, Ok(OutcomeResult::NoOp), "{kind:?}");
+        assert!(o.buys_blocked(), "{kind:?}");
+    }
 }
 
 /// AC-86 for a mismatch raise: a stalled block write keeps REFUSED and UNSAVED up and the release
@@ -350,30 +379,69 @@ async fn mismatch_block_write_failure_keeps_unsaved_up() {
     }
 }
 
-/// Mismatch raises share AC-86's bound (max 2): the first max are kept, the overflow slot holds
-/// the latest, UNSAVED stays up until all are saved, each with its own time.
+/// Mismatch raises share AC-86's bound with each other and with ledger refusals (max 1): the
+/// first is kept, the overflow slot holds the latest, each saved with its own code and time.
 #[tokio::test]
 async fn ac87_mismatch_raises_share_the_unsaved_bound() {
-    for raised in [3_u128, 4] {
-        let (orders, _led, block, mut o) = engine(2).await;
+    for ledger_last in [false, true] {
+        let (orders, led, block, mut o) = engine(1).await;
+        row(&orders, 1, "sent").await;
+        row(&orders, 2, "filled").await;
+        row(&orders, 4, "sent").await;
         block.hang.store(true, SeqCst);
-        for id in 1..=raised {
-            let got = o
-                .apply(&orders, fill(id, 1), at(i64::try_from(id).unwrap()))
-                .await;
-            assert_eq!(got, Ok(OutcomeResult::NoOp));
-        }
+        let mut unlike = fill(1, 1);
+        unlike.symbol = "XYZ".into();
+        assert!(o.apply(&orders, unlike, at(1)).await.is_err());
+        assert!(o.apply(&orders, fill(2, 1), at(2)).await.is_err());
+        let got = o.apply(&orders, fill(3, 1), at(3)).await;
+        assert_eq!(got, Ok(OutcomeResult::NoOp));
+        let last: Raise = if ledger_last {
+            led.refuse.store(true, SeqCst);
+            assert!(o.apply(&orders, fill(4, 1), at(4)).await.is_err());
+            (4, "no_position".into(), ns(4))
+        } else {
+            (3, "outcome_no_order_row".into(), ns(3))
+        };
+        assert!(o.alarm_codes().contains(&ALARM_LEDGER_BLOCK_UNSAVED));
         block.hang.store(false, SeqCst);
-        assert_eq!(o.retry(&orders, at(9000)).await, []);
-        let want: Vec<Raise> = [1, 2, raised]
-            .into_iter()
-            .map(|id| {
-                let secs = i64::try_from(id).unwrap();
-                (id, "outcome_no_order_row".to_owned(), ns(secs))
-            })
-            .collect();
-        assert_eq!(*block.saved.lock().unwrap(), want, "raised={raised}");
-        assert_eq!(o.alarm_codes(), with_refused(&[ALARM_OUTCOME_NO_ORDER_ROW]));
+        o.retry(&orders, at(9000)).await;
+        let first: Raise = (1, "outcome_unlike_row".into(), ns(1));
+        assert_eq!(*block.saved.lock().unwrap(), vec![first, last]);
+        assert!(!o.alarm_codes().contains(&ALARM_LEDGER_BLOCK_UNSAVED));
+        assert!(o.buys_blocked());
+    }
+}
+
+/// A full held set does not swallow a mismatch (the checks come before the hold); a failed row
+/// read with no room is `PendingFull` and raises nothing.
+#[tokio::test]
+async fn ac87_full_held_set_still_raises() {
+    for m in mismatches(2) {
+        let (orders, led, block, mut o) = engine(1).await;
+        row(&orders, 1, "sent").await;
+        if let Some(state) = m.row {
+            row(&orders, 2, state).await;
+        }
+        led.qty_down.store(true, SeqCst);
+        let held = o.apply(&orders, fill(1, 1), at(1)).await;
+        assert_eq!(held, Ok(OutcomeResult::Pending));
+        orders.read.store(READ_ERR, SeqCst);
+        let full = o.apply(&orders, fill(3, 1), at(2)).await;
+        assert_eq!(
+            full,
+            Err(OutcomeError::PendingFull { max: 1 }),
+            "{}",
+            m.name
+        );
+        assert!(!o.buys_blocked(), "{}", m.name);
+        assert!(block.calls.lock().unwrap().is_empty(), "{}", m.name);
+        orders.read.store(READ_OK, SeqCst);
+        // A fill on a terminal row needs the booked quantity to be judged.
+        led.qty_down.store(false, SeqCst);
+        let got = o.apply(&orders, m.outcome, at(3)).await;
+        assert_eq!(got, m.answer, "{}", m.name);
+        let want: Vec<Raise> = vec![(2, m.rule.into(), ns(3))];
+        assert_eq!(*block.saved.lock().unwrap(), want, "{}", m.name);
     }
 }
 
@@ -426,6 +494,44 @@ async fn other_outcome_refusals_do_not_block_buys() {
         assert!(!o.buys_blocked(), "{name}");
         assert!(block.calls.lock().unwrap().is_empty(), "{name}");
     }
+
+    // Overfill because the ledger already holds more than the order.
+    let (orders, led, block, mut o) = engine(4).await;
+    row(&orders, 1, "sent").await;
+    led.extra.store(5, SeqCst);
+    assert_eq!(
+        o.apply(&orders, fill(1, 2), at(1)).await,
+        Err(OutcomeError::Overfill)
+    );
+    assert!(!o.buys_blocked());
+    assert!(block.calls.lock().unwrap().is_empty());
+
+    // A row whose payload cannot be read is an unknown row, not a mismatch.
+    let (orders, _led, block, mut o) = engine(4).await;
+    let (ts_ist_rfc3339, actor, kind, payload) = Default::default();
+    let rec = OrderRecord {
+        intent_id: 1,
+        version: 0,
+        state: "sent".into(),
+        payload: "not an order".into(),
+    };
+    let draft = AuditDraft {
+        ts_ist_rfc3339,
+        actor,
+        kind,
+        payload,
+    };
+    orders
+        .insert(rec, draft, crate::audit::chain_hash)
+        .await
+        .unwrap();
+    assert_eq!(
+        o.apply(&orders, fill(1, 1), at(1)).await,
+        Ok(OutcomeResult::NoOp)
+    );
+    assert_eq!(o.alarm_codes(), vec![ALARM_OUTCOME_ON_UNKNOWN_ROW]);
+    assert!(!o.buys_blocked());
+    assert!(block.calls.lock().unwrap().is_empty());
 
     // PendingFull: max 1, one fill held on a down ledger, then another order's fill.
     let (orders, led, block, mut o) = engine(1).await;
