@@ -10,6 +10,4 @@
 - [Owner accept words](feedback_owner_accept_words.md) — safety finding clears only on owner words = bare option or "accept the risk"; "okay approved 1" fails; Q needs --findings meta; safety defers need owner Q
 - [Plan id resolution](feedback_plan_id_resolution.md) — bare `F10` resolves to the main plan; slices in F10-slice10.md need `F10-slice10`; F9 slices 13-17 need `F9E-evidence`
 - [Checklist plan alias](feedback_slice_checklist_plan_alias.md) — --write with LIVE-and-base-webapp wipes B-line answers; use LIVE, add P-rows by hand
-- [Group id case](feedback_group_id_case.md) — use branch casing (KIT not kit) for backlog --set / pre-pr --feature; zsh `set -- $x` loops don't split
-- [Verify-by backticks](feedback_verify_by_backticks.md) — backticked name in first "Verify by:" = required test; CI-job proof must be unbackticked (reviewer rewords)
 - [Tester sign-off gate](feedback_tester_signoff_gate.md) — tests-*.md needs Verdict SIGN-OFF (tester re-save); no kit add for pre-pr remarks to backlog
