@@ -311,15 +311,14 @@ pub(crate) const ENTRY_LET_THROUGH: &str =
 
 /// The run: the lines to print, the stored record's run id first. The store is read through a
 /// read-only open and never created; the one write is the record, last. With every entry refused,
-/// it shows only totals at today's charges; it is never evidence. The
-/// regimes are [`CliRegimes`] over the stored bars of
-/// `[regime] market_index` and of each symbol; missing or unadjusted index bars refuse the run
-/// (never an Unknown fallback). After the stored line come those of `report` (slice
-/// 15b0d): the regimes line, the basis line with capital `paper_starting_cash_inr` and product
-/// `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer. With the
-/// stored regimes, `[regime] history_bars` stored bars before `--from` warm them up (AC-112), and
-/// before the verdict each symbol gets its warm-up line (AC-111), plus a line for any series
-/// short of that history.
+/// it shows only totals at today's charges; it is never evidence. The regimes are [`CliRegimes`]
+/// over the stored bars of `[regime] market_index` and of each symbol; missing or unadjusted index
+/// bars refuse the run (never an Unknown fallback). After the stored line come those of `report`
+/// (slice 15b0d): the regimes line, the basis line with capital `paper_starting_cash_inr` and
+/// product `Delivery`, per-symbol and summed totals, `verdict: not assessed` and the disclaimer.
+/// With the stored regimes, `[regime] history_bars` stored bars before `--from` warm them up
+/// (AC-112), and before the verdict each symbol gets its warm-up line (AC-111), plus a line for
+/// any series short of that history.
 ///
 /// # Errors
 /// A [`BacktestCmdError`] naming the flag, symbol, file or config key to fix.
@@ -443,6 +442,7 @@ async fn partial_run(
     let table = table.ok_or(AssembleError::InvalidRequest { field: "params" })?;
     let record = assembly.plain_record(id, version, table, cash, &runs, clock)?;
     let run = store_run(&lock, &path, &record).await?;
+    // Fixed text: any approval, trade or lot skip was refused above, so a stored run has none.
     lines.insert(
         0,
         format!("stored run {run}: every entry refused, so no trades; not evidence"),
@@ -551,10 +551,10 @@ impl Totals {
     }
 }
 
-/// The printed result below the stored line: the regimes line, the range and basis, one line
-/// per symbol and their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any trade or
-/// lot-skipped entry in a run is [`ENTRY_LET_THROUGH`], never a figure (`partial_run` also
-/// refuses any approval, filled or not).
+/// The printed result below the stored line: the regimes line, the range and basis, one line per
+/// symbol and their sum, the verdict and the disclaimer. No metric is shown: none is assessed. Any
+/// trade or lot-skipped entry in a run is [`ENTRY_LET_THROUGH`], never a figure (`partial_run`
+/// also refuses any approval, filled or not).
 fn report(
     id: &str,
     (from, to): (NaiveDate, NaiveDate),

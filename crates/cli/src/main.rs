@@ -2,7 +2,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a CLI: stdout/stderr are its interface
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -188,16 +188,27 @@ async fn run_fetch_candles(config_dir: &Path, data_dir: &Path, cmd: &Command) ->
 /// The stored run's lines on stdout, or why nothing was stored on stderr.
 fn print_backtest(result: Result<Vec<String>, BacktestCmdError>) -> ExitCode {
     match result {
-        Ok(lines) => {
-            for line in &lines {
-                println!("{line}");
+        Ok(lines) => match write_lines(&mut io::stdout().lock(), &lines) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("run stored, but its report was not printed: {}", e.kind());
+                ExitCode::FAILURE
             }
-            ExitCode::SUCCESS
-        }
+        },
         Err(e) => {
             eprintln!("not run: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Writes each line. A reader that closed the pipe early (`| head -1`) is not an error: the run
+/// is already stored.
+fn write_lines(out: &mut impl Write, lines: &[String]) -> io::Result<()> {
+    let written = lines.iter().try_for_each(|line| writeln!(out, "{line}"));
+    match written.and_then(|()| out.flush()) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
     }
 }
 
@@ -378,6 +389,31 @@ mod tests {
     use bazaar_store::AdoptReport;
 
     use super::*;
+
+    /// Fails every write with the given kind.
+    struct Broken(io::ErrorKind);
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn backtest_report_ignores_a_closed_pipe_only() {
+        let lines = ["stored run 1".to_owned(), "verdict".to_owned()];
+        let mut out = Vec::new();
+        assert!(write_lines(&mut out, &lines).is_ok());
+        assert_eq!(out, b"stored run 1\nverdict\n");
+        let broken = |kind| write_lines(&mut Broken(kind), &lines).map_err(|e| e.kind());
+        assert_eq!(broken(io::ErrorKind::BrokenPipe), Ok(()));
+        let full = io::ErrorKind::StorageFull;
+        assert_eq!(broken(full), Err(full));
+    }
 
     #[test]
     fn backtest_parse_errors_never_echo_typed_text() {
