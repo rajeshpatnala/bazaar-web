@@ -170,7 +170,9 @@ fn risky_call(lines: &[&str], i: usize) -> bool {
             }
             let args = call_args(lines, i, pos + name.len() - 1);
             if let Some(a) = args.get(idx) {
+                // `Scheme::Https` is the Kite client's production-only scheme.
                 let passes = a == "false"
+                    || a == "Scheme::Https"
                     || (allow_self && a == "self.loopback")
                     || (a == "loopback" && sink_passes_own_flag(lines, i));
                 risky |= !passes;
@@ -419,24 +421,66 @@ fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
     }
 }
 
+/// The scan reaches beyond bhavcopy: `nse_archive.rs`, the Kite client and `instruments/` are in it.
+fn assert_scans_all_of_src(sources: &[std::path::PathBuf]) {
+    let has = |part: &str| sources.iter().any(|p| p.to_string_lossy().contains(part));
+    assert!(sources.len() >= 10, "scan found too few files: {sources:?}");
+    assert!(
+        has("src/nse_archive.rs"),
+        "src/nse_archive.rs is not scanned"
+    );
+    assert!(has("kite/client.rs"), "kite/client.rs is not scanned");
+    assert!(has("src/instruments/"), "instruments/ is not scanned");
+    assert!(has("src/bhavcopy/"), "bhavcopy/ is not scanned");
+}
+
+#[test]
+fn loopback_sink_scan_covers_all_of_data_src() {
+    // Fixture text as if a production file outside bhavcopy turned loopback on: it is flagged.
+    let fixtures = [
+        (
+            "kite/client.rs",
+            "pub fn url(c: &C, t: &str) -> R {\n    nse_archive::checked_url(c, t, true)\n}\n",
+        ),
+        (
+            "instruments/refresh.rs",
+            "pub fn cl(c: &C) -> R {\n    http_client(c, true)\n}\n",
+        ),
+    ];
+    for (file, text) in fixtures {
+        let d = doors(text);
+        assert!(d.iter().any(|d| !d.gated), "{file}: not flagged: {d:?}");
+    }
+    let mut sources = Vec::new();
+    rs_files(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut sources,
+    );
+    assert_scans_all_of_src(&sources);
+}
+
 #[test]
 fn every_loopback_constructor_is_test_only() {
-    // Slice 11b0b (AC-519): every fn under src/bhavcopy (all folders) that can turn loopback on
-    // (literal, pass-through or config-driven) carries #[cfg(test)] or a test-util gate; and no
-    // manifest enables bazaar-data/test-util outside [dev-dependencies] or through [features].
+    // Slice 11b0b (AC-519), widened in 12a (RISK-439-1): every fn under crates/data/src (all
+    // folders) that can turn loopback on (literal, pass-through or config-driven) carries
+    // #[cfg(test)] or a test-util gate; and no manifest enables bazaar-data/test-util outside
+    // [dev-dependencies] or through [features].
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
-    rs_files(&root.join("src/bhavcopy"), &mut sources);
-    // Slice 12a (AC-1208): the shared module the address checks and fetch moved to is scanned too.
-    let nse_archive = root.join("src/nse_archive.rs");
-    sources.push(nse_archive.clone());
-    assert!(sources.len() >= 3, "scan found too few files: {sources:?}");
-    assert!(
-        sources.contains(&nse_archive) && nse_archive.is_file(),
-        "src/nse_archive.rs must exist and be scanned"
-    );
+    rs_files(&root.join("src"), &mut sources);
+    assert_scans_all_of_src(&sources);
     let mut found = 0;
     for path in &sources {
+        // `tests.rs` and `tests/` files are `#[cfg(test)] mod tests;` modules: test-only by build.
+        let test_module = path.file_name().is_some_and(|n| n == "tests.rs")
+            || path
+                .strip_prefix(root.join("src"))
+                .unwrap_or(path)
+                .components()
+                .any(|c| c.as_os_str() == "tests");
+        if test_module {
+            continue;
+        }
         for d in doors(&std::fs::read_to_string(path).unwrap()) {
             found += 1;
             assert!(
