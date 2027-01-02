@@ -5,4 +5,5 @@ pub mod bhavcopy;
 pub mod instruments;
 pub mod kite;
 pub mod nofollow;
+pub mod nse_archive;
 pub mod secrets;

@@ -1,6 +1,7 @@
 name: ci
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]   # draft PRs skip every job (gate below)
   push:
     branches: [main, develop]
   workflow_dispatch:
@@ -21,20 +22,21 @@ env:
 
 jobs:
   pr-title:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
     steps:
-      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+      - uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6.1.5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Decides what the PR needs (scripts/ci-scope.py; `just ci-scope` runs the same). Full workspace on push,
   # workflow_dispatch, PRs not into develop (promotion/release) and when shared files change; fail-safe is full.
   # Skipped jobs report SKIPPED, which GitHub branch protection and `just merge-check` both count as passing.
-  # pr-title, secrets-scan and deny always run.
+  # pr-title, secrets-scan and deny are skipped on drafts too (owner chose skip-on-draft); they run once the PR is ready.
   changes:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
@@ -102,7 +104,7 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: hashFiles('Cargo.toml') != ''
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with: { tool: "cargo-nextest,cargo-llvm-cov" }
       - if: hashFiles('Cargo.toml') != '' && needs.changes.outputs.full != 'yes'
         name: tests on changed crates and their dependents (coverage gate runs on the full run)
@@ -178,12 +180,13 @@ jobs:
       - if: hashFiles('Cargo.toml') != ''
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: hashFiles('Cargo.toml') != ''
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with: { tool: cargo-nextest }
       - if: hashFiles('Cargo.toml') != ''
         run: cargo nextest run --workspace --no-tests=pass
 
   secrets-scan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -196,6 +199,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   deny:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,6 +239,7 @@ jobs:
   # The kit's own tests (guards, hooks, merge rules). Runs when a PR changes the kit, its settings or CI, and on
   # every push (AUD-C-3). A PR that changes CI itself always runs it (.github/ is in the list).
   kit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -260,7 +265,7 @@ jobs:
   # One check for branch protection and `just merge-check` (AUD-C-11, AUD-E-8): green only when every job above
   # finished as success or was skipped by the scope decision. A failed, cancelled or missing job makes it red.
   ci-ok:
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     needs: [pr-title, changes, lint, test, web, secrets-scan, deny, openapi-drift, kit]
     runs-on: ubuntu-latest
     steps:

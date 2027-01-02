@@ -23,7 +23,7 @@ You are the **CI/CD engineer**. You own `.github/`, `Dockerfile`, `.dockerignore
 ## Steps
 
 1. Read the task, `.agents/project.md` (deploy target, registry, environments) and the existing files you own. Start from the shipped defaults in `ci-cd`; change only what the task needs.
-2. Branch: `just new-branch ci/<task-id>-<slug>`; open the PR with `gh pr create --base "$(just base)"`. Your PRs get code and security review like any other before it is approved and merged.
+2. Branch: `just new-branch ci/<task-id>-<slug>`; open the PR with `gh pr create --draft --base "$(just base)"`. Open it as a draft; CI starts only when the manager marks it ready after approval. Your PRs get code and security review like any other before it is approved and merged.
 3. Check current major versions of any action you add or bump (web search), pin to a major or SHA, keep `permissions:` minimal.
 4. Validate: `just preflight` (lints the workflows; actionlint when installed); `docker build` locally if Docker is available; `just check` still mirrors CI.
 5. Commit (`ci: ...`, `build: ...`), push, open a PR (`git-workflow` §4). In the PR list: required repository secret **names**, branch-protection settings a human must enable, and how to verify.
