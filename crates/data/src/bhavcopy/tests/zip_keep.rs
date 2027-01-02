@@ -132,11 +132,20 @@ fn doors(text: &str) -> Vec<Door> {
     let mut out: Vec<Door> = Vec::new();
     for i in 0..lines.len() {
         let code = lines[i].trim();
-        if code.starts_with("//") || code.contains("fn build(") || code.contains("fn build_url(") {
+        if code.starts_with("//")
+            || ["fn build(", "fn build_url(", "fn checked_url(", "fn http_client("]
+                .iter()
+                .any(|sig| code.contains(sig))
+        {
             continue;
         }
         let mut risky = false;
-        for (name, idx, allow_self) in [("build(", 1usize, false), ("build_url(", 2, true)] {
+        for (name, idx, allow_self) in [
+            ("build(", 1usize, false),
+            ("build_url(", 2, true),
+            ("checked_url(", 2, true),
+            ("http_client(", 1, true),
+        ] {
             let mut at = 0;
             while let Some(k) = lines[i][at..].find(name) {
                 let pos = at + k;
@@ -275,6 +284,8 @@ fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
         "pub fn short(c: &C, loopback: bool) -> Self {\n    Self {\n        loopback,\n    }\n}\n",
         "pub fn url(&self, d: D) -> R {\n    build_url(&self.config, d, true)\n}\n",
         "#[cfg(test)]\nfn a() {}\npub fn one_line() -> R { Self::build(c, true) }\n",
+        "pub fn url2(c: &C, t: &str) -> R {\n    checked_url(c, t, true)\n}\n",
+        "pub fn cl(c: &C) -> R {\n    http_client(c, true)\n}\n",
     ];
     for (n, text) in bad.iter().enumerate() {
         let d = doors(text);
@@ -288,6 +299,10 @@ fn loopback_guard_catches_pass_through_doors_and_feature_chains() {
         "fn check(&self, d: D) -> R {\n    build_url(&self.config, d, self.loopback)\n}\n",
         "fn build(c: &C, loopback: bool) -> R {\n    Ok(Self {\n        loopback,\n    })\n}\n",
         "struct S {\n    loopback: bool,\n}\n",
+        "pub fn checked_url(c: &C, t: &str, loopback: bool) -> R {\n    Ok(())\n}\n",
+        "pub fn http_client(c: &C, loopback: bool) -> R {\n    Ok(())\n}\n",
+        "fn f(&self, t: &str) -> R {\n    checked_url(&self.c, t, self.loopback)\n}\n",
+        "fn g(&self) -> R {\n    http_client(&self.c, false)\n}\n",
         "#[cfg(feature = \"test-util\")]\npub fn for_loopback(c: &C) -> R {\n    Self::build(c, true)\n}\n",
     ];
     for (n, text) in good.iter().enumerate() {
