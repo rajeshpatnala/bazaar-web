@@ -480,7 +480,10 @@ fn test_only_files(
     texts: &[(std::path::PathBuf, String)],
 ) -> std::collections::HashSet<std::path::PathBuf> {
     let by_name = |p: &std::path::PathBuf| {
-        let comps: Vec<_> = p.components().map(std::path::Component::as_os_str).collect();
+        let comps: Vec<_> = p
+            .components()
+            .map(std::path::Component::as_os_str)
+            .collect();
         let below = comps.iter().rposition(|c| *c == "src").map_or(0, |i| i + 1);
         p.file_name().is_some_and(|n| n == "tests.rs")
             || comps[below..].iter().any(|c| *c == "tests")
