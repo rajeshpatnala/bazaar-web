@@ -1,5 +1,5 @@
-//! Developer test of the print-only run (slice 15b0): entries that reach the policy are refused,
-//! nothing is stored, and no metric or verdict is printed at zero trades.
+//! Developer test of the backtest run (slices 15b0, 15b1): entries that reach the policy are
+//! refused, one record is stored last, and no metric is printed at zero trades.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -37,11 +37,12 @@ use chrono::NaiveDate;
 use chrono_tz::Asia::Kolkata;
 
 use super::{
-    BacktestArgs, BacktestCmdError, ENTRY_LET_THROUGH, PARTIAL_BANNER, RefuseAllEntries, Totals,
-    build_strategy, partial_run, report,
+    BacktestArgs, BacktestCmdError, ENTRY_LET_THROUGH, RefuseAllEntries, Totals, build_strategy,
+    partial_run, report,
 };
 use crate::backtest::{AssembleError, AssembleRequest, assemble};
 use crate::commands::DB_FILE;
+use crate::data_lock::{DataDirLock, LockError};
 
 fn repo(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -301,7 +302,7 @@ async fn report_refuses_entries_and_totals_of_trades_never_wrap() {
         "the fixture must trade when entries are let through"
     );
     // an entry in any run: no figures, a typed refusal
-    let runs = [("ABC", out.clone())];
+    let runs = [("ABC".to_owned(), out.clone())];
     let err = report("donchian_breakout", (req.from, req.to), cash, "r", &runs).unwrap_err();
     assert!(
         matches!(&err, BacktestCmdError::Run(AssembleError::Backtest(BacktestError::Invalid(r)))
@@ -350,13 +351,68 @@ async fn contents(db: &Path) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// The first line of the first run stored in a fresh store.
+const STORED_LINE: &str = "stored run 1: every entry refused, so no trades; not evidence";
+
+/// One run and its one verdict were added; every table but the run's own is unchanged.
+fn assert_one_run_added(
+    before: &BTreeMap<String, Vec<String>>,
+    after: &BTreeMap<String, Vec<String>>,
+) {
+    for (table, rows) in after {
+        if !table.starts_with("backtest_") {
+            assert_eq!(before.get(table), Some(rows), "{table} changed");
+        }
+    }
+    for table in ["backtest_runs", "backtest_verdicts"] {
+        assert_eq!(after[table].len(), before[table].len() + 1, "{table}");
+    }
+}
+
 #[tokio::test]
-async fn partial_run_refuses_entries_and_is_not_stored() {
+async fn partial_run_is_refused_while_the_data_folder_is_locked() {
+    let s = seed(&["ABC"]).await;
+    let before = contents(&s.db).await;
+    let _server = DataDirLock::acquire(s.dir.path()).unwrap();
+    let mut policy = Recording(RefuseAllEntries, Vec::new());
+    let err = s.run("abc", &mut policy).await.unwrap_err();
+    assert!(
+        matches!(err, BacktestCmdError::Locked(LockError::Held)),
+        "{err:?}"
+    );
+    assert!(policy.1.is_empty(), "refused before the run, not after it");
+    assert_eq!(contents(&s.db).await, before, "a stored row changed");
+}
+
+#[tokio::test]
+async fn partial_run_whose_insert_fails_halfway_leaves_no_row() {
+    let s = seed(&["ABC"]).await;
+    let opts = SqliteConnectOptions::new().filename(&s.db);
+    let pool = SqlitePool::connect_with(opts).await.unwrap();
+    // the run row goes in first, its verdict last: the insert fails after the run row
+    sqlx::query(
+        "CREATE TRIGGER fail_verdict BEFORE INSERT ON backtest_verdicts \
+         BEGIN SELECT RAISE(ABORT, 'secret detail'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let before = contents(&s.db).await;
+    let mut policy = Recording(RefuseAllEntries, Vec::new());
+    let err = s.run("abc", &mut policy).await.unwrap_err();
+    assert!(!policy.1.is_empty(), "the run finished before the write");
+    assert!(matches!(err, BacktestCmdError::NotStored(_)), "{err:?}");
+    assert!(!err.to_string().contains("secret"), "{err}");
+    assert_eq!(contents(&s.db).await, before, "a stored row changed");
+}
+
+#[tokio::test]
+async fn partial_run_refuses_entries_and_stores_one_record() {
     let s = seed(&["ABC", "XYZ"]).await;
     let db = &s.db;
-    let before = counts(db).await;
-    assert!(before.values().any(|&c| c > 0), "the store was seeded");
     let rows = contents(db).await;
+    assert!(rows.values().any(|r| !r.is_empty()), "the store was seeded");
 
     let mut policy = Recording(RefuseAllEntries, Vec::new());
     let lines = s.run("abc,xyz", &mut policy).await.unwrap();
@@ -389,13 +445,12 @@ async fn partial_run_refuses_entries_and_is_not_stored() {
         format!("all symbols (sum of separate per-symbol runs): {}", tail(n)),
         "{lines:#?}"
     );
-    // (2) nothing written anywhere: row counts and every row's content unchanged
-    assert_eq!(counts(db).await, before);
-    assert_eq!(contents(db).await, rows, "a stored row changed");
-    // (3) the banner first, and (4) a closed set of lines: no metric, no verdict but
+    // (2) the one record is the only write
+    assert_one_run_added(&rows, &contents(db).await);
+    // (3) the stored line first, and (4) a closed set of lines: no metric, no verdict but
     // "not assessed"
     let expected = [
-        PARTIAL_BANNER,
+        STORED_LINE,
         "regimes from the given source; every entry refused",
         "strategy donchian_breakout, data ",
         "basis: capital ",
@@ -486,7 +541,7 @@ async fn partial_run_with_stored_regimes_refuses_every_entry() {
          (no India VIX, no breadth); every entry refused"
     );
     assert!(lines[4].starts_with("ABC: trades 0, "), "{lines:#?}");
-    assert_eq!(contents(&s.db).await, before, "a stored row changed");
+    assert_one_run_added(&before, &contents(&s.db).await);
 }
 
 fn trend_rows(n: i64) -> Vec<DRow> {
@@ -565,7 +620,7 @@ async fn run_range(
     let lines = partial_run(cfg, store.0.path(), args, &clock, None, &mut policy)
         .await
         .unwrap();
-    assert_eq!(contents(&store.1).await, before, "a stored row changed");
+    assert_one_run_added(&before, &contents(&store.1).await);
     let dir = store.0.path().to_string_lossy().into_owned();
     assert!(
         !lines.iter().any(|l| l.contains(&dir)),
@@ -829,7 +884,7 @@ async fn regimes_warm_up_on_stored_bars_before_from() {
     let all_in_range = entries.iter().all(|d| *d >= from && *d <= to);
     assert!(all_in_range, "an entry outside the range: {entries:?}");
     // the closed set of lines: banner, data range as --from..--to, refused count, verdict
-    assert_eq!(lines[0], PARTIAL_BANNER);
+    assert_eq!(lines[0], STORED_LINE);
     let data = format!("strategy donchian_breakout, data {from} to {to} (NSE, daily)");
     assert!(has(&lines, &data), "{lines:#?}");
     let k = entries.len();
@@ -1232,7 +1287,11 @@ fn change(symbol: &str, date: &str) -> bazaar_backtest::engine::CloseMethodChang
 fn auction_lines(runs: &[(&str, RunOutput)]) -> Vec<String> {
     let day = NaiveDate::from_ymd_opt(2026, 7, 27).unwrap();
     let end = NaiveDate::from_ymd_opt(2026, 8, 7).unwrap();
-    report("x", (day, end), Decimal::ONE, "r", runs)
+    let runs: Vec<_> = runs
+        .iter()
+        .map(|(s, out)| ((*s).to_owned(), out.clone()))
+        .collect();
+    report("x", (day, end), Decimal::ONE, "r", &runs)
         .unwrap()
         .into_iter()
         .filter(|l| l.to_lowercase().contains("auction"))

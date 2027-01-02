@@ -185,7 +185,7 @@ async fn run_fetch_candles(config_dir: &Path, data_dir: &Path, cmd: &Command) ->
     ExitCode::from(code)
 }
 
-/// The partial run's lines on stdout, or why it did not run on stderr.
+/// The stored run's lines on stdout, or why nothing was stored on stderr.
 fn print_backtest(result: Result<Vec<String>, BacktestCmdError>) -> ExitCode {
     match result {
         Ok(lines) => {

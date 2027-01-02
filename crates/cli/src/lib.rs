@@ -61,9 +61,9 @@ pub enum Command {
     /// The history checkpoint that protects the activity history (ADR 0003).
     #[command(name = "history-checkpoint", subcommand)]
     AuditAnchor(AuditAnchorCommand),
-    /// HUMAN-ONLY: a print-only partial backtest on the stored daily prices. It opens the store
-    /// read-only and writes nothing; regimes come from the stored `[regime] market_index` and
-    /// symbol bars, and every entry is refused. Not evidence.
+    /// HUMAN-ONLY: a backtest on the stored daily prices, kept as one `not assessed` run record.
+    /// Stop the server first. Regimes come from the stored `[regime] market_index` and symbol
+    /// bars, and every entry is refused. Not evidence.
     Backtest {
         /// Strategy id, as in `strategies.toml`.
         #[arg(long)]
