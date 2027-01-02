@@ -1,6 +1,7 @@
 name: ci
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]   # draft PRs skip every job (gate below)
   push:
     branches: [main, develop]
   workflow_dispatch:
@@ -21,7 +22,7 @@ env:
 
 jobs:
   pr-title:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -33,8 +34,9 @@ jobs:
   # Decides what the PR needs (scripts/ci-scope.py; `just ci-scope` runs the same). Full workspace on push,
   # workflow_dispatch, PRs not into develop (promotion/release) and when shared files change; fail-safe is full.
   # Skipped jobs report SKIPPED, which GitHub branch protection and `just merge-check` both count as passing.
-  # pr-title, secrets-scan and deny always run.
+  # pr-title, secrets-scan and deny are skipped on drafts too (owner chose skip-on-draft); they run once the PR is ready.
   changes:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
@@ -184,6 +186,7 @@ jobs:
         run: cargo nextest run --workspace --no-tests=pass
 
   secrets-scan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -196,6 +199,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   deny:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,6 +239,7 @@ jobs:
   # The kit's own tests (guards, hooks, merge rules). Runs when a PR changes the kit, its settings or CI, and on
   # every push (AUD-C-3). A PR that changes CI itself always runs it (.github/ is in the list).
   kit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -260,7 +265,7 @@ jobs:
   # One check for branch protection and `just merge-check` (AUD-C-11, AUD-E-8): green only when every job above
   # finished as success or was skipped by the scope decision. A failed, cancelled or missing job makes it red.
   ci-ok:
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     needs: [pr-title, changes, lint, test, web, secrets-scan, deny, openapi-drift, kit]
     runs-on: ubuntu-latest
     steps:
