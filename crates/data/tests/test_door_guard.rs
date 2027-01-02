@@ -239,6 +239,7 @@ fn test_door_is_called_only_from_tests() {
     let root = workspace_root();
     let definitions = [
         root.join("crates/data/src/bhavcopy/mod.rs"),
+        root.join("crates/data/src/nse_archive.rs"),
         root.join("crates/data/src/kite/client.rs"),
     ];
     let crates = root.join("crates");
@@ -257,6 +258,14 @@ fn test_door_is_called_only_from_tests() {
     assert!(
         !files.is_empty(),
         "no source files found: the scan is reading nothing"
+    );
+    // Slice 12a (AC-1208): the shared NSE archive module must be among the scanned files.
+    let nse_archive = root.join("crates/data/src/nse_archive.rs");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.canonicalize().ok().as_deref() == nse_archive.canonicalize().ok().as_deref()),
+        "crates/data/src/nse_archive.rs must exist and be scanned"
     );
     let mut hits = Vec::new();
     for f in &files {
