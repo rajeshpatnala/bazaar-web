@@ -76,12 +76,12 @@ fn build_url(config: &NseSection, date: NaiveDate, loopback: bool) -> Result<Url
     let text = config
         .bhavcopy_url_template
         .replace("{yyyymmdd}", &date.format("%Y%m%d").to_string());
-    nse_archive::checked_url(config, &text, loopback).map_err(|e| archive_error(e, date))
+    nse_archive::checked_url(config, &text, loopback).map_err(|e| archive_error(&e, date))
 }
 
 /// The archive's refusals as this file's errors; a 404 is "not published" for `date`.
-fn archive_error(e: ArchiveError, date: NaiveDate) -> BhavcopyError {
-    match e {
+fn archive_error(e: &ArchiveError, date: NaiveDate) -> BhavcopyError {
+    match *e {
         ArchiveError::DisallowedUrl { reason } => BhavcopyError::DisallowedUrl { reason },
         ArchiveError::NotFound => BhavcopyError::NotPublished { date },
         ArchiveError::Status(s) => BhavcopyError::Status(s),
@@ -123,7 +123,7 @@ impl BhavcopyClient {
 
     fn build(config: &NseSection, loopback: bool) -> Result<Self, BhavcopyError> {
         let http = nse_archive::http_client(config, loopback)
-            .map_err(|e| archive_error(e, NaiveDate::MIN))?;
+            .map_err(|e| archive_error(&e, NaiveDate::MIN))?;
         Ok(Self {
             http,
             config: config.clone(),
@@ -179,7 +179,7 @@ impl BhavcopyClient {
     async fn fetch(&self, url: Url, date: NaiveDate) -> Result<Vec<u8>, BhavcopyError> {
         nse_archive::fetch_bounded(&self.http, &self.config, url)
             .await
-            .map_err(|e| archive_error(e, date))
+            .map_err(|e| archive_error(&e, date))
     }
 }
 
