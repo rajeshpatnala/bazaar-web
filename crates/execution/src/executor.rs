@@ -85,8 +85,8 @@ pub enum ExecError {
     /// The working book already holds `MAX_WORKING_ORDERS` orders.
     #[error("too many working orders")]
     WorkingOrderLimit,
-    /// The ledger block is up (a refused ledger line, or its block row not yet saved): new buys
-    /// are refused; exits and outcomes of sent orders still go through.
+    /// The ledger block is up (a refused ledger line, a mismatched outcome, or a block row not yet
+    /// saved): new buys are refused; exits and outcomes of sent orders still go through.
     #[error("ledger_refused")]
     LedgerBlocked,
 }
