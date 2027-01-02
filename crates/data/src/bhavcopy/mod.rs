@@ -6,11 +6,11 @@
 
 mod parse;
 
-use std::time::Duration;
-
 use bazaar_core::config::NseSection;
 use chrono::NaiveDate;
 use reqwest::Url;
+
+use crate::nse_archive::{self, ArchiveError};
 
 pub use parse::{
     BhavRow, MAX_BYTES, MAX_FIELD_LEN, MAX_PRICE_DIGITS, MAX_ROWS, MAX_UNZIPPED_BYTES,
@@ -73,29 +73,22 @@ pub fn bhavcopy_url(config: &NseSection, date: NaiveDate) -> Result<Url, Bhavcop
 }
 
 fn build_url(config: &NseSection, date: NaiveDate, loopback: bool) -> Result<Url, BhavcopyError> {
-    let refuse = |reason| BhavcopyError::DisallowedUrl { reason };
     let text = config
         .bhavcopy_url_template
         .replace("{yyyymmdd}", &date.format("%Y%m%d").to_string());
-    let url = Url::parse(&text).map_err(|_| refuse("not a web address"))?;
-    if url.scheme() != "https" && !(loopback && url.scheme() == "http") {
-        return Err(refuse("only https is allowed"));
+    nse_archive::checked_url(config, &text, loopback).map_err(|e| archive_error(e, date))
+}
+
+/// The archive's refusals as this file's errors; a 404 is "not published" for `date`.
+fn archive_error(e: ArchiveError, date: NaiveDate) -> BhavcopyError {
+    match e {
+        ArchiveError::DisallowedUrl { reason } => BhavcopyError::DisallowedUrl { reason },
+        ArchiveError::NotFound => BhavcopyError::NotPublished { date },
+        ArchiveError::Status(s) => BhavcopyError::Status(s),
+        ArchiveError::DownloadTooLarge { max } => BhavcopyError::DownloadTooLarge { max },
+        ArchiveError::Timeout { secs } => BhavcopyError::Timeout { secs },
+        ArchiveError::Transport { reason } => BhavcopyError::Transport { reason },
     }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(refuse("a login in the address is not allowed"));
-    }
-    let host = url.host_str().ok_or_else(|| refuse("no host"))?;
-    if !config
-        .allowed_hosts
-        .iter()
-        .any(|h| h.eq_ignore_ascii_case(host))
-    {
-        return Err(refuse("host is not in nse.allowed_hosts"));
-    }
-    if url.port().is_some() && !loopback {
-        return Err(refuse("a port in the address is not allowed"));
-    }
-    Ok(url)
 }
 
 /// Fetches and reads one day's file: one plain request, no redirect, no retry, no disk.
@@ -129,18 +122,8 @@ impl BhavcopyClient {
     }
 
     fn build(config: &NseSection, loopback: bool) -> Result<Self, BhavcopyError> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(config.request_timeout_secs.into()))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .referer(false)
-            .https_only(!loopback)
-            .user_agent("bazaar-data")
-            .build()
-            .map_err(|_| BhavcopyError::Transport {
-                reason: "http client could not be built",
-            })?;
+        let http = nse_archive::http_client(config, loopback)
+            .map_err(|e| archive_error(e, NaiveDate::MIN))?;
         Ok(Self {
             http,
             config: config.clone(),
@@ -194,36 +177,9 @@ impl BhavcopyClient {
     }
 
     async fn fetch(&self, url: Url, date: NaiveDate) -> Result<Vec<u8>, BhavcopyError> {
-        let max = self.config.max_download_bytes;
-        let secs = self.config.request_timeout_secs;
-        let failure = |e: &reqwest::Error| {
-            if e.is_timeout() {
-                BhavcopyError::Timeout { secs }
-            } else {
-                BhavcopyError::Transport {
-                    reason: "the connection failed",
-                }
-            }
-        };
-        let mut response = self.http.get(url).send().await.map_err(|e| failure(&e))?;
-        match response.status().as_u16() {
-            200 => {}
-            404 => return Err(BhavcopyError::NotPublished { date }),
-            other => return Err(BhavcopyError::Status(other)),
-        }
-        let too_large = BhavcopyError::DownloadTooLarge { max };
-        if response.content_length().is_some_and(|n| n > max) {
-            return Err(too_large);
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| failure(&e))? {
-            let total = body.len().saturating_add(chunk.len());
-            if u64::try_from(total).map_or(true, |n| n > max) {
-                return Err(too_large);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+        nse_archive::fetch_bounded(&self.http, &self.config, url)
+            .await
+            .map_err(|e| archive_error(e, date))
     }
 }
 
