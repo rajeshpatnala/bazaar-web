@@ -25,7 +25,11 @@ pub enum ArchiveError {
 
 /// Parse `text` as an archive address: https, no login, no port, host exactly one of
 /// `nse.allowed_hosts`. `loopback` (test doors only) also allows http and a port.
-pub fn checked_url(config: &NseSection, text: &str, loopback: bool) -> Result<Url, ArchiveError> {
+pub(crate) fn checked_url(
+    config: &NseSection,
+    text: &str,
+    loopback: bool,
+) -> Result<Url, ArchiveError> {
     let refuse = |reason| ArchiveError::DisallowedUrl { reason };
     let url = Url::parse(text).map_err(|_| refuse("not a web address"))?;
     if url.scheme() != "https" && !(loopback && url.scheme() == "http") {
@@ -49,7 +53,10 @@ pub fn checked_url(config: &NseSection, text: &str, loopback: bool) -> Result<Ur
 }
 
 /// The http client: timeout, no redirect, no retry, no proxy, no referer, https only.
-pub fn http_client(config: &NseSection, loopback: bool) -> Result<reqwest::Client, ArchiveError> {
+pub(crate) fn http_client(
+    config: &NseSection,
+    loopback: bool,
+) -> Result<reqwest::Client, ArchiveError> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(config.request_timeout_secs.into()))
         .redirect(reqwest::redirect::Policy::none())
@@ -65,7 +72,7 @@ pub fn http_client(config: &NseSection, loopback: bool) -> Result<reqwest::Clien
 }
 
 /// One GET, body read in chunks and refused past `nse.max_download_bytes`.
-pub async fn fetch_bounded(
+pub(crate) async fn fetch_bounded(
     http: &reqwest::Client,
     config: &NseSection,
     url: Url,
